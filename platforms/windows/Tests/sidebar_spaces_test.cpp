@@ -1758,10 +1758,16 @@ struct SidebarSpacesTest {
     SplitActions actions;
     bool group_available = true;
     actions.query = [&](const auto&, uint64_t, auto action, const auto&) {
-      return action != PinnedSplitAction::kCloseGroup || group_available;
+      return action != PinnedSplitAction::kDuplicatePane &&
+             (action != PinnedSplitAction::kCloseGroup || group_available);
     };
     actions.prepare = [&](const auto& id, uint64_t ticket, auto action,
                           const auto&) {
+      if (action == PinnedSplitAction::kClosePane) {
+        Check(id == "pane-b" && ticket == 12, "Close Tile retargeted");
+        pane_ticket = ticket;
+        return uint64_t{18};
+      }
       Check(id == "pane-a" && ticket == 11 &&
                 action == PinnedSplitAction::kCloseGroup,
             "Group close retargeted its source or action");
@@ -1769,6 +1775,10 @@ struct SidebarSpacesTest {
       return uint64_t{19};
     };
     actions.commit = [&](uint64_t ticket) {
+      if (ticket == 18) {
+        ++pane_closes;
+        return true;
+      }
       Check(ticket == 19, "Group close changed its prepared ticket");
       ++group_commits;
       return true;
@@ -1786,11 +1796,8 @@ struct SidebarSpacesTest {
          false, "profile"}};
     const PinnedSidebarTarget targets[] = {
         {"space", 1}, {"pane-a", 11}, {"pane-b", 12}, {"other", 13}};
-    auto dispatch = [&](PinnedSidebarAction action, uint64_t ticket) {
-      Check(action == PinnedSidebarAction::kClose,
-            "Pane close changed its existing action");
-      ++pane_closes;
-      pane_ticket = ticket;
+    auto dispatch = [](PinnedSidebarAction, uint64_t) {
+      Check(false, "Split close bypassed document-bound preparation");
     };
     sidebar.Update(rows, targets, dispatch);
     Grid mounted;
@@ -1834,7 +1841,20 @@ struct SidebarSpacesTest {
           "Pane close did not keep its exact existing consent callback");
     panes[0].selected = false;
     rows[2].selected = true;
-    sidebar.Update(rows, targets, dispatch);
+    auto updated = std::to_array(targets);
+    updated[2].ticket = 14;
+    group_available = false;
+    sidebar.Update(rows, updated, dispatch);
+    group_available = true;
+    PumpUntil(
+        [&] {
+          const auto& close = sidebar.controls_[1].split_close;
+          return close && close.IsEnabled() &&
+                 close.Visibility() == Visibility::Visible &&
+                 Automation::AutomationProperties::GetAccessibilityView(
+                     close) == AccessibilityView::Content;
+        },
+        "Close Split View required pointer movement after ticket publication");
     auto& inactive = sidebar.controls_[1];
     sidebar.RefreshSplitHover(inactive.root, false);
     const auto log_inactive = [&](const char* phase) {
@@ -1881,12 +1901,15 @@ struct SidebarSpacesTest {
               inactive.pane_separators[0].Visibility() == Visibility::Visible,
           "Inactive Split retained segment fill or lost its short separator");
     sidebar.RefreshSplitHover(inactive.root, true);
-    Check(inactive.root.Background().as<SolidColorBrush>().Color().A ==
-                  Byte(0.10) &&
-              inactive.pane_closes[0].Visibility() == Visibility::Collapsed &&
-              inactive.pane_closes[1].Visibility() == Visibility::Collapsed &&
-              inactive.split_close.IsHitTestVisible(),
-          "Inactive Split hover did not offer only its whole-group close");
+    Check(
+        inactive.root.Background().as<SolidColorBrush>().Color().A ==
+                Byte(0.10) &&
+            inactive.pane_closes[0].Visibility() == Visibility::Collapsed &&
+            inactive.pane_closes[1].Visibility() == Visibility::Collapsed &&
+            inactive.split_close.IsHitTestVisible() &&
+            Automation::AutomationProperties::GetHelpText(
+                inactive.split_close) == L"Close all 2 tabs in this Split View",
+        "Inactive Split hover did not offer its scoped whole-group close");
     FrameworkElementAutomationPeer::CreatePeerForElement(inactive.split_close)
         .GetPattern(PatternInterface::Invoke)
         .as<IInvokeProvider>()
@@ -1907,8 +1930,10 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return menu.IsOpen() && close_group.IsLoaded(); },
               "Split context close did not mount");
     Check(close_group.IsEnabled() &&
-              close_group.Visibility() == Visibility::Visible,
-          "Eligible Split context close was unavailable");
+              close_group.Visibility() == Visibility::Visible &&
+              Automation::AutomationProperties::GetHelpText(close_group) ==
+                  L"Close all 2 tabs in this Split View",
+          "Eligible Split context close was unavailable or omitted its scope");
     FrameworkElementAutomationPeer::CreatePeerForElement(close_group)
         .GetPattern(PatternInterface::Invoke)
         .as<IInvokeProvider>()

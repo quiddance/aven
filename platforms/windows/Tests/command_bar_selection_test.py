@@ -61,11 +61,26 @@ struct Window {
   SELECT_DEFAULT
   HAS_TARGET
 };
-struct PrivateSplitRequest { int selected, revision; };
+struct PrivateSplitRequest {
+  static constexpr int kCloseGroup = 15;
+  static constexpr int kDuplicatePane = 16;
+  static constexpr int kClosePane = 17;
+  int selected, revision, operation = 0;
+  std::vector<int> order = {};
+  int target = 0;
+};
 struct PinnedPrivateTabPages {
   struct Intent { uint64_t serial; PrivateSplitRequest request; std::vector<int> pages; };
   std::optional<Intent> split_intent_, split_origin_, command_split_;
   std::optional<int> selected_ = 1;
+  struct Close { std::optional<PrivateSplitRequest> split_close; };
+  std::optional<Close> close_;
+  bool DuplicateSplitPane(Intent&) { assert(false); return false; }
+  bool BeginClose(bool whole, const std::vector<int>& ids) {
+    assert(!whole && (ids == std::vector<int>{2, 3, 4, 5}));
+    close_.emplace();
+    return true;
+  }
   int document = 1, command_epoch_ = 0, key_ = 1;
   bool projection_failed_ = false;
   struct { bool GetWeakPtr() { return true; } } weak_;
@@ -73,7 +88,7 @@ struct PinnedPrivateTabPages {
     struct {
       int revision = 7, commits = 0;
       bool Run(PrivateSplitRequest& request, bool commit) {
-        assert(commit);
+        if (!commit) { request.revision = revision; return true; }
         if (request.revision != revision) return false;
         ++commits;
         return true;
@@ -126,6 +141,18 @@ void VerifySubmission() {
     assert(tabs.CommitCommandSplit() == (change == 0));
     assert(!tabs.CommitCommandSplit());
     assert(tabs.callbacks_.split.commits == (change == 0));
+  }
+  for (int change = 0; change < 4; ++change) {
+    PinnedPrivateTabPages tabs;
+    tabs.split_intent_ = PinnedPrivateTabPages::Intent{
+        22, {1, 7, PrivateSplitRequest::kCloseGroup, {2, 3, 4, 5}}, {1}};
+    if (change == 1) ++tabs.document;
+    if (change == 2) ++tabs.callbacks_.split.revision;
+    if (change == 3) tabs.selected_ = 3;
+    assert(tabs.CommitSplit(22) == (change == 0));
+    assert(!tabs.CommitSplit(22) && !tabs.callbacks_.split.commits);
+    assert(tabs.close_.has_value() == (change == 0));
+    if (tabs.close_) assert(tabs.close_->split_close->order.size() == 4);
   }
 }
 struct Point { int X, Y; };

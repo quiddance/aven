@@ -177,8 +177,8 @@ class PinnedPrivateTabPages final {
     const auto* tab = Find(id);
     return tab ? tab->page.get() : nullptr;
   }
-  uint64_t PrepareSplit(PrivateSplitRequest request) {
-    return PrepareSplitIntent(std::move(request), false);
+  uint64_t PrepareSplit(PrivateSplitRequest request, bool query = false) {
+    return PrepareSplitIntent(std::move(request), false, query);
   }
   bool PrepareCommandSplit(PrivateSplitRequest request) {
     if (!PrepareSplitIntent(std::move(request), true))
@@ -327,6 +327,9 @@ class PinnedPrivateTabPages final {
     base::OnceCallback<void(bool)> application_ready;
     bool application_prepared = false;
     bool application_committing = false;
+    std::optional<PrivateSplitRequest> split_close = std::nullopt;
+    std::map<base::Uuid, content::WebContents::ScopedIgnoreInputEvents> input =
+        {};
   };
 
   PinnedPrivateTabPages(PrivateWindowKey key,
@@ -338,7 +341,9 @@ class PinnedPrivateTabPages final {
   bool CanInteract() const {
     return !busy() && OwnsWindow() && callbacks_.can_accept_input.Run(key_);
   }
-  uint64_t PrepareSplitIntent(PrivateSplitRequest request, bool from_command);
+  uint64_t PrepareSplitIntent(PrivateSplitRequest request,
+                              bool from_command,
+                              bool query = false);
   bool CanInteractWithCommand() const {
     return !busy() && OwnsWindow() &&
            callbacks_.can_accept_command_input.Run(key_);
@@ -348,6 +353,8 @@ class PinnedPrivateTabPages final {
   bool Matches(const PageIdentity& identity) const;
   bool CloseTargetMatches(const PageIdentity& identity) const;
   bool RefreshSelection();
+  std::unique_ptr<content::WebContents> CreateProtectedPage();
+  bool DuplicateSplitPane(SplitIntent& intent);
   bool MaterializeSplitRows();
   void QueueCommit(const Tab& tab);
   void Commit(PageIdentity identity, GURL url);
@@ -649,6 +656,27 @@ inline GURL PinnedPrivateTabPages::Resolve(const CommandTarget& target,
              : callbacks_.resolve_location.Run(*target.selection_, text);
 }
 
+inline std::unique_ptr<content::WebContents>
+PinnedPrivateTabPages::CreateProtectedPage() {
+  if (!IsPinnedPrivateBrowserContext(&*profile_))
+    return nullptr;
+  const auto weak = weak_.GetWeakPtr();
+  auto page = content::WebContents::Create(
+      content::WebContents::CreateParams(&*profile_));
+  if (!weak || !page ||
+      !ProtectPinnedPrivatePage(
+          *page, base::BindRepeating(
+                     [](base::WeakPtr<PinnedPrivateTabPages> owner,
+                        base::WeakPtr<content::WebContents> page,
+                        const GURL& address) {
+                       return owner && page &&
+                              owner->Permits(page.get(), address);
+                     },
+                     weak, page->GetWeakPtr())))
+    return nullptr;
+  return page;
+}
+
 inline bool PinnedPrivateTabPages::Submit(
     const CommandTarget& target,
     const GURL& url,
@@ -669,22 +697,10 @@ inline bool PinnedPrivateTabPages::Submit(
         return false;
       view_ = view;
     }
-    auto fresh = content::WebContents::Create(
-        content::WebContents::CreateParams(&*profile_));
-    if (!fresh)
+    auto fresh = CreateProtectedPage();
+    if (!weak || !fresh)
       return false;
     const auto weak_page = fresh->GetWeakPtr();
-    if (!ProtectPinnedPrivatePage(
-            *fresh, base::BindRepeating(
-                        [](base::WeakPtr<PinnedPrivateTabPages> owner,
-                           base::WeakPtr<content::WebContents> page,
-                           const GURL& address) {
-                          return owner && page &&
-                                 owner->Permits(page.get(), address);
-                        },
-                        weak, weak_page))) {
-      return false;
-    }
     const auto id = callbacks_.add_tab.Run(url, u"");
     if (!id.is_valid() || Find(id))
       return false;
@@ -774,7 +790,8 @@ inline bool PinnedPrivateTabPages::Select(PrivateWindowKey key,
 
 inline uint64_t PinnedPrivateTabPages::PrepareSplitIntent(
     PrivateSplitRequest request,
-    bool from_command) {
+    bool from_command,
+    bool query) {
   const auto available = [&] {
     return from_command ? CanInteractWithCommand() : CanInteract();
   };
@@ -808,7 +825,7 @@ inline uint64_t PinnedPrivateTabPages::PrepareSplitIntent(
             group.panes, [&](const auto& id) { return affected.contains(id); }))
       affected.insert(group.panes.begin(), group.panes.end());
   }
-  SplitIntent intent{++split_serial_, std::move(request), {}};
+  SplitIntent intent{split_serial_ + 1, std::move(request), {}};
   for (const auto& id : affected) {
     auto* page = Page(id);
     if (!page || !OwnsPage(page) || page->IsBeingDestroyed() ||
@@ -823,9 +840,53 @@ inline uint64_t PinnedPrivateTabPages::PrepareSplitIntent(
   if (!callbacks_.split.Run(intent.request, false) || !weak || !available() ||
       (resize_revision && intent.request.revision != *resize_revision))
     return 0;
-  const auto serial = intent.serial;
+  // Hover and menu availability must not replace a pending user action.
+  if (query)
+    return intent.serial;
+  const auto serial = ++split_serial_;
+  intent.serial = serial;
   split_intent_ = std::move(intent);
   return serial;
+}
+
+inline bool PinnedPrivateTabPages::DuplicateSplitPane(SplitIntent& intent) {
+  const auto weak = weak_.GetWeakPtr();
+  auto& request = intent.request;
+  const auto source =
+      std::ranges::find(rows_, request.target, &PinnedPrivateTab::id);
+  if (source == rows_.end())
+    return false;
+  const auto url = source->url;
+  const auto* original = Page(request.target);
+  if (!original || original->GetLastCommittedURL() != url ||
+      !callbacks_.permits_tab.Run(request.target, url) || !weak)
+    return false;
+  // Stage the protected renderer before Swift selects a new private tab.
+  auto fresh = CreateProtectedPage();
+  if (!weak || !fresh)
+    return false;
+  tools::PreparePage(fresh.get());
+  if (!weak || !CanInteract() || split_serial_ != intent.serial ||
+      request.selected != selected_.value_or(base::Uuid()) ||
+      !std::ranges::all_of(
+          intent.pages,
+          [&](const auto& item) { return CloseTargetMatches(item); }) ||
+      !callbacks_.split.Run(request, true) || !weak)
+    return false;
+  const auto id = request.duplicate;
+  if (!id.is_valid() || Find(id))
+    return false;
+  CancelCommand();
+  const auto page = fresh->GetWeakPtr();
+  fresh->SetDelegate(&*delegate_);
+  pages_.emplace(id, std::make_unique<Tab>(weak, id, std::move(fresh)));
+  if (!RefreshSelection() || !weak || !page || selected_ != id ||
+      selected() != page.get() || !Permits(page.get(), url))
+    return false;
+  content::NavigationController::LoadURLParams load(url);
+  load.transition_type = ui::PAGE_TRANSITION_TYPED;
+  page->GetController().LoadURLWithParams(load);
+  return true;
 }
 
 inline bool PinnedPrivateTabPages::MaterializeSplitRows() {
@@ -838,20 +899,10 @@ inline bool PinnedPrivateTabPages::MaterializeSplitRows() {
       continue;
     if (!callbacks_.permits_tab.Run(row.id, row.url))
       return false;
-    auto page = content::WebContents::Create(
-        content::WebContents::CreateParams(&*profile_));
-    if (!page)
+    auto page = CreateProtectedPage();
+    if (!weak || !page)
       return false;
     const auto live = page->GetWeakPtr();
-    if (!ProtectPinnedPrivatePage(
-            *page,
-            base::BindRepeating(
-                [](base::WeakPtr<PinnedPrivateTabPages> owner,
-                   base::WeakPtr<content::WebContents> page, const GURL& url) {
-                  return owner && page && owner->Permits(page.get(), url);
-                },
-                weak, live)))
-      return false;
     tools::PreparePage(page.get());
     page->SetDelegate(&*delegate_);
     pages_.emplace(row.id,
@@ -876,6 +927,21 @@ inline bool PinnedPrivateTabPages::CommitSplit(uint64_t ticket) {
       }))
     return false;
   const auto weak = weak_.GetWeakPtr();
+  if (intent->request.operation == PrivateSplitRequest::kDuplicatePane)
+    return DuplicateSplitPane(*intent);
+  if (intent->request.operation == PrivateSplitRequest::kCloseGroup ||
+      intent->request.operation == PrivateSplitRequest::kClosePane) {
+    auto proof = intent->request;
+    const auto targets = proof.operation == PrivateSplitRequest::kClosePane
+                             ? std::vector<base::Uuid>{proof.target}
+                             : proof.order;
+    if (!callbacks_.split.Run(proof, false) || !weak ||
+        proof.revision != intent->request.revision || !CanInteract() ||
+        !BeginClose(false, targets))
+      return false;
+    close_->split_close = std::move(intent->request);
+    return true;
+  }
   if (!callbacks_.split.Run(intent->request, true) || !weak)
     return false;
   CancelCommand();
@@ -1064,9 +1130,18 @@ inline bool PinnedPrivateTabPages::BeginClose(bool whole_window,
   }
   CancelCommand();
   close_ = std::move(request);
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&PinnedPrivateTabPages::CheckNextClose,
-                                weak_.GetWeakPtr(), close_serial_));
+  if (!whole_window && ids.size() > 1) {
+    // A pane that already consented must stay read-only while another waits.
+    for (const auto& target : close_->targets)
+      close_->input.emplace(target.id,
+                            target.page->IgnoreInputEvents(std::nullopt));
+  }
+  if (!base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&PinnedPrivateTabPages::CheckNextClose,
+                                    weak_.GetWeakPtr(), close_serial_))) {
+    close_.reset();
+    return false;
+  }
   return true;
 }
 
@@ -1119,10 +1194,18 @@ inline void PinnedPrivateTabPages::CheckNextClose(uint64_t serial) {
       std::move(ready).Run(true);
     return;
   }
-  if (!close_->whole_window &&
-      !callbacks_.commit_consented_close.Run(close_->targets.front().id)) {
-    CancelClose(serial);
-    return;
+  if (!close_->whole_window) {
+    const auto weak = weak_.GetWeakPtr();
+    const bool saved =
+        close_->split_close
+            ? callbacks_.split.Run(*close_->split_close, true)
+            : callbacks_.commit_consented_close.Run(close_->targets.front().id);
+    if (!weak || !close_ || close_->serial != serial)
+      return;
+    if (!saved) {
+      CancelClose(serial);
+      return;
+    }
   }
   close_->unloading = true;
   const bool whole_window = close_->whole_window;
@@ -1212,6 +1295,7 @@ inline void PinnedPrivateTabPages::Retire(
   if (item == retiring_.end() || item->second->page.get() != page.get())
     return;
   page->SetDelegate(nullptr);
+  close_->input.erase(id);
   retiring_.erase(item);
   if (retiring_.empty())
     FinishRetirement();

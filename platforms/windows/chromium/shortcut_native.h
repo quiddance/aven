@@ -508,8 +508,10 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
   }
   if (*kind == "tabAction" && command == "duplicateTab" && key.scope == 0) {
     const auto row =
-        std::ranges::find_if(pinned_sidebar_.targets,
-                             [&](const auto& row) { return row.first == *id; });
+        std::ranges::find_if(pinned_sidebar_.targets, [&](const auto& row) {
+          return row.second.split_tab.empty() ? row.first == *id
+                                              : row.second.split_tab == *id;
+        });
     return row != pinned_sidebar_.targets.end() &&
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);

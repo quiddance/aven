@@ -1786,6 +1786,8 @@ enum AvenCoreSplitOperation {
   AVEN_SPLIT_ROTATE,
   AVEN_SPLIT_DETACH,
   AVEN_SPLIT_DISSOLVE,
+  // Commit only after every live member of the captured group has consented.
+  AVEN_SPLIT_CLOSE_GROUP = 15,
 };
 enum AvenCoreSplitPhase { AVEN_SPLIT_VALIDATE = 0, AVEN_SPLIT_COMMIT };
 
@@ -1838,6 +1840,9 @@ char* aven_core_workspace_split_in_window(AvenCoreWorkspaceHandle workspace,
 // before/after (order holds optional anchor), 12 append URL to active Split.
 // Preparation only: 13 validates drag origins, 14 validates Add Split before
 // the user has chosen a URL or a tab. Neither can be committed.
+// 15 closes the exact ordered group after consent. 16 duplicates one member
+// as a standalone private tab. 17 closes one member of the exact ordered
+// group after consent. A successful group close may leave no selection.
 void aven_core_private_window_visit_splits(
     AvenCorePrivateWindowHandle handle,
     const char* generation,

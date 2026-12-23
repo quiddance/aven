@@ -1752,7 +1752,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   uint64_t PrepareSplitAction(const char*,
                               uint64_t,
                               PinnedSplitAction,
-                              const char*);
+                              const char*,
+                              bool query = false);
   bool CommitSplitAction(uint64_t);
   uint64_t PreviewSplit(const char*, uint64_t, uint64_t, POINT, bool);
   bool CommitSplitDrop(uint64_t, uint64_t);

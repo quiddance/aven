@@ -17,12 +17,17 @@ struct PinnedPrivateSplit {
   SplitSizing sizing = {};
 };
 struct PrivateSplitRequest {
+  static constexpr int32_t kCloseGroup = 15;
+  static constexpr int32_t kDuplicatePane = 16;
+  static constexpr int32_t kClosePane = 17;
+
   int32_t operation = 0;
   base::Uuid selected, target;
   std::string value;
   std::vector<base::Uuid> order;
   uint64_t revision = 0;
   std::optional<SplitSizing> sizing = std::nullopt;
+  base::Uuid duplicate = {};
 };
 }  // namespace aven
 

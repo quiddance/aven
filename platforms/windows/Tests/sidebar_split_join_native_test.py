@@ -116,6 +116,7 @@ struct PinnedTarget {
  std::string placement;base::WeakPtr<Page>page;std::vector<base::WeakPtr<Page>>group;
  bool collapsed=false;uint64_t ticket=0;bool local=true,pin_away=false;
  std::optional<int>pin_action,saved_pin_removal;base::WeakPtr<Page>pin_page;
+ std::optional<int>saved_tab;std::string split_tab;
 MATCHES
 };
 STATE

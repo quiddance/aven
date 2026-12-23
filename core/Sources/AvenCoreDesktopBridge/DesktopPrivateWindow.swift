@@ -144,7 +144,7 @@ final class DesktopPrivateWindow {
             }
         }
         if let command = DesktopSplitOperation(rawValue: operation) {
-            guard order.isEmpty else { throw WorkspaceStatus.invalid }
+            guard command == .closeGroup || order.isEmpty else { throw WorkspaceStatus.invalid }
             let affected: [UUID]
             if command == .open {
                 affected = Array(Set(space.visibleTabIDs + (space.split(containing: target)?.tabIDs ?? [target])))
@@ -155,8 +155,22 @@ final class DesktopPrivateWindow {
                 guard let group = space.splits.first(where: { $0.id == target }) else { throw WorkspaceStatus.invalid }
                 affected = group.tabIDs
             }
+            if command == .closeGroup, order != affected { throw WorkspaceStatus.invalid }
             try validate(affected)
             _ = try next.applyScopedDesktopSplit(command, target: target, layout: value, in: 0, isPrivate: true)
+        } else if operation == 16 {
+            guard value.isEmpty, order.isEmpty, space.split(containing: target) != nil else {
+                throw WorkspaceStatus.invalid
+            }
+            try validate([target])
+            guard let copy = next.duplicateTab(target, websiteProfile: nil), next.selectTab(copy, visitedAt: Date())
+            else { throw WorkspaceStatus.invalid }
+        } else if operation == 17 {
+            guard value.isEmpty, let group = space.split(containing: target), order == group.tabIDs,
+                let tab = space.tabs.first(where: { $0.id == target })
+            else { throw WorkspaceStatus.invalid }
+            try validate(order)
+            guard next.finishClosing(tab, selectNext: true) != nil else { throw WorkspaceStatus.invalid }
         } else if operation == 9 {
             guard let layout = SplitLayout(rawValue: value), (2...4).contains(order.count),
                 order.count == layout.tileCount, Set(order).count == order.count, order.contains(target),
