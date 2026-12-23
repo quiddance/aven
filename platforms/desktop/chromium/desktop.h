@@ -355,6 +355,11 @@ class Desktop : public content::WebContentsDelegate {
   CommandSubmission SubmitCommand(std::optional<size_t> row,
                                   bool provider_only);
   bool Submit(const GURL& url, bool new_tab);
+#if BUILDFLAG(IS_WIN)
+  bool OpenPickedFile(const base::FilePath& path,
+                      const std::string& space,
+                      const std::string& profile);
+#endif
   bool CanOpenRegularWindow() const;
   void OpenRegularWindow();
   bool CanShowTabInNewWindow(content::WebContents* page) const;
@@ -1772,7 +1777,9 @@ class Desktop : public content::WebContentsDelegate {
                         content::WebContents* page,
                         size_t target_index,
                         bool select);
-  content::WebContents* CreateTab(const GURL& url, bool activate);
+  content::WebContents* CreateTab(const GURL& url,
+                                  bool activate,
+                                  bool picked_file = false);
   void FocusActive(bool focus_page = true);
   bool SelectPage(content::WebContents* page);
   bool CanUseSidebarPage(content::WebContents* page) const;

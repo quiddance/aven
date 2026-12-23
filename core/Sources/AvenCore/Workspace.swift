@@ -23,6 +23,7 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var url: URL {
         didSet {
+            if url != oldValue { pickedLocalFile = nil }
             // Older workspaces saved the name without recording its page.
             if !pinned, customTitle != nil, customTitleURL == nil,
                 Self.comparableURL(url) != Self.comparableURL(oldValue)
@@ -44,6 +45,24 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var muted: Bool?
     public var profileID: UUID?
     package var pendingWebNavigation: Bool?
+    // Copying a tab or switching profiles must not transfer a file selection.
+    private struct PickedFile: Codable, Equatable, Sendable {
+        let tab: UUID
+        let profile: UUID
+        let address: String
+    }
+    private var pickedLocalFile: PickedFile?
+
+    package mutating func recordFileSelection(in profile: UUID) {
+        guard url.isFileURL else { return }
+        pickedLocalFile = PickedFile(tab: id, profile: profile, address: url.absoluteString)
+    }
+
+    package func hasFileSelection(in spaceProfile: UUID) -> Bool {
+        guard let file = pickedLocalFile, url.isFileURL else { return false }
+        return file.tab == id && file.profile == (profileID ?? spaceProfile) && file.address == url.absoluteString
+    }
+
     public var lastVisitedAt: Date?
     public var liveItem: LiveFolderItem?
     public var essentialPreview: EssentialPreviewSettings?

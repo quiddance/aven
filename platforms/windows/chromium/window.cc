@@ -132,6 +132,7 @@
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/bind_post_task.h"
@@ -190,6 +191,7 @@
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
@@ -18093,8 +18095,7 @@ class WindowsWindow final : public Desktop,
       return tools;
     display.is_private =
         is_private || page->GetBrowserContext()->IsOffTheRecord();
-    display.can_save =
-        page->IsSavable() && windows::CanExportPage(*page, false);
+    display.can_save = windows::CanExportPage(*page, false);
     display.can_print = windows::CanExportPage(*page, true);
     display.muted = page->IsAudioMuted();
     display.can_mute = display.muted || page->IsCurrentlyAudible();
@@ -19075,6 +19076,10 @@ class WindowsWindow final : public Desktop,
         page->GetVisibility() == content::Visibility::HIDDEN)
       return std::nullopt;
     const auto url = page->GetVisibleURL();
+    if (!InActiveSpace(page) || !IsWorkspacePageAccessible(page) ||
+        !RegularPageMounted(page) || page->GetController().GetPendingEntry() ||
+        url != page->GetLastCommittedURL())
+      return std::nullopt;
     return url.is_valid() ? std::optional(url) : std::nullopt;
   }
 
@@ -19091,7 +19096,7 @@ class WindowsWindow final : public Desktop,
       return true;
     ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
         .WriteText(base::UTF8ToUTF16(url->spec()));
-    if (show_pinned_toast_)
+    if (window && show_pinned_toast_)
       show_pinned_toast_(host_, PresentationContext(), L"Link copied",
                          PinnedToastSymbol::kLink);
     return true;
@@ -19225,6 +19230,12 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunPinnedPageAction(PageAction action) {
+    if (action == PageAction::kOpenFile) {
+      const auto route = CurrentShortcutRoute();
+      if (route && route->scope == 0 && !IsDetachedWindow())
+        RunBrowserShortcut(*route, "openFile");
+      return;
+    }
     if (action == PageAction::kPanelClosed) {
       // The UI initiated teardown. Do not close it recursively, transfer
       // focus or treat deactivation as a decision on a pending prompt.

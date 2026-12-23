@@ -783,8 +783,16 @@ class AvenView {
       if (!anchor.Parent())
         BindPageActions(nullptr, nullptr);
       anchor.Visibility(Visibility::Visible);
+      if (!detached_window_) {
+        title_bar_.open_file = [context, action] {
+          action(context, PageAction::kOpenFile);
+        };
+      }
       page_actions_.Bind(context, action);
     } else {
+      title_bar_.open_file = {};
+      title_bar_.can_share = {};
+      title_bar_.share_page = {};
       page_actions_.Bind(nullptr, nullptr);
       page_actions_.Update(nullptr);
       anchor.Visibility(Visibility::Collapsed);
@@ -818,6 +826,21 @@ class AvenView {
   }
 
   void SetPageTools(const PageToolBinding* binding) {
+    // BuildMenu copies the binding for the document present on opening.
+    // A navigation during menu dismissal must not retarget Share.
+    if (!binding || (binding->toolbar && !binding->perform)) {
+      title_bar_.share_page = {};
+      title_bar_.can_share = {};
+    } else if (binding->toolbar) {
+      title_bar_.can_share = [source = *binding] {
+        return source.perform(source.owner, source.generation,
+                              PageTool::kCanShare, L"", false, nullptr, nullptr);
+      };
+      title_bar_.share_page = [source = *binding] {
+        source.perform(source.owner, source.generation, PageTool::kShare, L"",
+                       false, nullptr, nullptr);
+      };
+    }
     page_actions_.SetTools(binding);
   }
 
@@ -907,6 +930,7 @@ class AvenView {
 
   void ConfigureDetachedWindow(bool right, bool sidebar_visible) {
     detached_window_ = true;
+    title_bar_.open_file = {};
     spaces_.SetTabsOnly(true);
     space_picker_.Strip().Visibility(Visibility::Collapsed);
     space_picker_.Control().Visibility(Visibility::Collapsed);

@@ -5,6 +5,7 @@ enum Action: Int32 {
     case addSpace, selectSpace, addTab, selectTab, updateTab, closeTab, addFolder, toggleFolder, togglePins
     case pinTab, unpinTab, makeEssential, moveTabToFolder, renameTab, setSidebarVisible, setSidebarPosition
     case returnToPinnedURL, addProfile, addTabToSplit, detachSplitPane, dissolveSplit, setSplitLayout, openInSplit
+    case openPickedFile
 }
 
 enum NavigationProfileDecision: Int32 {
@@ -24,6 +25,7 @@ private enum Flag {
     static let right: UInt32 = 1 << 5
     static let defaultProfile: UInt32 = 1 << 6
     static let pendingWebNavigation: UInt32 = 1 << 7
+    static let pickedLocalFile: UInt32 = 1 << 14
 }
 
 private struct Row {
@@ -1386,11 +1388,15 @@ final class DesktopWorkspace {
     func applyRegularWindowNavigation(
         in child: UUID, action value: Int32, id: String, address: String, title: String, profile: UUID
     ) throws -> UUID? {
-        guard let action = Action(rawValue: value), action == .addTab || action == .updateTab
+        guard let action = Action(rawValue: value), [.addTab, .updateTab, .openPickedFile].contains(action)
         else { throw WorkspaceStatus.invalid }
         return try mutate(in: child) { workspace in
             guard let target = UUID(uuidString: id), action == .updateTab || target == workspace.selectedSpaceID
             else { throw WorkspaceStatus.invalid }
+            if action == .openPickedFile {
+                guard UUID(uuidString: title) == profile else { throw WorkspaceStatus.invalid }
+                return try apply(action, id: id, value: address, argument: title, workspace: &workspace)
+            }
             let tab = action == .updateTab ? target : nil
             if let tab, address.isEmpty {
                 guard let expected = workspace.profile(forTab: tab) else { throw WorkspaceStatus.invalid }
@@ -1700,6 +1706,16 @@ final class DesktopWorkspace {
             guard let space = UUID(uuidString: id), workspace.spaceIndex(space) != nil
             else { throw WorkspaceStatus.invalid }
             workspace.selectedSpaceID = space
+        case .openPickedFile:
+            guard UUID(uuidString: id) == workspace.spaces[active].id,
+                UUID(uuidString: argument) == workspace.spaces[active].profileID
+            else { throw WorkspaceStatus.invalid }
+            let url = try desktopPickedFile(value)
+            let tab = try workspace.addDesktopTab(url, title: url.lastPathComponent, in: active, isPrivate: false)
+            guard let position = workspace.tabLocation(tab) else { throw WorkspaceStatus.invalid }
+            let profile = workspace.spaces[active].profileID
+            workspace.spaces[position.space].tabs[position.tab].recordFileSelection(in: profile)
+            return tab
         case .addTab:
             let url = try browserURL(value)
             return try workspace.addDesktopTab(url, title: argument, in: active, isPrivate: false)
@@ -1980,6 +1996,7 @@ extension Workspace {
             (tab.id == space.selectedTabID ? Flag.selected : 0) | (tab.pinned ? Flag.pinned : 0)
             | (isDesktopPage(tab.url) ? 0 : Flag.unsupportedNavigation)
             | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
+            | (tab.hasFileSelection(in: space.profileID) ? Flag.pickedLocalFile : 0)
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,

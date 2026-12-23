@@ -254,6 +254,22 @@ void BindPageTools(const PinnedPageActionTarget& target,
         auto found = LegacyCallbacks().find(opaque);
         if (found == LegacyCallbacks().end() || !found->second)
           return false;
+        if (command == PageTool::kCanShare) {
+          const auto owner = found->second;
+          const auto target = owner->CurrentPinnedPanelTarget();
+          return owner && target && token &&
+                 token == owner->toolbar_tools_.token &&
+                 owner->toolbar_tools_.target &&
+                 SamePinnedPageActionTarget(*target,
+                                            *owner->toolbar_tools_.target) &&
+                 owner->ReadPageTools(*target, false).display.can_share;
+        }
+        if (command == PageTool::kShare) {
+          const auto owner = found->second;
+          const auto key = owner->CurrentShortcutRoute();
+          return owner && key && key->scope == 0 && token &&
+                 owner->RunBrowserShortcut(*key, "sharePage", token);
+        }
         return found->second->PerformPageTool(
             token, command, value ? value : L"", enabled, sink, visitor);
       },

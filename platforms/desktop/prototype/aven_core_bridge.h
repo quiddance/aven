@@ -174,6 +174,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
+  AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -200,6 +201,9 @@ enum AvenCoreWorkspaceAction {
   AVEN_WORKSPACE_DISSOLVE_SPLIT,
   AVEN_WORKSPACE_SET_SPLIT_LAYOUT,
   AVEN_WORKSPACE_OPEN_IN_SPLIT,
+  // Native picker only. id is the expected Space, value the file URL and
+  // argument the expected Space profile. Never use for web navigation.
+  AVEN_WORKSPACE_OPEN_PICKED_FILE,
 };
 
 // Use an absolute path in the app's own profile directory. A handle holds

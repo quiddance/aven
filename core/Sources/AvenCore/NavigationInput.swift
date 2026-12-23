@@ -26,7 +26,19 @@ public enum NavigationInput: Equatable {
         if ["https", "http", "chrome", "chrome-untrusted", "devtools"].contains(scheme) {
             return url.host?.isEmpty == false
         }
-        if scheme == "file" { return url.path.hasPrefix("/") }
+        if scheme == "file" {
+            #if os(Windows)
+                // Foundation's filesystem path can start with the drive letter.
+                // Check the URL form when validating saved local tabs.
+                if url.absoluteString.hasPrefix("file:///") {
+                    let path = url.absoluteString.dropFirst(8)
+                    if let drive = path.first, drive.isASCII, drive.isLetter, path.dropFirst().hasPrefix(":/") {
+                        return true
+                    }
+                }
+            #endif
+            return url.path.hasPrefix("/")
+        }
         if scheme == "view-source", let source = URL(string: String(url.absoluteString.dropFirst("view-source:".count)))
         {
             return ["http", "https", "file"].contains(source.scheme?.lowercased() ?? "") && isAllowed(source)

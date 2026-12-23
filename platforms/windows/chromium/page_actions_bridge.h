@@ -39,6 +39,7 @@ enum class PageAction {
   kExitReader,
   kToolbarReader,
   kPanelClosed,
+  kOpenFile,
 };
 
 // Optional Page Actions extension. Snapshots and their nested arrays are
@@ -65,7 +66,8 @@ enum class PageTool {
   kUpdate,
   kCounts,
   kReadPins,
-  kToolbarExtension
+  kToolbarExtension,
+  kCanShare
 };
 struct PageToolChoice {
   const wchar_t* key;

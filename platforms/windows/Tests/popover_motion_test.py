@@ -441,6 +441,7 @@ int main() {
 #include <cassert>
 #include <memory>
 #include <optional>
+#include <string_view>
 ENUMS
 using PinnedPageActionTarget = int;
 struct Owner {
@@ -450,6 +451,16 @@ struct Owner {
   bool pinned_password_ = false, pinned_permission_ = false;
   bool pinned_page_actions_bound_ = true;
   int host_ = 10, current = 1, interrupt = 0;
+  struct Route { int scope; };
+  std::optional<Route> route = Route{0};
+  bool detached = false;
+  int files = 0;
+  auto CurrentShortcutRoute() const { return route; }
+  bool IsDetachedWindow() const { return detached; }
+  void RunBrowserShortcut(Route key, std::string_view command) {
+    assert(key.scope == 0 && command == "openFile");
+    ++files;
+  }
   struct Reader { int source = 1; bool showing = true; };
   std::shared_ptr<Reader> reader_ = std::make_shared<Reader>();
   struct Live {
@@ -490,6 +501,16 @@ struct Owner {
   PRIVATE }
 };
 int main() {
+  Owner chooser;
+  chooser.RunPinnedPageAction(PageAction::kOpenFile);
+  chooser.detached = true;
+  chooser.RunPinnedPageAction(PageAction::kOpenFile);
+  chooser.detached = false;
+  chooser.route->scope = 1;
+  chooser.RunPinnedPageAction(PageAction::kOpenFile);
+  chooser.route.reset();
+  chooser.RunPinnedPageAction(PageAction::kOpenFile);
+  assert(chooser.files == 1);
   Owner panel;
   panel.pinned_permission_ = true;
   panel.RunPinnedPageAction(PageAction::kPanelClosed);

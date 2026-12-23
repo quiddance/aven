@@ -615,9 +615,21 @@ class PageActions {
       icon_visual_ = {};
       icon_.Child(NamedGlyph(L"globe", 20));
     }
-    share_.IsEnabled(tools->can_share);
-    save_.IsEnabled(tools->can_save);
-    print_.IsEnabled(tools->can_print);
+    const auto output = [](const Button& button, bool enabled,
+                           const wchar_t* label, const wchar_t* reason) {
+      button.IsEnabled(enabled);
+      Automation::AutomationProperties::SetHelpText(button,
+                                                    enabled ? L"" : reason);
+      ToolTipService::SetToolTip(button,
+                                 box_value(hstring(enabled ? label : reason)));
+    };
+    output(share_, tools->can_share, L"Share Page",
+           tools->is_private ? L"Sharing is unavailable in private windows"
+                             : L"Windows cannot share this page");
+    output(save_, tools->can_save, L"Save Page",
+           L"This document or its policy does not allow saving");
+    output(print_, tools->can_print, L"Print",
+           L"Printing is unavailable for this document or its policy");
     media_.IsEnabled(tools->can_mute);
     muted_ = tools->muted;
     const auto label = muted_ ? L"Unmute Tab" : L"Mute Tab";
