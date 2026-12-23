@@ -499,7 +499,12 @@ struct PrivateSwiftWorkspace {
               &request.revision, &status, &error),
         dispose);
     const std::unique_ptr<char, decltype(dispose)> message(error, dispose);
-    return status == AVEN_WORKSPACE_OK && (!commit || result != nullptr);
+    if (status != AVEN_WORKSPACE_OK)
+      return false;
+    if (commit && request.operation == PrivateSplitRequest::kDuplicatePane &&
+        result)
+      request.duplicate = base::Uuid::ParseCaseInsensitive(result.get());
+    return !commit || result || request.operation == AVEN_SPLIT_CLOSE_GROUP;
   }
 
   bool Permits(const GURL& url) const {
@@ -3136,7 +3141,8 @@ class Desktop::SwiftWorkspace {
         dispose_);
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
     if (status == AVEN_WORKSPACE_OK)
-      return !commit || (selected && *selected);
+      return !commit || intent.operation == AVEN_SPLIT_CLOSE_GROUP ||
+             (selected && *selected);
     if (save_error)
       *save_error = error ? base::UTF8ToUTF16(error.get())
                           : u"Could not save the Split View. Try again.";
@@ -8584,6 +8590,13 @@ class Desktop::TabState final
   // Browser-owned relationship; this does not grant a DOM window.opener.
   base::WeakPtr<content::WebContents> back_opener;
   bool back_close_requested = false;
+  // CloseContents can arrive in any order. Present the surviving selection
+  // once, when the final approved page leaves this window.
+  struct SplitRetirement {
+    size_t remaining = 0;
+    bool refocus = false;
+  };
+  std::shared_ptr<SplitRetirement> split_retirement;
 #endif
   bool preserve_pin_close_focus = false;
   std::optional<PinReturnPrompt> pending_pin_return_prompt;
@@ -18648,9 +18661,12 @@ bool Desktop::CanSelectSavedRegularTab(
   bool complete = false;
   const auto groups =
       swift_workspace_->SplitGroups(complete, regular_window_.get());
-  if (!complete || std::ranges::any_of(groups, [&](const auto& group) {
-        return std::ranges::find(group.panes, id) != group.panes.end();
-      }))
+  const bool grouped = std::ranges::any_of(groups, [&](const auto& group) {
+    return std::ranges::find(group.panes, id) != group.panes.end();
+  });
+  // Only a verified sleeping split member can use saved-row restoration.
+  // During RestoreTab the current owner already holds its own restore marker.
+  if (!complete || (grouped && !SavedPinPageAbsent(id, true)))
     return false;
   const auto owners = RegularWindowOwners();
   const auto host = RegularPageHost(id, owners, false);
@@ -18669,6 +18685,45 @@ bool Desktop::CanSelectSavedRegularTab(
 }
 
 #if BUILDFLAG(IS_WIN)
+bool Desktop::CloseSplitPane(base::WeakPtr<content::WebContents> page,
+                             content::WeakDocumentPtr document) {
+  const auto* frame = document.AsRenderFrameHostIfValid();
+  if (!page || !frame || page->GetPrimaryMainFrame() != frame ||
+      page->GetController().GetPendingEntry() ||
+      !CanCloseSidebarTab(page.get()) ||
+      !IsWorkspacePageAccessible(page.get()) || !swift_workspace_ ||
+      !swift_workspace_->SupportsTabClose())
+    return false;
+  const auto* profile = ProfileID(page.get());
+  const auto* state = TabState::Get(page.get());
+  if (!profile || !state || state->space_id != active_space_id_)
+    return false;
+  // A tile need not be selected. Use the workspace close lease, which binds
+  // the split membership, profile, URL and document until consent returns.
+  const auto owner = weak_.GetWeakPtr();
+  CloseWorkspaceTab(
+      state->id, state->space_id, *profile, std::nullopt,
+      base::BindRepeating(
+          [](base::WeakPtr<Desktop> owner,
+             base::WeakPtr<content::WebContents> page,
+             content::WeakDocumentPtr expected) {
+            const auto* frame = expected.AsRenderFrameHostIfValid();
+            return owner && page && frame &&
+                   page->GetPrimaryMainFrame() == frame &&
+                   !page->GetController().GetPendingEntry() &&
+                   owner->CanCloseSidebarTab(page.get()) &&
+                   owner->IsWorkspacePageAccessible(page.get());
+          },
+          owner, page, document),
+      base::BindOnce(
+          [](base::WeakPtr<Desktop> owner, bool closed, std::u16string error) {
+            if (owner && !closed && !error.empty())
+              owner->ShowRegularTabCloseError(std::move(error));
+          },
+          owner));
+  return true;
+}
+
 void Desktop::CloseSavedRegularTab(const SavedRegularTab& expected) {
   std::optional<SavedRegularTab> current;
   if (!CanSwitchSpace() || !RegularWindowHasForeground() ||
@@ -20686,7 +20741,8 @@ std::optional<SplitGroup> Desktop::GetActiveSplit() const {
                                : std::optional(std::move(*group));
 }
 
-std::vector<SplitGroup> Desktop::GetSplitGroups(bool* complete) const {
+std::vector<SplitGroup> Desktop::GetSplitGroups(bool* complete,
+                                                bool include_saved) const {
 #if !BUILDFLAG(IS_LINUX)
   if (IsRegularChild() && !SupportsMultipleRegularWindows()) {
     if (complete)
@@ -20712,7 +20768,7 @@ std::vector<SplitGroup> Desktop::GetSplitGroups(bool* complete) const {
   std::map<std::string_view, content::WebContents*> by_id;
   for (auto page : tabs())
     by_id.emplace(TabState::Get(page.get())->id, page.get());
-  std::set<content::WebContents*> grouped;
+  std::set<std::string> grouped;
   bool valid_rows = false;
   const auto saved_groups =
       swift_workspace_->SplitGroups(valid_rows, regular_window_.get());
@@ -20723,20 +20779,34 @@ std::vector<SplitGroup> Desktop::GetSplitGroups(bool* complete) const {
     if (saved.panes.size() != count)
       continue;
     SplitGroup group{layout, nullptr, nullptr, {}, saved.id, saved.sizing};
+    if (std::ranges::find(saved.panes, saved.anchor) == saved.panes.end())
+      continue;
     for (const auto& id : saved.panes) {
-      const auto pane = by_id.find(id);
-      if (pane == by_id.end() || grouped.contains(pane->second))
+      if (id.empty() || grouped.contains(id) ||
+          std::ranges::find(group.pane_ids, id) != group.pane_ids.end())
         break;
+      const auto pane = by_id.find(id);
+      if (pane == by_id.end()) {
+#if BUILDFLAG(IS_WIN)
+        if (!include_saved || !SavedPinPageAbsent(id))
+#endif
+          break;
+      }
+      group.pane_ids.push_back(id);
+      if (pane == by_id.end()) {
+        group.pages.push_back(nullptr);
+        continue;
+      }
       group.pages.push_back(pane->second);
       if (id == saved.anchor)
         group.anchor = pane->second;
       if (id == saved.selected && pane->second == active_)
         group.selected = pane->second;
     }
-    if (!group.anchor || group.pages.size() != count)
+    if (group.pages.size() != count)
       continue;
-    for (auto page : group.pages)
-      grouped.insert(page.get());
+    group.anchor_id = saved.anchor;
+    grouped.insert(saved.panes.begin(), saved.panes.end());
     groups.push_back(std::move(group));
   }
   if (complete)
@@ -20897,7 +20967,8 @@ void Desktop::BeginChildTabClose(content::WebContents* page,
 #if BUILDFLAG(IS_WIN)
 base::ScopedClosureRunner Desktop::PrepareSidebarCloseChecks(
     std::vector<base::WeakPtr<content::WebContents>> pages) {
-  if (!CanTraversePageFocus() || pages.size() < 2)
+  // The saved group can have fewer than two live documents.
+  if (!CanTraversePageFocus() || pages.size() > 4)
     return {};
   std::set<content::WebContents*> unique;
   for (const auto& page : pages) {
@@ -20924,7 +20995,7 @@ base::ScopedClosureRunner Desktop::PrepareSidebarCloseChecks(
 }
 bool Desktop::CanTraversePreparedSidebarClose(
     std::span<const base::WeakPtr<content::WebContents>> pages) const {
-  if (!PageFocusStateAvailable() || pages.size() < 2 ||
+  if (!PageFocusStateAvailable() || pages.size() > 4 ||
       tab_closes_.size() != pages.size())
     return false;
   std::set<content::WebContents*> unique;
@@ -20939,24 +21010,50 @@ bool Desktop::CanTraversePreparedSidebarClose(
   }
   return true;
 }
-bool Desktop::CloseSidebarPageAfterConsent(
-    base::WeakPtr<content::WebContents> page,
-    content::WeakDocumentPtr document) {
-  if (!page || page->GetDelegate() != this ||
-      document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame())
+bool Desktop::ValidateSidebarSplitClose(RegularSplitIntent& intent) {
+  return swift_workspace_ && intent.space == active_space_id_ &&
+         intent.operation == AVEN_SPLIT_CLOSE_GROUP &&
+         swift_workspace_->ApplySplit(intent, false, regular_window_.get());
+}
+bool Desktop::CommitSidebarSplitClose(
+    RegularSplitIntent intent,
+    std::span<const base::WeakPtr<content::WebContents>> pages) {
+  if (!CanTraversePreparedSidebarClose(pages) || !swift_workspace_ ||
+      intent.operation != AVEN_SPLIT_CLOSE_GROUP ||
+      intent.space != active_space_id_)
     return false;
-  const auto pending = tab_closes_.find(page.get());
-  if (pending == tab_closes_.end() ||
-      pending->second != TabClosePhase::kPreparingGroup)
-    return false;
-  tab_closes_.erase(pending);
+  for (const auto& page : pages) {
+    const auto* state = TabState::Get(page.get());
+    if (!state || state->close_committed ||
+        page->GetController().GetPendingEntry())
+      return false;
+    for (auto* preview : QuickViews()) {
+      if (preview->source_.page.get() == page.get())
+        return false;
+    }
+  }
   const auto owner = weak_.GetWeakPtr();
-  RequestTabClose(page.get(), false, &document);
-  if (!owner || !page)
+  if (!swift_workspace_->ApplySplit(intent, true, regular_window_.get()) ||
+      !owner)
     return false;
-  const auto close = tab_closes_.find(page.get());
-  return close != tab_closes_.end() &&
-         close->second == TabClosePhase::kUnloading;
+  // Publish one archive and selection change before retiring any live host.
+  const auto retirement = std::make_shared<TabState::SplitRetirement>();
+  retirement->remaining = pages.size();
+  for (const auto& page : pages) {
+    auto* state = TabState::Get(page.get());
+    retirement->refocus |= page.get() == active_;
+    state->split_retirement = retirement;
+    state->close_committed = true;
+    tab_closes_.at(page.get()) = TabClosePhase::kUnloading;
+  }
+  NotifyOtherWindowOfWorkspaceChange();
+  if (owner && pages.empty())
+    Update();
+  for (const auto& page : pages) {
+    if (owner && page && page->GetDelegate() == this)
+      CloseApprovedPage(page);
+  }
+  return true;
 }
 #endif
 
@@ -21810,6 +21907,15 @@ void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
                   ? nullptr
                   : tabs_[std::min(index, tabs_.size() - 1)].get();
   }
+#if BUILDFLAG(IS_WIN)
+  if (!closing_ && original_state && original_state->split_retirement) {
+    const auto& retirement = original_state->split_retirement;
+    --retirement->remaining;
+    if (!retirement->remaining && was_active_space)
+      FocusActive(retirement->refocus && CanFocusAfterSpaceSwitch());
+    return;
+  }
+#endif
   if (closing_) {
     Update();
   } else if (was_active_space) {

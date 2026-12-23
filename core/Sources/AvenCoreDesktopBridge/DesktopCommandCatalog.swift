@@ -63,7 +63,7 @@ struct DesktopCommandCatalog: OptionSet {
                     || ([.pinTab, .duplicateTab].contains(command) && !isDesktopPage(tab.url))
                 {
                     restriction = "Open a website first"
-                } else if [.pinTab, .duplicateTab].contains(command), space.split(containing: tab.id) != nil {
+                } else if command == .pinTab, space.split(containing: tab.id) != nil {
                     restriction = "Remove the tab from Split View first"
                 }
             }

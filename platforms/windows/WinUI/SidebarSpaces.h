@@ -1780,6 +1780,24 @@ class SidebarSpaces {
     QueueScrollRefresh();
     const bool mode_changed = pinned() != !!pinned_action;
     pinned_action_ = std::move(pinned_action);
+    // The native owner publishes new tickets only after Update returns.
+    // Recheck inactive groups once, without waiting for pointer or focus.
+    if (pinned() && split_actions_.query &&
+        (!same_owner || !same_targets || mode_changed)) {
+      viewport_.DispatcherQueue().TryEnqueue([this, lifetime, pinned_owner] {
+        if (lifetime.expired() || pinned_owner_ != pinned_owner || !pinned() ||
+            !split_actions_.query)
+          return;
+        for (size_t i = 0;
+             !lifetime.expired() && i < last_.size() && i < controls_.size();
+             ++i) {
+          if (last_[i].kind == SidebarRowKind::kSplit &&
+              controls_[i].split_close &&
+              std::ranges::none_of(last_[i].panes, &Pane::selected))
+            RefreshSplitVisual(last_[i], controls_[i]);
+        }
+      });
+    }
     if (mode_changed && !pinned()) {
       heading_row_.Children().SetAt(0, heading_);
       pinned_heading_ = nullptr;
@@ -6974,6 +6992,8 @@ class SidebarSpaces {
 
   void RefreshSplitVisual(const Row& row, RowControls& control) const {
     const bool active = std::ranges::any_of(row.panes, &Pane::selected);
+    const bool focused =
+        std::ranges::any_of(control.pane_buttons, HeadingFocused);
     SidebarHoverTransition(control.root);
     control.root.Background(Brush(style_.primary().Color(), active ? 0.16
                                                             : control.hovered
@@ -6981,13 +7001,13 @@ class SidebarSpaces {
                                                                 : 0));
     const auto reveal = [&](const Button& button, bool available) {
       const bool visible =
-          available && (control.hovered || HeadingFocused(button));
+          available && (control.hovered || focused || HeadingFocused(button));
       button.Visibility(available ? Visibility::Visible
                                   : Visibility::Collapsed);
       button.IsHitTestVisible(visible);
       Automation::AutomationProperties::SetAccessibilityView(
-          button, visible ? Automation::Peers::AccessibilityView::Content
-                          : Automation::Peers::AccessibilityView::Raw);
+          button, available ? Automation::Peers::AccessibilityView::Content
+                            : Automation::Peers::AccessibilityView::Raw);
       SidebarOpacity(button, visible ? 1 : 0);
     };
     for (size_t i = 0; i < row.panes.size(); ++i) {
@@ -7012,6 +7032,10 @@ class SidebarSpaces {
           !row.panes.empty() && split_actions_.query &&
           split_actions_.query(row.panes.front().id, row.panes.front().ticket,
                                PinnedSplitAction::kCloseGroup, "");
+      const hstring help(L"Close all " + std::to_wstring(row.panes.size()) +
+                         L" tabs in this Split View");
+      Automation::AutomationProperties::SetHelpText(control.split_close, help);
+      ToolTipService::SetToolTip(control.split_close, box_value(help));
       control.split_close.IsEnabled(permitted);
       reveal(control.split_close, !active && permitted);
     }
@@ -7649,6 +7673,17 @@ class SidebarSpaces {
              (!close && row.panes[pane].quick_view &&
               pane < control.pane_quick_views.size() &&
               button == control.pane_quick_views[pane]))) {
+          if (close && split_actions_.prepare) {
+            if (!split_actions_.commit || !split_actions_.can_commit ||
+                !split_actions_.can_commit())
+              return;
+            const auto token = split_actions_.prepare(
+                row.panes[pane].id, row.panes[pane].ticket,
+                PinnedSplitAction::kClosePane, "");
+            if (token && split_actions_.can_commit())
+              split_actions_.commit(token);
+            return;
+          }
           DispatchPinnedAction(action, id, row.panes[pane].ticket);
           return;
         }
@@ -8426,8 +8461,15 @@ class SidebarSpaces {
       }
       return uint64_t{0};
     };
-    SplitBoard::AppendActions(menu, id, ticket, in_split, split_actions_,
-                              current, viewport_.DispatcherQueue(), lifetime);
+    SplitBoard::AppendActions(
+        menu, id, ticket, in_split, split_actions_, current,
+        viewport_.DispatcherQueue(), lifetime, [this, id] {
+          for (const auto& row : last_) {
+            if (std::ranges::find(row.panes, id, &Pane::id) != row.panes.end())
+              return row.panes.size();
+          }
+          return size_t{0};
+        });
   }
 
   void UpdatePinnedTabMenu(const Row& row,

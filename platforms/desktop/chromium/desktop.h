@@ -175,6 +175,10 @@ struct SplitGroup {
   std::vector<raw_ptr<content::WebContents>> pages;
   std::string id;
   SplitSizing sizing;
+  // UI-only projections may include validated sleeping panes. Normal layout
+  // and rendering queries continue to return fully live groups only.
+  std::vector<std::string> pane_ids = {};
+  std::string anchor_id = {};
 };
 
 enum class SidebarPinAction { kReset, kCloseUnloaded };
@@ -388,6 +392,8 @@ class Desktop : public content::WebContentsDelegate {
   };
 #if BUILDFLAG(IS_WIN)
   void CloseSavedRegularTab(const SavedRegularTab& expected);
+  bool CloseSplitPane(base::WeakPtr<content::WebContents> page,
+                      content::WeakDocumentPtr document);
 #endif
   bool CanSelectSavedRegularTab(
       const std::string& id,
@@ -874,7 +880,8 @@ class Desktop : public content::WebContentsDelegate {
   void ToggleSidebarDisclosure(const std::string& expected_space,
                                const std::string& folder_id);
   std::optional<SplitGroup> GetActiveSplit() const;
-  std::vector<SplitGroup> GetSplitGroups(bool* complete = nullptr) const;
+  std::vector<SplitGroup> GetSplitGroups(bool* complete = nullptr,
+                                         bool include_saved = false) const;
   void SelectFocusedPane(content::WebContents* page);
 
   content::WebContents* active() const;
@@ -1548,8 +1555,10 @@ class Desktop : public content::WebContentsDelegate {
       std::vector<base::WeakPtr<content::WebContents>> pages);
   bool CanTraversePreparedSidebarClose(
       std::span<const base::WeakPtr<content::WebContents>> pages) const;
-  bool CloseSidebarPageAfterConsent(base::WeakPtr<content::WebContents> page,
-                                    content::WeakDocumentPtr document);
+  bool ValidateSidebarSplitClose(RegularSplitIntent& intent);
+  bool CommitSidebarSplitClose(
+      RegularSplitIntent intent,
+      std::span<const base::WeakPtr<content::WebContents>> pages);
 #endif
   Desktop* FindPendingBeforeUnloadWindow(content::WebContents* page);
 

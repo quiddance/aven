@@ -908,6 +908,7 @@ enum class PinnedSplitAction {
   kClosePane,
   kAddPane,
   kCloseGroup,
+  kDuplicatePane,
 };
 using QueryPinnedSplit = bool (*)(void*,
                                   HWND,

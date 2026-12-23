@@ -3331,9 +3331,10 @@ class WindowsWindow final : public Desktop,
           auto* reporter = static_cast<WindowsWindow*>(windows.front().get());
           auto* owner = reporter->FindPendingBeforeUnloadWindow(page);
           for (const auto& current : windows) {
-            if (current && current.get() == owner)
-              return static_cast<WindowsWindow*>(current.get())
-                  ->PendingBeforeUnloadParent();
+            auto* window = static_cast<WindowsWindow*>(current.get());
+            if (window &&
+                (window == owner || window->IsPendingSplitClosePrompt(page)))
+              return window->PendingBeforeUnloadParent();
           }
           return nullptr;
         },
@@ -4510,6 +4511,7 @@ class WindowsWindow final : public Desktop,
     std::optional<SavedRegularTab> saved_tab = std::nullopt;
     bool local = true;
     bool pin_away = false;
+    std::string split_tab = {};
 
     bool SameReturn(const PinnedTarget& other) const {
       if (pin_return != other.pin_return ||
@@ -4541,7 +4543,7 @@ class WindowsWindow final : public Desktop,
              collapsed == other.collapsed && pin_action == other.pin_action &&
              pin_page.get() == other.pin_page.get() &&
              saved_pin_removal == other.saved_pin_removal &&
-             saved_tab == other.saved_tab &&
+             saved_tab == other.saved_tab && split_tab == other.split_tab &&
              std::ranges::equal(group, other.group, {},
                                 &base::WeakPtr<content::WebContents>::get,
                                 &base::WeakPtr<content::WebContents>::get);
@@ -4674,8 +4676,12 @@ class WindowsWindow final : public Desktop,
   };
 
   std::optional<PinnedProjection> ProjectPinnedSidebar(
-      const std::vector<SplitGroup>& groups,
+      const std::vector<SplitGroup>& live_groups,
       bool complete_splits) const {
+    std::vector<SplitGroup> with_saved;
+    const auto& groups =
+        complete_splits ? live_groups
+                        : (with_saved = GetSplitGroups(&complete_splits, true));
     if (!complete_splits)
       return std::nullopt;
     const auto sidebar = Sidebar();
@@ -4688,15 +4694,15 @@ class WindowsWindow final : public Desktop,
                            &SidebarEntry::kind) != 1) {
       return std::nullopt;
     }
-    std::map<content::WebContents*, const SplitGroup*> membership;
+    std::map<std::string, const SplitGroup*> membership;
     for (const auto& group : groups) {
       if (std::ranges::count_if(sidebar.entries, [&](const auto& row) {
-            return row.kind == Kind::kTab && row.page.get() == group.anchor;
+            return row.kind == Kind::kTab && row.id == group.anchor_id;
           }) != 1) {
         return std::nullopt;
       }
-      for (auto page : group.pages)
-        membership.emplace(page.get(), &group);
+      for (const auto& id : group.pane_ids)
+        membership.emplace(id, &group);
     }
 
     PinnedProjection projection{sidebar.space_id, {}, {}};
@@ -4734,8 +4740,8 @@ class WindowsWindow final : public Desktop,
                                                        : Kind::kPin);
           }
           std::optional<SavedRegularTab> saved_tab;
-          if (page || (elsewhere && SupportsMultipleRegularWindows()) ||
-              saved_return ||
+          if (page || split ||
+              (elsewhere && SupportsMultipleRegularWindows()) || saved_return ||
               ((kind == SidebarRowKind::kRegular ||
                 kind == SidebarRowKind::kPin ||
                 kind == SidebarRowKind::kFolderTab ||
@@ -4767,7 +4773,9 @@ class WindowsWindow final : public Desktop,
             }
             if (split) {
               for (auto member : split->pages)
-                target->second.group.push_back(member->GetWeakPtr());
+                target->second.group.push_back(
+                    member ? member->GetWeakPtr()
+                           : base::WeakPtr<content::WebContents>());
             }
           }
           const bool selected = split ? page && page.get() == split->selected
@@ -4811,6 +4819,7 @@ class WindowsWindow final : public Desktop,
     std::string folder_id;
     for (const auto& row : sidebar.entries) {
       if (row.IsTab() && !row.page && !row.in_other_window &&
+          !membership.contains(row.id) &&
           !CanSelectSavedRegularTab(row.id, nullptr, row.IsPin()))
         return std::nullopt;
       switch (row.kind) {
@@ -4846,9 +4855,9 @@ class WindowsWindow final : public Desktop,
         case Kind::kPin:
         case Kind::kFolderTab:
         case Kind::kTab: {
-          const auto group = membership.find(row.page.get());
+          const auto group = membership.find(row.id);
           if (group != membership.end()) {
-            if (row.page.get() != group->second->anchor)
+            if (row.id != group->second->anchor_id)
               break;
             auto& split = projection.rows.emplace_back(
                 PinnedRow{SidebarRowKind::kSplit,
@@ -4862,11 +4871,20 @@ class WindowsWindow final : public Desktop,
             for (auto pane : group->second->pages) {
               const auto key =
                   row.id + ":" + std::to_string(split.panes.size());
+              const auto& id = group->second->pane_ids[split.panes.size()];
               split.panes.push_back(
                   tab(SidebarRowKind::kSplit, key,
-                      pane.get() == group->second->anchor ? row.title
-                                                          : std::u16string(),
-                      {}, pane->GetWeakPtr(), false, row.id, group->second));
+                      id == group->second->anchor_id ? row.title
+                      : pane                         ? std::u16string()
+                                                     : u"Sleeping tab",
+                      {},
+                      pane ? pane->GetWeakPtr()
+                           : base::WeakPtr<content::WebContents>(),
+                      false, row.id, group->second));
+              auto& target = targets.at(key);
+              target.split_tab = id;
+              if (!pane)
+                CanSelectSavedRegularTab(id, nullptr, false, &target.saved_tab);
             }
             break;
           }
@@ -10298,9 +10316,10 @@ class WindowsWindow final : public Desktop,
     if (target == current->targets.end() ||
         !target->second.Matches(previous->second))
       return {};
-    const auto tab = target->second.page
-                         ? SidebarPageTabID(target->second.page.get())
-                         : target->first;
+    const auto tab =
+        target->second.page ? SidebarPageTabID(target->second.page.get())
+        : !target->second.split_tab.empty() ? target->second.split_tab
+                                            : target->first;
     return CanDuplicateSidebarTab(current->space, tab) ? tab : std::string();
   }
 
@@ -10425,8 +10444,7 @@ class WindowsWindow final : public Desktop,
       if (row.page) {
         if (FinishPinnedSpaceEdit())
           CloseSidebarPage(row.page);
-      } else if (row.kind == SidebarRowKind::kRegular && row.local &&
-                 row.saved_tab && FinishPinnedSpaceEdit()) {
+      } else if (row.local && row.saved_tab && FinishPinnedSpaceEdit()) {
         CloseSavedRegularTab(*row.saved_tab);
       }
     } else if (action == row.action) {
@@ -10457,7 +10475,8 @@ class WindowsWindow final : public Desktop,
           FocusPinnedSplitAfterCommand();
       } else if (action == PinnedSidebarAction::kSelect &&
                  SupportsMultipleRegularWindows()) {
-        if (!SelectRegularTab(target->first))
+        if (!SelectRegularTab(row.split_tab.empty() ? target->first
+                                                    : row.split_tab))
           ShowRegularWindowWarning(u"Tab",
                                    u"This tab is showing in another window.");
       } else if (action == PinnedSidebarAction::kTogglePins)
@@ -11267,14 +11286,16 @@ class WindowsWindow final : public Desktop,
     content::WeakDocumentPtr document;
     std::string profile;
     GURL url;
+    std::string saved_id = {};
   };
   struct PinnedSplitRequest {
     uint64_t ticket = 0, row_ticket = 0;
-    std::string ui_id, tab, space, selected;
+    std::string ui_id, tab, space, selected, group;
     PinnedSplitAction action = PinnedSplitAction::kOpen;
     std::optional<RegularSplitIntent> intent;
-    base::WeakPtr<content::WebContents> close_page;
-    content::WeakDocumentPtr close_document;
+    base::WeakPtr<content::WebContents> source_page;
+    std::optional<SavedRegularTab> saved_pane;
+    content::WeakDocumentPtr source_document;
     base::WeakPtr<views::Widget> widget;
     std::vector<PinnedSplitCloseTarget> close_group;
   };
@@ -13028,6 +13049,8 @@ class WindowsWindow final : public Desktop,
       page = target->second.page;
       if (page)
         request.tab = SidebarPageTabID(page.get());
+      else if (!target->second.split_tab.empty())
+        request.tab = target->second.split_tab;
     } else if (request.tab.empty() && action == PinnedSplitAction::kAddPane) {
       request.tab = request.selected;
     } else {
@@ -13043,6 +13066,28 @@ class WindowsWindow final : public Desktop,
     }
     if (request.space.empty() || request.tab.empty())
       return std::nullopt;
+    if (action == PinnedSplitAction::kDuplicatePane) {
+      // The sidebar already binds Duplicate directly. The board supplies a
+      // real tab ID instead of the sidebar's anchor-and-position key.
+      if (row_ticket || !page || !page->GetPrimaryMainFrame() ||
+          page->GetController().GetPendingEntry())
+        return std::nullopt;
+      const auto target =
+          std::ranges::find_if(pinned_sidebar_.targets, [&](const auto& entry) {
+            return entry.second.split_tab == request.tab &&
+                   entry.second.page.get() == page.get();
+          });
+      if (target == pinned_sidebar_.targets.end() ||
+          PinnedDuplicateTabID(owner, target->first.c_str(),
+                               target->second.ticket) != request.tab)
+        return std::nullopt;
+      request.ui_id = target->first;
+      request.row_ticket = target->second.ticket;
+      request.source_page = page;
+      request.source_document =
+          page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+      return request;
+    }
     if (action == PinnedSplitAction::kAddPane) {
       const auto split = GetActiveSplit();
       if (!CanBeginSplitCommand() ||
@@ -13055,17 +13100,26 @@ class WindowsWindow final : public Desktop,
     }
     if (action == PinnedSplitAction::kCloseGroup) {
       bool complete = false;
-      const auto groups = GetSplitGroups(&complete);
+      const auto groups = GetSplitGroups(&complete, true);
       const auto group = std::ranges::find_if(groups, [&](const auto& group) {
-        return std::ranges::find(group.pages, page.get()) != group.pages.end();
+        return std::ranges::find(group.pane_ids, request.tab) !=
+               group.pane_ids.end();
       });
-      if (!complete || group == groups.end() || group->pages.size() < 2 ||
-          std::ranges::find(group->pages, active()) != group->pages.end())
+      if (!complete || group == groups.end() || group->pages.size() < 2)
         return std::nullopt;
-      for (const auto& entry : group->pages) {
-        auto* member = entry.get();
-        if (!member)
-          return std::nullopt;
+      auto& intent = request.intent.emplace();
+      intent.operation = AVEN_SPLIT_CLOSE_GROUP;
+      intent.space = request.space;
+      intent.selected = request.selected;
+      intent.target = group->id;
+      if (!ValidateSidebarSplitClose(intent))
+        return std::nullopt;
+      for (size_t i = 0; i < group->pages.size(); ++i) {
+        auto* member = group->pages[i].get();
+        if (!member) {
+          request.close_group.push_back({{}, {}, {}, {}, group->pane_ids[i]});
+          continue;
+        }
         const auto* profile = ProfileID(member);
         auto* frame = member->GetPrimaryMainFrame();
         if (member->GetDelegate() != this || !profile || !frame ||
@@ -13081,16 +13135,26 @@ class WindowsWindow final : public Desktop,
     }
     if (action == PinnedSplitAction::kClosePane) {
       bool complete = false;
-      const auto groups = GetSplitGroups(&complete);
-      if (!page || !CanCloseSidebarTab(page.get()) ||
-          !page->GetPrimaryMainFrame() || !complete ||
-          std::ranges::none_of(groups, [&](const auto& group) {
-            return std::ranges::find(group.pages, page.get()) !=
-                   group.pages.end();
-          }))
+      const auto groups = GetSplitGroups(&complete, true);
+      const auto group = std::ranges::find_if(groups, [&](const auto& item) {
+        return std::ranges::find(item.pane_ids, request.tab) !=
+               item.pane_ids.end();
+      });
+      if (!complete || group == groups.end())
         return std::nullopt;
-      request.close_page = page;
-      request.close_document =
+      request.group = group->id;
+      if (!page) {
+        if (!CanSelectSavedRegularTab(request.tab, nullptr, false,
+                                      &request.saved_pane) ||
+            !request.saved_pane)
+          return std::nullopt;
+        return request;
+      }
+      if (!CanCloseSidebarTab(page.get()) || !page->GetPrimaryMainFrame() ||
+          page->GetController().GetPendingEntry())
+        return std::nullopt;
+      request.source_page = page;
+      request.source_document =
           page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
       return request;
     }
@@ -13200,15 +13264,34 @@ class WindowsWindow final : public Desktop,
       return OpenSplitCommand();
     if (request->action == PinnedSplitAction::kCloseGroup)
       return BeginPinnedSplitClose(*request);
-    if (request->action == PinnedSplitAction::kClosePane) {
-      auto* frame = request->close_document.AsRenderFrameHostIfValid();
-      if (!request->close_page || !frame ||
-          request->close_page->GetPrimaryMainFrame() != frame ||
-          SidebarPageTabID(request->close_page.get()) != request->tab ||
-          !CanCloseSidebarTab(request->close_page.get()))
+    if (request->action == PinnedSplitAction::kClosePane ||
+        request->action == PinnedSplitAction::kDuplicatePane) {
+      if (request->action == PinnedSplitAction::kClosePane) {
+        bool complete = false;
+        const auto groups = GetSplitGroups(&complete, true);
+        if (!complete || std::ranges::none_of(groups, [&](const auto& group) {
+              return group.id == request->group &&
+                     std::ranges::find(group.pane_ids, request->tab) !=
+                         group.pane_ids.end();
+            }))
+          return false;
+      }
+      if (request->saved_pane) {
+        CloseSavedRegularTab(*request->saved_pane);
+        return true;
+      }
+      auto* frame = request->source_document.AsRenderFrameHostIfValid();
+      if (!request->source_page || !frame ||
+          request->source_page->GetPrimaryMainFrame() != frame ||
+          request->source_page->GetController().GetPendingEntry() ||
+          SidebarPageTabID(request->source_page.get()) != request->tab)
         return false;
-      CloseSidebarPage(request->close_page);
-      return true;
+      if (request->action == PinnedSplitAction::kDuplicatePane) {
+        return RunPinnedDuplicateTab(owner, request->ui_id.c_str(),
+                                     request->row_ticket,
+                                     PinnedDuplicateTabAction::kDuplicate);
+      }
+      return CloseSplitPane(request->source_page, request->source_document);
     }
     std::u16string error;
     const auto window = weak_factory_.GetWeakPtr();

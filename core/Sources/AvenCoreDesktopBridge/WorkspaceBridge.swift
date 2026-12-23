@@ -1041,7 +1041,8 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         func apply(to workspace: inout Workspace) throws -> UUID? {
             guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
-                workspace.spaces[index].selectedTabID == selected, operation == .open || selected != nil
+                workspace.spaces[index].selectedTabID == selected,
+                operation == .open || operation == .closeGroup || selected != nil
             else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
             let ids: [UUID]
