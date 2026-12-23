@@ -57,6 +57,7 @@
 #include "aven_desktop/pinned_folder_bridge.h"
 #include "aven_desktop/pinned_downloads.h"
 #include "aven_desktop/pinned_private_download_origin.h"
+#include "aven_desktop/pinned_file_input.h"
 #include "aven_desktop/pinned_private_page.h"
 #include "aven_desktop/pinned_link_hover_preview.h"
 #include "aven_desktop/pinned_private_quick_view.h"
@@ -460,6 +461,9 @@ PinnedDownloads::PinnedDownloads(base::RepeatingClosure refresh, Scope scope)
     : scope_(scope), refresh_(std::move(refresh)) {}
 
 PinnedDownloads::~PinnedDownloads() = default;
+
+PinnedFileInput::PinnedFileInput() = default;
+PinnedFileInput::~PinnedFileInput() = default;
 
 PinnedLibraryPageFade::PinnedLibraryPageFade() = default;
 
@@ -1617,6 +1621,28 @@ class WindowsWindow final : public Desktop,
     BindPinnedSettingsMenu();
     std::move(regular_child_ready_).Run(true);
     BindPinnedLibrary();
+  }
+
+  void RunFileChooser(content::RenderFrameHost* frame,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override {
+    file_input_.Run(
+        frame, std::move(listener), params, active(), host_, renderer_.get(),
+        base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> window, HWND owner,
+               content::WebContents* page) {
+              return window && window->host_ == owner &&
+                     !ApplicationQuitPending() &&
+                     window->RegularPageMounted(page) &&
+                     !window->command_open_ && !window->pinned_library_ &&
+                     !window->native_spaces_.open &&
+                     window->library_page_fade_.ready() &&
+                     window->active() == page &&
+                     window->IsWorkspacePageAccessible(page) &&
+                     window->can_use_page_history_ &&
+                     window->can_use_page_history_(owner);
+            },
+            weak_factory_.GetWeakPtr(), host_));
   }
 
   bool IsPinnedRegularOwner() const {
@@ -23230,6 +23256,7 @@ class WindowsWindow final : public Desktop,
   uint64_t pinned_return_ticket_ = 0;
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
+  PinnedFileInput file_input_;
   CanUsePageHistory can_use_page_history_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;
