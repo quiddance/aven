@@ -332,6 +332,36 @@ class SpacesManager {
         result.push_back(id);
     return result;
   }
+  bool CanSwipeBack() const {
+    return !dialog_ && !drag_ && !busy_ && (!editor_ || !editor_->presented());
+  }
+
+  bool CanPreview(const std::string& id) const {
+    const auto found = entries_.find(id);
+    return bound() && !busy_ && found != entries_.end() &&
+           !found->second->locked && !found->second->selected &&
+           found->second->sidebar &&
+           found->second->sidebar->SelectedSpaceID() == id;
+  }
+
+  const SpaceStyleDisplay* SwipeTheme(const std::string& id) const {
+    const auto found = entries_.find(id);
+    if (found == entries_.end() || found->second->locked ||
+        !found->second->has_style)
+      return nullptr;
+    return &found->second->style;
+  }
+
+  UIElement PreviewSpace(const std::string& id, const SidebarSpaces& source) {
+    const auto found = entries_.find(id);
+    if (found == entries_.end())
+      return nullptr;
+    const auto& column = *found->second;
+    if (!CanPreview(id))
+      return nullptr;
+    return column.sidebar->BuildSpaceSnapshot(source);
+  }
+
   std::vector<std::string> LockedSpaces() const {
     std::vector<std::string> result;
     for (const auto& [id, column] : entries_)
@@ -457,15 +487,15 @@ class SpacesManager {
       column.authentication_error =
           value.authentication.error ? value.authentication.error : L"";
       column.authentication.error = column.authentication_error.c_str();
+      column.has_style = value.style.id && id == value.style.id;
       column.style = value.style;
-      if (editor_ && editor_->SavedSpaceMatches(id)) {
-        auto style = column.style;
-        style.id = column.id.c_str();
-        style.name = column.name.c_str();
-        style.symbol = column.symbol.c_str();
-        style.tint = column.tint.c_str();
-        editor_->UpdateSaved(style);
-      }
+      // Retarget borrowed bridge strings to the column's own storage.
+      column.style.id = column.id.c_str();
+      column.style.name = column.name.c_str();
+      column.style.symbol = column.symbol.c_str();
+      column.style.tint = column.tint.c_str();
+      if (editor_ && editor_->SavedSpaceMatches(id))
+        editor_->UpdateSaved(column.style);
       const auto& callbacks = value.folder_callbacks;
       const auto& old = column.folder_callbacks;
       const bool folder_changed =
@@ -626,6 +656,7 @@ class SpacesManager {
     SpacesManagerProtectionMethod method = SpacesManagerProtectionMethod::kNone;
     SpacesManagerAuthentication authentication;
     std::wstring authentication_error;
+    bool has_style = false;
     SpaceStyleDisplay style{};
     PinnedFolderCallbacks folder_callbacks{};
     bool folder_bound = false;

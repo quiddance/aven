@@ -328,6 +328,19 @@ class SpacePicker {
       menu_.Hide();
   }
 
+  void ChooseAdjacent(const std::string& source, std::string target) {
+    const auto current =
+        std::ranges::find(controls_, source, &SpaceControl::id);
+    const auto next = std::ranges::find(controls_, target, &SpaceControl::id);
+    if (std::ranges::find(locked_spaces_, target) != locked_spaces_.end() ||
+        current == controls_.end() || !current->selected ||
+        next == controls_.end() || std::abs(next - current) != 1 ||
+        !next->button)
+      return;
+    const auto button = next->button;
+    Choose(target, button, menu_lifetime_);
+  }
+
  private:
   friend struct SidebarSpacesTest;
 

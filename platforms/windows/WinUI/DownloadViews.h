@@ -295,6 +295,10 @@ class DownloadViews {
                            : FlyoutPlacementMode::TopEdgeAlignedRight);
   }
 
+  bool CanSwipeToLibrary() const {
+    return LibraryAvailable() && !flyout_.IsOpen() && !open_library_requested_;
+  }
+
   void Toggle() {
     hover_timer_.Stop();
     if (LibraryAvailable()) {

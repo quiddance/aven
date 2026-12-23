@@ -185,6 +185,10 @@ class FolderPreview {
     return phase_ == Phase::kRename || phase_ == Phase::kIcon;
   }
   bool active() const { return phase_ != Phase::kIdle; }
+  bool CanYieldToSwipe() const {
+    return phase_ == Phase::kPreview && !menu_ && !intent_ && !closing_ &&
+           !composing_ && !in_panel_ && input_ && input_.Text().empty();
+  }
   bool OwnsPopup(const UIElement& child) const {
     if (popup_ && popup_.IsOpen() && child == panel_)
       return true;

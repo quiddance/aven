@@ -22760,7 +22760,7 @@ class WindowsWindow final : public Desktop,
                                               base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       label.title.c_str(), label.symbol.c_str(), space.selected,
-                      false, false});
+                      space.pins_collapsed, false});
     }
     update_space_picker_(rows.data(), rows.size(), PresentationContext(),
                          [](void* context, const char* id) {
@@ -22923,7 +22923,8 @@ class WindowsWindow final : public Desktop,
                            [](const SpaceDisplay& a, const SpaceDisplay& b) {
                              return a.id == b.id && a.title == b.title &&
                                     a.symbol == b.symbol &&
-                                    a.selected == b.selected;
+                                    a.selected == b.selected &&
+                                    a.pins_collapsed == b.pins_collapsed;
                            })) {
       BindPinnedCreateNewMenu();
       return;
@@ -22939,7 +22940,7 @@ class WindowsWindow final : public Desktop,
       symbols.push_back(base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       titles.back().c_str(), symbols.back().c_str(),
-                      space.selected, false, false});
+                      space.selected, space.pins_collapsed, false});
     }
     if (regular_child_footer_->update(
             regular_child_handle_,
@@ -22955,11 +22956,13 @@ class WindowsWindow final : public Desktop,
   }
 
   void SelectSpaceFromPinnedRegularChildFooter(std::string id) {
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, HWND owner,
-               RegularWindowHandle handle, std::string id) {
+               RegularWindowHandle handle, bool was_accessible,
+               std::string id) {
               if (!window || window->host_ != owner ||
                   window->regular_child_handle_ != handle ||
                   window->regular_child_ready_ ||
@@ -22973,22 +22976,29 @@ class WindowsWindow final : public Desktop,
               }
               const auto spaces = window->Spaces();
               const auto row = std::ranges::find(spaces, id, &SpaceDisplay::id);
-              if (row != spaces.end() && !row->selected)
+              if (row != spaces.end() && !row->selected &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
                 window->SelectSpace(std::move(id), true);
             },
             weak_factory_.GetWeakPtr(), host_, regular_child_handle_,
-            std::move(id)));
+            was_accessible, std::move(id)));
   }
 
   void SelectSpaceFromFooter(std::string id) {
-    // Finish dismissing the menu before a locally loaded Space repaints it.
+    // A click on an already locked Space can open its unlock surface. A
+    // selection submitted while accessible must not turn into that action
+    // while waiting for menu dismissal or profile loading.
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<WindowsWindow> window, std::string id) {
-                         if (window && window->CanFocusAfterSpaceSwitch())
-                           window->SelectSpace(std::move(id), true);
-                       },
-                       weak_factory_.GetWeakPtr(), std::move(id)));
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window, bool was_accessible,
+               std::string id) {
+              if (window && window->CanFocusAfterSpaceSwitch() &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
+                window->SelectSpace(std::move(id), true);
+            },
+            weak_factory_.GetWeakPtr(), was_accessible, std::move(id)));
   }
 
   bool ShowFind(bool focus) override {

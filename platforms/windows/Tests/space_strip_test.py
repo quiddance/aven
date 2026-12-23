@@ -437,6 +437,7 @@ INTERRUPT
 };
 struct RegularView {
   Sidebar& spaces_;
+  void InterruptSidebarGestures() {}
   REGULAR_INTERRUPT
   void Present(bool changed, bool shown) { HIDE }
 };

@@ -34,6 +34,7 @@
 #include "../chromium/ui_bridge.h"
 #include "MediaPanel.h"
 #include "SpacesManager.h"
+#include "SpaceSwipe.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -251,6 +252,72 @@ class LibraryView {
     return media_close_accepted_ ||
            (open_ && (!media_open() || media_panel_.previewing()));
   }
+  void BindSwipeBack(std::function<double()> width,
+                     std::function<void()> accepted = {},
+                     std::function<void(bool)> preview = {}) {
+    return_preview_ = std::move(preview);
+    return_width_ = std::move(width);
+    return_accepted_ = std::move(accepted);
+    const auto life = std::weak_ptr<int>(lifetime_);
+    root_.AddHandler(
+        UIElement::PointerWheelChangedEvent(),
+        box_value(Input::PointerEventHandler(
+            [this, life](auto&&, const Input::PointerRoutedEventArgs& args) {
+              if (!life.expired())
+                TrackReturn(args);
+            })),
+        true);
+    root_.AddHandler(
+        UIElement::PointerPressedEvent(),
+        box_value(Input::PointerEventHandler([this, life](auto&&, auto&&) {
+          if (!life.expired())
+            CancelReturn();
+        })),
+        true);
+    root_.PreviewKeyDown(
+        [this, life](auto&&, const Input::KeyRoutedEventArgs& args) {
+          if (!life.expired() && CancelReturn() &&
+              args.Key() == Windows::System::VirtualKey::Escape)
+            args.Handled(true);
+        });
+  }
+
+  bool CancelReturn(bool animate = false, bool interrupted = true) {
+    if (!return_swipe_)
+      return false;
+    StopReturn(interrupted);
+    if (open_) {
+      if (animate && root_.Opacity() < 1)
+        PresentMotion(root_.Opacity(), panel_.Width(), true, BrowserOpacity());
+      else
+        SettleMotion(false);
+    }
+    return true;
+  }
+
+  double DownloadsWidth(double width) const {
+    return media_action_ ? std::min(540.0, std::max(280.0, width - 240.0))
+                         : StandardWidth(width);
+  }
+
+  static Microsoft::UI::Xaml::Media::Animation::Storyboard
+  DrawerReturn(const Border& cue, const Grid& browser, double sidebar) {
+    Microsoft::UI::Xaml::Media::Animation::Storyboard motion;
+    auto size = LayoutAnimation(cue, L"Width", cue.Width(), sidebar);
+    size.EnableDependentAnimation(true);
+    motion.Children().Append(size);
+    motion.Children().Append(
+        LayoutAnimation(cue, L"Opacity", cue.Opacity(), 0));
+    motion.Children().Append(
+        LayoutAnimation(browser, L"Opacity", browser.Opacity(), 1));
+    return motion;
+  }
+
+  bool CanSwipeBack() const {
+    return open_ && !composing_ && spaces_manager_.CanSwipeBack() &&
+           !media_resize_start_ && !media_panel_.previewing() && !motion_ &&
+           !section_motion_;
+  }
   bool DismissMediaPreview() { return media_panel_.DismissPreview(); }
   bool OwnsMediaPreviewPopup(const UIElement& child) const {
     return media_panel_.OwnsPreviewPopup(child);
@@ -309,6 +376,18 @@ class LibraryView {
   }
   Grid LockedSpaceRoot() const { return spaces_manager_.LockedRoot(); }
   void FocusLockedSpace() { spaces_manager_.FocusLockedSpace(); }
+  bool CanPreview(const std::string& id) const {
+    return spaces_manager_.CanPreview(id);
+  }
+
+  const SpaceStyleDisplay* SwipeTheme(const std::string& id) const {
+    return spaces_manager_.SwipeTheme(id);
+  }
+
+  UIElement PreviewSpace(const std::string& id, const SidebarSpaces& source) {
+    return spaces_manager_.PreviewSpace(id, source);
+  }
+
   std::vector<std::string> LockedSpaces() const {
     return spaces_manager_.LockedSpaces();
   }
@@ -461,7 +540,8 @@ class LibraryView {
   bool Open(bool downloads = false,
             double sidebar_width = 0,
             HWND owner = nullptr,
-            std::optional<LibrarySection> initial = {}) {
+            std::optional<LibrarySection> initial = {},
+            double progress = 0) {
     const auto life = std::weak_ptr<int>(lifetime_);
     struct Preparation {
       LibraryView& library;
@@ -475,13 +555,13 @@ class LibraryView {
     const Preparation preparation{*this, life};
     focus_owner_ = owner ? owner : media_owner_;
     const bool was_presented = root_.Visibility() == Visibility::Visible;
-    const double from = was_presented ? root_.Opacity() : 0;
+    const double from = was_presented ? root_.Opacity() : progress;
     const bool media =
         initial == LibrarySection::kMedia && media_panel_.bound();
     const double width = was_presented
                              ? panel_.Width()
                              : std::max(0.0, sidebar_width - (media ? 86 : 80));
-    const double browser_from = was_presented ? BrowserOpacity() : 1;
+    const double browser_from = was_presented ? BrowserOpacity() : 1 - progress;
     if (!was_presented) {
       for (auto& visual : browser_visuals_) {
         if (const auto element = visual.element.get())
@@ -522,7 +602,11 @@ class LibraryView {
         return !life.expired() && open_;
       }
     }
-    PresentMotion(from, width, true, browser_from);
+    const double start =
+        !was_presented && downloads && progress > 0
+            ? SpaceSwipe::DrawerWidth(sidebar_width, pane_width_, progress)
+            : width;
+    PresentMotion(from, start, true, browser_from);
     FocusSearchWhenReady();
     return !life.expired() && open_;
   }
@@ -547,6 +631,7 @@ class LibraryView {
   }
 
   void SelectSection(LibrarySection section, const wchar_t* query) {
+    CancelReturn();
     const auto life = std::weak_ptr<int>(lifetime_);
     const hstring requested_query(query);
     const bool changed = section_ != section;
@@ -634,14 +719,15 @@ class LibraryView {
         section_ == LibrarySection::kSpaces && spaces_manager_.bound() ? width
         : section_ == LibrarySection::kMedia && media_panel_.bound()
             ? std::min(media_width_, std::max(240.0, width - 286.0))
-        : downloads_ && media_action_
-            ? std::min(540.0, std::max(280.0, width - 240.0))
-            : std::min(540.0, compact ? width : std::max(360.0, width - 280));
+        : downloads_ ? DownloadsWidth(width)
+                     : StandardWidth(width);
     const double next_pane = std::max(0.0, pane - 80);
     const bool changed_pane = next_pane != pane_width_;
     const double from = root_.Opacity(), previous = panel_.Width();
     const double browser_from = BrowserOpacity();
     pane_width_ = next_pane;
+    if (return_swipe_ && (geometry || changed_pane))
+      CancelReturn();
     if (geometry && (motion_ || section_motion_ || outgoing_motion_)) {
       SettleMotion();
     } else if (changed_pane && open_ && !media_resize_start_) {
@@ -649,7 +735,8 @@ class LibraryView {
       PresentMotion(from, previous, true, browser_from);
     }
     archive_column_.Width({1, GridUnitType::Auto});
-    panel_.Width(pane_width_);
+    if (!return_swipe_)
+      panel_.Width(pane_width_);
     if (MediaPresented()) {
       root_.HorizontalAlignment(HorizontalAlignment::Left);
       root_.Width(80 + panel_.Width() + 6);
@@ -1214,6 +1301,121 @@ class LibraryView {
   }
 
  private:
+  static double StandardWidth(double width) {
+    return std::min(540.0, width < 620 ? width : std::max(360.0, width - 280));
+  }
+
+  void StopReturn(bool interrupted = true) {
+    if (return_swipe_)
+      return_axis_.Finish(interrupted);
+    if (return_swipe_ && return_preview_)
+      return_preview_(false);
+    return_swipe_.reset();
+    if (return_timer_) {
+      return_timer_.Stop();
+      return_timer_ = nullptr;
+    }
+  }
+
+  void TrackReturn(const Input::PointerRoutedEventArgs& args) {
+    const auto point = args.GetCurrentPoint(root_);
+    const bool across = point.Properties().IsHorizontalMouseWheel();
+    const int delta = point.Properties().MouseWheelDelta();
+    const auto now = SpaceSwipe::Clock::now();
+    const double width = return_width_();
+    if (args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None ||
+        !CanSwipeBack() || width <= 0) {
+      return_axis_.Reject(now);
+      CancelReturn();
+      return;
+    }
+    if (!return_axis_.Accept(across, delta, now, return_swipe_.has_value())) {
+      if (return_axis_.blocked)
+        CancelReturn();
+      else if (return_swipe_)
+        args.Handled(true);
+      return;
+    }
+    if (!return_swipe_) {
+      // Leave nested horizontal scrolling (particularly the Spaces manager)
+      // and text selection with the controls that own the pointer.
+      for (auto node = args.OriginalSource().try_as<DependencyObject>();
+           node && node != root_;
+           node = Media::VisualTreeHelper::GetParent(node)) {
+        const auto scroll = node.try_as<ScrollViewer>();
+        if (node.try_as<TextBox>() ||
+            (scroll && scroll.HorizontalScrollMode() != ScrollMode::Disabled &&
+             scroll.ScrollableWidth() > 0)) {
+          return_axis_.Reject(now);
+          return;
+        }
+      }
+      if (delta <= 0)
+        return;
+      return_timer_ = root_.DispatcherQueue().CreateTimer();
+      return_timer_.IsRepeating(false);
+      return_timer_.Interval(SpaceSwipe::idle);
+      return_timer_.Tick([this, life = std::weak_ptr<int>(lifetime_),
+                          section = section_](const auto& timer, auto&&) {
+        if (life.expired() || timer != return_timer_ || !return_swipe_)
+          return;
+        const double width = return_width_();
+        if (section != section_ || !CanSwipeBack() || width <= 0 ||
+            !return_swipe_->ShouldCommit(return_sample_)) {
+          CancelReturn(true, false);
+          return;
+        }
+        // Keep the tracked width through an owner's temporary sidebar
+        // reveal. Its layout pass still belongs to this gesture.
+        if (return_accepted_)
+          return_accepted_();
+        if (life.expired() || !open_ || !return_swipe_)
+          return;
+        StopReturn(false);
+        if (return_accepted_)
+          closed_pane_width_ = std::max(0.0, width - 80);
+        Dismiss();
+        // A declined close must not leave a partly hidden Library.
+        if (!life.expired() && open_ && !motion_)
+          SettleMotion(false);
+      });
+      return_swipe_.emplace(SpaceSwipe{{}, width});
+    }
+    args.Handled(true);
+    if (!across || return_swipe_->AtLimit(delta))
+      return;
+    return_sample_ = now;
+    return_swipe_->Track(delta, now);
+    if (return_swipe_->distance <= 0) {
+      CancelReturn(false, false);
+      return;
+    }
+    return_timer_.Stop();
+    return_timer_.Start();
+    if (!SidebarAnimationsEnabled())
+      return;
+    if (return_preview_)
+      return_preview_(true);
+    const double progress = return_swipe_->Progress();
+    root_.Opacity(1 - progress);
+    panel_.Width(SpaceSwipe::DrawerWidth(width, pane_width_, 1 - progress));
+    for (const auto& visual : browser_visuals_) {
+      if (const auto element = visual.element.get()) {
+        element.Visibility(visual.visibility);
+        element.Opacity(progress);
+      }
+    }
+    MaskBrowsing();
+  }
+
+  std::function<double()> return_width_;
+  std::function<void()> return_accepted_;
+  std::function<void(bool)> return_preview_;
+  SpaceSwipeAxis return_axis_;
+  SpaceSwipe::Clock::time_point return_sample_{};
+  std::optional<SpaceSwipe> return_swipe_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer return_timer_{nullptr};
+
   friend struct SidebarSpacesTest;
 
   void InitializeSearchHeader() {
@@ -2309,6 +2511,7 @@ class LibraryView {
   }
 
   void SettleMotion(bool stop_section = true) {
+    StopReturn();
     const bool media = MediaPresented();
     ++motion_generation_;
     root_.Opacity(open_ ? 1 : 0);

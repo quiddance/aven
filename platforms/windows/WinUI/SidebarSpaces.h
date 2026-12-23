@@ -36,6 +36,7 @@
 #include "SpaceEditor.h"
 #include "SplitBoard.h"
 #include "SidebarIcons.h"
+#include "SpaceSwipe.h"
 #include "FolderPreview.h"
 #include "EssentialPreview.h"
 #include "TitleBar.h"
@@ -253,7 +254,6 @@ class SidebarSpaces {
       if (!lifetime.expired())
         QueueScrollRefresh();
     };
-    viewport_.Background(style_.clear());
     viewport_.Tapped([this, life = std::weak_ptr<int>(lifetime_)](
                          auto&&, const Input::TappedRoutedEventArgs& args) {
       if (life.expired() || batch_ids_.empty() || drag_ || args.Handled())
@@ -270,6 +270,13 @@ class SidebarSpaces {
         DeselectTabs();
     });
     viewport_.LayoutUpdated(refresh);
+    viewport_.LayoutUpdated([this, life = std::weak_ptr<int>(lifetime_)](
+                                auto&&, auto&&) {
+      if (!life.expired() && restore_row_motion_ && !space_motion_ && !swipe_) {
+        restore_row_motion_ = false;
+        ApplyRowMotion();
+      }
+    });
     viewport_.SizeChanged(refresh);
     scroll_.SizeChanged(refresh);
     const auto interrupt = Input::PointerEventHandler(
@@ -493,6 +500,7 @@ class SidebarSpaces {
       footer_.Children().Append(downloads_);
     }
     content_.RenderTransform(space_offset_);
+    viewport_.Background(style_.clear());
     viewport_.Clip(space_clip_);
     viewport_.SizeChanged([this, lifetime = std::weak_ptr<int>(lifetime_)](
                               auto&&, const SizeChangedEventArgs& args) {
@@ -651,6 +659,9 @@ class SidebarSpaces {
       }
     }
     folder_preview_->ObserveOutside(message);
+  }
+  bool FolderHoverCanYield() const {
+    return folder_preview_->CanYieldToSwipe();
   }
   void FolderDismiss() { folder_preview_->Dismiss(); }
   void FolderResize(double width, double height, bool left) {
@@ -1240,12 +1251,208 @@ class SidebarSpaces {
   }
 
   void SetSpaceOrder(std::span<const SidebarRowDisplay> display) {
-    space_order_.clear();
-    if (tabs_only_)
-      return;
-    for (const auto& row : display) {
-      if (row.kind == SidebarRowKind::kSpace)
-        space_order_.emplace_back(row.id);
+    std::vector<std::string> order, collapsed;
+    if (!tabs_only_) {
+      for (const auto& row : display) {
+        if (row.kind != SidebarRowKind::kSpace || !row.id)
+          continue;
+        order.emplace_back(row.id);
+        if (row.collapsed)
+          collapsed.emplace_back(row.id);
+      }
+    }
+    if (order != space_order_ || collapsed != collapsed_pins_) {
+      CancelSpaceSwipe();
+      space_order_ = std::move(order);
+      collapsed_pins_ = std::move(collapsed);
+    }
+  }
+
+  void BindSwipeTheme(std::function<void(const std::string&)> preview,
+                      std::function<void(double, bool)> drawer) {
+    preview_drawer_ = std::move(drawer);
+    swipe_theme_ = std::move(preview);
+  }
+
+  bool Swiping() const { return swipe_.has_value(); }
+
+  bool AcceptSwipeInput(bool across, int delta) {
+    const bool accepted =
+        swipe_axis_.Accept(across, delta, SpaceSwipe::Clock::now(), Swiping());
+    if (swipe_axis_.blocked && swipe_ && !swipe_->dispatched)
+      CancelSpaceSwipe();
+    return accepted;
+  }
+
+  void RejectSwipeInput() {
+    swipe_axis_.Reject(SpaceSwipe::Clock::now());
+    CancelSpaceSwipe();
+  }
+
+  bool CancelSpaceSwipe() {
+    if (!swipe_)
+      return false;
+    StopSpaceMotion();
+    return true;
+  }
+
+  void CheckSwipeProtection(const std::vector<std::string>& locked) {
+    if ((!snapshot_space_.empty() &&
+         std::ranges::find(locked, snapshot_space_) != locked.end()) ||
+        (swipe_ && (std::ranges::find(locked, swipe_->source) != locked.end() ||
+                    std::ranges::find(locked, swipe_->Target(space_order_)) !=
+                        locked.end()))) {
+      StopSpaceMotion();
+      ApplyRowMotion();
+    }
+  }
+
+  // Opening the real Library would take focus before the user commits.
+  // Keep the cue centered in just the part of the drawer exposed so far.
+  UIElement DownloadsPreview(Windows::UI::Color surface) {
+    Border panel;
+    panel.Background(Brush(surface));
+    panel.CornerRadius(Radius(12));
+    StackPanel cue;
+    cue.VerticalAlignment(VerticalAlignment::Center);
+    cue.Spacing(8);
+    auto icon = NamedGlyph(L"arrow.down.circle", 24);
+    icon.Foreground(style_.secondary());
+    icon.HorizontalAlignment(HorizontalAlignment::Center);
+    cue.Children().Append(icon);
+    TextBlock label;
+    label.Text(L"Downloads");
+    label.FontSize(14);
+    label.FontWeight(Windows::UI::Text::FontWeight{600});
+    label.Foreground(style_.primary());
+    label.HorizontalAlignment(HorizontalAlignment::Center);
+    cue.Children().Append(label);
+    panel.Child(cue);
+    MakeDragVisualInert(panel);
+    return panel;
+  }
+
+  bool SwipeSpace(
+      int delta,
+      bool downloads,
+      const std::function<bool(const std::string&)>& can_preview,
+      const std::function<UIElement(const std::string&)>& preview,
+      std::function<void(std::string, std::string, double)> commit) {
+    if (!delta || drag_ || !active_ || tabs_only_ ||
+        (space_order_.size() < 2 && !downloads) ||
+        viewport_.ActualWidth() <= 0 || viewport_.ActualHeight() <= 0)
+      return false;
+    const auto now = SpaceSwipe::Clock::now();
+    if (!swipe_ && now < momentum_until_ &&
+        (delta > 0 ? 1 : -1) == momentum_direction_) {
+      momentum_until_ = now + SpaceSwipe::idle;
+      return true;
+    }
+    if (swipe_ && (swipe_->dispatched || swipe_->AtLimit(delta))) {
+      momentum_until_ = now + SpaceSwipe::idle;
+      return true;
+    }
+    try {
+      if (!swipe_) {
+        // A new gesture can interrupt a return or button transition, even
+        // when the compositor hasn't delivered its completion callback.
+        if (space_motion_) {
+          StopSpaceMotion();
+          ApplyRowMotion();
+        }
+        momentum_until_ = {};
+        const auto source = SelectedSpaceID();
+        if (std::ranges::find(space_order_, source) == space_order_.end())
+          return false;
+        if (FolderHoverCanYield())
+          FolderDismiss();
+        swipe_.emplace(SpaceSwipe{source, viewport_.ActualWidth()});
+      }
+      const int before = swipe_->Direction();
+      swipe_->Advance(space_order_, delta, now, downloads);
+      const int direction = swipe_->Direction();
+      momentum_direction_ = direction;
+      if (!direction)
+        return CancelSpaceSwipe();
+      const bool drawer = swipe_->OpensDownloads(space_order_);
+      const auto target = swipe_->Target(space_order_);
+      if (!drawer && !can_preview(target))
+        return CancelSpaceSwipe();
+      if (SidebarAnimationsEnabled()) {
+        if (direction != before) {
+          if (before && preview_drawer_)
+            preview_drawer_(0, false);
+          if (swipe_theme_)
+            swipe_theme_(target);
+          if (!swipe_)
+            return true;
+          if (drawer) {
+            outgoing_space_.Visibility(Visibility::Collapsed);
+            outgoing_space_.Child(nullptr);
+          } else {
+            const auto neighbor = preview(target);
+            if (!neighbor)
+              return CancelSpaceSwipe();
+            ShowSpaceSnapshot(neighbor, target);
+          }
+          BlockSpacePointerInput();
+        }
+        space_offset_.X(drawer ? 0 : -swipe_->distance);
+        outgoing_offset_.X(direction * swipe_->width - swipe_->distance);
+        if (drawer && preview_drawer_)
+          preview_drawer_(swipe_->Progress(), false);
+        if (!swipe_)
+          return true;
+      }
+      if (!swipe_timer_) {
+        swipe_timer_ = viewport_.DispatcherQueue().CreateTimer();
+        swipe_timer_.IsRepeating(false);
+        swipe_timer_.Interval(SpaceSwipe::idle);
+        swipe_timer_.Tick(
+            [this, lifetime = std::weak_ptr<int>(lifetime_),
+             commit = std::move(commit)](
+                const Microsoft::UI::Dispatching::DispatcherQueueTimer& timer,
+                auto&&) {
+              if (lifetime.expired() || timer != swipe_timer_ || !swipe_)
+                return;
+              const auto direction = swipe_->Direction();
+              const auto progress = swipe_->Progress();
+              const bool drawer = swipe_->OpensDownloads(space_order_);
+              if (!swipe_->dispatched && commit_swipe_) {
+                auto source = swipe_->source;
+                auto target = swipe_->Target(space_order_);
+                swipe_->dispatched = true;
+                momentum_until_ = SpaceSwipe::Clock::now() + SpaceSwipe::idle;
+                if (drawer) {
+                  StopSpaceMotion();
+                } else {
+                  // Start native selection at acceptance. The preview keeps
+                  // moving while its live rows and page are being published.
+                  timer.Interval(std::chrono::milliseconds(600));
+                  timer.Start();
+                  if (progress < 1 && SidebarAnimationsEnabled())
+                    AnimateSpace(direction, progress, SpaceSlide::kAccept);
+                }
+                if (!lifetime.expired())
+                  commit(std::move(source), std::move(target), progress);
+                return;
+              }
+              const double from = space_motion_ ? 1 : progress;
+              StopSpaceAnimation();
+              ResetSwipe(drawer, false);
+              if (drawer)
+                StopSpaceMotion();
+              else
+                AnimateSpace(direction, from, SpaceSlide::kReturn);
+            });
+      }
+      commit_swipe_ = swipe_->ShouldCommit(now);
+      swipe_timer_.Stop();
+      swipe_timer_.Start();
+      return true;
+    } catch (const hresult_error&) {
+      CancelSpaceSwipe();
+      return false;
     }
   }
 
@@ -2083,8 +2290,16 @@ class SidebarSpaces {
       return;
     }
     EndDrag(false);
+    const bool settled_swipe = swipe_ && swipe_->dispatched &&
+                               old_selected_space == swipe_->source &&
+                               selected_space == swipe_->Target(space_order_);
+    const double settled_progress =
+        settled_swipe
+            ? std::clamp(1 - std::abs(outgoing_offset_.X()) / swipe_->width,
+                         0.0, 1.0)
+            : 0;
     StopSpaceMotion();
-    if (settling_drag) {
+    if (settling_drag || settled_swipe) {
       SidebarRowTransitions(rows_, false);
       SidebarRowTransitions(essentials_, false);
       SidebarRowTransitions(content_, false);
@@ -2133,6 +2348,13 @@ class SidebarSpaces {
           break;
         }
       }
+    }
+    // A swipe has already presented its destination. Ordinary selections
+    // still need an outgoing snapshot and a full-width transition.
+    if (settled_swipe) {
+      momentum_until_ = SpaceSwipe::Clock::now() + SpaceSwipe::idle;
+      if (settled_progress >= 1)
+        direction = 0;
     }
     if (direction) {
       SnapshotSpace();
@@ -2395,7 +2617,13 @@ class SidebarSpaces {
     RefreshSplitJoinLabels();
     folder_preview_->SourceChanged();
     if (!lifetime.expired() && next_space == SelectedSpaceID() && direction)
-      AnimateSpace(direction);
+      AnimateSpace(direction, settled_progress, SpaceSlide::kSelect);
+    if (!lifetime.expired() && settled_swipe) {
+      // Keep the new rows still through their first layout, just as for a
+      // footer switch. Re-enable normal reorder motion after layout.
+      restore_row_motion_ = true;
+      viewport_.InvalidateArrange();
+    }
     RefreshClear(false);
     preview_publication.serial = 0;
   }
@@ -3593,21 +3821,47 @@ class SidebarSpaces {
     }
   }
 
-  void StopSpaceMotion() {
-    ++space_motion_generation_;
-    if (space_motion_hit_test_) {
-      content_.IsHitTestVisible(*space_motion_hit_test_);
-      space_motion_hit_test_.reset();
+  void ResetSwipe(bool animate_drawer = false, bool interrupted = true) {
+    if (swipe_timer_) {
+      swipe_timer_.Stop();
+      swipe_timer_ = nullptr;
     }
+    if (swipe_) {
+      // A zero crossing is a reversal, not an external interruption. Reject
+      // the tail after Escape, a new publication or loss of ownership.
+      swipe_axis_.Finish(interrupted && !swipe_->dispatched &&
+                         swipe_->Direction());
+      swipe_.reset();
+      // A reversed or rejected sample may have lost its target while the
+      // previous Downloads preview still owns the page clip.
+      if (preview_drawer_)
+        preview_drawer_(0, animate_drawer);
+      if (swipe_theme_)
+        swipe_theme_({});
+    }
+  }
+
+  void StopSpaceAnimation() {
+    ++space_motion_generation_;
     if (space_motion_) {
       space_motion_.Completed(space_motion_completed_);
       space_motion_.Stop();
       space_motion_ = nullptr;
     }
+  }
+
+  void StopSpaceMotion() {
+    ResetSwipe();
+    if (space_motion_hit_test_) {
+      content_.IsHitTestVisible(*space_motion_hit_test_);
+      space_motion_hit_test_.reset();
+    }
+    StopSpaceAnimation();
     space_offset_.X(0);
     outgoing_offset_.X(0);
     outgoing_space_.Visibility(Visibility::Collapsed);
     outgoing_space_.Child(nullptr);
+    snapshot_space_.clear();
     content_.Opacity(1);
   }
 
@@ -3617,9 +3871,19 @@ class SidebarSpaces {
     content_.IsHitTestVisible(false);
   }
 
-  void AnimateSpace(int direction) {
+  enum class SpaceSlide { kSelect, kAccept, kReturn };
+
+  void AnimateSpace(int direction,
+                    double progress = 0,
+                    SpaceSlide mode = SpaceSlide::kSelect) {
+    const bool returning = mode == SpaceSlide::kReturn;
+    const bool accepting = mode == SpaceSlide::kAccept;
+    const bool tracking = mode != SpaceSlide::kSelect;
     using namespace Microsoft::UI::Xaml::Media::Animation;
-    if (!SidebarAnimationsEnabled() || viewport_.ActualWidth() <= 0) {
+    const double remaining = returning ? progress : 1 - progress;
+    if (!SidebarAnimationsEnabled() || viewport_.ActualWidth() <= 0 ||
+        remaining <= 0) {
+      ApplyRowMotion();
       StopSpaceMotion();
       return;
     }
@@ -3633,10 +3897,14 @@ class SidebarSpaces {
       SidebarRowTransitions(content_, false);
       space_motion_ = Storyboard();
       DoubleAnimation slide;
-      slide.From(box_value(direction * viewport_.ActualWidth())
+      const double span = direction * viewport_.ActualWidth();
+      const auto duration =
+          std::chrono::milliseconds(std::lround(240 * remaining));
+      slide.From(box_value((tracking ? -progress : 1 - progress) * span)
                      .as<Windows::Foundation::IReference<double>>());
-      slide.To(box_value(0.0).as<Windows::Foundation::IReference<double>>());
-      slide.Duration({std::chrono::milliseconds(240), DurationType::TimeSpan});
+      slide.To(box_value(accepting ? -span : 0.0)
+                   .as<Windows::Foundation::IReference<double>>());
+      slide.Duration({duration, DurationType::TimeSpan});
       CubicEase ease;
       ease.EasingMode(EasingMode::EaseOut);
       slide.EasingFunction(ease);
@@ -3644,12 +3912,13 @@ class SidebarSpaces {
       Storyboard::SetTargetProperty(slide, L"X");
       space_motion_.Children().Append(slide);
       DoubleAnimation outgoing;
-      outgoing.From(
-          box_value(0.0).as<Windows::Foundation::IReference<double>>());
-      outgoing.To(box_value(-direction * viewport_.ActualWidth())
+      outgoing.From(box_value((tracking ? 1 - progress : -progress) * span)
+                        .as<Windows::Foundation::IReference<double>>());
+      outgoing.To(box_value(accepting   ? 0.0
+                            : returning ? span
+                                        : -span)
                       .as<Windows::Foundation::IReference<double>>());
-      outgoing.Duration(
-          {std::chrono::milliseconds(240), DurationType::TimeSpan});
+      outgoing.Duration({duration, DurationType::TimeSpan});
       outgoing.EasingFunction(ease);
       Storyboard::SetTarget(outgoing, outgoing_offset_);
       Storyboard::SetTargetProperty(outgoing, L"X");
@@ -3658,7 +3927,8 @@ class SidebarSpaces {
       space_motion_completed_ = space_motion_.Completed(
           [this, generation, lifetime = std::weak_ptr<int>(lifetime_)](auto&&,
                                                                        auto&&) {
-            if (!lifetime.expired() && generation == space_motion_generation_) {
+            if (!lifetime.expired() && generation == space_motion_generation_ &&
+                !swipe_) {
               StopSpaceMotion();
               ApplyRowMotion();
             }
@@ -3715,7 +3985,11 @@ class SidebarSpaces {
     return copy;
   }
 
-  void SnapshotSpace() {
+  StackPanel BuildSpaceSnapshot(const SidebarSpaces& source) {
+    // The inactive manager column is unmeasured. Use the live sidebar's
+    // clipping, palette and browser-only controls for both panes.
+    const double width = source.scroll_.ActualWidth();
+    const double height = source.scroll_.ActualHeight();
     StackPanel snapshot;
     snapshot.Spacing(0);
     Grid essentials;
@@ -3748,12 +4022,22 @@ class SidebarSpaces {
     essentials.Margin(essentials_group_.Margin());
     snapshot.Children().Append(essentials);
     const auto space = std::ranges::find(last_, SelectedSpaceID(), &Row::id);
+    // Manager columns always expose their pins. The footer carries each
+    // Space's actual browser disclosure state, including unvisited Spaces.
+    const bool collapsed =
+        space != last_.end() &&
+        (this == &source
+             ? space->collapsed
+             : std::ranges::find(source.collapsed_pins_, space->id) !=
+                   source.collapsed_pins_.end());
     if (space != last_.end()) {
       auto heading = style_.MakeButton(hstring(space->title));
       StyleHeading(heading);
-      const auto visual = MakeSpaceHeading(*space, heading);
+      auto header = *space;
+      header.collapsed = collapsed;
+      const auto visual = MakeSpaceHeading(header, heading);
       PresentSpaceHeading(visual, false, false);
-      if (space_heading_visual_) {
+      if (this == &source && space_heading_visual_) {
         visual->icon.Opacity(space_heading_visual_->icon.Opacity());
         visual->chevron.Opacity(space_heading_visual_->chevron.Opacity());
         visual->rotation.Angle(space_heading_visual_->rotation.Angle());
@@ -3769,10 +4053,10 @@ class SidebarSpaces {
       auto settings = style_.MakeButton(L"Space Settings", true);
       settings.Content(Glyph(L"\uE712", 14));
       settings.VerticalAlignment(space_settings_.VerticalAlignment());
-      settings.Visibility(space_settings_.Visibility());
-      settings.IsEnabled(space_settings_.IsEnabled());
-      settings.Opacity(space_settings_.Opacity());
-      settings.Background(space_settings_.Background());
+      settings.Visibility(source.space_settings_.Visibility());
+      settings.IsEnabled(source.space_settings_.IsEnabled());
+      settings.Opacity(source.space_settings_.Opacity());
+      settings.Background(source.space_settings_.Background());
       Grid settings_presentation;
       settings_presentation.Children().Append(settings);
       if (HeadingFocused(space_settings_) &&
@@ -3812,10 +4096,41 @@ class SidebarSpaces {
     const bool has_pins = std::ranges::any_of(last_, [](const Row& row) {
       return IsReturnPin(row) || row.kind == SidebarRowKind::kFolder;
     });
-    if (!has_pins && space != last_.end() && !space->collapsed)
-      rows.Children().Append(EmptyPlacement(PinnedTabPlacement::kPins));
-    bool pins_end = !!pins_end_slot_;
+    if (!has_pins && space != last_.end() && !collapsed)
+      // Use the browser's drop area height, including its extra row spacing.
+      rows.Children().Append(source.EmptyPlacement(PinnedTabPlacement::kPins));
+    bool pins_end = !collapsed && !!pins_end_slot_;
+    const bool has_divider = std::ranges::any_of(last_, [](const Row& row) {
+      return row.kind == SidebarRowKind::kDivider;
+    });
+    // Empty manager columns omit both the divider and New Tab.
+    if (this != &source && !has_divider) {
+      Grid divider;
+      divider.MinHeight(20);
+      divider.Margin({10, 0, 10, 0});
+      Border line;
+      line.Height(0.5);
+      line.VerticalAlignment(VerticalAlignment::Center);
+      line.Background(style_.divider());
+      divider.Children().Append(line);
+      rows.Children().Append(divider);
+      rows.Children().Append(style_.NewTabButton());
+    }
+    bool skip_pins = collapsed && has_divider;
+    // The preview is clipped and cannot scroll. Do not construct controls
+    // for the entire tail of a large Space on the first wheel sample.
+    const double end = height + scroll_.VerticalOffset();
+    size_t visible_rows = 0;
     for (const auto& row : last_) {
+      if (row.kind == SidebarRowKind::kDivider)
+        skip_pins = false;
+      if (skip_pins)
+        continue;
+      if (this != &source && visible_rows * appearance::kTabRowHeight > end)
+        break;
+      if (IsPinnedPinRow(row) || row.kind == SidebarRowKind::kFolder ||
+          row.kind == SidebarRowKind::kSplit)
+        ++visible_rows;
       const auto& current = controls_[&row - last_.data()];
       if (pins_end && (row.kind == SidebarRowKind::kFolder ||
                        row.kind == SidebarRowKind::kDivider)) {
@@ -3859,6 +4174,7 @@ class SidebarSpaces {
         auto folder = FolderButton(row, false);
         RowControls visual;
         RefreshDisclosure(row, visual, folder, false, false);
+        visual.folder_icon->fill.Color(source.folder_surface_);
         if (current.folder_icon)
           SidebarIcons::FreezeFolder(current.folder_icon, visual.folder_icon);
         rows.Children().Append(folder);
@@ -3875,9 +4191,14 @@ class SidebarSpaces {
           RefreshSplitVisual(row, visual);
       } else if (row.kind == SidebarRowKind::kDivider) {
         rows.Children().Append(SnapshotClearDivider(current));
+        // Manager projections omit the browser's New Tab command.
+        if (this != &source && !std::ranges::any_of(last_, [](const Row& item) {
+              return item.kind == SidebarRowKind::kNewTab;
+            })) {
+          rows.Children().Append(style_.NewTabButton());
+        }
       } else if (row.kind == SidebarRowKind::kNewTab) {
-        auto button = style_.NewTabButton();
-        rows.Children().Append(button);
+        rows.Children().Append(style_.NewTabButton());
       }
     }
     snapshot_rows.Children().Append(rows);
@@ -3885,14 +4206,22 @@ class SidebarSpaces {
     scrolled.Y(-scroll_.VerticalOffset());
     snapshot_rows.RenderTransform(scrolled);
     Border clipped_rows;
-    clipped_rows.Height(scroll_.ActualHeight());
+    clipped_rows.Height(height);
     RectangleGeometry clip;
-    clip.Rect({0, 0, static_cast<float>(scroll_.ActualWidth()),
-               static_cast<float>(scroll_.ActualHeight())});
+    clip.Rect({0, 0, static_cast<float>(width), static_cast<float>(height)});
     clipped_rows.Clip(clip);
     clipped_rows.Child(snapshot_rows);
     snapshot.Children().Append(clipped_rows);
     MakeDragVisualInert(snapshot);
+    return snapshot;
+  }
+
+  void SnapshotSpace() {
+    ShowSpaceSnapshot(BuildSpaceSnapshot(*this), SelectedSpaceID());
+  }
+
+  void ShowSpaceSnapshot(const UIElement& snapshot, const std::string& id) {
+    snapshot_space_ = id;
     outgoing_space_.Width(viewport_.ActualWidth());
     outgoing_space_.HorizontalAlignment(HorizontalAlignment::Left);
     outgoing_space_.Child(snapshot);
@@ -4182,7 +4511,7 @@ class SidebarSpaces {
     }
   }
 
-  FrameworkElement EmptyPlacement(PinnedTabPlacement placement) {
+  FrameworkElement EmptyPlacement(PinnedTabPlacement placement) const {
     const bool essential = placement == PinnedTabPlacement::kEssentials;
     TextBlock label;
     label.Text(essential ? L"Drag tabs here for Essentials"
@@ -9828,6 +10157,8 @@ class SidebarSpaces {
   std::shared_ptr<SpaceHeadingVisual> space_heading_visual_;
   std::string pinned_heading_id_, displayed_heading_space_;
   Border outgoing_space_;
+  std::string snapshot_space_;
+  std::function<void(double, bool)> preview_drawer_;
   TranslateTransform space_offset_, outgoing_offset_;
   Media::RectangleGeometry space_clip_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard space_motion_{nullptr};
@@ -9837,7 +10168,15 @@ class SidebarSpaces {
   Windows::UI::ViewManagement::UISettings motion_settings_;
   Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
       animations_changed_;
-  std::vector<std::string> space_order_;
+  std::vector<std::string> space_order_, collapsed_pins_;
+  std::function<void(const std::string&)> swipe_theme_;
+  SpaceSwipeAxis swipe_axis_;
+  std::optional<SpaceSwipe> swipe_;
+  int momentum_direction_ = 0;
+  SpaceSwipe::Clock::time_point momentum_until_{};
+  bool restore_row_motion_ = false;
+  bool commit_swipe_ = false;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer swipe_timer_{nullptr};
   std::vector<Row> last_;
   std::vector<RowControls> controls_;
   SidebarIcons icons_;
