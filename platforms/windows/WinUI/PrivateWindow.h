@@ -19,6 +19,7 @@
 #include <winrt/Microsoft.UI.Windowing.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include "AvenPrompt.h"
 #include "../chromium/private_window_bridge.h"
 #include "AppIcon.h"
 #include "AddressBar.h"
@@ -341,7 +342,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return false;
     if (application_quit_key_)
       return false;
-    if (page_actions_ && page_actions_->open() && command != "dismissFeature")
+    if (page_actions_ && page_actions_->open() &&
+        (command != "dismissFeature" || page_actions_->composing()))
       return false;
     if (!browser_shortcut_routing_ || !pinned_ || !window_ || !ready_ ||
         close_queued_ || prompt_ || !root_.IsLoaded() ||
@@ -1241,6 +1243,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     dialog.RequestedTheme(root_.RequestedTheme());
     dialog.Title(box_value(reload ? L"Reload this private page?"
                                   : L"Leave this private page?"));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
     dialog.Content(box_value(L"Changes you made may not be saved."));
     dialog.PrimaryButtonText(reload ? L"Reload" : L"Leave Page");
     dialog.CloseButtonText(L"Stay on Page");

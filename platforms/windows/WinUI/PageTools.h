@@ -67,6 +67,7 @@ Button appearance_{nullptr}, picture_{nullptr}, back_{nullptr},
     save_css_{nullptr};
 ToggleSwitch ads_switch_, trackers_switch_, transparent_;
 TextBox css_;
+bool css_composing_ = false;
 bool reflecting_ = false;
 Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
 Microsoft::UI::Xaml::Media::Animation::Storyboard slide_{nullptr};
@@ -495,6 +496,12 @@ void BuildTools() {
   Command(update_, PageTool::kUpdate);
   options_.Children().Append(update_);
   editor_.Spacing(10);
+  css_.TextCompositionStarted([this](auto&&, auto&&) {
+    if (open_ && section_ == Section::kCSS)
+      css_composing_ = true;
+  });
+  css_.TextCompositionEnded([this](auto&&, auto&&) { css_composing_ = false; });
+  css_.LostFocus([this](auto&&, auto&&) { css_composing_ = false; });
   css_.AcceptsReturn(true);
   css_.TextWrapping(TextWrapping::Wrap);
   css_.Height(180);
@@ -675,7 +682,10 @@ void ShowSection(Section section, bool animate = true) {
       nullptr, true);
   if (!animate || !open_)
     return;
-  Place();
+  if (!Place()) {
+    Retire();
+    return;
+  }
   panel_.UpdateLayout();
   if (section == Section::kCSS)
     css_.Focus(FocusState::Programmatic);
@@ -897,6 +907,7 @@ void BeginCounts() {
   timer_.Start();
 }
 void ClearTools() {
+  css_composing_ = false;
   UpdateTools(nullptr);
   if (timer_) {
     timer_.Stop();

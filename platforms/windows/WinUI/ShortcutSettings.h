@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 #include <winrt/Windows.Data.Json.h>
+#include "AvenPrompt.h"
 #include "../chromium/settings_shortcut_icon_bridge.h"
 #include "SidebarStyle.h"
 
@@ -298,6 +299,7 @@ class ShortcutSettings {
     ContentDialog dialog;
     dialog.XamlRoot(root_.XamlRoot());
     dialog.Title(box_value(L"Reset all shortcuts?"));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
     dialog.Content(
         box_value(L"Your custom keyboard bindings will be replaced with Aven’s "
                   L"defaults."));

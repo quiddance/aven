@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "AvenPrompt.h"
 #include "SidebarStyle.h"
 #include "../chromium/application_quit_bridge.h"
 
@@ -28,6 +29,7 @@ struct QuitConfirmation {
                    bool private_open = false) {
     dialog.XamlRoot(root);
     dialog.Title(box_value(L"Quit Aven?"));
+    winui::AvenPrompt::Decorate(dialog);
     StackPanel content;
     content.Spacing(12);
     TextBlock message;

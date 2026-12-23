@@ -26,6 +26,7 @@
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include "AvenPrompt.h"
 #include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/pinned_return_bridge.h"
@@ -661,6 +662,15 @@ class SidebarSpaces {
       }
     }
     folder_preview_->ObserveOutside(message);
+  }
+  bool FolderYieldsToClick() const {
+    return folder_preview_ && folder_preview_->CanYieldToClick();
+  }
+  bool FolderComposing() const {
+    return folder_preview_ && folder_preview_->composing();
+  }
+  bool DismissFolderPreview() {
+    return folder_preview_ && folder_preview_->DismissPreview();
   }
   bool FolderHoverCanYield() const {
     return folder_preview_->CanYieldToSwipe();
@@ -9251,6 +9261,7 @@ class SidebarSpaces {
     ContentDialog dialog;
     dialog.XamlRoot(scroll_.XamlRoot());
     dialog.Title(box_value(title));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kNormal, true);
     TextBox input;
     Name(input, L"Name");
     input.Text(initial);

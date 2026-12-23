@@ -20,7 +20,7 @@ class PopoverMotion {
     RestoreAccessibility();
     panel.IsHitTestVisible(true);
     const bool animate = SidebarAnimationsEnabled();
-    panel.Opacity(animate ? 0.4 : 1);
+    panel.Opacity(0.4);
     offset.Y(animate ? kOffset : 0);
   }
 
@@ -43,12 +43,10 @@ class PopoverMotion {
     const double y = offset.Y();
     Stop();
     panel.Opacity(showing ? 1 : 0);
-    offset.Y(showing ? 0 : kOffset);
-    if (!SidebarAnimationsEnabled()) {
-      if (!showing)
-        on_hidden();
-      return;
-    }
+    // WinUI may shorten the fade when system animations are off.
+    // Never introduce translation in that mode, even on reversal.
+    const bool travel = SidebarAnimationsEnabled();
+    offset.Y(showing || !travel ? 0 : kOffset);
     try {
       motion_ = Storyboard();
       motion_.FillBehavior(FillBehavior::Stop);
@@ -90,7 +88,8 @@ class PopoverMotion {
         }
       };
       append(panel, L"Opacity", opacity, showing ? 1 : 0);
-      append(offset, L"Y", y, showing ? 0 : kOffset);
+      if (travel)
+        append(offset, L"Y", y, showing ? 0 : kOffset);
       run_ = std::make_shared<int>(0);
       completed_ = motion_.Completed([this, run = std::weak_ptr<int>(run_),
                                       showing, on_hidden](auto&&, auto&&) {

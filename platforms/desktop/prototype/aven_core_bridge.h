@@ -1051,6 +1051,17 @@ typedef void (*AvenCoreDeviceCaptureVisitor)(void* context,
                                              const char* host,
                                              const char* devices,
                                              int32_t bits);
+// Popover kinds: 0 absent, 1 hover, 2 click, 3 priority.
+// Returns a mask of 1 takes precedence, 2 consumes outside press, 4 handles
+// Escape.
+int32_t aven_core_popover_policy(int32_t candidate,
+                                 int32_t current,
+                                 int32_t composing);
+// Window (width, height), anchor (x, y, width, height), panel (width, height).
+// Returns 1 and overwrites slots 0..3 with the frame. Edges start at 0 in
+// leading, trailing, top, bottom order.
+int32_t aven_core_popover_frame(int32_t edge, double* values, int32_t count);
+
 // Zero means visible. A nonzero value belongs to the same live document.
 int32_t aven_core_media_dismissal(int32_t previous,
                                   int32_t available,

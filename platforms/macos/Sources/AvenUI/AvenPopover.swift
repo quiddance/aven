@@ -1,4 +1,5 @@
 import AppKit
+import AvenCore
 import Combine
 import SwiftUI
 
@@ -32,17 +33,22 @@ extension View {
         overlayPreferenceValue(AvenPopoverKey.self) { entries in
             GeometryReader { geometry in
                 let frame = CGRect(origin: .zero, size: geometry.size)
-                let candidate =
-                    entries.last { $0.priority > 0 && frame.intersects(geometry[$0.anchor]) }
-                    ?? entries.last { !$0.hover && frame.intersects(geometry[$0.anchor]) }
-                    ?? entries.last { frame.intersects(geometry[$0.anchor]) }
+                let candidate = entries.reduce(nil as AvenPopoverEntry?) { current, next in
+                    guard !frame.intersection(geometry[next.anchor]).isEmpty,
+                        next.policy.takesPrecedence(over: current?.policy)
+                    else { return current }
+                    return next
+                }
                 let entry = enabled ? candidate : nil
                 AvenPopoverPresentation(item: entry, identity: \.id) { entry in
                     let limit = frame.insetBy(dx: AvenPopoverLayout.margin, dy: AvenPopoverLayout.margin).size
                     AvenPopoverLayout(anchor: geometry[entry.anchor], edge: entry.edge) {
                         AvenPopoverSurface { entry.content }
                             .environment(\.avenPopoverSizeLimit, limit)
-                            .background(AvenPopoverRegion(consumeOutsideClick: !entry.hover, dismiss: entry.dismiss))
+                            .background(
+                                AvenPopoverRegion(
+                                    consumeOutsideClick: entry.policy.consumesOutsidePress, dismiss: entry.dismiss)
+                            )
                             .accessibilityAddTraits(entry.hover ? [] : .isModal)
                             .focusSection()
                     }
@@ -69,6 +75,7 @@ extension EnvironmentValues {
 }
 
 private struct AvenPopoverEntry {
+    var policy: AnchoredPopover { AnchoredPopover(hover: hover, priority: priority) }
     let id: UUID
     let anchor: Anchor<CGRect>
     let edge: Edge
@@ -167,8 +174,7 @@ private struct AvenPopoverAnchor<Panel: View>: ViewModifier {
 struct AvenPopoverLayout: Layout {
     let anchor: CGRect
     let edge: Edge
-    static let margin: CGFloat = 12
-    static let gap: CGFloat = 8
+    static let margin = AnchoredPopover.margin
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -186,26 +192,14 @@ struct AvenPopoverLayout: Layout {
     }
 
     static func frame(size: CGSize, anchor: CGRect, edge: Edge, in available: CGRect) -> CGRect {
-        let left = anchor.minX - available.minX - gap
-        let right = available.maxX - anchor.maxX - gap
-        let above = anchor.minY - available.minY - gap
-        let below = available.maxY - anchor.maxY - gap
-        var x = anchor.midX - size.width / 2
-        var y = anchor.midY - size.height / 2
-        switch edge {
-        case .trailing:
-            x = right < size.width && left > right ? anchor.minX - gap - size.width : anchor.maxX + gap
-        case .leading:
-            x = left < size.width && right > left ? anchor.maxX + gap : anchor.minX - gap - size.width
-        case .bottom:
-            y = below < size.height && above > below ? anchor.minY - gap - size.height : anchor.maxY + gap
-        case .top:
-            y = above < size.height && below > above ? anchor.maxY + gap : anchor.minY - gap - size.height
-        }
-        return CGRect(
-            x: max(available.minX, min(x, available.maxX - size.width)),
-            y: max(available.minY, min(y, available.maxY - size.height)),
-            width: size.width, height: size.height)
+        let direction: AnchoredPopover.Edge =
+            switch edge {
+            case .trailing: .trailing
+            case .leading: .leading
+            case .bottom: .bottom
+            case .top: .top
+            }
+        return AnchoredPopover.frame(size: size, anchor: anchor, edge: direction, in: available)
     }
 }
 
@@ -344,7 +338,9 @@ class AvenPopoverWindow: NSWindow {
                 dismissedButton = nil
                 return
             }
-        case .keyDown where event.keyCode == 53 && (firstResponder as? NSTextView)?.hasMarkedText() != true:
+        case .keyDown
+        where event.keyCode == 53
+            && AnchoredPopover.handlesEscape(composing: (firstResponder as? NSTextView)?.hasMarkedText() == true):
             if let dismiss = popoverRegion?.dismiss { dismiss(); return }
         default: break
         }

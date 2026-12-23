@@ -494,9 +494,153 @@ int main() {
         source = source.replace("VALIDATE", sidebar[first:end])
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_escape_cancels_prepared_member_before_closed(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
+        manager = (WINDOWS / "WinUI/SpacesManager.h").read_text()
+        source = r"""
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
+namespace Windows::System { enum class VirtualKey { Escape, Enter }; }
+using Windows::System::VirtualKey;
+struct Args {
+  VirtualKey key;
+  bool handled = false;
+  VirtualKey Key() const { return key; }
+  void Handled(bool value) { handled = value; }
+};
+enum class PopoverKind { kHover, kNone };
+struct Policy { bool handles_escape; };
+Policy ResolvePopover(PopoverKind, PopoverKind, bool composing) { return {!composing}; }
+struct Preview {
+  enum class Phase { kIdle, kPreview };
+  Phase phase_ = Phase::kPreview;
+  struct Guard { bool expired() const { return false; } };
+  Guard Weak() const { return {}; }
+  Guard Binding() const { return {}; }
+  struct Menu {
+    Menu(std::nullptr_t) {}
+    explicit operator bool() const { return false; }
+    void Hide() const {}
+  } menu_{nullptr};
+  struct Popup {
+    bool IsOpen() const { return true; }
+    void IsOpen(bool value) const { assert(!value); }
+  } popup_;
+  struct { void Stop() {} } motion_;
+  struct { void revoke() {} } closed_;
+  bool closing_ = false, composing_ = false, querying_ = false, refreshing_ = false, restore_ = false;
+  int serial_ = 1, owner_ = 42, session_ = 7, intent_ = 0;
+  int commits = 0, cancels = 0;
+  struct Api {
+    Preview* context;
+    int prepare_select(Preview*, int, int session, const char*) const {
+      assert(session == 7);
+      return 9;
+    }
+    void commit_select(Preview* p, int, int token) const {
+      assert(token == 9);
+      ++p->commits;
+    }
+    void cancel(Preview* p, int, int token, bool restore) const {
+      assert(token == 9 && !restore);
+      ++p->cancels;
+    }
+  } api_{this};
+  static constexpr int kPinnedFolderSelectAvailable = 1;
+  struct Item { std::string id; int flags; };
+  struct Snapshot { std::vector<Item> rows{{"pin", 1}}; } snapshot;
+  Snapshot* data_ = &snapshot;
+  bool Ready() const { return !closing_ && session_; }
+  void StopHover() {}
+  void changed_() {}
+  void Close(bool restore) { closing_ = true; restore_ = restore; }
+  void Reset() {
+    ++serial_;
+    phase_ = Phase::kIdle;
+    closing_ = false;
+    session_ = intent_ = 0;
+  }
+  CHOOSE
+  DISMISS
+  ABORT
+  ON_CLOSED
+  void Key(Args& args, Guard life = {}) KEY_HANDLER
+  void Closed(int serial, Guard weak = {}, Guard binding = {}) CLOSED_HANDLER
+};
+struct Sidebar {
+  Preview* folder_preview_;
+  SIDEBAR_ESCAPE
+};
+struct Manager {
+  bool CancelDrag() const { return false; }
+  bool dialog_ = false;
+  void DismissForms() { assert(false); }
+  struct Editor { bool presented() const { return false; } void Close() {} };
+  Editor* editor_ = nullptr;
+  struct Column { bool locked, folder_bound; Sidebar* sidebar; };
+  struct Entry { int id; Column* column; };
+  Entry entries_[1];
+  MANAGER_ESCAPE
+};
+int main() {
+  for (int route : {0, 1, 2}) {
+    Preview p;
+    const auto serial = p.serial_;
+    p.Choose("pin");
+    assert(p.closing_ && p.intent_ == 9 && !p.commits && !p.cancels);
+    Args enter{VirtualKey::Enter};
+    p.Key(enter);
+    assert(enter.handled && p.intent_ == 9);
+    Sidebar sidebar{&p};
+    if (route == 0) {
+      Args escape{VirtualKey::Escape};
+      p.Key(escape);
+      assert(escape.handled);
+    } else if (route == 1) {
+      assert(sidebar.DismissFolderPreview());
+    } else {
+      Manager manager;
+      Manager::Column column{false, true, &sidebar};
+      manager.entries_[0] = {1, &column};
+      assert(manager.DismissModal());
+    }
+    assert(!p.intent_ && p.cancels == 1 && !p.commits);
+    p.phase_ = Preview::Phase::kPreview;
+    p.session_ = 7;
+    p.Choose("pin");
+    p.Closed(serial);
+    assert(p.intent_ == 9 && !p.commits && p.cancels == 1);
+    p.Closed(p.serial_);
+    assert(p.commits == 1 && p.cancels == 1);
+  }
+}
+"""
+        for marker, text, signature in (
+            ("CHOOSE", preview, "void Choose("),
+            ("DISMISS", preview, "bool DismissPreview()"),
+            ("ABORT", preview, "void Abort("),
+            ("ON_CLOSED", preview, "void OnClosed()"),
+            ("SIDEBAR_ESCAPE", sidebar, "bool DismissFolderPreview()"),
+            ("MANAGER_ESCAPE", manager, "bool DismissModal()"),
+        ):
+            source = source.replace(marker, PEER.method(text, signature))
+        for marker, signature in (
+            ("KEY_HANDLER", "panel_.PreviewKeyDown("),
+            ("CLOSED_HANDLER", "closed_ = popup_.Closed("),
+        ):
+            first, end = PEER.braces(preview, preview.index(signature))
+            source = source.replace(marker, preview[first:end])
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_folder_rename_and_icon_own_escape_and_text_shortcuts(self):
         view = (WINDOWS / "WinUI/AvenView.h").read_text()
         library = (WINDOWS / "WinUI/LibraryView.h").read_text()
+        manager = (WINDOWS / "WinUI/SpacesManager.h").read_text()
         preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
         shortcuts = (WINDOWS / "WinUI/ShortcutUi.h").read_text()
         source = r"""
@@ -512,11 +656,12 @@ struct FolderPreview {
   Field EditField() const { return field; }
 };
 struct Surface {
-  bool opened = false;
+  bool opened = false, ime = false;
   const FolderPreview* editor = nullptr;
   bool open() const { return opened; }
   bool presented() const { return opened; }
-  bool composing() const { return false; }
+  bool composing() const { return ime; }
+  bool FolderComposing() const { return ime; }
   bool InlineTabRenameActive() const { return false; }
   const FolderPreview* FolderEditor() const { return editor; }
 };
@@ -527,7 +672,16 @@ struct Args {
 struct Library : Surface {
   enum class LibrarySection { kSpaces, kDownloads };
   LibrarySection section_ = LibrarySection::kSpaces;
-  Surface spaces_manager_;
+  bool composing_ = false;
+  struct Manager : Surface {
+    Surface* editor_ = nullptr;
+    struct Column { bool locked, folder_bound; Surface* sidebar; };
+    struct Entry { int id; Column* column; };
+    Column column{false, true, this};
+    Entry entries_[1]{{0, &column}};
+    MANAGER_COMPOSING
+  } spaces_manager_;
+  LIBRARY_COMPOSING
   LIBRARY_EDITOR
   void Dismiss() { opened = false; }
   void Escape(Args& args) LIBRARY_ESCAPE
@@ -541,7 +695,7 @@ bool ShortcutHasTextFocus(Field field) { return field.id != 0; }
 EDITING
 struct View {
   Field root_;
-  Surface spaces_, command_bar_, find_bar_, recent_tabs_, quick_view_;
+  Surface spaces_, command_bar_, find_bar_, recent_tabs_, quick_view_, page_actions_, space_editor_;
   Library library_;
   bool application_quit_key_ = false, browser_shortcut_routing_ = true;
   bool unload_prompt_presented_ = false, naming_presented_ = false, editing_presented_ = false;
@@ -583,11 +737,27 @@ int main() {
   View view;
   FolderPreview rename{{11}}, icon{{12}};
   assert(view.CanBrowserShortcut("dismissFeature"));
+  for (auto* field : {&view.page_actions_, &view.spaces_, &view.space_editor_}) {
+    field->ime = true;
+    assert(!view.CanBrowserShortcut("dismissFeature"));
+    field->ime = false;
+  }
   view.spaces_.editor = &rename;
   assert(!view.CanBrowserShortcut("dismissFeature") && !view.CanBrowserShortcut("newTab"));
   assert(view.PerformBrowserShortcut("selectAll") && view.selected == 11);
   view.spaces_.editor = nullptr;
   view.library_.opened = true;
+  auto& manager = view.library_.spaces_manager_;
+  Surface editor;
+  manager.editor_ = &editor;
+  for (auto* field : {&editor, static_cast<Surface*>(&manager)}) {
+    field->ime = true;
+    Args composing;
+    view.library_.Escape(composing);
+    assert(!composing.handled && view.library_.open() && !view.CanBrowserShortcut("dismissFeature"));
+    field->ime = false;
+  }
+  manager.editor_ = nullptr;
   view.library_.spaces_manager_.editor = &icon;
   Args args;
   view.library_.Escape(args);
@@ -611,6 +781,8 @@ int main() {
 }
 """
         for marker, text, signature in (
+            ("MANAGER_COMPOSING", manager, "bool EditorComposing()"),
+            ("LIBRARY_COMPOSING", library, "bool composing()"),
             ("LIBRARY_EDITOR", library, "const FolderPreview* FolderEditor()"),
             ("EDITING", shortcuts, "inline bool IsShortcutEditing("),
             ("COMPETING", view, "bool HasCompetingCommandSurface("),

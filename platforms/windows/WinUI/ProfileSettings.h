@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <utility>
+#include "AvenPrompt.h"
 #include "ProfileSettingsSnapshot.h"
 #include "SettingsStyle.h"
 
@@ -305,6 +306,9 @@ class ProfileSettings {
                               : kind == AVEN_PROFILE_REMOVE
                                   ? L"Remove this profile from Aven?"
                                   : L"Clear archived tabs for this profile?"));
+      winui::AvenPrompt::Decorate(
+          dialog_, editing ? PromptKind::kNormal : PromptKind::kDestructive,
+          editing);
       dialog_.PrimaryButtonText(kind == AVEN_PROFILE_CREATE ? L"Create Profile"
                                 : editing                   ? L"Save"
                                 : kind == AVEN_PROFILE_REMOVE

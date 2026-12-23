@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "AvenPrompt.h"
 #include "../chromium/traffic_control_bridge.h"
 #include "SettingsStyle.h"
 
@@ -61,6 +62,7 @@ class TrafficControl {
       dialog_ = ContentDialog();
       dialog_.XamlRoot(xaml_root);
       dialog_.Title(box_value(L"Traffic Control"));
+      winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
       dialog_.PrimaryButtonText(L"Save");
       dialog_.CloseButtonText(L"Cancel");
       dialog_.DefaultButton(ContentDialogButton::Primary);

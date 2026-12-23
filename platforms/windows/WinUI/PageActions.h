@@ -15,6 +15,7 @@
 #include "../chromium/page_actions_bridge.h"
 #include "CommandScrim.h"
 #include "PopoverMotion.h"
+#include "PopoverPolicy.h"
 #include "ReaderView.h"
 #include "SidebarIcons.h"
 #include "SidebarStyle.h"
@@ -39,12 +40,19 @@ class PageActions {
             [](void* context) {
               static_cast<PageActions*>(context)->Dismiss();
             },
-            0.01),
+            0.01,
+            [](void* context, bool released) {
+              static_cast<PageActions*>(context)->FinishOutsideInput(released);
+            }),
         style_(style) {
+    anchor_unloaded_ = anchor_.Unloaded(auto_revoke, [this](auto&&, auto&&) {
+      if (open_)
+        Retire();
+    });
     anchor_.IsEnabled(false);
     ToolTipService::SetToolTip(anchor_, box_value(L"Page Actions"));
     anchor_.Click([this](auto&&, auto&&) {
-      if (retiring_)
+      if (retiring_ && !scrim_.input_pending() && !permission_token_ && !password_token_)
         Resume();
       else if (open_)
         Dismiss();
@@ -74,8 +82,13 @@ class PageActions {
     panel_.CornerRadius(Radius(12));
     panel_.TabFocusNavigation(Input::KeyboardNavigationMode::Cycle);
     Name(panel_, L"Page Actions panel");
+    panel_.PreviewKeyDown(
+        [this](auto&&, const Input::KeyRoutedEventArgs& event) {
+          if (retiring_)
+            event.Handled(true);
+        });
     panel_.KeyDown([this](auto&&, const Input::KeyRoutedEventArgs& event) {
-      if (event.Key() == Windows::System::VirtualKey::Escape) {
+      if (event.Key() == Windows::System::VirtualKey::Escape && !composing()) {
         event.Handled(true);
         Escape();
       }
@@ -163,6 +176,8 @@ class PageActions {
       button.HorizontalAlignment(HorizontalAlignment::Stretch);
       button.Content(box_value(permission_labels[i]));
       button.Click([this, i](auto&&, auto&&) {
+        if (retiring_)
+          return;
         if (open_ && password_token_ && password_action_) {
           password_action_(context_, password_token_, i == 0);
           return;
@@ -204,6 +219,12 @@ class PageActions {
   Button CopyAnchor() const { return copy_; }
   Button ReaderAnchor() const { return reader_anchor_; }
   bool open() const { return static_cast<bool>(open_); }
+  bool composing() const {
+    return open_ && section_ == Section::kCSS &&
+           !ResolvePopover(PopoverKind::kClick, PopoverKind::kNone,
+                           css_composing_)
+                .handles_escape;
+  }
   bool OwnsReader(const UIElement& child) const {
     return reader_.OwnsPopup(child);
   }
@@ -407,8 +428,8 @@ class PageActions {
         request->allows_once ? Visibility::Visible : Visibility::Collapsed);
     for (auto& button : permission_buttons_)
       button.IsEnabled(request->can_decide);
-    if (open_)
-      Place();
+    if (open_ && !Place())
+      Retire();
   }
 
   void SetPassword(const PasswordPromptDisplay* request,
@@ -444,12 +465,17 @@ class PageActions {
     permission_buttons_[2].Content(box_value(L"Cancel"));
     Name(permission_buttons_[2], L"Cancel");
     permission_buttons_[2].IsEnabled(true);
-    if (open_)
-      Place();
+    if (open_ && !Place())
+      Retire();
   }
 
   bool Open() {
     if (!owner_ || !anchor_.IsEnabled() || !anchor_.XamlRoot() || open_)
+      return false;
+    const auto policy = ResolvePopover(permission_token_ || password_token_
+                                           ? PopoverKind::kPriority
+                                           : PopoverKind::kClick);
+    if (!policy.takes_precedence || !policy.consumes_outside)
       return false;
     try {
       using Microsoft::UI::Xaml::Controls::Primitives::Popup;
@@ -496,7 +522,7 @@ class PageActions {
   }
 
   void Escape() {
-    if (!open_ || retiring_)
+    if (!open_ || retiring_ || composing())
       return;
     if (!permission_token_ && !password_token_ && BackFromTools())
       return;
@@ -507,8 +533,17 @@ class PageActions {
     if (!open_ || !action_ || retiring_)
       return;
     FinishSlide();
-    if (permission_token_ || password_token_ || !SidebarAnimationsEnabled()) {
-      action_(context_, PageAction::kDismiss);
+    if (permission_token_ || password_token_) {
+      // Decisions skip motion. Hide immediately but wait for the shield
+      // to release capture before Chromium checks the return-focus owner.
+      if (!scrim_.input_pending()) {
+        action_(context_, PageAction::kDismiss);
+        return;
+      }
+      retiring_ = faded_ = true;
+      panel_.IsHitTestVisible(false);
+      motion_.HideAccessibility(panel_);
+      panel_.Opacity(0);
       return;
     }
     // Keep the native owner until the popup can release focus. It validates
@@ -517,9 +552,30 @@ class PageActions {
     panel_.IsHitTestVisible(false);
     motion_.HideAccessibility(panel_);
     motion_.Play(panel_, offset_, false, [this] {
-      if (retiring_ && action_)
-        action_(context_, PageAction::kDismiss);
+      if (retiring_) {
+        faded_ = true;
+        FinishDismissal();
+      }
     });
+  }
+
+  void FinishOutsideInput(bool released) {
+    if (!open_)
+      return;
+    if (!released) {
+      Retire();
+      return;
+    }
+    FinishDismissal();
+  }
+
+  void FinishDismissal() {
+    // A held press outlives the fade. Native focus restoration rejects a
+    // captured pointer, so let the last of the two completions notify it.
+    if (retiring_ && faded_ && !scrim_.input_pending() && action_) {
+      faded_ = false;
+      action_(context_, PageAction::kDismiss);
+    }
   }
 
   // WinUI can retire a popup independently when its window loses activation
@@ -534,6 +590,7 @@ class PageActions {
   void Close() {
     notify_closed_ = false;
     retiring_ = false;
+    faded_ = false;
     open_.reset();
     ClearTools();
     foreground_check_pending_ = false;
@@ -544,7 +601,7 @@ class PageActions {
       popup_ = nullptr;
     }
     motion_.RestoreAccessibility();
-    scrim_.Close();
+    scrim_.CloseAfterInput();
   }
 
   void OnOwnerDeactivated() {
@@ -568,7 +625,7 @@ class PageActions {
 
   void Reposition() {
     if (open_ && (!Place() || !scrim_.Place()))
-      Dismiss();
+      Retire();
   }
 
  private:
@@ -743,6 +800,7 @@ class PageActions {
 
   void Resume() {
     retiring_ = false;
+    faded_ = false;
     motion_.RestoreAccessibility();
     panel_.IsHitTestVisible(true);
     motion_.Play(panel_, offset_, true, [] {});
@@ -750,28 +808,36 @@ class PageActions {
   }
 
   bool Place() const {
-    const auto root = anchor_.XamlRoot();
-    if (!root || !root.Content())
+    try {
+      const auto root = anchor_.XamlRoot();
+      if (!root || !popup_ || popup_.XamlRoot() != root)
+        return false;
+      const auto fit = [&](double height) {
+        return FitPopover(PopoverEdge::kBottom, anchor_, root,
+                          root.Size().Width, root.Size().Height, 304, height);
+      };
+      const auto limit = fit(root.Size().Height);
+      if (!limit || limit->height < 60)
+        return false;
+      panel_.MaxHeight(limit->height);
+      panel_.Width(limit->width);
+      panel_.Measure({static_cast<float>(limit->width),
+                      static_cast<float>(limit->height)});
+      const auto frame = fit(panel_.DesiredSize().Height);
+      if (!frame)
+        return false;
+      // An asynchronous tool result can grow the content before the next
+      // placement. Keep the bottom edge inside the same root inset.
+      panel_.MaxHeight(limit->y + limit->height - frame->y);
+      popup_.HorizontalOffset(frame->x);
+      popup_.VerticalOffset(frame->y);
+      return true;
+    } catch (const hresult_error&) {
       return false;
-    const auto transform = anchor_.TransformToVisual(root.Content());
-    const auto point = transform.TransformPoint({0, 0});
-    const double width = root.Size().Width;
-    if (width < 20 || anchor_.ActualWidth() <= 0)
-      return false;
-    const double top = point.Y + anchor_.ActualHeight() + 4;
-    const double available = root.Size().Height - top - 8;
-    if (available < 60)
-      return false;
-    panel_.MaxHeight(available);
-    const double panel_width = std::min(304.0, width - 16);
-    panel_.Width(panel_width);
-    popup_.HorizontalOffset(
-        std::clamp(point.X + anchor_.ActualWidth() - panel_width, 8.0,
-                   width - panel_width - 8.0));
-    popup_.VerticalOffset(top);
-    return true;
+    }
   }
 
+  FrameworkElement::Unloaded_revoker anchor_unloaded_;
   HWND owner_;
   Button anchor_;
   Button copy_;
@@ -818,6 +884,7 @@ class PageActions {
   std::shared_ptr<int> open_;
   bool notify_closed_ = false;
   bool retiring_ = false;
+  bool faded_ = false;
   bool foreground_check_pending_ = false;
   bool high_contrast_ = false;
   bool dark_ = false;

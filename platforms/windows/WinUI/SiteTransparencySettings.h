@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "AvenPrompt.h"
 #include "../chromium/settings_site_styles_bridge.h"
 #include "SettingsStyle.h"
 
@@ -356,6 +357,7 @@ class SiteTransparencySettings {
       dialog_ = ContentDialog();
       dialog_.XamlRoot(root_.XamlRoot());
       dialog_.Title(box_value(L"Site Transparency"));
+      winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
       dialog_.PrimaryButtonText(L"Save");
       dialog_.CloseButtonText(L"Cancel");
       dialog_.SecondaryButtonText(values.exact ? L"Reset" : L"");
@@ -515,6 +517,7 @@ class SiteTransparencySettings {
       return;
     reset_confirm_ = true;
     dialog_.Title(box_value(L"Reset Site Style?"));
+    winui::AvenPrompt::Decorate(dialog_, PromptKind::kDestructive);
     dialog_.Content(Label(
         L"Remove this site's custom rule? It will use the closest inherited or "
         L"community style. Other site rules stay as they are."));
@@ -527,6 +530,7 @@ class SiteTransparencySettings {
   void ReturnToEditor() {
     reset_confirm_ = false;
     dialog_.Title(box_value(L"Site Transparency"));
+    winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
     dialog_.Content(editor_);
     dialog_.PrimaryButtonText(L"Save");
     dialog_.CloseButtonText(L"Cancel");

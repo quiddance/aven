@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_GLANCE_QUICK_VIEW_H_
 #define AVEN_WINDOWS_WINUI_GLANCE_QUICK_VIEW_H_
 #include <memory>
+#include "AvenPrompt.h"
 #include "../chromium/settings_links_bridge.h"
 #include "GlanceWindow.h"
 #include "QuickView.h"
@@ -130,6 +131,7 @@ class GlanceQuickView final
       ContentDialog dialog;
       dialog.XamlRoot(parent->QuickViewRoot());
       dialog.Title(box_value(L"This page may have unsaved changes."));
+      winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
       dialog.PrimaryButtonText(reload ? L"Reload" : L"Leave Page");
       dialog.CloseButtonText(L"Stay on Page");
       dialog.DefaultButton(ContentDialogButton::Close);

@@ -10,6 +10,7 @@
 
 #include <winrt/Microsoft.UI.Input.h>
 
+#include "AvenPrompt.h"
 #include "../chromium/spaces_manager_bridge.h"
 #include "SidebarSpaces.h"
 
@@ -349,6 +350,16 @@ class SpacesManager {
     return nullptr;
   }
 
+  bool EditorComposing() const {
+    if (editor_ && editor_->composing())
+      return true;
+    for (const auto& [id, column] : entries_)
+      if (!column->locked && column->folder_bound &&
+          column->sidebar->FolderComposing())
+        return true;
+    return false;
+  }
+
   bool DismissModal() {
     if (CancelDrag())
       return true;
@@ -360,6 +371,10 @@ class SpacesManager {
       editor_->Close();
       return true;
     }
+    for (const auto& [id, column] : entries_)
+      if (!column->locked && column->folder_bound &&
+          column->sidebar->DismissFolderPreview())
+        return true;
     return false;
   }
 
@@ -1726,6 +1741,7 @@ class SpacesManager {
     SetFormWidth(350);
     RefreshBrushes();
     dialog_.Title(box_value(title));
+    winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
     StackPanel content;
     content.Spacing(12);
     content.Children().Append(body);

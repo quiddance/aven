@@ -3188,6 +3188,7 @@ class AvenWindow {
     dialog.XamlRoot(view_->Root().XamlRoot());
     dialog.Title(
         box_value(is_reload ? L"Reload this page?" : L"Leave this page?"));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
     constexpr auto warning = L"Changes you made may not be saved.";
     if (page_origin && *page_origin) {
       StackPanel content;
@@ -6918,6 +6919,7 @@ bool ConfirmGlanceReload(GlanceDestinationSource source,
     dialog.XamlRoot(root);
     dialog.Title(winrt::box_value(
         winrt::hstring(L"Open in “" + std::wstring(destination) + L"”?")));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
     dialog.Content(
         winrt::box_value(L"The page will reload with the destination profile’s "
                          L"cookies and logins."));
