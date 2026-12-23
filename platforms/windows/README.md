@@ -10,6 +10,65 @@ For a quicker local build using prebuilt Chromium, see the [desktop prototype in
 
 The prototype's [end-to-end runner](Tests/prototype_e2e.ps1) verifies the native sidebar, tab and window lifecycle in the Windows guest. Add `-TestHoverClose` to exercise pointer-close after a divider resize. That sequence is intermittent and remains a separate diagnostic; the default run checks the accessible close action.
 
+## Release qualification
+
+Track [QUI-159](https://linear.app/quiddance/issue/QUI-159) separately for each
+signed package. Record the archive SHA-256, Aven and Chromium versions, native
+host CPU, package CPU, physical or virtual machine, Windows edition, build and
+UBR, graphics adapter, driver, actual acceleration mode and fixture results.
+Mark each missing observation untested. Keep profiles and raw credentials out
+of the record.
+
+| Target | Evidence available on 23 December 2026 | Still required |
+| --- | --- | --- |
+| Windows 10 1809 x64, build 17763 | Intended floor in the WinUI project | Native AMD64 first install, earliest working UBR and Direct3D with staged `d3dcompiler_47.dll` and system UCRT |
+| Windows 11 x64 | Standalone Swift and WinUI checks under ARM emulation | Integrated package on native AMD64 hardware |
+| Windows 11 ARM64 | Development builds in the ARM64 VM | Signed package in a clean guest and on ARM64 hardware with physical GPU and capture devices |
+
+**Host preflight.** Follow [update packaging](../../docs/APP_UPDATES.md)
+for configuration and signing. Keep the exact qualified `custos.dll` with
+`Custos/receipt.json` and its entire `licenses/` tree. Any change to that
+DLL, including signing, needs a matching qualified SDK receipt. Run from
+the repository root with `ARCH=arm64` or `ARCH=amd64` (the build calls it
+`x64`). Use a fresh output path outside the candidate directory.
+
+```sh
+python3 -m unittest tools.tests.test_windows_updater_package.WindowsReleaseTests
+python3 tools/package_update.py pack --root "$CANDIDATE" --os windows --arch "$ARCH" \
+  --url "$AVEN_ARTIFACT_URL" --output "$ARCHIVE"
+```
+
+`pack` checks the PE headers of the launcher, helper, engine, `chrome_elf.dll`,
+`d3dcompiler_47.dll` and selected app-local libraries. It also checks the
+update settings, icon font, Chromium data and locale files, staged
+notices and Custos receipt. It rejects Widevine-named directories and DLLs.
+It cannot establish a complete import graph, effective build flags, signatures,
+license clearance or runtime behavior. Check dependency, asset, trademark and
+distribution records separately, including Chromium, Swift, Windows App SDK,
+media components and the [private storage provider](vault/README.md).
+
+**Clean Windows runs.** Use an isolated test account and disposable installation
+and profile. Repeat the following on each supported target with ordinary GPU
+settings and a separate software fallback run. Record the actual mode in
+`chrome://gpu`. Keep fallback results separate from hardware acceleration.
+
+| Check | Procedure and expected result |
+| --- | --- |
+| Startup and sandbox | Run [install access tests](Tests/install_access_test.ps1) against an owned temporary output. Check the installer grants both sandbox capabilities throughout the release tree. Open the actual shortcut and bare `Aven.exe`. Verify one WinUI entry, live page paint, input, sandboxed renderers and no sandbox-disabling switches. Relaunch after normal quit and check the saved Space and tabs. [Pinned smoke](#pinned-chromium-smoke) exercises development `chrome.exe` only. |
+| Playback and capture | Serve the existing [local fixtures](../../tools/fixtures/README.md) with `python -m http.server 8765 --bind 127.0.0.1 --directory tools/fixtures`. At `http://127.0.0.1:8765/`, exercise `tab-media.html` audio and video, then **Play video**, **Use devices** and **Stop devices** in `pip.html`. Verify deny, allow and release. Record physical capture separately from simulated input. |
+| Codec boundaries | Record actual playback or a recoverable unsupported result for `native-media.mp4` and `native-audio.aac`. Compare decoder details with the build and notices. Inspect effective GN arguments for both Widevine flags set to false. Verify a Widevine request remains unavailable and the page stays responsive. `protected-media.html` exercises Clear Key only. |
+| Recovery | Rehearse a valid update, a rejected artifact and a failed replacement in disposable installations. Check the original stays usable or is restored, the profile survives, and restart opens WinUI with intact sandbox access. Follow [interrupted update recovery](../../docs/APP_UPDATES.md#connect-a-native-host) if required. |
+| Accessibility | Repeat launch, permission and update flows with keyboard, pointer and Narrator, then with animation effects off. Check focus, readable progress and retry or cancel after errors. Reject blank windows, repeated loading and duplicate launcher entries. |
+
+**Open release blockers.** At Aven `57afef48`, the [Windows entry point](chromium/pinned_winui_startup.patch)
+requires Aven switches while [updater relaunch](../../updater/platform.go)
+starts `Aven.exe` without arguments. [Update staging](../../updater/install.go)
+extracts beside the installation, outside its inherited [sandbox grants](install_access.ps1).
+Prove correct startup and access after replacement before sign-off. This review
+used QUI-159, the linked Aven sources, [desktop staging](../desktop/build.py)
+and [Windows packaging tests](../../tools/tests/test_windows_updater_package.py)
+on 23 December 2026. No release run is implied.
+
 ## Run installed Aven
 
 From the repository, run `make windows-run` (`make run-windows` is an alias).

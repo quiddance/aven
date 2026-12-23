@@ -18,6 +18,25 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = ("darwin", "linux", "windows")
 ARCHITECTURES = ("amd64", "arm64")
+WINDOWS_LIBRARIES = (
+    "chrome.dll",
+    "chrome_elf.dll",
+    "d3dcompiler_47.dll",
+    "AvenWinUI.dll",
+    "AvenCoreDesktopBridge.dll",
+    "swiftCore.dll",
+    "FoundationNetworking.dll",
+    "FoundationXML.dll",
+    "aven_adblock.dll",
+    "custos.dll",
+)
+WINDOWS_NOTICES = (
+    "AvenIcons-LICENSE.txt",
+    "Arc-Import-LICENSE.txt",
+    "ContentBlockingNotices.txt",
+    "ContentBlockingEngine-LICENSE.txt",
+    "ZenInternetStyles-LICENSE.txt",
+)
 
 
 def check_linux_vault(root, arch):
@@ -60,6 +79,18 @@ def https(value):
     return value
 
 
+def update_settings(version, feed, public_key):
+    if not all(isinstance(value, str) for value in (version, feed, public_key)):
+        raise ValueError("The update configuration requires a version, feed and public key")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) or any(
+        int(part) > 0xFFFFFFFF for part in version.split(".")
+    ):
+        raise ValueError("Use a numeric major.minor.patch version")
+    if len(base64.b64decode(public_key, validate=True)) != 32:
+        raise ValueError("The release public key must be a base64 Ed25519 public key")
+    return {"version": version, "feed": https(feed), "publicKey": public_key}
+
+
 def paths(root, platform):
     if platform == "darwin":
         if root.suffix != ".app" or (root.parent / "libchrome_dll.dylib").exists():
@@ -72,6 +103,89 @@ def paths(root, platform):
     if platform == "windows":
         return root / "Aven.exe", root / "aven-updater.exe", root / "AvenUpdate.json"
     return root / "aven", root / "aven-updater", root / "AvenUpdate.json"
+
+
+def check_windows_image(path, machine):
+    """Read only the DOS, COFF and PE32+ identifiers, even for a large chrome.dll."""
+    with path.open("rb") as source:
+        dos = source.read(64)
+        offset = int.from_bytes(dos[60:64], "little")
+        if len(dos) != 64 or dos[:2] != b"MZ" or offset < 64:
+            raise ValueError(f"Invalid Windows image: {path.name}")
+        source.seek(offset)
+        header = source.read(26)
+    sections = int.from_bytes(header[6:8], "little")
+    optional_size = int.from_bytes(header[20:22], "little")
+    flags = int.from_bytes(header[22:24], "little")
+    if (
+        len(header) != 26
+        or header[:4] != b"PE\0\0"
+        or int.from_bytes(header[4:6], "little") != machine
+        or not sections
+        or optional_size < 112
+        or offset + 24 + optional_size + 40 * sections > path.stat().st_size
+        or header[24:26] != b"\x0b\x02"
+        or not flags & 0x0002  # IMAGE_FILE_EXECUTABLE_IMAGE
+        or bool(flags & 0x2000) != (path.suffix.lower() == ".dll")
+    ):
+        raise ValueError(f"Windows architecture or image type mismatch: {path.name}")
+
+
+def check_windows_runtime(root, arch, entries):
+    if __package__:
+        from . import windows_custos
+    else:
+        import windows_custos
+
+    for path in entries:
+        if path.is_symlink():
+            raise ValueError(f"Unsupported release symlink: {path.relative_to(root)}")
+        if "widevine" in path.name.lower() and (path.is_dir() or path.suffix.lower() == ".dll"):
+            raise ValueError(f"Widevine must be excluded from the release: {path.relative_to(root)}")
+
+    def required(path):
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty Windows release file: {path.relative_to(root)}")
+        return path
+
+    sdk_arch = "x64" if arch == "amd64" else arch
+    _, machine = windows_custos.TARGETS[sdk_arch]
+    executable, helper, config = paths(root, "windows")
+    for path in (executable, helper, *(root / name for name in WINDOWS_LIBRARIES)):
+        check_windows_image(required(path), machine)
+    if required(config).stat().st_size > 8192:  # updater/feed.go readConfig
+        raise ValueError("AvenUpdate.json exceeds the updater's configuration limit")
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("Expected an object in AvenUpdate.json")
+    update_settings(settings.get("version"), settings.get("feed"), settings.get("publicKey"))
+    required(root / "icudtl.dat")
+    required(root / "resources.pak")
+    required(root / "AvenIcons.ttf")
+    if not any(path.is_file() and path.stat().st_size for path in (root / "locales").glob("*.pak")):
+        raise ValueError("Missing Windows Chromium locale packs")
+    for name in WINDOWS_NOTICES:
+        if not required(root / name).read_bytes().strip():
+            raise ValueError(f"Empty Windows notice: {name}")
+
+    sdk = root / "Custos"
+    receipt = json.loads(required(sdk / "receipt.json").read_text(encoding="utf-8"))
+    windows_custos.validate_qualification(receipt, sdk_arch)
+    files = receipt["files"]
+    if windows_custos.digest(root / "custos.dll") != files.get("bin/custos.dll"):
+        raise ValueError("Windows custos.dll differs from its qualified SDK receipt")
+    # Match by package-relative name. Never open a path supplied by the receipt.
+    notices = {name for name in files if name.startswith("licenses/")}
+    notices.update(name for name in windows_custos.SOURCES if name.startswith("licenses/"))
+    for path in (sdk / "licenses").rglob("*"):
+        if not path.is_file():
+            continue
+        name = path.relative_to(sdk).as_posix()
+        if windows_custos.digest(required(path)) != files.get(name):
+            raise ValueError(f"Windows Custos notice differs from its receipt: {name}")
+        notices.remove(name)
+    if notices:
+        raise ValueError(f"Missing Windows Custos notice: {min(notices)}")
 
 
 def windows_updater_source(directory, arch):
@@ -112,19 +226,12 @@ def configure(args):
     executable, helper, config = paths(root, args.os)
     if not executable.is_file():
         raise ValueError("The release installation is missing the browser executable")
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.version) or any(
-        int(part) > 0xFFFFFFFF for part in args.version.split(".")
-    ):
-        raise ValueError("Use a numeric major.minor.patch version")
+    settings = update_settings(args.version, args.feed, args.public_key)
     if args.os == "darwin":
         with (root / "Contents/Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
             if info.get("CFBundleShortVersionString") != args.version:
                 raise ValueError("The macOS bundle version must match the update version")
-    key = base64.b64decode(args.public_key, validate=True)
-    if len(key) != 32:
-        raise ValueError("The release public key must be a base64 Ed25519 public key")
-    settings = {"version": args.version, "feed": https(args.feed), "publicKey": args.public_key}
     with tempfile.TemporaryDirectory(prefix="aven-updater-build-") as directory:
         binary = Path(directory) / helper.name
         subprocess.run(
@@ -154,11 +261,14 @@ def pack(args):
         check_linux_vault(root, args.arch)
     if args.os == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(root)], check=True)
+    entries = sorted(root.rglob("*"))
+    if args.os == "windows":
+        check_windows_runtime(root, args.arch, entries)
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".aven-artifact-", delete=False) as stream:
         temporary = Path(stream.name)
         try:
             with tarfile.open(fileobj=stream, mode="w:gz", compresslevel=6) as archive:
-                for entry in sorted(root.rglob("*")):
+                for entry in entries:
                     name = entry.relative_to(root).as_posix()
                     if (
                         "\\" in name
@@ -193,8 +303,11 @@ def pack(args):
             size = temporary.stat().st_size
             if size > 4 << 30:
                 raise ValueError("The archive exceeds the updater’s download limit")
+            checksum = hashlib.sha256()
             with temporary.open("rb") as source:
-                digest = hashlib.file_digest(source, "sha256").hexdigest()
+                while chunk := source.read(1024 * 1024):
+                    checksum.update(chunk)
+            digest = checksum.hexdigest()
             os.replace(temporary, output)
         finally:
             temporary.unlink(missing_ok=True)

@@ -198,20 +198,25 @@ def verified_files(package: Path) -> dict:
     return receipt
 
 
-def validate(package: Path, arch: str, *, native_sources: bool = True) -> dict:
-    receipt = verified_files(package)
+def validate_qualification(receipt: dict, arch: str) -> None:
+    """Check the build evidence shared by the SDK package and staged runtime."""
+    results = {"schema": 1, "abi": 1, "sqlite": 1, "c_abi_exit": 0, "hardware_c_abi_exit": 0, "sqlite_exit": 0}
     if (
-        receipt["schema"] != 1
-        or receipt["target"] != TARGETS[arch][0]
-        or receipt["abi"] != 1
-        or receipt["sqlite"] != 1
-        or receipt["c_abi_exit"] != 0
-        or receipt.get("hardware_c_abi_exit") != 0
-        or receipt["sqlite_exit"] != 0
-        or receipt["source_before"] != receipt["source_after"]
+        not isinstance(receipt, dict)
+        or receipt.get("target") != TARGETS[arch][0]
+        or any(type(receipt.get(key)) is not int or receipt[key] != expected for key, expected in results.items())
+        or not isinstance(receipt.get("files"), dict)
+        or not isinstance(receipt.get("source_before"), dict)
+        or not receipt["source_before"]
+        or receipt["source_before"] != receipt.get("source_after")
         or receipt.get("package_source_before") != receipt.get("package_source_after")
     ):
-        raise ValueError("Package lacks matching ABI1/SQLite/runtime/source qualification")
+        raise ValueError("Custos receipt lacks matching ABI1/SQLite/runtime/source qualification")
+
+
+def validate(package: Path, arch: str, *, native_sources: bool = True) -> dict:
+    receipt = verified_files(package)
+    validate_qualification(receipt, arch)
     sources = {name: path for name, path in SOURCES.items() if native_sources or not path.startswith("windows/")}
     if not ({"bin/custos.dll", *sources} <= receipt["files"].keys()):
         raise ValueError("Package is missing its SDK headers, adapter or notices")
