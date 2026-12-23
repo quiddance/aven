@@ -205,6 +205,35 @@ final class LiveFoldersTests: XCTestCase {
     }
 
     @MainActor
+    func testQueuedDiscoveryRechecksProfileOptOutBeforeReadingPage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://github.com/a/b")))
+        store.workspace.spaces[0].tabs = [tab]
+        let page = TestPage(tab.id.uuidString)
+        page.url = tab.url
+        store.pages[tab.id] = page
+        let client = LiveFolders(store: store)
+        defer { client.stop() }
+
+        // Change consent in the same main-actor turn, before the queued task can run.
+        client.discoverAvailable()
+        store.updateProfilePreferences(store.space.profileID) {
+            var preferences = LiveFolderPreferences()
+            preferences.automaticConnections = false
+            $0.liveFolders = preferences
+        }
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(page.essentialExtractions, 0)
+
+        store.updateProfilePreferences(store.space.profileID) { $0.liveFolders?.automaticConnections = true }
+        client.discoverAvailable()
+        for _ in 0..<100 where page.essentialExtractions == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(page.essentialExtractions, 1)
+    }
+
+    @MainActor
     func testAutomaticDiscoveryRequiresSignedInEvidenceAndHonorsProfileOptOut() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let engine = TestEngine()
