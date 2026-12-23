@@ -1248,6 +1248,13 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
 
   void ShowRegularWindow(Desktop& source, const std::string& target_tab = {});
 
+#if BUILDFLAG(IS_WIN)
+  bool PrimaryIsOrWillBeParked() const {
+    return primary_parked_ || (restoring_regular_ && saved_regular_layout_ &&
+                               saved_regular_layout_->primary_hidden);
+  }
+#endif
+
   bool ParkPrimaryIfChildExists(Desktop& source) {
 #if BUILDFLAG(IS_WIN)
     if (regular_windows_.empty() || window_.get() != &source)
@@ -1553,8 +1560,12 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
       if (owner && owner.get() != window_.get())
         owner->Update();
     }
-    if (regular_windows_.empty() && std::exchange(primary_parked_, false))
+    if (regular_windows_.empty() && std::exchange(primary_parked_, false)) {
       window_->ActivateRegularWindow();
+      // A child may have been the sole live host of our saved selection.
+      if (!window_->active() && window_->CanTraversePageFocus())
+        window_->RestoreTabs(false);
+    }
     SaveRegularLayout(*window_);
   }
 
@@ -12674,7 +12685,21 @@ std::optional<int32_t> Desktop::RegularPageHost(
     if (owner->RegularWindowHasForeground())
       focused = static_cast<int32_t>(i);
   }
-  return swift_workspace_->RegularPageHost(tab, children, visible, focused);
+  const auto host =
+      swift_workspace_->RegularPageHost(tab, children, visible, focused);
+#if BUILDFLAG(IS_WIN)
+  // A parked primary cannot hand off a live page. Resolve a shared selection
+  // against its children before creating the page, even while the primary
+  // still has foreground during startup. Keep primary-only pages reserved.
+  if (host == 0 && parts_ && parts_->PrimaryIsOrWillBeParked()) {
+    visible.front() = 0;
+    const auto child =
+        swift_workspace_->RegularPageHost(tab, children, visible, focused);
+    if (visible_only || child != -1)
+      return child;
+  }
+#endif
+  return host;
 }
 
 bool Desktop::OwnsTab(std::string_view id) const {

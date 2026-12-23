@@ -1738,7 +1738,9 @@ class WindowsWindow final : public Desktop,
         backdrop ? std::optional(WinUISpaceBackdrop(*backdrop, tint))
                  : std::nullopt;
     const auto normal = frame ? NativePrimaryFrame(*frame) : std::nullopt;
-    if (frame && !normal) {
+    // A saved frame may be outside Win32's range or round to an empty
+    // rectangle. Let WinUI use its default placement and keep the selection.
+    if (frame && !normal && mode != RegularWindowOpenMode::kRestore) {
       std::move(regular_child_ready_).Run(false);
       return;
     }

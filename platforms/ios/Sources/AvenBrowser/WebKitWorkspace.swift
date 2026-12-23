@@ -192,7 +192,7 @@
             do {
                 initial = try Workspace.loadMobile(from: stateURL, migrateURLCredentials: true)
                 if !workspaceExists && !bypassOnboarding { initial.onboardingPending = true }
-                initial.applyMobileStartupSelection()
+                initial.applyStartupSelection()
             } catch {
                 initial = Workspace()
                 canSave = false
