@@ -4563,6 +4563,10 @@ class AvenWindow {
         }
       });
     }
+    // A rapid switch out and back can restore this owner before the deferred
+    // check. An in-flight reveal may no longer hand focus to the old row.
+    if (view_)
+      view_->InterruptSelectedTabReveal();
   }
 
   static LRESULT CALLBACK WindowSubclass(HWND hwnd,

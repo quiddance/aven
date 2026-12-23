@@ -115,8 +115,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         if (!self->window_ || self->close_queued_ ||
             self->application_quit_key_)
           return;
-        if (args.WindowActivationState() == WindowActivationState::Deactivated)
+        if (args.WindowActivationState() ==
+            WindowActivationState::Deactivated) {
+          if (self->split_surface_)
+            self->split_surface_->InterruptSelectedTabReveal();
           self->StopSidebarMotion();
+        }
         self->ApplyTheme();
         if (args.WindowActivationState() ==
                 WindowActivationState::Deactivated &&
@@ -2130,6 +2134,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     sidebar_motion_width_ = width;
     sidebar_motion_height_ = height;
     sidebar_motion_dpi_ = dpi;
+    if (changed && !shown && split_surface_)
+      split_surface_->InterruptSelectedTabReveal();
     if (changed && !shown && root_.XamlRoot() && key_.window &&
         GetForegroundWindow() == key_.window && IsWindowEnabled(key_.window) &&
         GetWindowThreadProcessId(key_.window, nullptr) ==
