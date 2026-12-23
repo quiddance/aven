@@ -3766,6 +3766,8 @@ class WindowsWindow final : public Desktop,
         (message.hwnd == host_ || IsChild(host_, message.hwnd)) &&
         prompt_key_ && prompt_key_(host_, message.wParam))
       return true;
+    if (!web_prompt_.id() && CancelTabWindowDragForEscape(message))
+      return true;
     if (reader_ && reader_->showing && !pinned_page_action_target_ &&
         !command_open_ && !web_prompt_.id() && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
@@ -4600,10 +4602,12 @@ class WindowsWindow final : public Desktop,
     TabWindowDragMode mode = TabWindowDragMode::kInside;
     bool released = false, accepted = false, had_selection = false;
     bool from_menu = false;
+    bool snapshot_requested = false;
     base::WeakPtr<WindowsWindow> target;
     HWND target_owner = nullptr;
     raw_ptr<void> target_context = nullptr;
     uint64_t target_revision = 0, target_input = 0;
+    RECT screen_cue{};
     std::string before;
     uint64_t before_ticket = 0;
   };
@@ -11943,7 +11947,7 @@ class WindowsWindow final : public Desktop,
     if (old->target && tab_window_drag_api_)
       tab_window_drag_api_->cue(old->target_owner, old->target_context,
                                 old->owner, old->context, serial, nullptr);
-    if (window && invalidate && tab_window_drag_api_)
+    if (window && invalidate && serial && tab_window_drag_api_)
       tab_window_drag_api_->invalidate(old->owner, old->context, serial);
   }
 
@@ -11952,12 +11956,31 @@ class WindowsWindow final : public Desktop,
       RetireTabWindowDrag(serial, false);
   }
 
+  bool CancelTabWindowDragForEscape(const MSG& message) {
+    // Page focus can stay outside the Sidebar Island throughout a drag.
+    if (message.message != WM_KEYDOWN || message.wParam != VK_ESCAPE ||
+        !host_ || GetForegroundWindow() != host_ ||
+        (message.hwnd != host_ && !IsChild(host_, message.hwnd) &&
+         GetAncestor(message.hwnd, GA_ROOTOWNER) != host_))
+      return false;
+    if (!tab_window_drag_)
+      return tab_window_drag_bound_ && tab_window_drag_api_ &&
+             tab_window_drag_api_->invalidate(host_, PinnedSettingsContext(),
+                                              0);
+    if (!tab_window_drag_->serial || tab_window_drag_->owner != host_ ||
+        tab_window_drag_->from_menu || tab_window_drag_->released ||
+        tab_window_drag_->accepted)
+      return false;
+    RetireTabWindowDrag(tab_window_drag_->serial, true);
+    return true;
+  }
+
   void ValidateTabWindowDrag() {
     if (tab_window_drag_ &&
         (!CurrentTabWindowDrag(tab_window_drag_->target.get()) ||
          (tab_window_drag_->mode == TabWindowDragMode::kForeignWindow &&
-          tab_window_drag_->target &&
-          (!tab_window_drag_->target->SupportsRegularTabWindows() ||
+          (!tab_window_drag_->target ||
+           !tab_window_drag_->target->SupportsRegularTabWindows() ||
            tab_window_drag_->target->host_ != tab_window_drag_->target_owner ||
            tab_window_drag_->target->PinnedSettingsContext() !=
                tab_window_drag_->target_context)))) {
@@ -12134,13 +12157,22 @@ class WindowsWindow final : public Desktop,
       drag.context = PinnedSettingsContext();
       drag.serial = serial;
       tab_window_drag_ = std::move(drag);
-      CaptureTabWindowSnapshot(serial);
-      if (!lifetime || !tab_window_drag_ || tab_window_drag_->serial != serial)
-        return false;
     }
     if (!CurrentTabWindowDrag() || tab_window_drag_->accepted ||
         tab_window_drag_->source.target.ticket != row_ticket ||
         tab_window_drag_ticket_ == std::numeric_limits<uint64_t>::max())
+      return false;
+    // A stationary release must consume the advertised insertion, never a
+    // replacement row or a new detached window behind a retired receiver.
+    const auto previous_mode = tab_window_drag_->mode;
+    const bool same_point = released && tab_window_drag_->point.x == point.x &&
+                            tab_window_drag_->point.y == point.y &&
+                            (tab_window_drag_->ticket ||
+                             previous_mode == TabWindowDragMode::kRefused);
+    const auto previous_target = tab_window_drag_->target;
+    if ((previous_mode == TabWindowDragMode::kForeignWindow &&
+         !previous_target) ||
+        (same_point && previous_mode == TabWindowDragMode::kRefused))
       return false;
     if (tab_window_drag_->target) {
       tab_window_drag_api_->cue(tab_window_drag_->target_owner,
@@ -12157,6 +12189,15 @@ class WindowsWindow final : public Desktop,
     if (PtInRect(&source_frame, point)) {
       mode = TabWindowDragMode::kInside;
     } else {
+      // Keep an ordinary in-window reorder free of page capture. Re-entry
+      // keeps the same image and a missing surface uses the title fallback.
+      if (!released && !tab_window_drag_->snapshot_requested) {
+        tab_window_drag_->snapshot_requested = true;
+        CaptureTabWindowSnapshot(serial);
+        if (!lifetime || !tab_window_drag_ ||
+            tab_window_drag_->serial != serial || !CurrentTabWindowDrag())
+          return false;
+      }
       const HWND hit = WindowFromPoint(point);
       HWND root = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
       if (IsNativeOwner(root, L"AvenSidebarDragGhost")) {
@@ -12187,11 +12228,23 @@ class WindowsWindow final : public Desktop,
         if (!lifetime || !tab_window_drag_ ||
             tab_window_drag_->serial != serial)
           return false;
+        if (same_point &&
+            (previous_target.get() != target ||
+             tab_window_drag_->target_owner != target->host_ ||
+             tab_window_drag_->target_context !=
+                 target->PinnedSettingsContext() ||
+             tab_window_drag_->target_revision !=
+                 target->pinned_sidebar_ticket_ ||
+             tab_window_drag_->before != drop.before_tab ||
+             tab_window_drag_->before_ticket != drop.row_ticket ||
+             !EqualRect(&tab_window_drag_->screen_cue, &drop.screen_cue)))
+          return false;
         tab_window_drag_->target = target->weak_factory_.GetWeakPtr();
         tab_window_drag_->target_owner = target->host_;
         tab_window_drag_->target_context = target->PinnedSettingsContext();
         tab_window_drag_->target_revision = target->pinned_sidebar_ticket_;
         tab_window_drag_->target_input = target->tab_window_input_;
+        tab_window_drag_->screen_cue = drop.screen_cue;
         tab_window_drag_->before = drop.before_tab;
         tab_window_drag_->before_ticket = drop.row_ticket;
         const bool cue =
@@ -12217,6 +12270,8 @@ class WindowsWindow final : public Desktop,
     }
     if (!lifetime || !tab_window_drag_ || tab_window_drag_->serial != serial ||
         !CurrentTabWindowDrag())
+      return false;
+    if (same_point && previous_mode != mode)
       return false;
     tab_window_drag_->ticket =
         mode == TabWindowDragMode::kRefused ? 0 : ++tab_window_drag_ticket_;
@@ -12260,7 +12315,8 @@ class WindowsWindow final : public Desktop,
           target->pinned_sidebar_ticket_ != tab_window_drag_->target_revision ||
           target->tab_window_input_ != tab_window_drag_->target_input ||
           drop.row_ticket != tab_window_drag_->before_ticket ||
-          drop.before_tab != tab_window_drag_->before)
+          drop.before_tab != tab_window_drag_->before ||
+          !EqualRect(&tab_window_drag_->screen_cue, &drop.screen_cue))
         return fail();
       const std::string before = tab_window_drag_->before;
       const auto subject = *tab_window_drag_;
@@ -23889,6 +23945,10 @@ class WindowsWindow final : public Desktop,
     VLOG(1) << "Aven private lifecycle owner_closed private_key="
             << !!private_key_.window;
     RetirePresentation();
+    const auto owner = weak_factory_.GetWeakPtr();
+    RetireTabWindowDrags();
+    if (!owner)
+      return;
     weak_factory_.InvalidateWeakPtrs();
     RetireQuickViewPresentation(QuickViewEnd::kOwnerRetired, false);
     pinned_library_.reset();

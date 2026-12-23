@@ -22,6 +22,8 @@ class SplitVisualTests(unittest.TestCase):
             PEER.method(sidebar, marker)
             for marker in (
                 "bool OwnsSplitDropCapture(",
+                "bool InvalidateTabWindowDrag(",
+                "bool DragActive(",
                 "Button CurrentDragSourceControl(",
                 "static bool HasDragPointerCapture(",
                 "bool IsCurrentTabDragControl(",
@@ -59,7 +61,11 @@ struct Sidebar {
 """
             + declarations
             + r"""
-struct Drag {uint64_t serial=9;bool started=true,canceled=false,released=false;uint32_t pointer=7;std::optional<Row>split_source;weak_ref<Button>source_control;std::string id="source";SidebarRowKind source_kind=SidebarRowKind::kRegular;uint64_t source_ticket=12;bool source_return=false;uint64_t batch_epoch=0;};
+struct Drag {uint64_t serial=9;bool started=true,canceled=false,released=false,committing=false,finishing=false;uint32_t pointer=7;std::optional<Row>split_source;weak_ref<Button>source_control;std::string id="source";SidebarRowKind source_kind=SidebarRowKind::kRegular;uint64_t source_ticket=12;bool source_return=false;uint64_t batch_epoch=0;};
+std::shared_ptr<int>lifetime_=std::make_shared<int>(0);
+struct {bool preview=true;}window_drag_callbacks_;
+bool CancelDrag(){return drag_->canceled=true;}
+void EndDrag(){drag_.reset();}
 bool selected=false;uint64_t batch_generation_=3,batch_ticket_=7,batch_pending_=0;
 bool InBatch(const std::string& id) const { return selected && id=="source"; }
 struct Controls {bool root=true;Button button,pin_return;};
@@ -84,6 +90,12 @@ int main(){
   assert(!s.Draggable(s.last_[0]) && !s.CurrentDragSourceControl());
   s.selected=true;s.drag_->batch_epoch=s.batch_generation_;
   assert(s.CurrentDragSourceControl() && !owns());
+  // A held group can be canceled from page focus without gaining split
+  // or tear-off authority. A stale pointer or selection cannot claim Escape.
+  assert(s.InvalidateTabWindowDrag(0) && s.drag_->canceled && s.selected);
+  s.drag_->canceled=false;
+  state->captures.items[0].id=8;assert(!s.InvalidateTabWindowDrag(0));state->captures.items[0].id=7;
+  ++s.batch_generation_;assert(!s.InvalidateTabWindowDrag(0));--s.batch_generation_;
   ++s.batch_generation_;assert(!s.CurrentDragSourceControl());--s.batch_generation_;
   s.batch_pending_=8;assert(!s.CurrentDragSourceControl());s.batch_pending_=0;
   s.last_[0].ticket=s.drag_->source_ticket=0;assert(!s.CurrentDragSourceControl());

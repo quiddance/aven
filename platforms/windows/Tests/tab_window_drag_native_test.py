@@ -255,6 +255,9 @@ int main(){
                 "bool CurrentTabWindowDrag(",
                 "void RetireTabWindowDrag(",
                 "void CancelTabWindowDrag(",
+                "void ValidateTabWindowDrag(",
+                "void RetireTabWindowDrags(",
+                "bool CancelTabWindowDragForEscape(",
                 "bool ReadTabWindowDropTarget(",
                 "bool CommitTabWindowDrag(",
                 "bool StartTabWindowDetach(",
@@ -282,10 +285,13 @@ struct Handle{int value;Handle(int v=0):value(v){}Handle(std::nullptr_t):value(0
  explicit operator bool()const{return value!=0;}friend bool operator==(Handle,Handle)=default;};
 using HWND=Handle;struct Desktop{};struct WindowsWindow;
 struct POINT{int x=0,y=0;};struct RECT{int left=0,top=0,right=0,bottom=0;};
-using DWORD=unsigned long;constexpr int GA_ROOT=1,GW_HWNDNEXT=2;int hit_root=0;
+bool EqualRect(const RECT*a,const RECT*b){return a->left==b->left&&a->right==b->right&&a->top==b->top&&a->bottom==b->bottom;}
+using DWORD=unsigned long;constexpr int GA_ROOT=1,GW_HWNDNEXT=2,GA_ROOTOWNER=3;int hit_root=0;
+constexpr int WM_KEYDOWN=100,VK_ESCAPE=27;struct MSG{HWND hwnd;int message,wParam;};
+bool IsChild(HWND owner,HWND child){return owner==1&&child==4;}
 bool GetWindowRect(HWND h,RECT*r){*r=h==1?RECT{0,0,100,100}:RECT{200,0,300,100};return true;}
 bool PtInRect(const RECT*r,POINT p){return p.x>=r->left&&p.x<r->right&&p.y>=r->top&&p.y<r->bottom;}
-HWND WindowFromPoint(POINT){return hit_root;}HWND GetAncestor(HWND h,int){return h;}
+HWND WindowFromPoint(POINT){return hit_root;}HWND GetAncestor(HWND h,int mode){return mode==GA_ROOTOWNER&&h==5?HWND(1):h;}
 HWND GetWindow(HWND,int){return 0;}int GetWindowThreadProcessId(HWND h,DWORD*p){if(p)*p=h==10?2:1;return 1;}
 DWORD GetCurrentProcessId(){return 1;}bool IsNativeOwner(HWND h,const wchar_t*){return h==66;}
 
@@ -322,9 +328,9 @@ struct TabWindowDropTarget{char before_tab[37]{};uint64_t row_ticket=0;RECT scre
 struct Lease {Captured source;std::string ui_id="tab",space="space";base::WeakPtr<Widget>widget;base::WeakPtr<Page>selected;
  base::WeakPtr<View>unused;struct Native{void*p;Native(void*v=nullptr):p(v){}void*get()const{return p;}explicit operator bool()const{return p;}}native_view;
  void*profile=nullptr;HWND owner=1;void*context=nullptr;uint64_t serial=0,input=4;bool accepted=false,had_selection=true,from_menu=false;std::string tab="tab";
- uint64_t ticket=3;bool released=true;POINT point;TabWindowDragMode mode=TabWindowDragMode::kForeignWindow;
+ uint64_t ticket=0;bool released=false;POINT point;TabWindowDragMode mode=TabWindowDragMode::kInside;
  base::WeakPtr<WindowsWindow>target;HWND target_owner=0;void*target_context=nullptr;
- uint64_t target_revision=1,target_input=4,before_ticket=9;std::string before;};
+ uint64_t target_revision=1,target_input=4,before_ticket=9;std::string before;bool snapshot_requested=false;RECT screen_cue{};};
 using TabWindowDrag=Lease;
 struct Api {std::function<bool(HWND,void*,HWND,void*,uint64_t,const void*)>cue;
  std::function<bool(HWND,void*,uint64_t)>invalidate;
@@ -338,6 +344,7 @@ struct WindowsWindow:Desktop{bool alive=true,supported=true,eligible=true;HWND h
  struct Sidebar{std::string space="space";std::map<std::string,Target>targets;}pinned_sidebar_;
  uint64_t pinned_sidebar_ticket_=1;bool receive=true;int saves=0,presents=0;Page*selected=&page;
  std::optional<Lease>tab_window_drag_;Api*tab_window_drag_api_=nullptr;
+ bool tab_window_drag_bound_=true;
  base::Factory<WindowsWindow>weak_factory_{this};
  uint64_t tab_window_drag_ticket_=10;bool profile_allowed=true,capture_allowed=true,can_open=true,start_allowed=false,immediate=false;
  int snapshots=0;std::vector<base::WeakPtr<WindowsWindow>>owners;
@@ -364,7 +371,8 @@ struct WindowsWindow:Desktop{bool alive=true,supported=true,eligible=true;HWND h
   if(!start_allowed)return false;++starts;last_menu=menu;last_serial=serial;ready_current=current;ready_done=done;
   if(immediate)done(true);return true;}
  void Start(){Lease l;l.source.target.page=&page;l.selected=&page;l.widget=&widget;l.native_view={page.view.GetNativeView()};
- l.profile=page.profile;l.context=context;l.serial=7;tab_window_drag_=l;page.delegate=this;}
+ l.profile=page.profile;l.context=context;l.serial=7;l.ticket=3;l.released=true;
+ l.mode=TabWindowDragMode::kForeignWindow;tab_window_drag_=l;page.delegate=this;}
 ACTUAL
 };
 int main(){
@@ -402,12 +410,13 @@ int main(){
  {WindowsWindow s,t;Api a;configure(s,t,a);TabWindowDropTarget drop;assert(s.ReadTabWindowDropTarget(t,{},&drop));
   a.target=[](auto,auto,auto,TabWindowDropTarget*out){std::memset(out->before_tab,'x',37);return true;};assert(!s.ReadTabWindowDropTarget(t,{},&drop));
   a.target=[](auto,auto,auto,TabWindowDropTarget*out){*out={};std::memcpy(out->before_tab,"malformed",10);return true;};assert(!s.ReadTabWindowDropTarget(t,{},&drop));}
- for(int failure=0;failure<5;++failure){WindowsWindow s,t;Api a;configure(s,t,a);
+ for(int failure=0;failure<6;++failure){WindowsWindow s,t;Api a;configure(s,t,a);
   if(failure==0)t.pinned_sidebar_.targets[id].ticket=10;
   if(failure==1)t.pinned_sidebar_.targets[id].kind=SidebarRowKind::kPin;
   if(failure==2)t.receive=false;
   if(failure==3)a.target=[&](auto,auto,auto,auto*){s.tab_window_drag_.reset();return true;};
   if(failure==4)t.alive=false;
+  if(failure==5)t.pinned_sidebar_.targets[id].local=false;
   TabWindowDropTarget drop;assert(!s.ReadTabWindowDropTarget(t,{},&drop));}
  {WindowsWindow s,t;Api a;configure(s,t,a);assert(s.CommitTabWindowDrag(1,7,3));assert(t.saves==1&&t.presents==1&&foreground==2);}
  for(int failure=0;failure<4;++failure){WindowsWindow s,t;Api a;configure(s,t,a);
@@ -415,6 +424,72 @@ int main(){
    if(failure==0)s.page.document=false;if(failure==1)s.eligible=false;
    if(failure==2)++s.tab_window_input_;if(failure==3)t.context=nullptr;return true;};
   assert(!s.CommitTabWindowDrag(1,7,3));assert(t.saves==0&&t.presents==0);}
+ for(HWND focused:{1,4,5}){
+  WindowsWindow s,t;Api a;configure(s,t,a);int retired=0;int hidden=0;
+  a.invalidate=[&](auto,auto,uint64_t n){assert(n==7);++retired;return true;};
+  a.cue=[&](auto,auto,auto,auto,auto,const void*cue){assert(!cue);++hidden;return true;};
+  assert(!s.CancelTabWindowDragForEscape({focused,WM_KEYDOWN,VK_ESCAPE}));
+  s.tab_window_drag_->released=false;
+  s.tab_window_drag_->accepted=true;assert(!s.CancelTabWindowDragForEscape({focused,WM_KEYDOWN,VK_ESCAPE}));
+  s.tab_window_drag_->accepted=false;
+  s.tab_window_drag_->owner=2;assert(!s.CancelTabWindowDragForEscape({focused,WM_KEYDOWN,VK_ESCAPE}));
+  s.tab_window_drag_->owner=1;
+  assert(!s.CancelTabWindowDragForEscape({2,WM_KEYDOWN,VK_ESCAPE}));
+  foreground=2;assert(!s.CancelTabWindowDragForEscape({focused,WM_KEYDOWN,VK_ESCAPE}));foreground=1;
+  assert(s.CancelTabWindowDragForEscape({focused,WM_KEYDOWN,VK_ESCAPE}));
+  assert(!s.tab_window_drag_&&retired==1&&hidden==1);
+  assert(!s.CommitTabWindowDrag(1,7,3)&&s.page.delegate==&s&&!t.saves&&!t.presents);
+ }
+ {WindowsWindow s,t;Api a;configure(s,t,a);int escapes=0;
+  a.invalidate=[&](auto h,void*context,uint64_t n){assert(h==1&&context==s.context&&n==0);return ++escapes==1;};
+  s.tab_window_drag_->from_menu=true;s.tab_window_drag_->serial=0;s.tab_window_drag_->released=false;
+  assert(!s.CancelTabWindowDragForEscape({1,WM_KEYDOWN,VK_ESCAPE}));
+  s.RetireTabWindowDrag(0,true);assert(!escapes);
+  s.tab_window_drag_bound_=false;assert(!s.CancelTabWindowDragForEscape({1,WM_KEYDOWN,VK_ESCAPE}));
+  s.tab_window_drag_bound_=true;
+  assert(!s.CancelTabWindowDragForEscape({1,WM_KEYDOWN,0}));
+  assert(!s.CancelTabWindowDragForEscape({2,WM_KEYDOWN,VK_ESCAPE}));
+  assert(!escapes&&s.CancelTabWindowDragForEscape({4,WM_KEYDOWN,VK_ESCAPE}));
+  assert(!s.CancelTabWindowDragForEscape({4,WM_KEYDOWN,VK_ESCAPE})&&escapes==2);
+ }
+ for(int loss=0;loss<3;++loss){
+  WindowsWindow s,t;Api a;configure(s,t,a);t.owners={&s,&t};int retired=0;
+  s.tab_window_drag_->released=false;
+  a.invalidate=[&](auto,auto,uint64_t n){assert(n==7);++retired;return true;};
+  if(loss==0)t.RetireTabWindowDrags();
+  if(loss==1)t.alive=false;
+  if(loss==2)t.context=nullptr;
+  s.ValidateTabWindowDrag();
+  assert(retired==1&&!s.tab_window_drag_&&!s.CommitTabWindowDrag(1,7,3));
+  assert(s.page.delegate==&s&&!t.saves&&!t.presents);
+ }
+ for(int changed=0;changed<9;++changed){
+  WindowsWindow s,t;Api a;configure(s,t,a);s.owners={&s,&t};hit_root=2;
+  s.tab_window_drag_.reset();Target row;row.page=&s.page;s.pinned_sidebar_.targets["tab"]=row;
+  TabWindowDragDecision held,up;const POINT point{250,50};s.start_allowed=true;
+  assert(s.PreviewTabWindowDrag(1,"tab",9,7,point,0,false,&held));
+  assert(held.mode==TabWindowDragMode::kForeignWindow&&held.ticket);
+  if(changed==0)t.alive=false;
+  if(changed==1)hit_root=10;
+  if(changed==2)t.context=nullptr;
+  if(changed==3)++t.pinned_sidebar_ticket_;
+  if(changed==4)a.target=[](auto,auto,auto,TabWindowDropTarget*out){*out={};return true;};
+  if(changed==7)a.target=[&](auto,auto,auto,TabWindowDropTarget*out){*out={};std::memcpy(out->before_tab,id.c_str(),37);
+    out->row_ticket=9;out->screen_cue.top=80;return true;};
+  if(changed<=4||changed==7){
+   assert(!s.PreviewTabWindowDrag(1,"tab",9,7,point,0,true,&up));
+   assert(!up.ticket&&!s.CommitTabWindowDrag(1,7,held.ticket));
+   assert(s.page.delegate==&s&&!s.starts&&!t.saves&&!t.presents);
+  }else{
+   // A stationary release keeps the same row. A genuine final move can
+   // select an append or a new window.
+   if(changed==5)a.target=[](auto,auto,auto,TabWindowDropTarget*out){*out={};return true;};
+   if(changed==6)hit_root=10;
+   assert(s.PreviewTabWindowDrag(1,"tab",9,7,changed==8?point:POINT{250,60},0,true,&up));
+   assert(up.ticket&&up.ticket!=held.ticket&&s.CommitTabWindowDrag(1,7,up.ticket));
+   assert(s.starts==(changed==6)&&t.saves==(changed!=6)&&t.presents==(changed!=6));
+  }
+ }
  auto menu=[](WindowsWindow&s){foreground=1;capture=0;s.Start();s.tab_window_drag_.reset();
   Target row;row.page=&s.page;s.pinned_sidebar_.targets["tab"]=row;};
  {WindowsWindow s;menu(s);s.start_allowed=true;auto ticket=s.QueryTabWindowDetach(1,"tab",9);
@@ -444,12 +519,14 @@ int main(){
  {WindowsWindow s;s.Start();s.CancelTabWindowDetach(3);assert(s.tab_window_drag_&&!s.tab_window_drag_->from_menu);}
  {WindowsWindow s,t;Api a;configure(s,t,a);s.tab_window_drag_.reset();s.owners={&s,&t};
   Target row;row.page=&s.page;s.pinned_sidebar_.targets["tab"]=row;TabWindowDragDecision decision;
+  assert(s.PreviewTabWindowDrag(1,"tab",9,7,{30,25},0,false,&decision));
+  assert(decision.mode==TabWindowDragMode::kInside&&s.page.view.copies==0);
   a.target=[](auto,auto,auto,auto*){return false;};hit_root=2;
   assert(s.PreviewTabWindowDrag(1,"tab",9,7,{250,5},0,false,&decision));
   assert(decision.mode==TabWindowDragMode::kRefused&&decision.ticket==0&&s.page.view.copies==1);
   hit_root=9;assert(s.PreviewTabWindowDrag(1,"tab",9,7,{250,50},0,false,&decision));
   assert(decision.mode==TabWindowDragMode::kRefused&&s.page.view.copies==1);
-  assert(s.PreviewTabWindowDrag(1,"tab",9,7,{250,50},0,true,&decision));
+  hit_root=10;assert(!s.PreviewTabWindowDrag(1,"tab",9,7,{250,50},0,true,&decision));
   assert(!s.CommitTabWindowDrag(1,7,decision.ticket)&&t.saves==0);
   a.target=[&](auto,auto,auto,TabWindowDropTarget*out){*out={};std::memcpy(out->before_tab,id.c_str(),37);out->row_ticket=9;return true;};
   hit_root=2;assert(s.PreviewTabWindowDrag(1,"tab",9,7,{250,50},0,false,&decision));
