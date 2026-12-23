@@ -21,7 +21,11 @@ LOCAL = ROOT / ".local"
 MAC_CHROMIUM = Path("platforms/macos/chromium")
 SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
+    Path("platforms/desktop/chromium/picture_in_picture.h"),
+    Path("platforms/desktop/chromium/reader_article.h"),
+    Path("platforms/desktop/chromium/sidebar_playback.h"),
     Path("platforms/desktop/chromium/web_file_input.h"),
+    Path("platforms/desktop/chromium/web_prompt_text.h"),
 )
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
@@ -76,6 +80,109 @@ def custos_inputs():
     for directory in ("src", "include", "macos/Sources"):
         files.extend(path for path in (CUSTOS_ROOT / directory).rglob("*") if path.is_file())
     return {str(path.relative_to(CUSTOS_ROOT)): digest(path) for path in sorted(set(files))}
+
+
+def canvas_root():
+    if canvas := os.environ.get("AVEN_CANVAS_PATH"):
+        root = Path(canvas)
+        if not root.is_absolute():
+            raise ValueError("AVEN_CANVAS_PATH must point to an absolute canvas workspace")
+        return root
+    sibling = ROOT.parent / "aven-canvas"
+    return sibling if (sibling / "render/src/folio.rs").is_file() else None
+
+
+def toolbar_inputs():
+    eidos = ROOT.parent / "eidos"
+    if not (eidos / "crates/eidos/Cargo.toml").is_file():
+        return {}
+    sources = {}
+    for directory in (
+        "crates/eidos",
+        "crates/eidos-state",
+        "crates/eidos-compiler",
+        "backends/apple",
+        "include",
+    ):
+        for path in (eidos / directory).rglob("*"):
+            if path.is_file() and path.suffix in {".rs", ".swift", ".toml", ".h"}:
+                sources[str(path.relative_to(eidos))] = digest(path)
+    for name in ("Cargo.lock", "Cargo.toml", "scripts/build.py"):
+        sources[name] = digest(eidos / name)
+    for name in ("Cargo.lock", "Cargo.toml", "build.sh"):
+        sources["toolbar/" + name] = digest(ROOT / "tools/folio-eidos" / name)
+    for path in (ROOT / "tools/folio-eidos/src").rglob("*.rs"):
+        sources["toolbar/" + str(path.relative_to(ROOT / "tools/folio-eidos"))] = digest(path)
+    return sources
+
+
+def canvas_inputs():
+    if not (root := canvas_root()):
+        return {}
+    gpu = root.parent / "eidos/crates/eidos-canvas"
+    if not (gpu / "apple/Package.swift").is_file() or not (gpu / "Cargo.toml").is_file():
+        raise ValueError("Place Eidos with eidos-canvas beside the aven-canvas checkout before building Folios")
+    if not (root / "native/Cargo.toml").is_file():
+        raise ValueError("Update aven-canvas to a revision with the native Eidos renderer")
+    paths = [
+        root / name
+        for name in (
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "native/Cargo.toml",
+            "native/Cargo.lock",
+        )
+    ]
+    for crate in ("engine", "render"):
+        paths.append(root / crate / "Cargo.toml")
+        paths.extend((root / crate / "src").rglob("*.rs"))
+    sources = {str(path.relative_to(root)): digest(path) for path in sorted(paths)}
+    canvas_files = [gpu / "Cargo.toml", gpu / "apple/Package.swift"]
+    canvas_files.extend((gpu / "src").rglob("*.rs"))
+    canvas_files.extend((gpu / "apple/Sources").rglob("*.swift"))
+    sources.update({"gpu/" + str(path.relative_to(gpu)): digest(path) for path in canvas_files})
+    sources.update({"eidos/" + key: value for key, value in toolbar_inputs().items()})
+    return sources
+
+
+def build_canvas():
+    before = canvas_inputs()
+    if not before:
+        return
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            "native/Cargo.toml",
+            "--target-dir",
+            "target",
+            "--features",
+            "folio",
+            "--lib",
+        ],
+        cwd=canvas_root(),
+        env={**environment(), "MACOSX_DEPLOYMENT_TARGET": "14.0"},
+        check=True,
+    )
+    if any(key.startswith("eidos/") for key in before):
+        folder = LOCAL / "folio-eidos"
+        stamp = folder / "inputs.json"
+        tools = {key: value for key, value in before.items() if key.startswith("eidos/")}
+        tools["swift"] = subprocess.check_output(["swift", "--version"], text=True)
+        tools["rust"] = subprocess.check_output(["rustc", "--version"], text=True)
+        data = json.dumps(tools, sort_keys=True)
+        files = ("libEidosHost.a", "EidosHost.swiftmodule", "module.modulemap", "eidos_ui.h")
+        if not (
+            stamp.is_file() and stamp.read_text() == data and all((folder / "host" / file).is_file() for file in files)
+        ):
+            subprocess.run(["sh", "tools/folio-eidos/build.sh"], cwd=ROOT, check=True)
+            stamp.write_text(data)
+    if canvas_inputs() != before:
+        raise ValueError("Canvas sources changed during compilation")
 
 
 def build_custos():
@@ -166,6 +273,8 @@ def inputs(lock):
     files += sorted((ROOT / "assets/aven-icon/fold").glob("*.png"))
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
     manifest["custos"] = custos_inputs()
+    if canvas := canvas_inputs():
+        manifest["canvas"] = canvas
     manifest["lock"] = lock
     manifest["signing_identity"] = signing_identity()
     profile = json.loads((LOCAL / "signing.json").read_text()).get("provisioning_profile")
@@ -702,6 +811,7 @@ def build(lock):
     run("gn", "gen", relative_out, "--fail-on-unused-args", cwd=src)
     run("caffeinate", "autoninja", "-C", relative_out, "-j", "16", "chrome", cwd=src)
     build_custos()
+    build_canvas()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     bin_path = Path(
@@ -774,6 +884,7 @@ def develop(lock, smoke=False):
             "Native engine, bridge, toolchain, or signing identity changed; run full verify and accept first"
         )
     build_custos()
+    build_canvas()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     run("swift", "test", "--scratch-path", str(LOCAL / "swift-build"))

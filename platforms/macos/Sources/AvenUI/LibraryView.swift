@@ -35,66 +35,79 @@ struct LibraryView: View {
     }
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 14) {
-                Spacer()
-                ForEach(LibrarySection.visible(isPrivate: store.isPrivate)) { item in
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { store.librarySection = item }
-                    } label: {
-                        VStack(spacing: 7) {
-                            if item == .downloads {
-                                DownloadProgress(downloads: store.downloads, size: 22)
-                            } else {
-                                Image(avenSymbol: item.librarySymbol, size: 22)
-                            }
-                            Text(item.rawValue).font(.system(size: 10, weight: .semibold)).multilineTextAlignment(
-                                .center)
-                        }.frame(maxWidth: .infinity).frame(height: 74)
-                            .background(
-                                .primary.opacity(section == item ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 12))
-                    }.buttonStyle(AvenButtonStyle(layout: .row)).foregroundStyle(
-                        section == item ? .primary : .secondary)
-                }
-                Spacer()
-                Button {
-                    Self.dismiss(store, reduceMotion: reduceMotion)
-                } label: {
-                    Image(avenSymbol: "arrow.left").frame(width: 32, height: 32).background(
-                        .primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                }.buttonStyle(AvenButtonStyle(layout: .icon(32)))
-                    .help(store.shortcutHelp("Back to Browser", .dismissFeature)).accessibilityLabel("Back to Browser")
+            ViewThatFits(in: .vertical) {
+                rail(height: 74, spacing: 14)
+                rail(height: 52, spacing: 4)
             }.padding(8).padding(.top, 44).padding(.bottom, 8).frame(width: 80).background(.primary.opacity(0.025))
             Divider()
-            VStack(spacing: 12) {
-                if section != .spaces {
-                    HStack(spacing: 8) {
-                        LibrarySearchField(prompt: searchPrompt, text: $query)
-                        if section == .downloads {
-                            DownloadFilterMenu(store: store, downloads: store.downloads, media: false)
-                        }
-                    }.padding(.horizontal, 12)
-                }
-                Group {
-                    switch section {
-                    case .spaces:
-                        SpacesManager(store: store, editSpace: editSpace, editTab: editTab, remove: removeSpace)
-                    case .downloads: DownloadList(store: store, downloads: store.downloads, media: false, query: query)
-                    case .media: MediaPanel(store: store, query: query)
-                    case .archived: ArchivedTabs(store: store, query: query)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).id(section)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
-            }.padding(.top, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+            libraryBody
         }.onReceive(store.downloads.$filter.dropFirst()) { filter in
             if section == .downloads, query != filter.query { query = filter.query }
         }
+    }
+
+    private func rail(height: CGFloat, spacing: CGFloat) -> some View {
+        VStack(spacing: spacing) {
+            Spacer(minLength: 0)
+            ForEach(LibrarySection.visible(isPrivate: store.isPrivate, folios: FolioPane.available)) { item in
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { store.librarySection = item }
+                } label: {
+                    VStack(spacing: 7) {
+                        if item == .downloads {
+                            DownloadProgress(downloads: store.downloads, size: 22)
+                        } else {
+                            Image(avenSymbol: item.librarySymbol, size: 22)
+                        }
+                        Text(item.rawValue).font(.system(size: 10, weight: .semibold)).multilineTextAlignment(
+                            .center)
+                    }.frame(maxWidth: .infinity).frame(height: height)
+                        .background(
+                            .primary.opacity(section == item ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(AvenButtonStyle(layout: .row)).foregroundStyle(
+                    section == item ? .primary : .secondary)
+            }
+            Spacer()
+            Button {
+                Self.dismiss(store, reduceMotion: reduceMotion)
+            } label: {
+                Image(avenSymbol: "arrow.left").frame(width: 32, height: 32).background(
+                    .primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            }.buttonStyle(AvenButtonStyle(layout: .icon(32)))
+                .help(store.shortcutHelp("Back to Browser", .dismissFeature)).accessibilityLabel("Back to Browser")
+        }
+    }
+
+    private var libraryBody: some View {
+        VStack(spacing: 12) {
+            if section != .spaces && section != .folios {
+                HStack(spacing: 8) {
+                    LibrarySearchField(prompt: searchPrompt, text: $query)
+                    if section == .downloads {
+                        DownloadFilterMenu(store: store, downloads: store.downloads, media: false)
+                    }
+                }.padding(.horizontal, 12)
+            }
+            Group {
+                switch section {
+                case .spaces:
+                    SpacesManager(store: store, editSpace: editSpace, editTab: editTab, remove: removeSpace)
+                case .downloads: DownloadList(store: store, downloads: store.downloads, media: false, query: query)
+                case .media: MediaPanel(store: store, query: query)
+                case .folios:
+                    if let library = store.folios { FolioList(store: store, library: library) }
+                case .archived: ArchivedTabs(store: store, query: query)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).id(section)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
+        }.padding(.top, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var searchPrompt: String {
         switch section {
         case .media: "Search Media & Clipboard…"
         case .downloads: "Search Downloads…"
         case .archived: "Search Archived Tabs…"
-        case .spaces: ""
+        case .spaces, .folios: ""
         }
     }
 }
@@ -105,6 +118,7 @@ extension LibrarySection {
         case .media: "photo.on.rectangle"
         case .downloads: "arrow.down.circle"
         case .spaces: "rectangle.on.rectangle"
+        case .folios: "doc.text"
         case .archived: "archivebox"
         }
     }

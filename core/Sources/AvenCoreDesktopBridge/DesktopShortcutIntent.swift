@@ -6,6 +6,7 @@ private struct ShortcutIntent: Encodable {
     var command = ""
     var id = ""
     var value = ""
+    var address: String?
     var first = 0
     var second = 0
     var flag = false
@@ -21,15 +22,30 @@ func desktopShortcutIntent(
         workspace.spaces[index].selectedTabID == UUID(uuidString: selected)
     else { return nil }
     let sections: [LibrarySection] = [.downloads, .media, .spaces, .archived]
+    let hasLivePage = flags & 16 != 0
+    let commandBarOpen = flags & 1 != 0
     let context = BrowserCommandContext(
-        selectedTab: UUID(uuidString: selected), commandBarOpen: flags & 1 != 0,
+        selectedTab: UUID(uuidString: selected), commandBarOpen: commandBarOpen,
         library: library < 0 ? nil : sections[Int(library)], findOpen: flags & 2 != 0,
-        canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: flags & 16 != 0)
+        canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: hasLivePage)
     var result = ShortcutIntent(command: command.rawValue)
     switch workspace.commandIntent(command, context: context, isPrivate: isPrivate) {
     case .none:
-        if [
-            .newWindow, .privateWindow, .closeWindow, .glance, .openFile, .sharePage,
+        if command == .openFile {
+            guard !isPrivate, !commandBarOpen, library == -1 else { return nil }
+            result.kind = "openFile"
+            result.id = workspace.spaces[index].id.uuidString
+            result.value = workspace.spaces[index].profileID.uuidString
+        } else if command == .sharePage {
+            guard !isPrivate, hasLivePage, !commandBarOpen, library == -1,
+                let id = UUID(uuidString: selected),
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }), isDesktopPage(tab.url)
+            else { return nil }
+            result.kind = "sharePage"
+            result.id = id.uuidString
+            result.address = tab.url.absoluteString
+        } else if [
+            .newWindow, .privateWindow, .closeWindow, .glance,
             .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll,
             .hideApp, .quit, .minimize, .fullscreen, .dismissFeature,
         ].contains(command) {
@@ -57,6 +73,15 @@ func desktopShortcutIntent(
         result.id = id.uuidString
     case .tabAction(let command, let id):
         result.kind = "tabAction"
+        if command == .copyMarkdown || command == .copyQuote {
+            guard hasLivePage, !commandBarOpen, library == -1,
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }),
+                isDesktopPage(tab.url), let link = command.pageLink(tab.url, title: tab.displayTitle)
+            else { return nil }
+            result.kind = "copyFormattedLink"
+            result.address = tab.url.absoluteString
+            result.value = link.text
+        }
         result.command = command.rawValue
         result.id = id.uuidString
     case .clearTabs(let id):
@@ -79,7 +104,9 @@ func desktopShortcutIntent(
         result.value = url.absoluteString
         result.id = profile.uuidString
     case .reader: result.kind = "reader"
-    case .pasteAsTab: result.kind = "pasteAsTab"
+    case .pasteAsTab:
+        guard !commandBarOpen, library == -1 else { return nil }
+        result.kind = "pasteAsTab"
     case .moveSplit(let row, let column):
         result.kind = "moveSplit"
         result.first = row

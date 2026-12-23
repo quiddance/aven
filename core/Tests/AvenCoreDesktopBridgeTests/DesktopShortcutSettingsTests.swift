@@ -119,6 +119,154 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testSharePageUsesTheSelectedLiveTabAndAssignedBinding() throws {
+        let binding = ShortcutBinding("k", modifiers: control)
+        try withWorkspace { owner, _ in
+            XCTAssertEqual(
+                edit(
+                    owner, token: try catalog(owner).token, command: .sharePage,
+                    key: binding.key, modifiers: binding.modifiers), 0)
+            for scope in DesktopShortcutScope.allCases {
+                let available = scope == .regular
+                XCTAssertEqual(scope.accepts(.sharePage), available)
+                XCTAssertEqual(desktopWindowsShortcuts(nil, scope: scope)[.sharePage], [])
+                let shortcuts = desktopWindowsShortcuts(
+                    owner.rawSnapshot?.shortcutOverrides(for: .windows), scope: scope)
+                XCTAssertEqual(shortcuts[.sharePage], available ? [binding] : [])
+            }
+        }
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/post?x=1#part"))
+        let tab = AvenTab(url: url, title: "Current page")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        for isPrivate in [false, true] {
+            func intent(_ flags: Int32, library: Int32 = -1, selected: UUID = tab.id) throws -> [String: Any]? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "sharePage", selected: selected.uuidString,
+                        flags: flags, library: library, isPrivate: isPrivate)
+                else { return nil }
+                defer { text.deallocate() }
+                return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            }
+            if isPrivate {
+                XCTAssertNil(try intent(16))
+                continue
+            }
+            let page = try XCTUnwrap(intent(16))
+            XCTAssertEqual(page["kind"] as? String, "sharePage")
+            XCTAssertEqual(page["address"] as? String, url.absoluteString)
+            XCTAssertEqual(page["id"] as? String, tab.id.uuidString)
+            XCTAssertNil(try intent(0))
+            XCTAssertNil(try intent(17))
+            XCTAssertNil(try intent(16, library: 0))
+            XCTAssertNil(try intent(16, selected: UUID()))
+        }
+    }
+
+    func testPasteAsTabResolutionUsesTheSelectedSearchEngine() {
+        for engine in SearchEngine.allCases {
+            XCTAssertEqual(
+                desktopNavigation("  stable test phrase  ", searchEngine: engine),
+                .search(engine.url("stable test phrase")))
+            XCTAssertNil(desktopNavigation("   ", searchEngine: engine))
+            XCTAssertNil(desktopNavigation("javascript:void(0)", searchEngine: engine))
+            XCTAssertNil(desktopNavigation("mailto:test@example.test", searchEngine: engine))
+        }
+    }
+
+    func testPasteAsTabUsesBrowserOwnersAndRespectsEditors() throws {
+        let binding = ShortcutBinding("v", modifiers: control | (1 << 19))
+        for scope in DesktopShortcutScope.allCases {
+            let defaults = desktopWindowsShortcuts(nil, scope: scope)
+            let supported = scope == .regular || scope == .privateWindow
+            XCTAssertEqual(defaults[.pasteAsTab], supported ? [binding] : [])
+            XCTAssertEqual(scope.accepts(.pasteAsTab), supported)
+        }
+        let workspace = Workspace()
+        let selected = workspace.spaces[0].selectedTabID?.uuidString ?? ""
+        for isPrivate in [false, true] {
+            func paste(flags: Int32 = 0, library: Int32 = -1) throws -> String? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "pasteAsTab", selected: selected,
+                        flags: flags, library: library, isPrivate: isPrivate)
+                else { return nil }
+                defer { text.deallocate() }
+                let data = Data(String(cString: text).utf8)
+                return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["kind"] as? String
+            }
+            XCTAssertEqual(try paste(), "pasteAsTab")
+            XCTAssertNil(try paste(flags: 1))
+            XCTAssertNil(try paste(library: 0))
+        }
+        try withWorkspace { owner, _ in
+            XCTAssertEqual(edit(owner, token: try catalog(owner).token, action: 1, command: .pasteAsTab), 0)
+            for scope in [DesktopShortcutScope.regular, .privateWindow] {
+                let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                XCTAssertEqual(desktopWindowsShortcuts(overrides, scope: scope)[.pasteAsTab], [])
+            }
+        }
+    }
+
+    func testFormattedLinkBindingsAndPrivateOverride() throws {
+        let markdown = ShortcutBinding("c", modifiers: control | shift | (1 << 19))
+        for scope in DesktopShortcutScope.allCases {
+            let defaults = desktopWindowsShortcuts(nil, scope: scope)
+            let supported = scope == .regular || scope == .privateWindow
+            XCTAssertEqual(defaults[.copyMarkdown], supported ? [markdown] : [])
+            XCTAssertEqual(defaults[.copyQuote], [])
+            XCTAssertEqual(scope.accepts(.copyQuote), supported)
+        }
+        try withWorkspace { owner, _ in
+            let binding = ShortcutBinding("k", modifiers: control)
+            XCTAssertEqual(
+                edit(
+                    owner, token: try catalog(owner).token, command: .copyQuote,
+                    key: binding.key, modifiers: binding.modifiers), 0)
+            for scope in [DesktopShortcutScope.regular, .privateWindow] {
+                let shortcuts = desktopWindowsShortcuts(
+                    owner.rawSnapshot?.shortcutOverrides(for: .windows), scope: scope)
+                XCTAssertEqual(shortcuts[.copyQuote], [binding])
+                XCTAssertEqual(shortcuts[.copyMarkdown], [markdown])
+                XCTAssertEqual(shortcuts[.copyURL], [.init("c", modifiers: control | shift)])
+            }
+        }
+    }
+
+    func testFormattedLinkUsesSelectedTitleAndLiveAddressOnly() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/path_(v2)?q=(x)#part"))
+        var tab = AvenTab(url: url, title: "Original")
+        tab.customTitle = #"A [B] \ C"#
+        workspace.spaces[0].tabs = [AvenTab(url: url, title: "Other"), tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        func intent(_ command: String, privateWindow: Bool, flags: Int32 = 16, library: Int32 = -1) throws -> [String:
+            Any]?
+        {
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: command, selected: tab.id.uuidString,
+                    flags: flags, library: library, isPrivate: privateWindow)
+            else { return nil }
+            defer { text.deallocate() }
+            return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+        }
+        for isPrivate in [false, true] {
+            let markdown = try XCTUnwrap(intent("copyMarkdown", privateWindow: isPrivate))
+            XCTAssertEqual(markdown["kind"] as? String, "copyFormattedLink")
+            XCTAssertEqual(markdown["address"] as? String, url.absoluteString)
+            XCTAssertEqual(
+                markdown["value"] as? String, #"[A \[B\] \\ C](https://example.test/path_%28v2%29?q=%28x%29#part)"#)
+            let quote = try XCTUnwrap(intent("copyQuote", privateWindow: isPrivate))
+            XCTAssertEqual(quote["value"] as? String, "> \(tab.displayTitle)\n\(url.absoluteString)")
+            XCTAssertNil(try intent("copyMarkdown", privateWindow: isPrivate, flags: 0))
+            XCTAssertNil(try intent("copyQuote", privateWindow: isPrivate, flags: 17))
+            XCTAssertNil(try intent("copyMarkdown", privateWindow: isPrivate, library: 0))
+        }
+    }
+
     func testWindowsScopeAndControlKeyLabels() {
         for command in [
             BrowserCommand.newWindow, .settings, .glance, .reopenTab, .clearTabs, .duplicateTab, .history,

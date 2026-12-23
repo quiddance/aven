@@ -295,9 +295,13 @@ public func visitDownloadLibrary(
             let actionOrder: [DownloadPresentation.ContextAction] = [
                 .open, .reveal, .pause, .resume, .cancel, .copyLink, .remove,
             ]
-            let actions = presentation.contextActions(isScreenshot: record.isScreenshot).reduce(UInt32(0)) {
+            // Copy File shares the same eligibility as Open. Native adapters
+            // can withdraw the clipboard capability for protected profiles.
+            let copyFile: UInt32 = presentation.canOpen ? 1 << 7 : 0
+            let actions = presentation.contextActions(isScreenshot: record.isScreenshot).reduce(copyFile) {
                 mask, action in
-                guard let index = actionOrder.firstIndex(of: action) else { return mask }
+                guard action != .remove || record.canHide, let index = actionOrder.firstIndex(of: action)
+                else { return mask }
                 return mask | (UInt32(1) << index)
             }
             let detail = presentation.detail(
@@ -355,6 +359,53 @@ public func downloadLibraryRecord(
                 }
             }
         }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+public typealias DownloadFileReferenceVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>
+    ) -> Void
+
+@c(aven_download_repository_file_reference)
+public func downloadFileReference(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?,
+    _ started: Double, _ context: UnsafeMutableRawPointer?, _ visitor: DownloadFileReferenceVisitor?
+) -> Int32 {
+    do {
+        guard let profile = uuid(profile), let id = libraryID(id, in: [profile]), let started = date(started),
+            let visitor
+        else { throw Status.invalid }
+        let file = try repository(handle).completedReference(id: id, in: profile, started: started)
+        file.engineName.withCString { name in
+            file.enginePath.withCString { enginePath in
+                file.path.withCString { path in
+                    file.identity.withCString { visitor(context, name, enginePath, path, $0) }
+                }
+            }
+        }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_reconcile_rename)
+public func reconcileDownloadRename(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?,
+    _ started: Double, _ expected: UnsafePointer<CChar>?, _ path: UnsafePointer<CChar>?,
+    _ name: UnsafePointer<CChar>?, _ identity: UnsafePointer<CChar>?
+) -> Int32 {
+    do {
+        guard let profile = uuid(profile), let id = libraryID(id, in: [profile]),
+            let guid = UUID(uuidString: String(id.dropFirst(profile.uuidString.count + 1))),
+            let started = date(started), let expected = boundedText(expected), let path = boundedText(path),
+            let name = boundedText(name, limit: 1024), isFileName(name),
+            let identity = boundedText(identity, limit: 1024), !identity.isEmpty
+        else { throw Status.invalid }
+        try repository(handle).reconcileFile(
+            guid: guid, in: profile, at: path, name: name, kind: nil, identity: identity,
+            renaming: (expected, started))
         return Status.ok.rawValue
     } catch { return Status(error).rawValue }
 }

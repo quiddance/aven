@@ -25,6 +25,8 @@ class SplitVisualTests(unittest.TestCase):
                 "Button CurrentDragSourceControl(",
                 "static bool HasDragPointerCapture(",
                 "bool IsCurrentTabDragControl(",
+                "bool BatchDragSource(",
+                "static bool BatchRow(",
                 "bool Draggable(",
                 "static bool Ordinary(",
                 "static bool IsReturnPin(",
@@ -57,7 +59,9 @@ struct Sidebar {
 """
             + declarations
             + r"""
-struct Drag {uint64_t serial=9;bool started=true,canceled=false,released=false;uint32_t pointer=7;std::optional<Row>split_source;weak_ref<Button>source_control;std::string id="source";SidebarRowKind source_kind=SidebarRowKind::kRegular;uint64_t source_ticket=12;bool source_return=false;};
+struct Drag {uint64_t serial=9;bool started=true,canceled=false,released=false;uint32_t pointer=7;std::optional<Row>split_source;weak_ref<Button>source_control;std::string id="source";SidebarRowKind source_kind=SidebarRowKind::kRegular;uint64_t source_ticket=12;bool source_return=false;uint64_t batch_epoch=0;};
+bool selected=false;uint64_t batch_generation_=3,batch_ticket_=7,batch_pending_=0;
+bool InBatch(const std::string& id) const { return selected && id=="source"; }
 struct Controls {bool root=true;Button button,pin_return;};
 bool private_mode_=false;std::optional<Drag>drag_{std::in_place};std::vector<Row>last_;std::vector<Controls>controls_;Viewport viewport_;
 bool pinned()const{return true;}uint64_t PinnedReturnToken(const std::string&)const{return 0;}
@@ -73,6 +77,22 @@ int main(){
  s.private_mode_=true;assert(!owns());capture=H(2);assert(s.OwnsSplitDropCapture(9,H(2),false));capture=nullptr;s.private_mode_=false;assert(owns());
  for(auto kind:{SidebarRowKind::kRegular,SidebarRowKind::kPin,SidebarRowKind::kFolderTab,SidebarRowKind::kEssential}){s.last_[0].kind=s.drag_->source_kind=kind;assert(owns());}
  s.last_[0].kind=s.drag_->source_kind=SidebarRowKind::kRegular;
+ // A remote member has a tab ticket but no single-row reorder profile.
+ s.last_[0].profile_id.clear();
+ for(auto kind:{SidebarRowKind::kRegular,SidebarRowKind::kPin,SidebarRowKind::kFolderTab,SidebarRowKind::kEssential}){
+  s.last_[0].kind=s.drag_->source_kind=kind;
+  assert(!s.Draggable(s.last_[0]) && !s.CurrentDragSourceControl());
+  s.selected=true;s.drag_->batch_epoch=s.batch_generation_;
+  assert(s.CurrentDragSourceControl() && !owns());
+  ++s.batch_generation_;assert(!s.CurrentDragSourceControl());--s.batch_generation_;
+  s.batch_pending_=8;assert(!s.CurrentDragSourceControl());s.batch_pending_=0;
+  s.last_[0].ticket=s.drag_->source_ticket=0;assert(!s.CurrentDragSourceControl());
+  s.last_[0].ticket=s.drag_->source_ticket=12;
+  s.drag_->canceled=true;assert(!s.CurrentDragSourceControl());s.drag_->canceled=false;
+  s.selected=false;assert(!s.CurrentDragSourceControl());s.drag_->batch_epoch=0;
+ }
+ s.last_[0].kind=s.drag_->source_kind=SidebarRowKind::kRegular;
+ s.last_[0].profile_id="p";assert(owns());
  state->captures.items.clear();assert(!owns());state->captures.items.push_back({});
  state->captures.exists=false;assert(!owns());state->captures.exists=true;
  state->captures.items[0].id=8;assert(!owns());state->captures.items[0].id=7;
@@ -122,6 +142,7 @@ int main(){
                 "static std::optional<size_t> SidebarSplitJoinPosition(",
                 "const Row* DragSourceRow(",
                 "std::optional<DropIntent> ResolveDrop(",
+                "std::optional<BatchDestination> BatchDrop(",
                 "std::optional<DropIntent> PrepareDrop(",
                 "bool DragActive(",
             )
@@ -147,7 +168,13 @@ struct Sidebar {
 """
             + declarations
             + r"""
-struct Drag {std::string split_tab,id="source";uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
+enum class BatchPlacement {kUnchanged,kTabs,kPins,kEssentials,kFolder};
+struct BatchDestination {BatchPlacement placement;std::string space,folder,before;};
+std::string batch_space_="desk";uint64_t batch_generation_=42;
+bool InBatch(const std::string&id)const{return id=="source";}
+bool retire_batch=false;
+bool SendBatch(const BatchDestination&target,bool check){if(retire_batch)drag_.reset();return check&&target.space=="desk";}
+struct Drag {uint64_t batch_epoch=0;std::string split_tab,id="source";uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
 struct Actions {std::function<std::optional<SplitDragSource>(const std::string&,uint64_t)>source;std::function<uint64_t(const std::string&,uint64_t,int32_t,const std::string&,uint64_t,bool)>sidebar;}split_drop_;
 Viewport viewport_;int scroll_=0;bool private_mode_=false;std::optional<Drag>drag_{std::in_place};std::vector<Row>last_;std::shared_ptr<int>lifetime_=std::make_shared<int>(0);
 std::function<uint64_t(const std::string&,uint64_t,PinnedTabPlacement,const std::string&)>prepare_pinned_placement_;
@@ -161,6 +188,20 @@ int main(){
  s.last_={{Kind::kRegular,"target","p",L"Target",L"",false,false,false,false,"",{},11},{Kind::kRegular,"source","p",L"Source",L"",false,false,false,false,"",{},12}};
  s.drag_->targets={{0,20,300,37},{}};
  auto resolve=[&](float x,float y=38){return s.ResolveDrop({x,y});};
+ s.drag_->batch_epoch=42;
+ auto group=resolve(10,32);
+ assert(group&&!group->split_join&&s.PrepareDrop(group));
+ assert(s.BatchDrop(*group)->before=="target");
+ auto saved=s.drag_;s.retire_batch=true;s.drag_->prepared_drop.reset();
+ assert(!s.PrepareDrop(group) && !s.drag_);s.retire_batch=false;s.drag_=saved;
+ s.last_[0].kind=Kind::kFolder;s.last_[1].kind=Kind::kFolderTab;
+ s.last_.push_back(s.last_[1]);s.last_.back().id="inside";
+ auto folder=*group;folder.operation=Place::kFolderFirst;
+ assert(s.BatchDrop(folder)->before=="inside");
+ s.last_.pop_back();s.last_[0].kind=s.last_[1].kind=Kind::kRegular;
+ ++s.batch_generation_;
+ assert(!s.PrepareDrop(group));
+ s.drag_->batch_epoch=0;
  assert(resolve(10)->split_join==0&&resolve(149)->split_join==0&&resolve(150)->split_join==1&&resolve(299)->split_join==1);
  assert(!resolve(10,21)->split_join&&resolve(10,21)->operation==Place::kBefore);
  assert(!resolve(10,56)->split_join&&resolve(10,56)->operation==Place::kAfter);
@@ -191,6 +232,311 @@ int main(){
  // Standalone rows still require their real ticket; mixed target profiles are valid.
  target.kind=Kind::kRegular;target.id="target";target.panes.clear();target.profile_id="other";assert(!resolve(160));target.ticket=11;assert(resolve(160)->split_join==1);assert(s.PrepareDrop(resolve(180))&&prepares==4&&ordinary==0);
  retire=true;assert(!s.PrepareDrop(resolve(180))&&!s.drag_);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_batch_commands_only_allow_the_current_find_popup(self):
+        view = (ROOT / "platforms/windows/WinUI/AvenView.h").read_text()
+        find = (ROOT / "platforms/windows/WinUI/PageFindBar.h").read_text()
+        source = (
+            r"""
+#include <cassert>
+#include <vector>
+struct ToolTip {};
+struct UIElement {
+ int id;
+ bool operator==(const UIElement&)const=default;
+ explicit operator bool()const{return id!=0;}
+ template<typename T>bool try_as()const{return id==2;}
+};
+struct Popup { UIElement element; UIElement Child()const{return element;} };
+namespace Media::VisualTreeHelper{
+ std::vector<Popup> popups;
+ const auto& GetOpenPopupsForXamlRoot(int){return popups;}
+}
+struct Find {
+ struct {bool open=true;bool IsOpen()const{return open;}} popup_;
+ UIElement panel_{11};
+ bool composing_=false;
+"""
+            + PEER.method(find, "bool composing()")
+            + PEER.method(find, "bool OwnsPopup(")
+            + r"""
+};
+struct View {
+ struct {int XamlRoot()const{return 1;}} root_;
+ struct Surface {
+  bool open()const{return false;}
+  bool covers_page()const{return false;}
+  bool presented()const{return false;}
+  bool media_open()const{return false;}
+  bool blocks_page()const{return false;}
+  bool FolderEditing()const{return false;}
+  bool OwnsPopup(UIElement)const{return false;}
+  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
+  bool OwnsReader(UIElement)const{return false;}
+  bool FolderOwnsPopup(UIElement)const{return false;}
+ } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_;
+ bool blocked=false,find_open_=true;
+ bool HasCompetingCommandSurface(bool)const{return blocked;}
+ Find find_bar_;
+"""
+            + PEER.method(view, "bool BrowsingSurfaceAvailable(")
+            + PEER.method(view, "bool BatchSurfaceAvailable(")
+            + r"""
+};
+int main(){
+ View view;
+ auto& popups=Media::VisualTreeHelper::popups;
+ assert(view.BatchSurfaceAvailable());
+ popups={{{11}}};
+ assert(!view.BrowsingSurfaceAvailable(true,false) && view.BatchSurfaceAvailable());
+ view.find_open_=false;assert(!view.BatchSurfaceAvailable());view.find_open_=true;
+ view.find_bar_.popup_.open=false;assert(!view.BatchSurfaceAvailable());view.find_bar_.popup_.open=true;
+ view.find_bar_.composing_=true;assert(!view.BatchSurfaceAvailable());view.find_bar_.composing_=false;
+ view.blocked=true;assert(!view.BatchSurfaceAvailable());view.blocked=false;
+ popups.push_back({{2}});assert(view.BatchSurfaceAvailable());
+ popups.push_back({{12}});assert(!view.BatchSurfaceAvailable());
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_sidebar_projection_and_queued_selection_ownership(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        bridge = (ROOT / "platforms/windows/chromium/spaces_manager_bridge.h").read_text()
+        rules = sidebar[sidebar.index("  struct BatchDestination {") : sidebar.index(" public:\n  void BindSelection(")]
+        actual = "\n".join(
+            PEER.method(sidebar, marker)
+            for marker in (
+                "void UpdateBatch(",
+                "bool DeselectTabs(",
+                "bool CloseSelection(",
+                "void ResolveBatch(",
+                "bool SendBatch(",
+                "void QueueBatch(",
+            )
+        )
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+"""
+            + PEER.method(bridge, "enum class SpacesManagerAction")
+            + ";\n"
+            + PEER.method(bridge, "constexpr uint64_t SpacesManagerCapability(")
+            + "\n"
+            + PEER.method(bridge, "enum class SpacesManagerPlacement")
+            + ";\n"
+            + PEER.method(bridge, "enum class SpacesManagerProtectionMethod")
+            + ";\n"
+            + PEER.method(bridge, "struct SpacesManagerRequest {")
+            + ";\n"
+            + PEER.method(bridge, "struct SpacesManagerResult {")
+            + ";\n"
+            + bridge[bridge.index("using SidebarSelectionCallback") : bridge.index("struct SidebarSelectionApi")]
+            + r"""
+enum class SidebarRowKind {kRegular,kSplit,kEssential,kPin,kFolderTab,kFolder,kSidebar};
+struct Pane { const char* id; bool selected=false; unsigned ticket=1; };
+struct Row {SidebarRowKind kind; const char* id; bool selected=false;
+ unsigned ticket=1; std::vector<Pane> panes{}; const wchar_t* title=L"Row";
+ const Pane* split_panes=nullptr; size_t split_pane_count=0;bool pinned=false;};
+struct Item {Row display;};
+struct SpacesManagerColumn {
+ bool selected=true, locked=false, protected_space=false;
+ const char* id="desk"; const char* profile_id="profile";const wchar_t* name=L"Desk";
+ uint64_t ticket=7, capabilities=SpacesManagerCapability(SpacesManagerAction::kMoveSelection);
+ const Item* rows=nullptr; size_t row_count=0;
+};
+struct Sidebar {
+ using BatchCommand=std::function<bool(const SpacesManagerRequest&)>;
+ bool active_=true;
+ std::vector<Row> last_;
+ std::shared_ptr<int> lifetime_=std::make_shared<int>();
+ bool pinned()const{return true;}
+ std::string SelectedSpaceID()const{return "desk";}
+ bool DragActive()const{return false;}
+ bool rename=false;
+ bool InlineTabRenameActive()const{return rename;}
+ void PaintBatch(){}
+ void AnnounceSelection(){}
+ struct Queue {
+  std::function<void()> task;
+  Queue& DispatcherQueue(){return *this;}
+  void TryEnqueue(std::function<void()> f){task=std::move(f);}
+ } viewport_;
+"""
+            + rules
+            + actual
+            + r"""
+};
+int main(){
+ using K=SidebarRowKind;
+ Sidebar s;
+ Pane panes[]={{"a"},{"b"}};
+ // The manager also exposes b separately, and the hidden pin only there.
+ Item items[]={{{K::kSidebar,"tail"}},{{K::kPin,"hidden"}},{{K::kSplit,"a",false,0,{},L"Split",panes,2}},
+               {{K::kSidebar,"b"}},{{K::kEssential,"e"}},{{K::kPin,"pin"}}};
+ SpacesManagerColumn column{};
+ column.rows=items;column.row_count=std::size(items);
+ s.last_={{K::kEssential,"e"},{K::kPin,"pin"},{K::kSplit,"a",false,0,{{"a:0"},{"a:1"}}},{K::kRegular,"tail",true}};
+ int mutations=0;
+ s.batch_command_=[&](const auto& request){
+  assert(std::wstring(request.text,request.text_count)==L"e,pin,b,tail");
+  assert(request.ticket==column.ticket);
+  if(request.action==SpacesManagerAction::kCheckSelection)
+    return request.placement==SpacesManagerPlacement::kPins;
+  ++mutations;
+  assert(request.request && request.action==SpacesManagerAction::kCloseSelection);
+  return true;
+ };
+ s.resolve_selection_=[](void*,const char* space,const char* active,const char* clicked,
+   const char* order,const char* selected,int32_t mods,void* sink,void(*visit)(void*,const char*)){
+  assert(std::string_view(space)=="desk" && std::string_view(active)=="tail");
+  assert(std::string_view(order)=="e,pin,a,b,tail,-hidden");
+  if(mods==2){
+   assert(std::string_view(clicked)=="tail" && !*selected);
+   visit(sink,clicked);
+  }else if(mods){
+   assert(mods==3 && std::string_view(clicked)=="b" && !*selected);
+   visit(sink,"e,pin,b,tail");
+  }else{
+   assert(!*clicked);visit(sink,selected);
+  }
+  return true;
+ };
+ auto publish=[&](uint64_t serial=0,bool committed=false){s.UpdateBatch({&column,1},{serial,false,committed,L""});};
+ // Creating the set when its active pin is already hidden must not make
+ // revealing that pin look like a change of active tab.
+ auto resolver=s.resolve_selection_;
+ s.last_.back().selected=false;
+ // A collapsed folder inside a collapsed Pins section exposes only
+ // kSidebar metadata with the selected and pinned flags until disclosure.
+ for(auto kind:{K::kPin,K::kFolderTab,K::kSidebar}){
+  items[1].display.kind=kind;
+  items[1].display.pinned=true;
+  items[1].display.selected=true;
+  s.resolve_selection_=[](void*,const char*,const char* active,const char* clicked,
+      const char* order,const char*,int32_t mods,void* sink,void(*visit)(void*,const char*)){
+    assert(!*active && mods==1 && std::string_view(clicked)=="tail");
+    assert(std::string_view(order)=="e,pin,a,b,tail,-hidden");
+    visit(sink,clicked);return true;
+  };
+  publish();s.ResolveBatch("tail",1);
+  assert(s.batch_active_=="hidden" && s.InBatch("tail") && !s.InBatch("hidden"));
+  auto revealed=s.last_;
+  revealed.push_back({kind==K::kPin?K::kPin:K::kFolderTab,"hidden",true});
+  assert(!s.BatchActiveChanged(revealed));
+  revealed.back().id="other";assert(s.BatchActiveChanged(revealed));
+  assert(s.DeselectTabs());
+ }
+ items[1].display.selected=false;s.last_.back().selected=true;
+ s.resolve_selection_=resolver;
+ publish();
+ s.ResolveBatch("tail",1,true);assert(s.InBatch("tail") && s.DeselectTabs());
+ s.ResolveBatch("a:1",3);
+ assert(s.InBatch("a:1") && !s.InBatch("a:0") && s.InBatch("e") && s.InBatch("pin"));
+ assert(s.SendBatch({SpacesManagerPlacement::kPins,"desk",{},{}},true));
+ assert(!s.SendBatch({SpacesManagerPlacement::kTabs,"desk",{},{}},true));
+ s.rename=true;assert(s.CloseSelection() && !s.viewport_.task);s.rename=false;
+ assert(s.CloseSelection());++column.ticket;publish();s.viewport_.task();assert(mutations==0);
+ assert(s.CloseSelection());s.viewport_.task();assert(mutations==1 && s.batch_pending_);
+ assert(s.CloseSelection());s.viewport_.task();assert(mutations==1);
+ publish(s.batch_pending_,false);assert(s.InBatch("a:1") && !s.batch_pending_);
+ assert(s.CloseSelection());s.viewport_.task();assert(mutations==2);
+ publish(s.batch_pending_,true);assert(s.batch_ids_.empty() && !s.CloseSelection());
+ s.ResolveBatch("a:1",3);assert(s.CloseSelection());
+ column.locked=true;publish();s.viewport_.task();
+ assert(s.batch_ids_.empty() && s.batch_panes_.empty() && mutations==2);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_inactive_split_close_follows_only_a_participating_selection(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        actual = "\n".join(
+            PEER.method(sidebar, marker)
+            for marker in (
+                "std::string BatchID(",
+                "bool InBatch(",
+                "hstring CloseSelectionLabel(",
+                "bool SplitHasSelection(",
+                "void InvokeSplitGroupClose(",
+            )
+        )
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+using hstring = std::wstring;
+enum class SidebarRowKind { kSplit };
+enum class PinnedSplitAction { kCloseGroup };
+struct Pane { std::string id; int ticket; bool selected = false; };
+struct Row { SidebarRowKind kind; std::vector<Pane> panes; };
+struct Button {
+  int id;
+  bool IsEnabled() const { return id != 0; }
+  bool operator==(const Button&) const = default;
+};
+struct Sidebar {
+  struct { std::function<int(std::string, int, PinnedSplitAction, std::string)> prepare;
+           std::function<void(int)> commit; std::function<bool()> can_commit; } split_actions_;
+  struct Control { Button split_close; };
+  std::vector<Control> controls_{{{1}}};
+  std::vector<Row> last_{{SidebarRowKind::kSplit, {{"s:0", 10}, {"s:1", 11}}}};
+  std::map<std::string, std::string> batch_panes_{{"s:0","A"}, {"s:1","B"}};
+  std::set<std::string> batch_ids_, closed;
+  void CloseSelection() { closed = batch_ids_; }
+"""
+            + actual
+            + r"""
+};
+int main() {
+  Sidebar bar;
+  int prepared = 0, committed = 0;
+  bar.split_actions_.can_commit = [] { return true; };
+  bar.split_actions_.prepare = [&](auto id, int ticket, auto, auto) {
+    assert(id == "s:0" && ticket == 10);
+    return ++prepared;
+  };
+  bar.split_actions_.commit = [&](int token) { assert(token == ++committed); };
+  bar.batch_ids_ = {"unrelated"};
+  bar.InvokeSplitGroupClose({1});
+  assert(committed == 1 && bar.closed.empty());
+  bar.batch_ids_.insert("B");
+  assert(bar.CloseSelectionLabel() == L"Close 2 Selected Tabs");
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed == bar.batch_ids_ && !bar.closed.contains("A"));
+  bar.closed.clear();
+  bar.batch_ids_ = {"A"};
+  assert(bar.CloseSelectionLabel() == L"Close 1 Selected Tab");
+  bar.InvokeSplitGroupClose({2});
+  bar.last_.front().panes.front().selected = true;
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed.empty() && prepared == 1);
+  bar.last_.front().panes.front().selected = false;
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed == bar.batch_ids_ && prepared == 1);
+  bar.batch_ids_.clear();
+  bar.InvokeSplitGroupClose({1});
+  assert(committed == 2);
 }
 """
         )
@@ -470,6 +816,255 @@ int main(){
         )
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_regular_pane_menu_uses_the_named_member_and_current_document(self):
+        windows = ROOT / "platforms/windows/chromium"
+        native = (windows / "window.cc").read_text()
+        ui = (windows / "ui_bridge.h").read_text()
+        core = (ROOT / "platforms/desktop/prototype/aven_core_bridge.h").read_text()
+        declarations = "\n".join(
+            PEER.method(native, marker) + ";"
+            for marker in ("struct PinnedSplitCloseTarget {", "struct PinnedSplitRequest {")
+        )
+        methods = native[
+            native.index("  auto LocalSidebarSplitGroups(") : native.index(
+                "  base::RepeatingCallback<bool()> SplitFocusGuard()"
+            )
+        ]
+        methods += PEER.method(native, "bool CommitPinnedSplit(HWND owner,")
+        desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
+        methods += PEER.method(desktop, "bool Desktop::CloseSplitPane(").replace("Desktop::", "")
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+using HWND = int;
+using GURL = std::string;
+namespace base {
+template<class... Args> auto BindOnce(Args... args){return std::bind_front(args...);}
+template<class... Args> auto BindRepeating(Args... args){return std::bind_front(args...);}
+template<class T> struct WeakPtr {
+  T* p = nullptr;
+  T* get() const { return p; }
+  T* operator->() const { return p; }
+  explicit operator bool() const { return p; }
+};
+}
+namespace views {
+struct Widget { base::WeakPtr<Widget> GetWeakPtr() {return {this};} };
+}
+namespace content {
+struct Frame;
+struct WeakDocumentPtr {
+  Frame* frame = nullptr;
+  Frame* AsRenderFrameHostIfValid() const {return frame;}
+};
+struct Frame { WeakDocumentPtr GetWeakDocumentPtr(){return {this};} };
+struct WebContents {
+  std::string id;
+  void* owner;
+  Frame frame = {}, replacement = {};
+  Frame* document = &frame;
+  bool pending = false;
+  std::string space_id="space";
+  Frame* GetPrimaryMainFrame(){return document;}
+  base::WeakPtr<WebContents> GetWeakPtr(){return {this};}
+  void* GetDelegate(){return owner;}
+  bool IsBeingDestroyed(){return false;}
+  WebContents& GetController(){return *this;}
+  bool GetPendingEntry(){return pending;}
+  GURL GetLastCommittedURL(){return "https://test.invalid/"+id;}
+};
+}
+enum class PinnedSidebarAction { kSelect };
+enum class PinnedDuplicateTabAction { kDuplicate };
+"""
+            + PEER.method(ui, "enum class PinnedSplitAction {")
+            + ";\n"
+            + PEER.method(core, "enum AvenCoreSplitOperation {")
+            + r""";
+struct Window {
+  using Desktop=Window;
+  struct TabState { static auto Get(content::WebContents* page){return page;} };
+  struct Weak { Window* owner; base::WeakPtr<Window> GetWeakPtr(){return {owner};} } weak_{this};
+  Window* swift_workspace_=this;
+  std::string active_space_id_="space";
+  std::function<void()> consent;
+  bool SupportsTabClose(){return true;}
+  void ShowRegularTabCloseError(std::u16string){assert(false);}
+  struct PinnedSplitClose {};
+  struct SavedRegularTab {std::string id;};
+  struct RegularSplitIntent {int operation=0;std::string space,selected,target;};
+"""
+            + declarations
+            + r"""
+  using Page = content::WebContents;
+  struct Row {
+    uint64_t ticket;
+    base::WeakPtr<Page> page;
+    std::string split_tab;
+    PinnedSidebarAction action=PinnedSidebarAction::kSelect;
+    bool Matches(const Row& other) const {return page.get()==other.page.get()&&split_tab==other.split_tab;}
+  };
+  struct Projection {std::string space; std::map<std::string,Row> targets;};
+  struct Group {std::string id;std::vector<std::string> pane_ids;std::vector<base::WeakPtr<Page>> pages;};
+  struct Selection {std::string space_id,selected_tab_id;} selection{"space","a"};
+  Page a{"a",this}, b{"b",this};
+  Group group{"grid",{"a","b"},{{&a},{&b}}};
+  Projection pinned_sidebar_{"space",{{"a:0",{2,{&a},"a"}},{"a:1",{3,{&b},"b"}}}};
+  std::unique_ptr<views::Widget> renderer_=std::make_unique<views::Widget>();
+  HWND host_=1;
+  std::optional<PinnedSplitRequest> pinned_split_request_;
+  uint64_t pinned_split_ticket_=0;
+  std::string copied,closed,dissolved,profile="profile";
+  Selection Sidebar(){return selection;}
+  bool CanRunPinnedSplit(const PinnedSplitClose* = nullptr){return true;}
+  bool RecentTabsComposition(bool){return false;}
+  std::optional<Group> GetActiveSplit(){return group;}
+  std::set<std::string> remote;
+  std::vector<Group> GetSplitGroups(bool* complete,bool = false,std::set<std::string>* elsewhere=nullptr){
+    *complete=remote.empty() || elsewhere;
+    if(elsewhere)*elsewhere=remote;
+    return {group,{"remote",{"x","y"},{{},{}}}};
+  }
+  std::optional<Projection> ProjectPinnedSidebar(const std::vector<Group>&,bool){return pinned_sidebar_;}
+  std::string SidebarPageTabID(Page* page){return page->id;}
+  bool CanBeginSplitCommand(){return false;}
+  bool OpenSplitCommand(){return false;}
+  const std::string* ProfileID(Page*){return &profile;}
+  bool IsWorkspacePageAccessible(Page* page){return page->owner==this;}
+  bool CanCloseSidebarTab(Page* page){return page->owner==this;}
+  bool CanSelectSavedRegularTab(const std::string& id,bool*,bool,std::optional<SavedRegularTab>* out){
+    *out=SavedRegularTab{id};return true;
+  }
+  void CloseSavedRegularTab(const SavedRegularTab& saved){closed=saved.id;}
+  void CloseWorkspaceTab(std::string id,std::string space,std::string profile_id,
+                         std::nullopt_t,std::function<bool()> valid,
+                         std::function<void(bool,std::u16string)>){
+    assert(space==active_space_id_&&profile_id==profile);
+    consent=[this,id,valid]{if(valid())closed=id;};
+  }
+  bool ValidateSidebarSplitClose(RegularSplitIntent& intent){return intent.target==group.id;}
+  bool BeginPinnedSplitClose(const PinnedSplitRequest& request){
+    assert(request.close_group.size()==2&&request.intent);
+    closed=request.intent->target;return true;
+  }
+  std::string PinnedDuplicateTabID(HWND,const char* key,uint64_t ticket){
+    auto& row=pinned_sidebar_.targets.at(key);
+    return row.ticket==ticket ? row.split_tab : "";
+  }
+  bool RunPinnedDuplicateTab(HWND owner,const char* key,uint64_t ticket,PinnedDuplicateTabAction){
+    copied=PinnedDuplicateTabID(owner,key,ticket);return !copied.empty();
+  }
+  RegularSplitIntent PrepareRegularSplit(int op,const std::string& target,const char*){
+    return {op,"space",selection.selected_tab_id,target};
+  }
+  struct {bool GetWeakPtr(){return true;}} weak_factory_;
+  bool SplitFocusGuard(){return true;}
+  bool CommitRegularSplit(const RegularSplitIntent& intent,bool,std::u16string*){
+    assert(intent.operation==AVEN_SPLIT_DISSOLVE);dissolved=intent.target;return true;
+  }
+  void ShowRegularWindowWarning(const char16_t*,std::u16string){assert(false);}
+"""
+            + methods
+            + r"""
+};
+int main(){
+  using Action=PinnedSplitAction;
+  for(int change=0;change<4;++change){
+    Window window;
+    // The regular sidebar already has a dedicated Duplicate item.
+    assert(!window.QueryPinnedSplit(1,"a:1",3,Action::kDuplicatePane,""));
+    const auto token=window.PreparePinnedSplit(1,"b",0,Action::kDuplicatePane,"");
+    assert(token&&window.copied.empty());
+    if(change==1) ++window.pinned_sidebar_.targets.at("a:1").ticket;
+    if(change==2) window.b.document=&window.b.replacement;
+    if(change==3) window.selection.selected_tab_id="b";
+    assert(window.CommitPinnedSplit(1,token)==(change==0));
+    assert(window.copied==(change==0?"b":"")&&window.closed.empty());
+    assert(!window.CommitPinnedSplit(1,token));
+  }
+  for(bool active:{true,false}){
+    Window window;
+    if(!active) window.selection.selected_tab_id="unrelated";
+    const auto selected=window.selection.selected_tab_id;
+    const auto token=window.PreparePinnedSplit(1,"a:1",3,Action::kCloseGroup,"");
+    assert(token&&window.CommitPinnedSplit(1,token)&&window.closed=="grid");
+    assert(window.selection.selected_tab_id==selected&&window.copied.empty());
+  }
+  for (int change=0; change<4; ++change) {
+    Window window;
+    window.b.pending=true;
+    assert(!window.PreparePinnedSplit(1,"b",0,Action::kClosePane,""));
+    window.b.pending=false;
+    const auto ticket=window.PreparePinnedSplit(1,"b",0,Action::kClosePane,"");
+    assert(ticket);
+    if(change==0) window.b.pending=true;
+    if(change==1) window.b.document=&window.b.replacement;
+    if(change==2) window.group.id="new";
+    if(change==3) window.group.pane_ids.pop_back();
+    assert(!window.CommitPinnedSplit(1,ticket)&&window.closed.empty());
+    assert(!window.CommitPinnedSplit(1,ticket));
+  }
+  for(int change=0;change<3;++change){
+    Window window;
+    const auto ticket=window.PreparePinnedSplit(1,"b",0,Action::kClosePane,"");
+    assert(ticket&&window.CommitPinnedSplit(1,ticket)&&window.consent);
+    if(change==0)window.b.pending=true;
+    if(change==1)window.b.document=&window.b.replacement;
+    if(change==2)window.b.owner=nullptr;
+    window.consent();
+    assert(window.closed.empty());
+  }
+  for(bool loaded:{true,false}){
+    Window window;
+    window.selection.selected_tab_id="unrelated";
+    if(!loaded){
+      window.group.pages[1]={};
+      window.pinned_sidebar_.targets.at("a:1").page={};
+      window.group.pages[0]={};
+      window.pinned_sidebar_.targets.at("a:0").page={};
+      const auto group=window.PreparePinnedSplit(1,"a:0",2,Action::kCloseGroup,"");
+      assert(group&&window.CommitPinnedSplit(1,group)&&window.closed=="grid");
+    }
+    const auto group=window.ReadPinnedSplitRequest(1,"a:1",3,Action::kCloseGroup,"");
+    assert(group&&group->close_group[1].saved_id==(loaded?"":"b"));
+    const auto token=window.PreparePinnedSplit(1,"a:1",3,Action::kClosePane,"");
+    assert(token&&window.CommitPinnedSplit(1,token));
+    if(loaded)window.consent();
+    assert(window.closed=="b");
+    assert(window.selection.selected_tab_id=="unrelated");
+  }
+  Window window;
+  window.remote={"x","y"};
+  assert(window.QueryPinnedSplit(1,"a:0",2,Action::kCloseGroup,""));
+  const auto prepared=window.PreparePinnedSplit(1,"a:0",2,Action::kClosePane,"");
+  assert(prepared);
+  window.remote.insert("b");
+  assert(!window.CommitPinnedSplit(1,prepared));
+  assert(!window.QueryPinnedSplit(1,"a:0",2,Action::kCloseGroup,""));
+  assert(!window.QueryPinnedSplit(1,"a:0",2,Action::kClosePane,""));
+  window.remote.clear();
+  window.b.owner=nullptr;
+  assert(!window.QueryPinnedSplit(1,"a:0",2,Action::kCloseGroup,""));
+  window.b.owner=&window;
+  const auto token=window.PreparePinnedSplit(1,"a:1",3,Action::kDissolve,"");
+  assert(token&&window.CommitPinnedSplit(1,token)&&window.dissolved=="b");
+  assert(window.closed.empty()&&window.copied.empty()&&window.selection.selected_tab_id=="a");
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_actual_group_consent_barrier_veto_stale_and_normal_close_helper(self):
         desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
         actual = "\n".join(
@@ -478,7 +1073,7 @@ int main(){
                 "void Desktop::RequestTabClose(",
                 "base::ScopedClosureRunner Desktop::PrepareSidebarCloseChecks(",
                 "bool Desktop::CanTraversePreparedSidebarClose(",
-                "bool Desktop::CloseSidebarPageAfterConsent(",
+                "bool Desktop::CommitSidebarSplitClose(",
             )
         )
         actual = actual.replace("Desktop", "WindowsWindow")
@@ -507,7 +1102,11 @@ struct SingleThreadTaskRunner{std::vector<std::function<void()>>tasks;static aut
 struct Frame;
 namespace content{struct WeakDocumentPtr{Frame*value=nullptr;Frame*AsRenderFrameHostIfValid()const{return value;}};struct WebContents;}
 struct Frame{content::WeakDocumentPtr GetWeakDocumentPtr(){return {this};}};
-struct TabState{bool close_committed=false;std::optional<content::WeakDocumentPtr>selected_close_document;static TabState*Get(content::WebContents*);};
+struct TabState{
+ struct SplitRetirement {size_t remaining=0;bool refocus=false;};
+ std::shared_ptr<SplitRetirement>split_retirement;
+ bool close_committed=false;std::optional<content::WeakDocumentPtr>selected_close_document;static TabState*Get(content::WebContents*);
+};
 namespace content{
 struct WebContents{
  struct ScopedIgnoreInputEvents{int*value;explicit ScopedIgnoreInputEvents(int*p):value(p){++*value;}ScopedIgnoreInputEvents(ScopedIgnoreInputEvents&&v):value(std::exchange(v.value,nullptr)){}~ScopedIgnoreInputEvents(){if(value)--*value;}};
@@ -520,11 +1119,19 @@ struct DevToolsWindow{static bool NeedsToInterceptBeforeUnload(content::WebConte
 struct Widget{};enum class PinnedSplitAction{kCloseGroup};
 struct WindowsWindow{
  struct PinnedSplitClose;
- struct PinnedSplitCloseTarget{base::WeakPtr<content::WebContents>page;content::WeakDocumentPtr document;std::string profile,url;};
- struct PinnedSplitRequest{std::string ui_id="pane",space="space",selected="other";uint64_t row_ticket=17;std::shared_ptr<Widget>widget;std::vector<PinnedSplitCloseTarget>close_group;};
+ struct PinnedSplitCloseTarget{base::WeakPtr<content::WebContents>page;content::WeakDocumentPtr document;std::string profile,url,saved_id={};};
+ static constexpr int AVEN_SPLIT_CLOSE_GROUP=15;
+ struct RegularSplitIntent{std::string space="space",target="group";unsigned workspace_revision=1,rows_revision=1;int operation=AVEN_SPLIT_CLOSE_GROUP;};
+ std::string active_space_id_="space";std::unique_ptr<int>regular_window_;unsigned revision=1;
+ WindowsWindow*swift_workspace_=this;
+ content::WebContents*active_=nullptr;
+ bool ApplySplit(RegularSplitIntent&intent,bool commit,int*){assert(commit);if(refuse||revision!=intent.workspace_revision)return false;++commits;data="saved";return true;}
+ void NotifyOtherWindowOfWorkspaceChange(){}
+ void Update(){}
+ struct PinnedSplitRequest{std::string ui_id="pane",space="space",selected="other";uint64_t row_ticket=17;std::shared_ptr<Widget>widget;std::vector<PinnedSplitCloseTarget>close_group;std::optional<RegularSplitIntent>intent;};
  std::shared_ptr<Widget>renderer_=std::make_shared<Widget>();std::vector<content::WebContents*>members;std::string space="space",selected="other";uint64_t row=17;int host_=1;bool pending=false,closing_=false,profile_replacement_=false,child=false;content::WebContents*refuse=nullptr;base::WeakPtr<content::WebContents>retiring_profile_page_;unsigned warnings=0,commits=0,child_consents=0;std::u16string warning;std::string data="original";
  struct Weak{WindowsWindow*value;auto GetWeakPtr(){return base::WeakPtr<WindowsWindow>(value);}}weak_{this},weak_factory_{this};
- enum class TabClosePhase{kChecking,kUnloading,kPreparingGroup};std::map<content::WebContents*,TabClosePhase>tab_closes_;bool swift_workspace_=true,space_switch_canceled_=false;
+ enum class TabClosePhase{kChecking,kUnloading,kPreparingGroup};std::map<content::WebContents*,TabClosePhase>tab_closes_;bool space_switch_canceled_=false;
  bool WindowClosePending()const{return pending;}bool HasPendingSpaceProfileChange()const{return false;}bool CanCloseSidebarTab(content::WebContents*p)const{return p&&p->owner==this;}bool IsRegularChild()const{return child;}
  bool CommitTabClose(content::WebContents*p){if(p==refuse)return false;++commits;data="saved";p->state.close_committed=true;return true;}
  void BeginChildTabClose(content::WebContents*p,bool consent){assert(consent);++child_consents;if(CommitTabClose(p)){tab_closes_.emplace(p,TabClosePhase::kUnloading);p->ClosePage();}}
@@ -534,10 +1141,20 @@ struct WindowsWindow{
  bool CanTraversePreparedSidebarClose(std::span<const base::WeakPtr<content::WebContents>>)const;
  std::optional<PinnedSplitRequest>ReadPinnedSplitRequest(int,const char*,uint64_t ticket,PinnedSplitAction,const char*,const PinnedSplitClose*own=nullptr){
   if(ticket!=row || (own?!CanTraversePinnedSplitClose(own):!CanTraversePageFocus()))return std::nullopt;PinnedSplitRequest result;result.space=space;result.selected=selected;result.widget=renderer_;
-  for(auto*page:members){if(!page->loaded||page->owner!=this)return std::nullopt;result.close_group.push_back({page,{page->document},"profile","https://owned.test/"});}return result;
+  result.intent.emplace().workspace_revision=revision;
+  for(auto*page:members){if(!page->loaded){result.close_group.push_back({{},{},"","","sleeping"});continue;}if(page->owner!=this)return std::nullopt;result.close_group.push_back({page,{page->document},"profile","https://owned.test/"});}return result;
+ }
+ struct Preview {
+  struct {base::WeakPtr<content::WebContents> page;} source_;
+  void CloseSource(bool,const content::WeakDocumentPtr*){assert(false);}
+ };
+ std::vector<Preview*> QuickViews(){return {};}
+ void CloseApprovedPage(base::WeakPtr<content::WebContents> page){
+  assert(page&&page->state.close_committed&&tab_closes_.at(page.get())==TabClosePhase::kUnloading);
+  page->ClosePage();
  }
  void RequestTabClose(content::WebContents*,bool,const content::WeakDocumentPtr*);
- bool CloseSidebarPageAfterConsent(base::WeakPtr<content::WebContents>,content::WeakDocumentPtr);
+ bool CommitSidebarSplitClose(RegularSplitIntent,std::span<const base::WeakPtr<content::WebContents>>);
 
 """
             + group
@@ -549,26 +1166,70 @@ int main(){
  auto bind=[](WindowsWindow&window,std::vector<content::WebContents*>&pages){window.members=pages;for(auto*page:pages)page->owner=&window;return *window.ReadPinnedSplitRequest(1,"pane",17,PinnedSplitAction::kCloseGroup,"");};
  auto answer=[](WindowsWindow&window,content::WebContents&page,bool approved){bool fire=true;assert(window.PinnedSplitBeforeUnload(&page,approved,&fire)&&!fire);};
  {
- WindowsWindow window;content::WebContents a,b,c;std::vector<content::WebContents*>pages{&a,&b,&c};auto source=bind(window,pages);assert(window.BeginPinnedSplitClose(source));assert(a.dispatch==1&&window.commits==0&&a.input==1&&b.input==1);answer(window,a,true);drain();assert(b.dispatch==1&&window.commits==0&&a.closed==0);answer(window,b,true);drain();answer(window,c,true);assert(window.commits==0);drain();assert(window.commits==3&&a.closed==1&&b.closed==1&&c.closed==1&&a.dispatch==1&&b.dispatch==1&&c.dispatch==1&&a.input==0&&b.input==0&&c.input==0);
+ WindowsWindow window;content::WebContents a,b;a.loaded=false;b.loaded=false;
+ std::vector<content::WebContents*>pages{&a,&b};
+ assert(window.BeginPinnedSplitClose(bind(window,pages)));
+ assert(window.commits==1&&!a.dispatch&&!b.dispatch&&!a.closed&&!b.closed);
+ assert(!window.pinned_split_close_&&window.tab_closes_.empty());
+ }
+ {
+ WindowsWindow window;content::WebContents a,b,c;std::vector<content::WebContents*>pages{&a,&b,&c};auto source=bind(window,pages);assert(window.BeginPinnedSplitClose(source));assert(a.dispatch==1&&window.commits==0&&a.input==1&&b.input==1);answer(window,a,true);drain();assert(b.dispatch==1&&window.commits==0&&a.closed==0);answer(window,b,true);drain();answer(window,c,true);assert(window.commits==0);drain();assert(window.commits==1&&a.closed==1&&b.closed==1&&c.closed==1&&a.dispatch==1&&b.dispatch==1&&c.dispatch==1&&a.input==0&&b.input==0&&c.input==0);
  }
  {
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));answer(window,a,true);drain();answer(window,b,false);drain();assert(window.commits==0&&window.data=="original"&&a.document==&a.frame&&b.document==&b.frame&&a.draft=="retained"&&b.draft=="retained"&&a.closed==0&&b.closed==0&&a.input==0&&b.input==0);
  }
- for(int change=0;change<4;++change){
+ for(int change=0;change<5;++change){
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));answer(window,a,true);
- if(change==0)++window.row;if(change==1)a.document=&a.replacement;if(change==2)window.members.pop_back();if(change==3)window.selected="newer";
+ if(change==0)++window.row;if(change==1)a.document=&a.replacement;if(change==2)window.members.pop_back();if(change==3)window.selected="newer";if(change==4)++window.revision;
  drain();assert(window.commits==0&&window.data=="original"&&a.draft=="retained"&&b.draft=="retained"&&a.closed==0&&b.closed==0&&!window.pinned_split_close_&&a.input==0&&b.input==0);
  }
  {
- WindowsWindow window;content::WebContents a,b,c;std::vector<content::WebContents*>pages{&a,&b,&c};a.before=b.before=c.before=false;window.refuse=&b;assert(window.BeginPinnedSplitClose(bind(window,pages)));assert(window.commits==1&&a.closed==1&&b.closed==0&&c.closed==0&&window.warnings==1&&a.input==0&&b.input==0&&c.input==0);
+ WindowsWindow window;content::WebContents a,b,c;std::vector<content::WebContents*>pages{&a,&b,&c};a.before=b.before=c.before=false;window.refuse=&b;assert(window.BeginPinnedSplitClose(bind(window,pages)));assert(window.commits==0&&a.closed==0&&b.closed==0&&c.closed==0&&window.warnings==1&&a.input==0&&b.input==0&&c.input==0);
  }
  {
- WindowsWindow window;window.child=true;content::WebContents a,b;a.before=b.before=false;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));assert(window.child_consents==2&&window.commits==2&&a.closed==1&&b.closed==1);
+ WindowsWindow window;window.child=true;content::WebContents a,b;a.before=b.before=false;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));assert(window.child_consents==0&&window.commits==1&&a.closed==1&&b.closed==1);
  }
  {
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};auto source=bind(window,pages);a.loaded=false;assert(!window.BeginPinnedSplitClose(source));a.loaded=true;b.owner=nullptr;assert(!window.BeginPinnedSplitClose(source));assert(window.commits==0&&a.input==0&&b.input==0);
- // Actual consented close helper refuses a replacement document before dispatch.
- b.owner=&window;assert(!window.CloseSidebarPageAfterConsent(&b,{&b.replacement}));assert(b.dispatch==0&&b.closed==0);
+ b.owner=&window;b.document=&b.replacement;
+ assert(!window.BeginPinnedSplitClose(source)&&b.dispatch==0&&b.closed==0);
+ }
+ {
+ WindowsWindow window;content::WebContents a,b,c,d;b.loaded=false;
+ std::vector<content::WebContents*>pages{&a,&b,&c,&d};
+ for(bool approved:{false,true}){
+  assert(window.BeginPinnedSplitClose(bind(window,pages)));
+  assert(window.IsPendingSplitClosePrompt(&a));
+  assert(!window.IsPendingSplitClosePrompt(&b)&&!window.IsPendingSplitClosePrompt(&c));
+  answer(window,a,true);
+  assert(!window.IsPendingSplitClosePrompt(&a));
+  drain();
+  assert(window.IsPendingSplitClosePrompt(&c)&&!window.IsPendingSplitClosePrompt(&d));
+  answer(window,c,true);drain();
+  assert(b.dispatch==0&&d.input==1&&window.commits==0);
+  assert(window.IsPendingSplitClosePrompt(&d));
+  d.document=&d.replacement;assert(!window.IsPendingSplitClosePrompt(&d));d.document=&d.frame;
+  d.owner=nullptr;assert(!window.IsPendingSplitClosePrompt(&d));d.owner=&window;
+  d.pending=true;assert(!window.IsPendingSplitClosePrompt(&d));d.pending=false;
+  assert(window.IsPendingSplitClosePrompt(&d));
+  answer(window,d,approved);drain();
+  assert(!window.IsPendingSplitClosePrompt(&d));
+  assert(window.selected=="other"&&window.commits==unsigned(approved));
+  assert(a.closed==unsigned(approved)&&!b.closed&&c.closed==a.closed&&d.closed==a.closed);
+  assert(!window.pinned_split_close_&&!a.input&&!b.input&&!c.input&&!d.input);
+ }
+ assert(a.dispatch==2&&c.dispatch==2&&d.dispatch==2);
+ assert(a.state.split_retirement==d.state.split_retirement&&!b.state.split_retirement);
+ assert(a.state.split_retirement->remaining==3&&!a.state.split_retirement->refocus);
+ }
+ {
+ WindowsWindow window;content::WebContents a,b;window.active_=&b;window.selected="b";
+ std::vector<content::WebContents*>pages{&a,&b};
+ assert(window.BeginPinnedSplitClose(bind(window,pages)));
+ answer(window,a,true);drain();answer(window,b,true);drain();
+ assert(a.state.split_retirement==b.state.split_retirement);
+ assert(a.state.split_retirement->remaining==2&&a.state.split_retirement->refocus);
+ assert(window.commits==1&&a.closed==1&&b.closed==1);
  }
  {
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};auto source=bind(window,pages);assert(window.BeginPinnedSplitClose(source));

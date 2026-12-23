@@ -57,6 +57,13 @@
     <ClInclude Include="AppIcon.h" />
     <ClInclude Include="AddressBar.h" />
     <ClInclude Include="AvenView.h" />
+    <ClInclude Include="AvenPrompt.h" />
+    <ClInclude Include="AvenPromptUi.h" />
+    <ClInclude Include="PageActions.h" />
+    <ClInclude Include="PageTools.h" />
+    <ClInclude Include="PopoverMotion.h" />
+    <ClInclude Include="ReaderView.h" />
+    <ClInclude Include="WebPrompt.h" />
     <ClInclude Include="BrowserBackground.h" />
     <ClInclude Include="CommandBar.h" />
     <ClInclude Include="CommandScrim.h" />
@@ -74,6 +81,9 @@
     <ClInclude Include="LibraryView.h" />
     <ClInclude Include="MediaPanel.h" />
     <ClInclude Include="SpacesManager.h" />
+    <ClInclude Include="DeviceCaptureList.h" />
+    <ClInclude Include="SidebarPlayback.h" />
+    <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />

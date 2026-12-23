@@ -60,14 +60,16 @@ enum class SpacesManagerAction : uint32_t {
   kValidateName,
   kInstallStorageSupport,
   kReadAuthentication,
+  kCheckSelection = 50,
+  kMoveSelection,
+  kCloseSelection,
 };
 
 constexpr uint64_t SpacesManagerCapability(SpacesManagerAction action) {
-  static_assert(
-      static_cast<uint32_t>(SpacesManagerAction::kReadAuthentication) < 56);
+  static_assert(static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) <
+                56);
   const auto value = static_cast<uint32_t>(action);
-  return value <=
-                 static_cast<uint32_t>(SpacesManagerAction::kReadAuthentication)
+  return value <= static_cast<uint32_t>(SpacesManagerAction::kCloseSelection)
              ? uint64_t{1} << value
              : 0;
 }
@@ -226,6 +228,29 @@ inline bool ValidSpacesManagerApi(const SpacesManagerApi* api) {
 
 using GetSpacesManagerApi = const SpacesManagerApi* (*)();
 inline constexpr char kGetSpacesManagerApiSymbol[] = "AvenGetSpacesManagerApi2";
+
+// Synchronous selection projection. Strings are borrowed UTF-8, and the sink
+// receives a CSV in display order. Mutations use the regular Space ticket.
+using SidebarSelectionCallback = bool (*)(void*,
+                                          const char* space,
+                                          const char* active,
+                                          const char* clicked,
+                                          const char* ordered_csv,
+                                          const char* selected_csv,
+                                          int32_t modifiers,
+                                          void* sink,
+                                          void (*visit)(void*, const char*));
+
+struct SidebarSelectionApi {
+  uint32_t version;
+  uint32_t size;
+  bool (*bind)(HWND, void*, SidebarSelectionCallback);
+  bool (*close)(HWND, void*);
+};
+
+using GetSidebarSelectionApi = const SidebarSelectionApi* (*)();
+inline constexpr char kGetSidebarSelectionApiSymbol[] =
+    "AvenGetSidebarSelectionApi1";
 
 }  // namespace aven
 

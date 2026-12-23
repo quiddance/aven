@@ -116,6 +116,18 @@ package struct RegularWindowSelection {
         from previous: Workspace, to workspace: Workspace, incoming: Self? = nil, restorePrimaryDefault: Bool = false
     ) -> Self {
         var result = incoming ?? self
+        // A selection belongs to its Space. If a tab moves out and back, another
+        // window must not silently revive its old selection. A sealed Space may
+        // temporarily omit its tabs, so absence alone is not evidence of a move.
+        if incoming == nil {
+            for (space, id) in tabs {
+                guard let current = workspace.spaces.first(where: { $0.id == space }),
+                    !current.tabs.contains(where: { $0.id == id }),
+                    let location = workspace.tabLocation(id), workspace.spaces[location.space].id != space
+                else { continue }
+                result.tabs[space] = nil
+            }
+        }
         for space in previous.spaces {
             guard space.protection?.storageVersion == 1,
                 !previous.unsealedSpaces.contains(space.id) || !workspace.unsealedSpaces.contains(space.id)

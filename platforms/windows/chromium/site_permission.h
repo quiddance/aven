@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_CHROMIUM_SITE_PERMISSION_H_
 #define AVEN_WINDOWS_CHROMIUM_SITE_PERMISSION_H_
 
+#include "aven_desktop/site_permission_documents.h"
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/task/single_thread_task_runner.h"
@@ -38,13 +39,18 @@ class SitePermissionPage : public base::SupportsUserData::Data {
       page->SetUserData(&kSitePermissionPageKey,
                         std::make_unique<SitePermissionPage>());
     Get(page)->changed_ = std::move(changed);
+    // Configure runs on initial attachment and each regular-window transfer.
+    Get(page)->owner = NextSitePermissionToken();
     permissions::PermissionRequestManager::CreateForWebContents(page);
+    permissions::PermissionRequestManager::FromWebContents(page)
+        ->SetAvenPermissionOwner(Get(page)->owner);
   }
   void Refresh() {
     if (changed_)
       changed_.Run();
   }
   base::WeakPtr<SitePermissionPage> GetWeakPtr() { return weak_.GetWeakPtr(); }
+  uint64_t owner = 0;
   base::WeakPtr<SitePermissionPrompt> prompt;
 
  private:
@@ -57,14 +63,38 @@ class SitePermissionPrompt : public permissions::PermissionPrompt {
   SitePermissionPrompt(content::WebContents* page, Delegate* delegate);
   ~SitePermissionPrompt() override;
 
-  bool Current() const {
-    auto* frame = document_.AsRenderFrameHostIfValid();
-    return !answered_ && page_ && frame && state_ && delegate_ &&
+  bool OwnsRequests() const {
+    return !answered_ && page_ && !page_->IsBeingDestroyed() && state_ &&
+           state_->prompt.get() == this && delegate_ &&
            delegate_->GetCurrentPrompt() == this &&
-           !delegate_->Requests().empty() &&
-           frame == page_->GetPrimaryMainFrame() &&
-           frame->GetLastCommittedOrigin() ==
-               url::Origin::Create(delegate_->GetEmbeddingOrigin());
+           delegate_->GetAssociatedWebContents() == page_.get() &&
+           documents_.OwnsRequests(delegate_.get());
+  }
+  bool Current() const {
+    return OwnsRequests() &&
+           page_->GetVisibility() == content::Visibility::VISIBLE &&
+           documents_.Current(page_.get(), delegate_.get(), state_->owner);
+  }
+  void Refresh() {
+    // A child document can disappear without a top-level navigation. Retire
+    // exactly that request group so it cannot stall the manager's queue.
+    if (OwnsRequests() &&
+        !documents_.Current(page_.get(), delegate_.get(), state_->owner)) {
+      auto* manager =
+          permissions::PermissionRequestManager::FromWebContents(page_.get());
+      // A busy manager defers to the next tick. Successful cancellation can
+      // synchronously destroy this prompt.
+      if (manager && delegate_.get() == manager)
+        manager->CancelStaleAvenPrompt(this);
+      return;
+    }
+    if (state_)
+      state_->Refresh();
+  }
+  GURL RequestingOrigin() const {
+    return documents_.Requester(state_->owner)
+        ->GetLastCommittedOrigin()
+        .GetURL();
   }
   Delegate* delegate() const { return Current() ? delegate_.get() : nullptr; }
   base::WeakPtr<SitePermissionPrompt> GetWeakPtr() {
@@ -139,7 +169,7 @@ class SitePermissionPrompt : public permissions::PermissionPrompt {
 
  private:
   base::WeakPtr<content::WebContents> page_;
-  content::WeakDocumentPtr document_;
+  SitePermissionDocuments documents_;
   base::WeakPtr<SitePermissionPage> state_;
   base::WeakPtr<Delegate> delegate_;
   uint64_t token_;
@@ -190,14 +220,15 @@ inline SitePermissionPage::~SitePermissionPage() = default;
 inline SitePermissionPrompt::SitePermissionPrompt(content::WebContents* page,
                                                   Delegate* delegate)
     : page_(page->GetWeakPtr()),
-      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      documents_(page, delegate),
       state_(SitePermissionPage::Get(page)->GetWeakPtr()),
       delegate_(delegate->GetWeakPtr()) {
   token_ = NextSitePermissionToken();
   state_->prompt = weak_.GetWeakPtr();
   // A pending prompt retries after a competing surface yields focus.
-  refresh_.Start(FROM_HERE, base::Milliseconds(100),
-                 base::BindRepeating(&SitePermissionPage::Refresh, state_));
+  refresh_.Start(
+      FROM_HERE, base::Milliseconds(100),
+      base::BindRepeating(&SitePermissionPrompt::Refresh, weak_.GetWeakPtr()));
 }
 inline SitePermissionPrompt::~SitePermissionPrompt() {
   weak_.InvalidateWeakPtrs();

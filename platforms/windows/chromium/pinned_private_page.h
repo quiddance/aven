@@ -48,6 +48,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
+#include "aven_desktop/page_tools.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
@@ -339,6 +340,18 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     page_actions_changed_ = std::move(changed);
     QueuePageActionsUpdate();
   }
+  content::PictureInPictureResult EnterPictureInPicture(
+      content::WebContents* source) override;
+  void ExitPictureInPicture() override;
+  content::WebContents* AddNewContents(
+      content::WebContents* source,
+      std::unique_ptr<content::WebContents> page,
+      const GURL&,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures&,
+      bool user_gesture,
+      bool* was_blocked) override;
+
   base::WeakPtr<content::WebContents> PageActionsPage() const {
     auto* page = CurrentPage();
     if (!IsOwnedWindow() || !tabs_ || tabs_->busy() ||
@@ -358,7 +371,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     if (command_open_ || !page || !profile_->IsOffTheRecord())
       return false;
     const auto url = page->GetVisibleURL();
-    if (!url.is_valid())
+    if (!url.is_valid() || page->GetController().GetPendingEntry() ||
+        url != page->GetLastCommittedURL())
       return false;
     ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
         .WriteText(base::UTF8ToUTF16(url.spec()));
@@ -477,6 +491,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
            (!tabs_ || (!tabs_->busy() && !tabs_presentation_failed_ &&
                        !tabs_close_dispatched_));
   }
+  bool PasteAsNewTab(std::u16string_view text);
   GURL ResolveTabbedAddress(std::u16string_view text) const;
   void SetCatalogLibraryAvailable(bool available) {
     catalog_library_available_ = available;
@@ -1510,6 +1525,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     auto widget = MakeViewport(&web);
     if (!widget)
       return false;
+    tools::PreparePage(page.get());
     page->SetDelegate(this);
     Observe(page.get());
     page_ = std::move(page);
@@ -1738,7 +1754,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   uint64_t PrepareSplitAction(const char*,
                               uint64_t,
                               PinnedSplitAction,
-                              const char*);
+                              const char*,
+                              bool query = false);
   bool CommitSplitAction(uint64_t);
   uint64_t PreviewSplit(const char*, uint64_t, uint64_t, POINT, bool);
   bool CommitSplitDrop(uint64_t, uint64_t);
@@ -2505,6 +2522,28 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
       CurrentPage() == page && page &&
       document.AsRenderFrameHostIfValid() == page->GetPrimaryMainFrame())
     QueuePrivateRowFocus(input_site);
+}
+
+inline bool PinnedPrivatePage::PasteAsNewTab(std::u16string_view text) {
+  if (command_open_ || tab_command_ || !CanAcceptTabInput())
+    return false;
+  const auto weak = weak_.GetWeakPtr();
+  auto target = tabs_->BeginCommand(PinnedPrivateTabPages::Command::kNewTab);
+  if (!weak || !target)
+    return false;
+  const auto url = tabs_->Resolve(*target, text);
+  if (!weak || !tabs_ || !tabs_->TargetIsCurrent(*target))
+    return false;
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !CanAcceptTabInput()) {
+    tabs_->CancelCommand();
+    return false;
+  }
+  CancelPageFocus();
+  base::WeakPtr<content::NavigationHandle> navigation;
+  const bool opened = tabs_->Submit(*target, url, navigation);
+  if (weak && opened && CanAcceptTabInput())
+    Focus();
+  return opened;
 }
 
 inline GURL PinnedPrivatePage::ResolveTabbedAddress(
@@ -3274,6 +3313,49 @@ PinnedPrivatePage::PreHandleKeyboardEvent(
   return Result::HANDLED;
 }
 
+inline content::WebContents* PinnedPrivatePage::AddNewContents(
+    content::WebContents* source,
+    std::unique_ptr<content::WebContents> page,
+    const GURL&,
+    WindowOpenDisposition disposition,
+    const blink::mojom::WindowFeatures&,
+    bool user_gesture,
+    bool* was_blocked) {
+  if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    if (!source || source != CurrentPage() || !page ||
+        page->GetBrowserContext() != source->GetBrowserContext() ||
+        !page->GetPictureInPictureOptions() ||
+        !manager->IsSupportedForDocumentPictureInPicture(
+            source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    auto options = *page->GetPictureInPictureOptions();
+    auto child = page->GetWeakPtr();
+    manager->EnterStandaloneDocumentPictureInPicture(
+        source, std::move(page), std::move(options), user_gesture);
+    if (!child && was_blocked)
+      *was_blocked = true;
+    return child.get();
+  }
+  if (was_blocked)
+    *was_blocked = true;
+  return nullptr;
+}
+inline content::PictureInPictureResult PinnedPrivatePage::EnterPictureInPicture(
+    content::WebContents* source) {
+  if (!source || source != CurrentPage() || source->IsBeingDestroyed())
+    return content::PictureInPictureResult::kNotSupported;
+  return EnterVideoPicture(source);
+}
+inline void PinnedPrivatePage::ExitPictureInPicture() {
+  auto* current =
+      PictureInPictureWindowManager::GetInstance()->GetWebContents();
+  if (current && current->GetDelegate() == this)
+    DeferPictureExit(current);
+}
 }  // namespace aven
 
 #include "aven_desktop/pinned_private_split.h"

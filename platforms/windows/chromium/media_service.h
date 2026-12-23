@@ -74,6 +74,9 @@ inline bool MediaForegroundIsPrivate(HWND foreground,
           root_owner == private_window);
 }
 
+// Fail closed if the optional Core classifier is missing or invalid.
+inline constexpr double kUnclassifiedClipboardLifetime = 120;
+
 struct MediaRecord {
   uint64_t token = 0;
   std::wstring title, source, kind;
@@ -82,7 +85,7 @@ struct MediaRecord {
   std::wstring text;
   std::vector<uint8_t> image;
   double created = 0, expires = 0;
-  double temporary_lifetime = 120;
+  double temporary_lifetime = kUnclassifiedClipboardLifetime;
   bool clipboard = false;
 
   size_t cost() const {
@@ -624,17 +627,24 @@ inline void ClassifyMediaClipboard(MediaClipboardSnapshot& snapshot,
     const double lifetime =
         policy ? policy(item.image.empty() ? text.c_str() : nullptr,
                         item.image.empty() ? text.size() : 0)
-               : 120;
-    item.temporary_lifetime = lifetime == 0 ? 0 : 120;
+               : kUnclassifiedClipboardLifetime;
+    const bool classified =
+        lifetime == 0 && item.image.empty() && !text.empty();
+    const bool temporary =
+        lifetime > 0 && lifetime <= kUnclassifiedClipboardLifetime;
+    item.temporary_lifetime =
+        classified || temporary ? lifetime : kUnclassifiedClipboardLifetime;
   }
 }
 
-inline MediaClipboardSnapshot CaptureMediaClipboard() {
+inline MediaClipboardSnapshot CaptureMediaClipboard(DWORD expected) {
   MediaClipboardSnapshot result;
   result.sequence = GetClipboardSequenceNumber();
   result.captured_at = MediaNow();
   Microsoft::WRL::ComPtr<IDataObject> object;
-  if (result.sequence && SUCCEEDED(OleGetClipboard(&object)) && object)
+  if (result.sequence && result.sequence == expected &&
+      SUCCEEDED(OleGetClipboard(&object)) && object &&
+      GetClipboardSequenceNumber() == expected)
     result.items = ReadMediaClipboard(*object.Get());
   if (GetClipboardSequenceNumber() != result.sequence)
     result.items.clear();
@@ -673,14 +683,29 @@ class MediaClipboardHistory {
     private_active = true;
   }
   void ActivateRegular(HWND owner, std::string profile, DWORD sequence) {
-    if (private_active || HasPrivateBarrier() || active_owner != owner ||
-        active_profile != profile) {
+    if (!seen || private_active || HasPrivateBarrier() ||
+        active_owner != owner || active_profile != profile) {
       seen = sequence;
       ++capture_generation;
     }
     active_owner = owner;
     active_profile = std::move(profile);
     private_active = HasPrivateBarrier();
+  }
+
+  bool CanRead(HWND owner, DWORD sequence) const {
+    return owner && active_owner == owner && !active_profile.empty() &&
+           !paused && !private_active && !HasPrivateBarrier() && seen &&
+           sequence && sequence != seen;
+  }
+
+  double NextExpiry() const {
+    double next = 0;
+    for (const auto& item : entries) {
+      if (item.expires && (!next || item.expires < next))
+        next = item.expires;
+    }
+    return next;
   }
 
   bool Expire(double now) {
@@ -697,19 +722,28 @@ class MediaClipboardHistory {
       return;
     paused = value;
     seen = sequence;
+    ++capture_generation;
     ++revision;
   }
   void Clear(DWORD sequence) {
     entries.clear();
     seen = sequence;
+    ++capture_generation;
     ++revision;
   }
   void Remove(uint64_t token) {
     std::erase_if(entries,
                   [token](const auto& item) { return item.token == token; });
+    ++capture_generation;
     ++revision;
   }
   void Prune(const std::set<std::string>& accessible) {
+    // Observe revocation even if this owner had no rows. Reacquiring the
+    // profile must establish a fresh sequence before a read can start.
+    if (!active_profile.empty() && !accessible.contains(active_profile)) {
+      active_profile.clear();
+      ++capture_generation;
+    }
     const auto count = entries.size();
     std::erase_if(entries, [&](const auto& item) {
       return !accessible.contains(item.profile);
@@ -730,13 +764,14 @@ class MediaClipboardHistory {
       item.profile = profile;
       item.clipboard = true;
       item.source = L"Clipboard";
-      item.created = now;
       const double captured_at =
           snapshot.captured_at > 0 && snapshot.captured_at <= now
               ? snapshot.captured_at
               : now;
       item.created = captured_at;
-      item.expires = item.temporary_lifetime == 0 ? 0 : captured_at + 120;
+      item.expires = item.temporary_lifetime == 0
+                         ? 0
+                         : captured_at + item.temporary_lifetime;
       if (item.expires && item.expires <= now)
         continue;
       if (!item.text.empty())

@@ -175,6 +175,10 @@ struct SplitGroup {
   std::vector<raw_ptr<content::WebContents>> pages;
   std::string id;
   SplitSizing sizing;
+  // UI-only projections may include validated sleeping panes. Normal layout
+  // and rendering queries continue to return fully live groups only.
+  std::vector<std::string> pane_ids = {};
+  std::string anchor_id = {};
 };
 
 enum class SidebarPinAction { kReset, kCloseUnloaded };
@@ -355,6 +359,11 @@ class Desktop : public content::WebContentsDelegate {
   CommandSubmission SubmitCommand(std::optional<size_t> row,
                                   bool provider_only);
   bool Submit(const GURL& url, bool new_tab);
+#if BUILDFLAG(IS_WIN)
+  bool OpenPickedFile(const base::FilePath& path,
+                      const std::string& space,
+                      const std::string& profile);
+#endif
   bool CanOpenRegularWindow() const;
   void OpenRegularWindow();
   bool CanShowTabInNewWindow(content::WebContents* page) const;
@@ -388,6 +397,8 @@ class Desktop : public content::WebContentsDelegate {
   };
 #if BUILDFLAG(IS_WIN)
   void CloseSavedRegularTab(const SavedRegularTab& expected);
+  bool CloseSplitPane(base::WeakPtr<content::WebContents> page,
+                      content::WeakDocumentPtr document);
 #endif
   bool CanSelectSavedRegularTab(
       const std::string& id,
@@ -628,6 +639,7 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string&,
       const std::string& expected_version) const;
+  virtual bool ApplicationRestartReady() const;
   virtual void CommitBrowserUpdateAtShutdown();
   Desktop* ApplicationPrimaryOwner() const;
   std::optional<SiteStylesCore> GetSiteStylesCore() const;
@@ -659,6 +671,25 @@ class Desktop : public content::WebContentsDelegate {
   std::u16string AddressLabel(const GURL& url) const;
 #endif
 #if BUILDFLAG(IS_WIN)
+  struct DeviceCapture {
+    uint64_t ticket;
+    base::WeakPtr<content::WebContents> page;
+    std::u16string title, host, devices;
+    int32_t bits;
+  };
+  using MediaDismissal = int32_t (*)(int32_t, int32_t, int32_t, int32_t);
+  MediaDismissal PlaybackDismissal() const;
+  bool CanRetainRegularPage(content::WebContents* page) const;
+  bool ReturnToPlayback(content::WebContents* page);
+  virtual bool ActivatePlayback(content::WebContents*);
+  bool SupportsDeviceCaptures() const;
+  bool CanRetainDeviceCapture(content::WebContents* page) const;
+  std::optional<std::vector<DeviceCapture>> DeviceCaptures();
+  void SelectCapture(uint64_t ticket);
+  static void StopDeviceCapture(content::WebContents* page);
+  void StopOwnedDeviceCaptures();
+  virtual void DeviceCaptureUnavailable();
+  virtual void DeviceCaptureChanged() {}
   virtual void ConfigureSitePermissionPage(content::WebContents*);
   virtual void ConfigureCredentialPage(content::WebContents*);
 #endif
@@ -716,6 +747,16 @@ class Desktop : public content::WebContentsDelegate {
     std::vector<Split> splits;
   };
   bool SupportsSpacesManager() const;
+#if BUILDFLAG(IS_WIN)
+  bool SupportsSidebarSelection() const;
+  std::optional<std::string> ResolveSidebarSelection(const char* space,
+                                                     const char* active,
+                                                     const char* clicked,
+                                                     const char* ordered_csv,
+                                                     const char* selected_csv,
+                                                     int32_t modifiers) const;
+  virtual bool CloseSidebarSelection();
+#endif
   std::optional<SpacesManagerSnapshot> ReadSpacesManager() const;
   std::pair<std::string, std::u16string> ApplySpacesManager(
       const SpacesManagerSnapshot& expected,
@@ -761,6 +802,13 @@ class Desktop : public content::WebContentsDelegate {
     int32_t operation = 0, placement = 0;
     std::string moving, target, folder, before;
     std::vector<Retirement> retiring;
+#if BUILDFLAG(IS_WIN)
+    // The selection includes retained pages when a move keeps their profile.
+    // Only Core's retiring subset needs consent or a replacement.
+    std::vector<Retirement> selection;
+    std::string selection_space;
+    base::RepeatingCallback<bool()> selection_current;
+#endif
   };
   std::pair<std::optional<SpaceChange>, std::u16string> PrepareSpaceChange(
       int32_t operation,
@@ -859,7 +907,10 @@ class Desktop : public content::WebContentsDelegate {
   void ToggleSidebarDisclosure(const std::string& expected_space,
                                const std::string& folder_id);
   std::optional<SplitGroup> GetActiveSplit() const;
-  std::vector<SplitGroup> GetSplitGroups(bool* complete = nullptr) const;
+  std::vector<SplitGroup> GetSplitGroups(
+      bool* complete = nullptr,
+      bool include_saved = false,
+      std::set<std::string>* sidebar_elsewhere = nullptr) const;
   void SelectFocusedPane(content::WebContents* page);
 
   content::WebContents* active() const;
@@ -1194,6 +1245,7 @@ class Desktop : public content::WebContentsDelegate {
   };
   std::optional<SidebarClearTarget> CaptureManagerClear(const std::string& space) const;
   bool ManagerPinCloseRemoves(const std::string& id) const;
+  bool SelectionPinCloseRemoves(const std::string& id) const;
   bool CloseManagerTab(const SpacesManagerSnapshot& expected,
       const std::string& space, const std::string& id,
       base::RepeatingCallback<bool()> may_finish,
@@ -1533,8 +1585,10 @@ class Desktop : public content::WebContentsDelegate {
       std::vector<base::WeakPtr<content::WebContents>> pages);
   bool CanTraversePreparedSidebarClose(
       std::span<const base::WeakPtr<content::WebContents>> pages) const;
-  bool CloseSidebarPageAfterConsent(base::WeakPtr<content::WebContents> page,
-                                    content::WeakDocumentPtr document);
+  bool ValidateSidebarSplitClose(RegularSplitIntent& intent);
+  bool CommitSidebarSplitClose(
+      RegularSplitIntent intent,
+      std::span<const base::WeakPtr<content::WebContents>> pages);
 #endif
   Desktop* FindPendingBeforeUnloadWindow(content::WebContents* page);
 
@@ -1643,6 +1697,12 @@ class Desktop : public content::WebContentsDelegate {
       const std::u16string& icon, bool manager,
       base::OnceCallback<void(std::u16string)> done);
   bool StartSpaceChangeRenderers(std::shared_ptr<SpaceProfileChange> request);
+#if BUILDFLAG(IS_WIN)
+  const SpaceProfileChange* PendingSelectionChange() const;
+  bool SelectionPagesCurrent(const SpaceProfileChange& request) const;
+  bool ProjectMissingSplitPane(const std::string& id,
+                               std::set<std::string>& elsewhere) const;
+#endif
   bool RecheckSpaceProfileChange() const;
   void AdvanceSpaceProfileChange(std::string error, bool approved);
   void CancelSpaceProfileChange(std::u16string error);
@@ -1757,7 +1817,9 @@ class Desktop : public content::WebContentsDelegate {
                         content::WebContents* page,
                         size_t target_index,
                         bool select);
-  content::WebContents* CreateTab(const GURL& url, bool activate);
+  content::WebContents* CreateTab(const GURL& url,
+                                  bool activate,
+                                  bool picked_file = false);
   void FocusActive(bool focus_page = true);
   bool SelectPage(content::WebContents* page);
   bool CanUseSidebarPage(content::WebContents* page) const;
@@ -1822,7 +1884,8 @@ class Desktop : public content::WebContentsDelegate {
                           bool restoring_here = false) const;
   bool SavedTabPageAbsent(const std::string& id,
                           bool restoring_here,
-                          content::WebContents* clear_source) const;
+                          content::WebContents* clear_source,
+                          const SpaceProfileChange* selection = nullptr) const;
   void PerformSavedSidebarPinReturn(
       SidebarSavedPinReturn expected,
       base::RepeatingCallback<bool()> can_activate,
@@ -2005,6 +2068,9 @@ class Desktop : public content::WebContentsDelegate {
 #endif
   std::string active_space_id_;
   std::string space_profile_id_;
+#if BUILDFLAG(IS_WIN)
+  bool capture_projection_active_ = false;
+#endif
   std::unique_ptr<SwiftWorkspace> owned_swift_workspace_;
   raw_ptr<SwiftWorkspace> swift_workspace_ = nullptr;
   std::unique_ptr<RegularWindow> regular_window_;

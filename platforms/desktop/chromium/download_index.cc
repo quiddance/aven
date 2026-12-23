@@ -386,6 +386,10 @@ class Backend {
     check_library_ = Symbol<&aven_download_repository_check_library_file>(
         addon_, "aven_download_repository_check_library_file");
 #if BUILDFLAG(IS_WIN)
+    reference_ = Symbol<&aven_download_repository_file_reference>(
+        addon_, "aven_download_repository_file_reference");
+    rename_ = Symbol<&aven_download_repository_reconcile_rename>(
+        addon_, "aven_download_repository_reconcile_rename");
     check_ = Symbol<&aven_download_repository_check_completed_file>(
         addon_, "aven_download_repository_check_completed_file");
     drain_close_ = reinterpret_cast<DrainClose>(
@@ -712,10 +716,84 @@ class Backend {
     return page;
   }
 
+#if BUILDFLAG(IS_WIN)
+  struct FileReference {
+    std::string engine_name, engine_path, path, identity;
+    bool retry = false;
+  };
+
+  FileReference Reference(AvenDownloadRepositoryHandle handle,
+                          const std::string& profile,
+                          const std::string& id,
+                          double started) {
+    FileReference result;
+    if (!reference_ || !rename_ || !handle || VaultForProfile(profile))
+      return result;
+    const auto status = reference_(
+        handle, profile.c_str(), id.c_str(), started, &result,
+        [](void* context, const char* engine_name, const char* engine_path,
+           const char* path, const char* identity) {
+          *static_cast<FileReference*>(context) = {engine_name, engine_path,
+                                                   path, identity};
+        });
+    // New transfers do not have a completed reference yet. A storage
+    // failure is different: a verified binding may already exist.
+    result.retry = status != AVEN_DOWNLOAD_REPOSITORY_OK &&
+                   status != AVEN_DOWNLOAD_REPOSITORY_INVALID;
+    return result;
+  }
+
+  enum class RenameResult { kUnchanged, kRenamed, kRetry };
+
+  RenameResult ReconcileRename(
+      AvenDownloadRepositoryHandle handle,
+      const std::string& profile,
+      const std::string& id,
+      double started,
+      const FileReference& reference,
+      const windows::InspectedDownloadPath* observed = nullptr) {
+    if (reference.retry)
+      return RenameResult::kRetry;
+    if (reference.path.empty())
+      return RenameResult::kUnchanged;
+    const auto previous = base::FilePath::FromUTF8Unsafe(reference.path);
+    if (previous.IsNetwork())
+      return RenameResult::kUnchanged;
+    // Never treat a denied observation as a missing file. Existing UNC and
+    // protected file authorities continue to use their exact paths only.
+    windows::InspectedDownloadPath current;
+    if (!observed) {
+      current = windows::InspectDownloadPath(previous.value(), false);
+      observed = &current;
+    }
+    if (observed->state != windows::DownloadFileState::kPresent &&
+        observed->state != windows::DownloadFileState::kMissing)
+      return RenameResult::kRetry;
+    if (observed->state == windows::DownloadFileState::kPresent &&
+        observed->identity == reference.identity &&
+        observed->canonical_path.native() == previous.value())
+      return RenameResult::kUnchanged;
+    auto file =
+        windows::FindRenamedDownload(previous.value(), reference.identity);
+    if (file.state == windows::DownloadFileState::kMissing)
+      return RenameResult::kUnchanged;
+    if (file.state != windows::DownloadFileState::kPresent)
+      return RenameResult::kRetry;
+    const base::FilePath path(file.canonical_path.native());
+    const auto status =
+        rename_(handle, profile.c_str(), id.c_str(), started,
+                reference.path.c_str(), path.AsUTF8Unsafe().c_str(),
+                path.BaseName().AsUTF8Unsafe().c_str(), file.identity.c_str());
+    return status == AVEN_DOWNLOAD_REPOSITORY_OK ? RenameResult::kRenamed
+                                                 : RenameResult::kRetry;
+  }
+#endif
+
   DesktopDownloadIndex::LibraryPage ReadLibraryFrom(
       AvenDownloadRepositoryHandle handle,
       DesktopDownloadIndex::LibraryFilter filter,
-      std::optional<DesktopDownloadIndex::Cursor> before) {
+      std::optional<DesktopDownloadIndex::Cursor> before,
+      [[maybe_unused]] bool inspect_renames = true) {
     DesktopDownloadIndex::LibraryPage page{
         AVEN_DOWNLOAD_REPOSITORY_INVALID, {}, {}};
     if (!CanRead() || !library_)
@@ -735,11 +813,46 @@ class Backend {
            uint32_t flags, uint32_t actions) {
           auto& result =
               *static_cast<DesktopDownloadIndex::LibraryPage*>(context);
-          result.rows.push_back({profile, id, name, host, kind, mime, detail,
-                                 started, progress, state, flags, actions});
+          result.rows.push_back({profile,
+                                 id,
+                                 name,
+                                 host,
+                                 kind,
+                                 mime,
+                                 detail,
+                                 started,
+                                 progress,
+                                 state,
+                                 flags,
+                                 actions,
+                                 {},
+                                 {}});
         });
     if (page.status != AVEN_DOWNLOAD_REPOSITORY_OK)
       page.rows.clear();
+#if BUILDFLAG(IS_WIN)
+    bool changed = false;
+    for (auto& row : page.rows) {
+      if (VaultForProfile(row.profile))
+        row.actions &= ~128u;
+      if (row.state != 1 || (row.flags & AVEN_DOWNLOAD_REPOSITORY_BLOCKED) ||
+          row.id.starts_with("capture:"))
+        continue;
+      auto reference = Reference(handle, row.profile, row.id, row.started);
+      if (reference.retry)
+        row.actions &= ~64u;
+      if (inspect_renames &&
+          ReconcileRename(handle, row.profile, row.id, row.started,
+                          reference) == RenameResult::kRenamed)
+        changed = true;
+      row.engine_name = std::move(reference.engine_name);
+      row.engine_path = std::move(reference.engine_path);
+    }
+    // Apply the query and cursor to the updated search index, including
+    // when a renamed file no longer matches the current query.
+    if (changed)
+      return ReadLibraryFrom(handle, std::move(filter), before, false);
+#endif
     if (page.rows.size() == 40)
       page.next = DesktopDownloadIndex::Cursor{page.rows.back().id,
                                                page.rows.back().started};
@@ -760,7 +873,8 @@ class Backend {
       std::string expected_path,
       std::string expected_name,
       double expected_started,
-      base::ScopedClosureRunner private_access) {
+      base::ScopedClosureRunner private_access,
+      bool preview_only) {
     const auto handle = ForProfile(profile);
     DesktopDownloadIndex::LibraryFileResult result;
     struct Metadata {
@@ -779,9 +893,12 @@ class Backend {
                 }) != AVEN_DOWNLOAD_REPOSITORY_OK ||
         metadata.state != 1 ||
         (metadata.flags & AVEN_DOWNLOAD_REPOSITORY_BLOCKED) ||
-        metadata.name != expected_name ||
-        metadata.started != expected_started ||
-        (!expected_path.empty() && metadata.path != expected_path))
+        metadata.name != expected_name || metadata.started != expected_started)
+      return result;
+    const auto reference = Reference(handle, profile, id, metadata.started);
+    if (!expected_path.empty() &&
+        (reference.path.empty() ? metadata.path : reference.engine_path) !=
+            expected_path)
       return result;
     auto file = InspectIndexedFile(
         VaultForProfile(profile),
@@ -792,6 +909,16 @@ class Backend {
     const bool missing = file.state == windows::DownloadFileState::kMissing;
     if (!present && !missing)
       return result;
+    if (!reference.path.empty() && reference.path != metadata.path)
+      return result;
+    const auto rename = ReconcileRename(handle, profile, id, metadata.started,
+                                        reference, &file);
+    if (rename != RenameResult::kUnchanged) {
+      // Never dispatch against a name the user hasn't seen. An inconclusive
+      // lookup must not pass a missing or replacement path to check_library_.
+      result.renamed = rename == RenameResult::kRenamed;
+      return result;
+    }
     const std::string canonical =
         present ? base::FilePath(file.canonical_path.native()).AsUTF8Unsafe()
                 : metadata.path;
@@ -808,6 +935,24 @@ class Backend {
     }
     if (!present)
       return result;
+    if (preview_only && !reference.path.empty() &&
+        !base::FilePath(file.canonical_path.native()).IsNetwork()) {
+      // Keep the preview bound to the verified object while allowing Explorer
+      // to rename it. Never give this stream a path or Shell item. A separate
+      // action must acquire fresh, non-delete-sharing handles.
+      auto& leaf = file.handles.back();
+      const auto reader =
+          ReOpenFile(leaf.get(), FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                     FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
+      if (reader != INVALID_HANDLE_VALUE)
+        leaf.reset(reader);
+      auto shared = std::make_shared<VerifiedDownloadStream::File>();
+      shared->inspected = std::move(file);
+      shared->private_access = std::move(private_access);
+      result.stream = Microsoft::WRL::Make<VerifiedDownloadStream>(shared);
+      result.mime = metadata.mime;
+      return result;
+    }
     return FinishLibraryFile(std::move(file), metadata.mime,
                              private_access.Release());
   }
@@ -817,6 +962,7 @@ class Backend {
   DesktopDownloadIndex::RevealResult CheckCompletedFile(
       std::string profile,
       std::string guid,
+      double started,
       std::filesystem::path path,
       base::ScopedClosureRunner private_access) {
     const auto handle = ForProfile(profile);
@@ -827,6 +973,16 @@ class Backend {
     auto file = InspectIndexedFile(VaultForProfile(profile), path, false);
     const bool present = file.state == windows::DownloadFileState::kPresent;
     if (!present && file.state != windows::DownloadFileState::kMissing)
+      return result;
+    // The legacy reveal-only drawer must not invalidate a row while its
+    // rename lookup is pending either. It only supports the original path.
+    const auto id = profile + ":" + guid;
+    const auto reference = Reference(handle, profile, id, started);
+    if (reference.retry ||
+        (!reference.path.empty() &&
+         (reference.path != base::FilePath(path.native()).AsUTF8Unsafe() ||
+          ReconcileRename(handle, profile, id, started, reference, &file) !=
+              RenameResult::kUnchanged)))
       return result;
     const auto observed = present ? file.canonical_path : path;
     const std::string native = base::FilePath(observed.native()).AsUTF8Unsafe();
@@ -875,7 +1031,7 @@ class Backend {
     bool committed = true;
     bool terminal_changed = false;
     bool storage_failed = false;
-    std::set<std::string> new_terminal;
+    std::set<std::string> new_terminal, skip_replay;
     std::vector<AvenDownloadRepositorySnapshot> rows;
     rows.reserve(changes.size());
 #if BUILDFLAG(IS_WIN)
@@ -892,6 +1048,23 @@ class Backend {
               std::filesystem::path(
                   base::FilePath::FromUTF8Unsafe(snapshot->path).value()),
               false);
+          // Reconcile before a replayed engine snapshot can mark a renamed
+          // completion unavailable because another file took its old name.
+          const auto id = profile + ":" + guid;
+          const auto reference =
+              Reference(handle, profile, id, snapshot->started);
+          if (reference.retry || reference.path == snapshot->path) {
+            const auto rename = ReconcileRename(
+                handle, profile, id, snapshot->started, reference, &file);
+            if (rename != RenameResult::kUnchanged) {
+              completed_changed |= rename == RenameResult::kRenamed;
+              committed &= rename != RenameResult::kRetry;
+              // The existing row remains authoritative. Don't retain this
+              // stale path for a later raw replay if another row fails.
+              skip_replay.insert(guid);
+              continue;
+            }
+          }
           if (file.state != windows::DownloadFileState::kPresent ||
               base::FilePath(file.canonical_path.native()).AsUTF8Unsafe() !=
                   snapshot->path) {
@@ -902,7 +1075,6 @@ class Backend {
                     WAIT_OBJECT_0)
               storage_failed = true;
             int32_t stored_state = -1;
-            const auto id = profile + ":" + guid;
             if (record_)
               record_(handle, profile.c_str(), id.c_str(), &stored_state,
                       [](void* context, const char*, const char*, const char*,
@@ -931,7 +1103,7 @@ class Backend {
       }
     }
     if (rows.empty()) {
-      RememberFailedWrite(profile, changes, storage_failed);
+      RememberFailedWrite(profile, changes, storage_failed, skip_replay);
       return {committed, completed_changed, false};
     }
     const auto status = upsert_(handle, profile.c_str(), rows.data(),
@@ -958,7 +1130,7 @@ class Backend {
       storage_failed |= status != AVEN_DOWNLOAD_REPOSITORY_INVALID;
       LOG(ERROR) << "Could not update the Aven Downloads index: " << status;
     }
-    RememberFailedWrite(profile, changes, storage_failed);
+    RememberFailedWrite(profile, changes, storage_failed, skip_replay);
     return {committed, completed_changed, terminal_changed};
   }
 
@@ -999,10 +1171,11 @@ class Backend {
 #endif
   void RememberFailedWrite(const std::string& profile,
                            const std::vector<Change>& changes,
-                           bool failed) {
+                           bool failed,
+                           const std::set<std::string>& skip_replay = {}) {
 #if BUILDFLAG(IS_WIN)
     for (const auto& [id, snapshot] : changes) {
-      if (failed)
+      if (failed && !skip_replay.contains(id))
         retry_[profile].insert_or_assign(id, snapshot);
       else if (auto pending = retry_.find(profile); pending != retry_.end()) {
         pending->second.erase(id);
@@ -1071,6 +1244,8 @@ class Backend {
   decltype(&aven_download_repository_check_library_file) check_library_ =
       nullptr;
 #if BUILDFLAG(IS_WIN)
+  decltype(&aven_download_repository_file_reference) reference_ = nullptr;
+  decltype(&aven_download_repository_reconcile_rename) rename_ = nullptr;
   using DrainClose = int32_t (*)(AvenDownloadRepositoryHandle);
   DrainClose drain_close_ = nullptr;
   decltype(&aven_download_repository_close_unavailable) close_unavailable_ =
@@ -1392,7 +1567,8 @@ class DesktopDownloadIndex::State {
       std::string name,
       double started,
       base::OnceCallback<void(DesktopDownloadIndex::LibraryFileResult)> done,
-      base::OnceClosure private_access) {
+      base::OnceClosure private_access,
+      bool preview_only) {
     const bool held = static_cast<bool>(private_access);
     base::ScopedClosureRunner lease(std::move(private_access));
     if (!library_ready() ||
@@ -1403,7 +1579,7 @@ class DesktopDownloadIndex::State {
     }
     backend_.AsyncCall(&Backend::OpenLibraryFile)
         .WithArgs(std::move(profile), std::move(id), std::move(path),
-                  std::move(name), started, std::move(lease))
+                  std::move(name), started, std::move(lease), preview_only)
         .Then(std::move(done));
   }
 #endif
@@ -1412,6 +1588,7 @@ class DesktopDownloadIndex::State {
   void CheckCompletedFile(
       std::string profile,
       std::string guid,
+      double started,
       std::filesystem::path path,
       base::OnceCallback<void(DesktopDownloadIndex::RevealResult)> done,
       base::OnceClosure private_access) {
@@ -1423,7 +1600,7 @@ class DesktopDownloadIndex::State {
       return;
     }
     backend_.AsyncCall(&Backend::CheckCompletedFile)
-        .WithArgs(std::move(profile), std::move(guid), std::move(path),
+        .WithArgs(std::move(profile), std::move(guid), started, std::move(path),
                   std::move(lease))
         .Then(std::move(done));
   }
@@ -1717,12 +1894,13 @@ void DesktopDownloadIndex::OpenLibraryFile(
     std::string path,
     std::string name,
     double started,
-    base::OnceCallback<void(LibraryFileResult)> done) {
+    base::OnceCallback<void(LibraryFileResult)> done,
+    bool preview_only) {
   auto access =
       retain_private_ ? retain_private_.Run(profile) : base::OnceClosure();
   state_->OpenLibraryFile(std::move(profile), std::move(id), std::move(path),
                           std::move(name), started, std::move(done),
-                          std::move(access));
+                          std::move(access), preview_only);
 }
 
 void DesktopDownloadIndex::SetPrivateFileRetainer(
@@ -1779,11 +1957,12 @@ void DesktopDownloadIndex::OpenSessionLibraryFile(
 void DesktopDownloadIndex::CheckCompletedFile(
     std::string profile,
     std::string guid,
+    double started,
     std::filesystem::path path,
     base::OnceCallback<void(RevealResult)> done) {
   auto access =
       retain_private_ ? retain_private_.Run(profile) : base::OnceClosure();
-  state_->CheckCompletedFile(std::move(profile), std::move(guid),
+  state_->CheckCompletedFile(std::move(profile), std::move(guid), started,
                              std::move(path), std::move(done),
                              std::move(access));
 }

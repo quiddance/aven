@@ -443,7 +443,8 @@ class SplitBoard {
       MenuFlyout menu;
       AppendActions(
           menu, id, [] { return uint64_t{0}; }, true, actions_, valid,
-          strip_.DispatcherQueue(), std::weak_ptr<int>(lifetime_));
+          strip_.DispatcherQueue(), std::weak_ptr<int>(lifetime_),
+          [this] { return panes_.size(); });
       menu.Opening(
           [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
             if (!lifetime.expired())
@@ -510,7 +511,8 @@ class SplitBoard {
                             SplitActions actions,
                             std::function<bool()> valid,
                             Microsoft::UI::Dispatching::DispatcherQueue queue,
-                            std::weak_ptr<int> lifetime) {
+                            std::weak_ptr<int> lifetime,
+                            std::function<size_t()> pane_count) {
     const auto chosen = std::make_shared<uint64_t>(0);
     const auto append = [&](const wchar_t* title, PinnedSplitAction action,
                             const char* layout = "") {
@@ -522,7 +524,7 @@ class SplitBoard {
         if (!lifetime.expired() && valid() && actions.prepare)
           *chosen = actions.prepare(id, row_ticket(), action, choice);
       });
-      menu.Opening([id, row_ticket, actions, valid, action, choice,
+      menu.Opening([id, row_ticket, actions, valid, action, choice, pane_count,
                     item = make_weak(item), chosen, lifetime](auto&&, auto&&) {
         if (lifetime.expired())
           return;
@@ -531,6 +533,18 @@ class SplitBoard {
           const bool available =
               valid() && actions.query &&
               actions.query(id, row_ticket(), action, choice);
+          if (lifetime.expired())
+            return;
+          if (available && (action == PinnedSplitAction::kCloseGroup ||
+                            action == PinnedSplitAction::kDissolve)) {
+            const auto count = std::to_wstring(pane_count());
+            const hstring help(
+                action == PinnedSplitAction::kCloseGroup
+                    ? L"Close all " + count + L" tabs in this Split View"
+                    : L"Keep all " + count + L" tabs open separately");
+            Automation::AutomationProperties::SetHelpText(target, help);
+            ToolTipService::SetToolTip(target, box_value(help));
+          }
           target.IsEnabled(available);
           target.Visibility(available ? Visibility::Visible
                                       : Visibility::Collapsed);
@@ -558,6 +572,7 @@ class SplitBoard {
       append(L"Move Selected Pane Up", PinnedSplitAction::kMoveUp);
       append(L"Move Selected Pane Down", PinnedSplitAction::kMoveDown);
       append(L"Rotate Splits Clockwise", PinnedSplitAction::kRotate);
+      append(L"Duplicate", PinnedSplitAction::kDuplicatePane);
       append(L"Unsplit Tile", PinnedSplitAction::kDetach);
       append(L"Unsplit All", PinnedSplitAction::kDissolve);
       append(L"Close Tile", PinnedSplitAction::kClosePane);

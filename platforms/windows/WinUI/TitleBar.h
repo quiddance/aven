@@ -156,10 +156,16 @@ class BrowserTitleBar {
     address_group_.ColumnDefinitions().Append(copy);
     address_group_.ColumnDefinitions().Append(address_column_);
     address_group_.ColumnDefinitions().Append(action);
+    // Keep the Page Actions anchor fixed as Reader and pinned actions appear.
     address.Control().Height(appearance::kSidebarHeaderButtonSize);
-    address.Root().CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
-    Grid::SetColumn(address.Root(), 1);
-    address_group_.Children().Append(address.Root());
+    address.Control().Padding({5, 0, 5, 0});
+    center_.Background(address.Root().Background());
+    center_.CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
+    address.Root().Background(nullptr);
+    address_field_.ColumnDefinitions().Append(ColumnDefinition());
+    address_field_.Children().Append(address.Root());
+    Grid::SetColumn(address_field_, 1);
+    address_group_.Children().Append(address_field_);
     center_.Child(address_group_);
     controls_ = {menu_button_, controls[0], controls[1],
                  controls[2],  controls[3], address.Control()};
@@ -179,8 +185,23 @@ class BrowserTitleBar {
     address_group_.Children().InsertAt(0, copy);
   }
 
-  void AttachPageActions(const Button& anchor, const Button& copy) {
+  void AttachPageActions(const Button& copy,
+                         const std::array<Button, 3>& pins,
+                         const Button& reader,
+                         const Button& anchor) {
     AttachCopy(copy);
+    const auto append = [this](const Button& button) {
+      ColumnDefinition slot;
+      slot.Width({1, GridUnitType::Auto});
+      Grid::SetColumn(button, address_field_.ColumnDefinitions().Size());
+      address_field_.ColumnDefinitions().Append(slot);
+      button.TabIndex(static_cast<int>(controls_.size()));
+      controls_.push_back(button);
+      address_field_.Children().Append(button);
+    };
+    for (const auto& pin : pins)
+      append(pin);
+    append(reader);
     AttachAction(anchor);
   }
 
@@ -293,6 +314,8 @@ class BrowserTitleBar {
 
   std::function<void()> new_tab, private_window, glance, settings, close_window, quit;
   std::function<void()> new_window, reopen_archive, archived_tabs, menu_opening;
+  std::function<void()> open_file, share_page;
+  std::function<bool()> can_share;
   std::function<bool()> archive_available, private_available;
   std::function<bool()> pinned_glance_available;
   std::wstring pinned_glance_shortcut;
@@ -326,6 +349,23 @@ class BrowserTitleBar {
       auto item = Item(L"New Window", new_window, true);
       SetMenuHint(item, "newWindow", L"Ctrl+N");
       items.Append(item);
+    }
+    if (open_file) {
+      auto item = Item(L"Open File…", open_file, true);
+      SetMenuHint(item, "openFile", L"Ctrl+O");
+      items.Append(item);
+    }
+    if (open_file || share_page) {
+      auto share = Item(L"Share Page…", share_page, true);
+      SetMenuHint(share, "sharePage");
+      share.IsEnabled(share_page && can_share && can_share());
+      if (!share.IsEnabled()) {
+        const hstring reason(
+            L"Sharing requires an available web page in a regular window");
+        Automation::AutomationProperties::SetHelpText(share, reason);
+        ToolTipService::SetToolTip(share, box_value(reason));
+      }
+      items.Append(share);
     }
     if (reopen_archive) {
       auto reopen = Item(L"Reopen Last Closed Tab", reopen_archive, true);
@@ -400,7 +440,7 @@ class BrowserTitleBar {
   StackPanel left_;
   StackPanel navigation_;
   Border center_;
-  Grid address_group_;
+  Grid address_group_, address_field_;
   ColumnDefinition address_column_;
   Button menu_button_;
   Image mark_;

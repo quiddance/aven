@@ -1,0 +1,51 @@
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_BROWSER_PICTURE_IN_PICTURE_VIDEO_PICTURE_IN_PICTURE_WINDOW_CONTROLLER_IMPL_H_
+ #define CONTENT_BROWSER_PICTURE_IN_PICTURE_VIDEO_PICTURE_IN_PICTURE_WINDOW_CONTROLLER_IMPL_H_
+
++#include <optional>
+ #include <set>
+
+ #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
+@@ -138,6 +139,12 @@
+   void OnPictureInPictureStateChanged(const MediaPlayerId& player_id,
+                                       bool is_picture_in_picture);
+
++  // Expose the initiating frame and player only during the synchronous
++  // WebContentsDelegate entry decision, before the new session is installed.
++  std::optional<MediaPlayerId> GetEnteringPlayer() const {
++    return entering_player_;
++  }
++
+   // Called by PictureInPictureServiceImpl when a session request is received.
+   // The call should return the |session_remote| and |window_size| as out
+   // params. A failure to create the session should be expressed with an empty
+@@ -182,6 +189,8 @@
+  private:
+   friend class WebContentsUserData<VideoPictureInPictureWindowControllerImpl>;
+
++  std::optional<MediaPlayerId> entering_player_;
++
+   // Recompute the playback state and update the window accordingly.
+   void UpdatePlaybackState();
+
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -339,10 +339,14 @@
+   if (delegate && (IsImmersive() ? delegate->IsImmersivePlaybackEnabled()
+                                  : delegate->IsPictureInPictureEnabled())) {
+     base::WeakPtr<WebContents> weak_web_contents = web_contents()->GetWeakPtr();
++    auto previous = std::exchange(entering_player_, player_id);
+     result = GetWebContentsImpl()->EnterPictureInPicture();
+     if (!weak_web_contents) {
+       return PictureInPictureResult::kNotSupported;
+     }
++    // Nested entries restore the outer request. Do not touch the controller
++    // if closing the previous window destroyed its WebContents.
++    entering_player_ = std::move(previous);
+   }
+
+   // Picture-in-Picture may not be supported by all embedders, so we should only

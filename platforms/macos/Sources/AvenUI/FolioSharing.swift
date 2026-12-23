@@ -1,0 +1,448 @@
+#if AVEN_FOLIO_SHARING && DEBUG
+    import AvenCore
+    import AvenKit
+    import CryptoKit
+    import CTessera
+    import Foundation
+
+    extension TesseraProvider {
+        func folioRequest(_ op: String, data: Data) async throws -> Data {
+            let root = try Self.managedRoot()
+            let limit = 12 * 1024 * 1024
+            guard !data.isEmpty, data.count <= limit else { throw ShareFailure.tooLarge }
+            try FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let path = root.appendingPathComponent("identity.sqlite").path
+            let job = data.withUnsafeBytes { bytes in
+                tessera_folio_v1(path, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+            }
+            guard let job else { throw ShareFailure.unavailable }
+            // Status is bounded to 32 invites and 64 grants. Only reads return a document.
+            return try await receive(job, capacity: op == "status" ? 64 * 1024 : limit)
+        }
+    }
+
+    @MainActor
+    final class FolioSharing {
+        enum Visibility: String, Codable { case invite, publicRead, publicEdit }
+        struct Member: Decodable, Equatable {
+            let signer: String
+            let recipient: String
+            let editor: Bool
+        }
+        struct Invite: Decodable, Equatable {
+            let signer: String?
+            let recipient: String?
+            let digest: String
+            var nameBox: String?
+            var contact: FolioContact? {
+                guard let signer, let recipient else { return nil }
+                return FolioContact(signer: signer, recipient: recipient)
+            }
+            let expires: Int
+            let editor: Bool
+        }
+        struct Status: Decodable, Equatable {
+            let revision: Int
+            let allowsEditors: Bool
+            let publicEdit: Bool
+            let pending: [Invite]
+            let grants: [Member]
+        }
+        struct Download {
+            let body: String
+            fileprivate let id: String
+            fileprivate let digest: Data
+            let document: FolioShareDocument
+            let revision: Int
+        }
+        private let library: FolioLibrary
+        private let vault: FolioShareVault
+        private let base: URL
+        private let exchange: (String, Data) async throws -> Data
+        private let accessible: () -> Bool
+        private static var active = Set<URL>()
+
+        init(
+            library: FolioLibrary, base: URL, vault: FolioShareVault, accessible: @escaping () -> Bool,
+            exchange: @escaping (String, Data) async throws -> Data
+        ) {
+            self.library = library; self.vault = vault; self.base = base; self.exchange = exchange;
+            self.accessible = accessible
+        }
+
+        static func local(store: AvenStore) throws -> FolioSharing {
+            guard !store.isPrivate, let library = store.folios, let base = URL(string: "http://127.0.0.1:29480") else {
+                throw ShareFailure.unavailable
+            }
+            return FolioSharing(
+                library: library, base: base, vault: .local(in: library.directory),
+                accessible: { [weak store] in
+                    guard let store else { return false }
+                    return !store.isPrivate && !store.isSpaceLocked(store.space.id)
+                        && store.isProfileAccessible(store.selectedProfileID)
+                }, exchange: { try await TesseraProvider().folioRequest($0, data: $1) })
+        }
+
+        private func request(_ op: String, _ id: String, _ fields: [String: Any] = [:]) async throws -> Data {
+            guard accessible() else { throw ShareFailure.unavailable }
+            let data = try JSONSerialization.data(
+                withJSONObject: fields.merging(["op": op, "id": id]) { _, new in new })
+            let response = try await exchange(op, data)
+            guard accessible() else { throw ShareFailure.unavailable }
+            return response
+        }
+
+        private func link(_ id: String, fragment: String? = nil) throws -> URL {
+            let url = base.appendingPathComponent("view").appendingPathComponent(id)
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.fragment = fragment
+            guard let result = parts?.url else { throw ShareFailure.invalid }
+            return result
+        }
+
+        private func lock() throws {
+            guard accessible() else { throw ShareFailure.unavailable }
+            guard Self.active.insert(vault.file).inserted else { throw ShareFailure.busy }
+        }
+        private func unlock() { Self.active.remove(vault.file) }
+
+        private func record(_ local: UUID) throws -> FolioShareVault.Record {
+            guard accessible(), let record = try vault.load().documents[local] else { throw ShareFailure.unavailable }
+            return record
+        }
+
+        func snapshot(_ local: UUID) throws -> FolioShareDocument {
+            guard accessible(), let entry = library.entry(local), !library.unsaved.contains(local),
+                let session = FolioSession(entry.drawing)
+            else { throw ShareFailure.invalid }
+            var assets = [String: Data]()
+            var remaining = 8_388_608 - entry.drawing.count
+            for item in session.status.media.values where item.kind.local && assets[item.source] == nil {
+                guard let file = item.file(in: library.mediaDirectory(local)) else { throw ShareFailure.missingMedia }
+                let stream = try FileHandle(forReadingFrom: file)
+                defer { try? stream.close() }
+                guard remaining > 0, let bytes = try stream.read(upToCount: remaining + 1), bytes.count <= remaining
+                else { throw ShareFailure.tooLarge }
+                assets[item.source] = bytes
+                remaining -= bytes.count
+            }
+            return FolioShareDocument(
+                title: entry.title, drawing: entry.drawing, assets: assets, objectIDs: entry.objectIDs)
+        }
+
+        /// Only an explicit share creates a publication. A pending record preserves the key
+        /// across interruption, including loss of the first successful HTTP reply.
+        func publish(_ local: UUID, visibility: Visibility) async throws -> URL {
+            try lock(); defer { unlock() }
+            try library.persistIDs(local)
+            let document = try snapshot(local)
+            var journal = try vault.load()
+            var record =
+                journal.documents[local]
+                ?? .init(id: Data.shareRandom().folioToken, key: .shareRandom(), visibility: visibility, revision: 0)
+            guard record.visibility == visibility else { throw ShareFailure.conflict }
+            if record.revision == 0 {
+                let actor = record.actor ?? UUID()
+                record.actor = actor
+                var body = try document.seal(id: record.id, revision: 1, key: record.key, actor: actor)
+                journal.documents[local] = record
+                try vault.save(journal)
+                var args: [String: Any] = ["body": body, "editor": visibility == .publicEdit]
+                if visibility != .invite { args["publicKey"] = record.key.folioToken }
+                do {
+                    _ = try await request("publish", record.id, args)
+                    record.revision = 1
+                } catch ManagedError.conflict {
+                    let remote = try await download(local)
+                    guard try remote.document.fingerprint() == document.fingerprint() else {
+                        throw ShareFailure.conflict
+                    }
+                    record.revision = remote.revision
+                    body = remote.body
+                }
+                try FolioReplica(vault: vault, record: record).stage(body, at: record.revision)
+                record.synced = try document.fingerprint()
+                journal.documents[local] = record
+                try vault.save(journal)
+            }
+            return try link(record.id)
+        }
+
+        func publication(_ local: UUID) throws -> FolioShareVault.Record? {
+            guard accessible() else { throw ShareFailure.unavailable }
+            return try vault.load().documents[local]
+        }
+
+        func frame(_ local: UUID, canvas: FolioSession) -> FolioShareDocument? {
+            guard accessible(), let entry = library.entry(local), entry.drawing == canvas.drawing,
+                let ids = entry.objectIDs, let drawing = canvas.displayedDrawing()
+            else { return nil }
+            return FolioShareDocument(title: entry.title, drawing: drawing, assets: [:], objectIDs: ids)
+        }
+
+        func live(_ local: UUID) async throws -> FolioRelay {
+            let doc = try record(local)
+            guard doc.revision > 0 else { throw ShareFailure.unavailable }
+            let response = try await request("live", doc.id)
+            guard try record(local).id == doc.id else { throw ShareFailure.unavailable }
+            return try FolioRelay(base: base, record: doc, response: response, accessible: accessible)
+        }
+
+        func publicURL(_ local: UUID) throws -> URL {
+            let doc = try record(local)
+            guard doc.visibility != .invite, doc.revision > 0 else { throw ShareFailure.invalid }
+            return try link(doc.id)
+        }
+
+        func setPublicEditing(_ local: UUID, enabled: Bool) async throws {
+            _ = try await request("publicAccess", record(local).id, ["editor": enabled])
+        }
+
+        func status(_ local: UUID) async throws -> Status {
+            let doc = try record(local)
+            return try JSONDecoder().decode(Status.self, from: await request("status", doc.id))
+        }
+
+        // A committed head is authoritative. A dirty local file is always
+        // reconciled from its exact common ancestor before it can replace that head.
+        func update(_ local: UUID) async throws {
+            try lock(); defer { unlock() }
+            for attempt in 0..<4 {
+                do {
+                    try await reconcile(local)
+                    return
+                } catch ManagedError.conflict where attempt < 3 { continue }
+            }
+        }
+
+        private func reconcile(_ local: UUID) async throws {
+            var journal = try vault.load()
+            guard var record = journal.documents[local], record.revision > 0 else { throw ShareFailure.unavailable }
+            let replica = FolioReplica(vault: vault, record: record)
+            let remote = try await download(local)
+            try Task.checkCancellation()
+            let head = remote.document
+            let headHash = try head.fingerprint()
+            if let pending = record.pendingWrite, remote.revision > record.revision {
+                // A lost response may have been followed by more commits.
+                let accepted: Bool
+                if remote.revision == record.revision + 1 {
+                    accepted = pending == remote.digest
+                } else {
+                    struct Receipt: Decodable { let digest: String }
+                    let reply = try await request("receipt", record.id, ["revision": record.revision + 1])
+                    accepted = try Data(folioToken: JSONDecoder().decode(Receipt.self, from: reply).digest) == pending
+                }
+                if accepted {
+                    record.revision += 1
+                    let written =
+                        record.revision == remote.revision ? head : try replica.load(record.revision, digest: pending)
+                    record.synced = try written.fingerprint()
+                }
+            }
+            // Snapshot after the last await. Edits during I/O must participate.
+            let current = try snapshot(local)
+            let currentHash = try current.fingerprint()
+            var document = current
+            if remote.revision > record.revision && currentHash != headHash {
+                guard FolioLive.canApply(local) else { throw ShareFailure.busy }
+                if currentHash == record.synced {
+                    document = head
+                } else {
+                    let ancestor = try replica.load(record.revision)
+                    guard try ancestor.fingerprint() == record.synced else { throw ShareFailure.conflict }
+                    document = try FolioCheckpoint.rebase(current, from: ancestor, onto: head)
+                }
+            } else if remote.revision == record.revision && record.synced != headHash {
+                throw ShareFailure.conflict
+            }
+            let fingerprint = try document.fingerprint()
+            try Task.checkCancellation()
+            if fingerprint != currentHash {
+                try install(document, for: local)
+            }
+            if remote.revision != replica.record.revision || !replica.hasBase {
+                try replica.stage(remote.body, at: remote.revision)
+            }
+            record.synced = headHash
+            record.revision = remote.revision
+            record.pendingWrite = nil
+            if record.revision != replica.record.revision || replica.record.pendingWrite != nil {
+                journal.documents[local] = record
+                try vault.save(journal)
+                replica.retire(before: record.revision)
+            }
+            guard fingerprint != headHash else {
+                FolioLive.confirmed(record, document: document)
+                return
+            }
+            let actor = record.actor ?? UUID()
+            record.actor = actor
+            let body = try document.seal(
+                id: record.id, revision: record.revision + 1, key: record.key, actor: actor, previous: head)
+            try replica.stage(body, at: record.revision + 1)
+            record.pendingWrite = Data(SHA256.hash(data: Data(body.utf8)))
+            journal.documents[local] = record
+            try vault.save(journal)
+            let reply = try await request("write", record.id, ["body": body, "revision": record.revision])
+            struct Ack: Decodable { let revision: Int }
+            guard try JSONDecoder().decode(Ack.self, from: reply).revision == record.revision + 1 else {
+                throw ShareFailure.invalid
+            }
+            let previous = FolioReplica(vault: vault, record: record)
+            record.synced = fingerprint
+            record.revision += 1
+            record.pendingWrite = nil
+            journal.documents[local] = record
+            try vault.save(journal)
+            previous.retire(before: record.revision)
+            FolioLive.confirmed(record, document: document)
+        }
+
+        /// Download into a candidate only. A collaborator cannot overwrite local changes.
+        func download(_ local: UUID) async throws -> Download {
+            struct Wire: Decodable { let revision: Int; let body: String }
+            let doc = try record(local)
+            let wire = try JSONDecoder().decode(Wire.self, from: await request("read", doc.id))
+            guard wire.revision >= doc.revision else { throw ShareFailure.conflict }
+            let incoming = try FolioShareDocument.open(wire.body, id: doc.id, revision: wire.revision, key: doc.key)
+            guard let session = FolioSession(incoming.drawing), incoming.title.utf8.count <= 4096,
+                Set(session.status.media.values.filter { $0.kind.local }.map(\.source)) == Set(incoming.assets.keys)
+            else { throw ShareFailure.invalid }
+            return Download(
+                body: wire.body, id: doc.id, digest: Data(SHA256.hash(data: Data(wire.body.utf8))), document: incoming,
+                revision: wire.revision)
+        }
+
+        /// Apply only a reviewed, authenticated revision to an unchanged local base.
+        /// Media files are immutable. An incoming revision cannot replace one in place.
+        func accept(_ incoming: Download, for local: UUID) throws {
+            try lock(); defer { unlock() }
+            var journal = try vault.load()
+            guard var doc = journal.documents[local], doc.id == incoming.id,
+                incoming.revision > doc.revision
+            else { throw ShareFailure.conflict }
+            let before = try snapshot(local)
+            let next = incoming.document
+            guard try before.fingerprint() == doc.synced || before == next else { throw ShareFailure.conflict }
+            try install(next, for: local)
+            let replica = FolioReplica(vault: vault, record: doc)
+            try replica.stage(incoming.body, at: incoming.revision)
+            doc.revision = incoming.revision
+            doc.synced = try next.fingerprint()
+            doc.pendingWrite = nil
+            journal.documents[local] = doc
+            try vault.save(journal)
+            replica.retire(before: doc.revision)
+        }
+
+        private func install(_ next: FolioShareDocument, for local: UUID) throws {
+            guard let session = FolioSession(next.drawing),
+                Set(session.status.media.values.filter { $0.kind.local }.map(\.source)) == Set(next.assets.keys)
+            else { throw ShareFailure.invalid }
+            if !next.assets.isEmpty {
+                let directory = library.mediaDirectory(local)
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard directory.resolvingSymlinksInPath().standardizedFileURL.path == directory.standardizedFileURL.path
+                else { throw ShareFailure.invalid }
+                for (name, bytes) in next.assets {
+                    let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+                    guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil,
+                        (1...12).contains(parts[1].count),
+                        parts[1].allSatisfy({ $0.isASCII && ($0.isNumber || $0.isLetter) })
+                    else { throw ShareFailure.invalid }
+                    let file = directory.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        guard file.resolvingSymlinksInPath().path == file.path,
+                            properties.isRegularFile == true, properties.fileSize == bytes.count,
+                            try Data(contentsOf: file) == bytes
+                        else { throw ShareFailure.conflict }
+                    } else {
+                        try bytes.write(to: file, options: .withoutOverwriting)
+                    }
+                }
+            }
+            library.update(local, title: next.title, drawing: next.drawing, objectIDs: next.objectIDs)
+            guard !library.unsaved.contains(local) else { throw ShareFailure.unavailable }
+        }
+
+        func invite(_ local: UUID, editor: Bool) async throws -> URL {
+            let doc = try record(local)
+            let token = Data.shareRandom()
+            let digest = Data(SHA256.hash(data: token)).folioToken
+            let key = doc.nameKey(digest).withUnsafeBytes { Data($0).folioToken }
+            _ = try await request("invite", doc.id, ["digest": digest, "editor": editor])
+            return try link(doc.id, fragment: "invite=" + token.folioToken + "&nameKey=" + key)
+        }
+        func cancel(_ local: UUID, digest: String) async throws {
+            _ = try await request("cancel", record(local).id, ["digest": digest])
+        }
+
+        func approve(_ local: UUID, invite: Invite, remember: Bool) async throws {
+            try lock(); defer { unlock() }
+            let doc = try record(local)
+            guard let contact = invite.contact, Double(invite.expires) > Date().timeIntervalSince1970 else {
+                throw ShareFailure.invalid
+            }
+            try await grant(doc, contact: contact, editor: invite.editor, digest: invite.digest)
+            let name = doc.visitorName(invite)
+            guard remember || name != nil else { return }
+            var journal = try vault.load()
+            if let name {
+                var names = doc.visitorNames ?? [:]
+                names[contact.signer] = name
+                journal.documents[local]?.visitorNames = names
+            }
+            if remember {
+                let label = name ?? "Guest · \(contact.signer.suffix(6))"
+                journal.contacts[UUID()] = .init(label: label, contact: contact)
+            }
+            try vault.save(journal)
+        }
+
+        private func grant(_ doc: FolioShareVault.Record, contact: FolioContact, editor: Bool, digest: String? = nil)
+            async throws
+        {
+            var args: [String: Any] = [
+                "signer": contact.signer, "recipient": contact.recipient, "editor": editor,
+                "envelope": try contact.wrap(doc.key, for: doc.id),
+            ]
+            args["digest"] = digest
+            _ = try await request("grant", doc.id, args)
+        }
+
+        func contacts() throws -> [UUID: FolioShareVault.NamedContact] {
+            guard accessible() else { throw ShareFailure.unavailable }
+            return try vault.load().contacts
+        }
+
+        func inviteAgain(_ local: UUID, contactID: UUID, editor: Bool) async throws -> URL {
+            let doc = try record(local)
+            guard let contact = try contacts()[contactID]?.contact else { throw ShareFailure.invalid }
+            try await grant(doc, contact: contact, editor: editor)
+            return try link(doc.id, fragment: "contact=" + contact.locator)
+        }
+
+        func revoke(_ local: UUID, signer: String) async throws {
+            try lock(); defer { unlock() }
+            _ = try await request("revoke", record(local).id, ["signer": signer])
+            var journal = try vault.load()
+            if journal.documents[local]?.visitorNames?.removeValue(forKey: signer) != nil {
+                try vault.save(journal)
+            }
+        }
+
+        func makePrivate(_ local: UUID) async throws {
+            try lock(); defer { unlock() }
+            var journal = try vault.load()
+            guard let doc = journal.documents[local] else { return }
+            _ = try await request("unshare", doc.id)
+            journal.documents.removeValue(forKey: local)
+            try vault.save(journal)
+            FolioReplica(vault: vault, record: doc).retire(before: doc.revision + 2)
+        }
+    }
+#endif

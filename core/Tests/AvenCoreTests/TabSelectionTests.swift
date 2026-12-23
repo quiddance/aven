@@ -38,6 +38,27 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertEqual(workspace.spaces[0].selectionOrder(includingHidden: true), ids)
     }
 
+    func testReorderingPartialSplitMovesOnlySelectedPanesInVisualOrder() throws {
+        var workspace = fixture()
+        let ids = workspace.spaces[0].tabs.map(\.id)
+        let panes = Array(ids.prefix(3))
+        _ = workspace.spaces[0].applySplit(
+            panes, layout: .automatic(tileCount: 3), focus: ids[0], beside: nil)
+        XCTAssertEqual(workspace.spaces[0].splits.first?.anchor, ids[0])
+        for pane in panes {
+            let result = try plan([pane, ids[3]], in: workspace, placement: .tabs)
+            let remaining = panes.filter { $0 != pane }
+            let space = result.workspace.spaces[0]
+            XCTAssertEqual(space.splits.first?.tabIDs, remaining)
+            XCTAssertEqual(space.selectionOrder(includingHidden: true), remaining + [ids[4], pane, ids[3]])
+            try result.workspace.validate()
+        }
+        let whole = try plan(panes, in: workspace, placement: .tabs)
+        XCTAssertEqual(whole.workspace.spaces[0].splits.first?.tabIDs, panes)
+        XCTAssertEqual(whole.workspace.spaces[0].selectionOrder(includingHidden: true), [ids[3], ids[4]] + panes)
+        try whole.workspace.validate()
+    }
+
     func testMixedPinsAndTabsMoveAsOneOrderedBlockAndKeepTheirIdentities() throws {
         let workspace = fixture(), ids = workspace.spaces[0].tabs.map(\.id)
         let folder = AvenFolder(name: "Reading")
@@ -120,6 +141,35 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertEqual(publications, 1)
         XCTAssertEqual(session.snapshot(in: other)?.spaces[1].tabs.map(\.id), [plan.replacements[ids[0]]!, ids[1]])
         try XCTUnwrap(session.snapshot(in: session.primaryWindowID)).validate()
+    }
+
+    func testBatchCloseSelectsSurvivorsOnlyInAffectedSpacesAndSkipsResetPins() throws {
+        var workspace = fixture()
+        var pin = workspace.spaces[0].tabs[4]
+        pin.pinned = true
+        pin.pinnedURL = pin.url
+        workspace.spaces[0].tabs[4] = pin
+        var other = AvenSpace(name: "Second", profileID: workspace.profiles[0].id)
+        other.tabs = [AvenTab(url: pin.url)]
+        other.selectedTabID = other.tabs[0].id
+        workspace.spaces.append(other)
+        let untouched = fixture().spaces[0]
+        workspace.spaces.append(untouched)
+        let ids = [workspace.spaces[0].tabs[0].id, pin.id, other.tabs[0].id]
+        let batch = TabBatchClose(ids: ids, in: workspace.spaces)
+        XCTAssertEqual(batch.affectedSpaces, [workspace.spaces[0].id, other.id])
+        XCTAssertFalse(batch.tabForClose(pin, unloadedPin: true).pinned)
+        XCTAssertTrue(batch.tabForClose(pin, unloadedPin: false).pinned)
+        let expected = workspace.spaces[0].tabs[3].id
+        for id in ids {
+            let index = try XCTUnwrap(workspace.tabLocation(id))
+            let tab = workspace.spaces[index.space].tabs[index.tab]
+            XCTAssertNotNil(workspace.finishClosing(batch.tabForClose(tab, unloadedPin: false), selectNext: false))
+        }
+        for index in workspace.spaces.indices { batch.selectSurvivor(in: &workspace.spaces[index]) }
+        XCTAssertEqual(workspace.spaces[0].selectedTabID, expected)
+        XCTAssertNil(workspace.spaces[1].selectedTabID)
+        XCTAssertEqual(workspace.spaces[2], untouched)
     }
 
     private func fixture() -> Workspace {

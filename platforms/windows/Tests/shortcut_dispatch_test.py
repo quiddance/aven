@@ -17,11 +17,108 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class ShortcutDispatchTest(unittest.TestCase):
+    def test_paste_as_tab_rechecks_owner_and_document_after_clipboard_read(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        start = source.index("void FinishPasteAsNewTab(")
+        method = source[start : source.index("\n}", start) + 2]
+        harness = r"""
+#include <cassert>
+#include <optional>
+#include <string>
+#include <string_view>
+namespace base {
+constexpr int TRIM_ALL=0;
+std::u16string_view TrimWhitespace(std::u16string_view s,int) {
+  const auto start=s.find_first_not_of(u" \t\r\n");
+  return start==s.npos ? std::u16string_view{} : s.substr(start, s.find_last_not_of(u" \t\r\n")-start+1);
+}
+}
+namespace ui {
+using ClipboardSequenceNumberToken=int;
+enum class ClipboardBuffer {kCopyPaste};
+struct Clipboard {
+  static Clipboard* GetForCurrentThread(){static Clipboard c;return &c;}
+  int GetSequenceNumber(ClipboardBuffer){return 10;}
+};
+}
+namespace content {struct WeakDocumentPtr {int AsRenderFrameHostIfValid() const{return 12;}};}
+struct ShortcutRouteKey {int scope, generation; bool operator==(const ShortcutRouteKey&) const=default;};
+struct Owner {
+  ShortcutRouteKey route{0,1};
+  int frame=12, regular=0, incognito=0;
+  std::string selected="one", space_id="desk";
+  bool command_open_=false, pinned_library_=false, open=false, allowed=true, change=false;
+  Owner *private_page_=this, *private_media_=this, *pinned_settings_shortcut_icon_=this;
+  struct Weak {bool GetWeakPtr(){return true;}} weak_factory_;
+  bool ApplicationQuitPending(){return false;}
+  ShortcutRouteKey CurrentShortcutRoute(){return route;}
+  bool can_route(ShortcutRouteKey,const char*){return allowed;}
+  std::string ShortcutSelected(ShortcutRouteKey){return selected;}
+  Owner& Sidebar(){return *this;}
+  bool ShortcutCommandOpen(){return command_open_;}
+  Owner* ShortcutPage(ShortcutRouteKey){return selected.empty()?nullptr:this;}
+  bool pending=false;
+  Owner& GetController(){return *this;}
+  bool GetPendingEntry(){return pending;}
+  int GetPrimaryMainFrame(){return frame;}
+  void PasteAsNewTab(std::u16string_view text){assert(text==u"query");++incognito;}
+  struct URL {bool is_valid() const{return true;} bool SchemeIsHTTPOrHTTPS() const{return true;}};
+  struct Result {URL url;};
+  Result Resolve(std::u16string_view text,bool fresh){
+    assert(fresh && text==u"query");if(change)++frame;return {};
+  }
+  void Submit(URL,bool fresh){assert(fresh);++regular;}
+  METHOD
+};
+int main(){
+  const auto run=[](Owner& o,int seq=10,std::u16string text=u" query "){
+    o.FinishPasteAsNewTab({0,1},"one","desk",{},seq,text);
+  };
+  Owner o;
+  run(o,10,std::u16string(32769,u'z'));run(o,9);run(o,10,u"   ");run(o,10,std::u16string(u"x\0y",3));
+  o.route.generation=2;run(o);
+  o.route={0,1};o.selected="two";run(o);
+  o.selected="one";o.space_id="other";run(o);
+  o.space_id="desk";o.command_open_=true;run(o);
+  o.command_open_=false;o.pinned_library_=true;run(o);
+  o.pinned_library_=false;o.allowed=false;run(o);
+  o.allowed=true;o.pending=true;run(o);o.pending=false;
+  o.frame=13;run(o);
+  o.frame=12;o.change=true;run(o);
+  assert(!o.regular && !o.incognito);
+  o.change=false;o.frame=12;run(o);
+  assert(o.regular==1 && !o.incognito);
+  o.route={1,1};run(o);
+  o.FinishPasteAsNewTab(o.route,"one","",{},10,u"query");
+  assert(o.regular==1 && o.incognito==1);
+}
+""".replace("METHOD", method)
+        with tempfile.TemporaryDirectory(prefix="aven-paste-tab-") as temporary:
+            folder = Path(temporary)
+            test = folder / "test.cc"
+            test.write_text(harness)
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++23",
+                    "-Wall",
+                    "-Werror",
+                    "-fsanitize=address,undefined",
+                    str(test),
+                    "-o",
+                    str(folder / "test"),
+                ],
+                check=True,
+            )
+            subprocess.run([str(folder / "test")], check=True)
+
     def test_scoped_effective_binding_ime_repeat_refusal_and_default_retirement(self):
         source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
         start = source.index("static bool IsQuickViewTabShortcut(")
         helper = source[start : source.index("\n}", start) + 2]
-        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const MSG& message)") :]
+        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const CHROME_MSG& message)") :]
         peer = (
             WINDOWS_PEER
             + r"""
@@ -30,6 +127,8 @@ constexpr unsigned WM_KEYDOWN=256,WM_SYSKEYDOWN=260,WM_KILLFOCUS=8,WM_ACTIVATE=6
 WM_IME_STARTCOMPOSITION=269,WM_IME_ENDCOMPOSITION=270,WA_INACTIVE=0;
 inline unsigned LOWORD(uintptr_t value){return value&65535;}
 inline bool IsChild(HWND parent,HWND child){return parent&&child==reinterpret_cast<HWND>(3);}
+struct CHROME_MSG {MSG input;};
+inline MSG* ChromeToWindowsType(CHROME_MSG* native){return &native->input;}
 """
         )
         harness = r"""
@@ -54,10 +153,14 @@ class WindowsWindow {
       defaults{{"reload","r",aven::windows::kShortcutControl}};
   std::vector<int32_t> scopes;
   std::vector<std::string> effects;
+  uint64_t generation=1;
+  bool rebind=false, native=false;
+  uint64_t ShortcutGeneration()const{return generation;}
   std::optional<Route> CurrentShortcutRoute(){return route;}
   bool RecentTabsComposition(bool)const{return composition;}
   std::optional<std::vector<Binding>> BrowserShortcuts(int32_t scope){
     scopes.push_back(scope);if(retire){life.reset();return std::nullopt;}
+    if(rebind)++generation;
     return scope<4?effective:defaults;
   }
   static bool MatchesDesktopShortcut(const std::u16string& key,uint64_t modifiers,const MSG& message){
@@ -65,7 +168,8 @@ class WindowsWindow {
         aven::windows::ShortcutModifiers()==modifiers;
   }
   static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy";}
-  bool RunBrowserShortcut(Route,const std::string& command){
+  bool RunBrowserShortcut(Route,const std::string& command,uint64_t token,const MSG* input){
+    assert(token==0);native=input!=nullptr;
     if(!admitted)return false;effects.push_back(command);return true;
   }
 ACTUAL_METHOD
@@ -73,7 +177,15 @@ ACTUAL_METHOD
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
+  WindowsWindow renderer;
+  assert(renderer.PreTranslateBrowserShortcut(CHROME_MSG{key('K')}) && !renderer.native);
+  assert(renderer.effects==std::vector<std::string>{"reload"});
+  renderer.rebind=true;
+  assert(!renderer.PreTranslateBrowserShortcut(key('K')) && renderer.effects.size()==1);
+  renderer.rebind=false;renderer.effective.clear();
+  assert(renderer.PreTranslateBrowserShortcut(key('R')) && renderer.effects.size()==1);
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects==std::vector<std::string>{"reload"});
+  assert(owner.native);
   assert(owner.PreTranslateBrowserShortcut(key('R'))&&owner.effects.size()==1);
   assert(!owner.PreTranslateBrowserShortcut(key('Q'))&&owner.effects.size()==1);
   assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.size()==1);

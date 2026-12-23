@@ -39,13 +39,13 @@ ApplicationQuitParticipants() {
     if (!owner || !owner->CollectApplicationQuitParticipants(records))
       return std::nullopt;
   }
-  std::set<std::tuple<uintptr_t, uint64_t, uint32_t>> keys;
+  std::set<ApplicationQuitOwnerKey> keys;
   for (const auto& record : records)
     if (!record.key.identity || !record.prepare || !record.validate ||
-        !record.cancel || !record.commit ||
-        !keys.emplace(record.key.identity, record.key.generation,
-                      record.key.kind)
-             .second)
+        !record.cancel || !record.commit || !keys.insert(record.key).second)
+      return std::nullopt;
+  for (const auto& record : records)
+    if (record.parent && !keys.contains(*record.parent))
       return std::nullopt;
   // Small bounded owner set: remove ready leaves, child before source parent.
   std::vector<ApplicationQuitParticipant> ordered;
@@ -53,7 +53,7 @@ ApplicationQuitParticipants() {
     auto candidate = records.end();
     for (auto next = records.begin(); next != records.end(); ++next) {
       if (std::ranges::any_of(records, [&](const auto& child) {
-            return child.parent == next->key.identity;
+            return child.parent == next->key;
           }))
         continue;
       if (candidate == records.end() || next->order < candidate->order)
@@ -322,7 +322,11 @@ void AdvanceApplicationQuit(PreparedCloseKey key) {
         FinishApplicationQuit(key, false);
         return;
       }
-    if (!SaveApplicationQuitModel()) {
+    // Consent can outlive a staged update. Stop before persisting drafts
+    // or retiring the first owner if the restart can no longer proceed.
+    if ((application_quit_->restart &&
+         (!window_ || !window_->ApplicationRestartReady())) ||
+        !SaveApplicationQuitModel()) {
       FinishApplicationQuit(key, false);
       return;
     }

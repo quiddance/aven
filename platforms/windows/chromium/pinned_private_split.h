@@ -32,7 +32,7 @@ inline bool PinnedPrivatePage::BindSplit(const PinnedSplitDropApi* api,
              PinnedSplitAction action, const char* value) {
             auto& self = *static_cast<PinnedPrivatePage*>(p);
             return owner == self.key_.window &&
-                   self.PrepareSplitAction(id, row, action, value) != 0;
+                   self.PrepareSplitAction(id, row, action, value, true) != 0;
           },
       .prepare =
           [](void* p, HWND owner, const char* id, uint64_t row,
@@ -265,18 +265,37 @@ inline bool PinnedPrivatePage::PublishSplit() {
 inline uint64_t PinnedPrivatePage::PrepareSplitAction(const char* text,
                                                       uint64_t row,
                                                       PinnedSplitAction action,
-                                                      const char* value) {
+                                                      const char* value,
+                                                      bool query) {
   if (!text || !value || !SplitAvailable() || GetCapture())
     return 0;
   const auto id = base::Uuid::ParseCaseInsensitive(text);
   if (!SplitRow(id, row))
     return 0;
-  if (action == PinnedSplitAction::kClosePane) {
-    return tabs_->Page(id) ? split_rows_.at(id) | (uint64_t{1} << 63) : 0;
-  }
   PrivateSplitRequest request;
   request.target = id;
-  if (action == PinnedSplitAction::kAddPane) {
+  if (action == PinnedSplitAction::kCloseGroup ||
+      action == PinnedSplitAction::kClosePane ||
+      action == PinnedSplitAction::kDuplicatePane) {
+    const auto groups = tabs_->splits();
+    if (!groups || *value)
+      return 0;
+    const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+      return std::ranges::find(item.panes, id) != item.panes.end();
+    });
+    if (group == groups->end())
+      return 0;
+    if (action == PinnedSplitAction::kCloseGroup) {
+      request.operation = PrivateSplitRequest::kCloseGroup;
+      request.target = group->id;
+      request.order = group->panes;
+    } else if (action == PinnedSplitAction::kClosePane) {
+      request.operation = PrivateSplitRequest::kClosePane;
+      request.order = group->panes;
+    } else {
+      request.operation = PrivateSplitRequest::kDuplicatePane;
+    }
+  } else if (action == PinnedSplitAction::kAddPane) {
     const auto groups = tabs_->splits();
     if (!groups || !tabs_->selected_id())
       return 0;
@@ -306,7 +325,7 @@ inline uint64_t PinnedPrivatePage::PrepareSplitAction(const char* text,
     }
     request.value = value;
   }
-  const auto token = tabs_->PrepareSplit(std::move(request));
+  const auto token = tabs_->PrepareSplit(std::move(request), query);
   return token && action == PinnedSplitAction::kAddPane
              ? token | (uint64_t{1} << 62)
              : token;
@@ -329,15 +348,9 @@ inline bool PinnedPrivatePage::CommitSplitAction(uint64_t token) {
       split_board_->PreviewAdd();
     return true;
   }
-  if (token & (uint64_t{1} << 63)) {
-    const auto ticket = token & ~(uint64_t{1} << 63);
-    const auto row = std::ranges::find(
-        split_rows_, ticket, [](const auto& item) { return item.second; });
-    return row != split_rows_.end() && tabs_->RequestTabClose(key_, row->first);
-  }
   const auto weak = weak_.GetWeakPtr();
   const bool saved = tabs_->CommitSplit(token);
-  if (weak && saved)
+  if (weak && saved && !tabs_->busy())
     Focus();
   return saved;
 }

@@ -18,7 +18,17 @@ def main():
         for signature in ("void ClosePrivatePageActions(bool focus)", "void RestorePrivatePageActionFocus(")
     )
     tabs = (ROOT / "platforms/windows/chromium/pinned_private_tab_pages.h").read_text()
-    visibility = method(tabs, "inline void PinnedPrivateTabPages::Tab::OnVisibilityChanged(")
+    visibility = method(tabs, "inline void PinnedPrivateTabPages::Tab::RefreshPageActions()")
+    effects = "\n".join(
+        "inline void " + method(tabs, "PinnedPrivateTabPages::Tab::" + name + "(")
+        for name in (
+            "OnVisibilityChanged",
+            "OnAudioStateChanged",
+            "DidStartLoading",
+            "DidStopLoading",
+            "DocumentOnLoadCompletedInPrimaryMainFrame",
+        )
+    )
     source = (
         r"""
 #include <cassert>
@@ -79,6 +89,7 @@ struct PrivatePage { int focus=0; void FocusAfterRecentTabs(int, int) { ++focus;
 struct WindowsWindow {
   struct Factory { WindowsWindow* value; auto GetWeakPtr() { return value; } } weak_factory_{this};
   bool private_page_actions_bound_=true;
+  unsigned private_tools_=42;
   Context private_tab_context_;
   PrivateWindowKey private_key_;
   Actions actions; Actions* pinned_page_actions_=&actions;
@@ -96,26 +107,37 @@ struct PinnedPrivateTabPages {
   struct Tab {
     PinnedPrivateTabPages* owner_=nullptr;
     std::unique_ptr<int> page=std::make_unique<int>(0);
+    void RefreshPageActions();
     void OnVisibilityChanged(content::Visibility);
+    void OnAudioStateChanged(bool);
+    void DidStartLoading();
+    void DidStopLoading();
+    void DocumentOnLoadCompletedInPrimaryMainFrame();
   };
 };
 VISIBILITY
+EFFECTS
 void CheckVisibility() {
   PinnedPrivateTabPages owner; PinnedPrivateTabPages::Tab tab;
   tab.owner_=&owner; owner.chosen=tab.page.get();
   tab.OnVisibilityChanged(content::Visibility::VISIBLE);
   tab.OnVisibilityChanged(content::Visibility::HIDDEN);
-  assert(owner.callbacks_.page_actions_changed.count==2);
+  tab.OnAudioStateChanged(true);
+  tab.DidStartLoading();
+  tab.DocumentOnLoadCompletedInPrimaryMainFrame();
+  tab.DidStopLoading();
+  assert(owner.callbacks_.page_actions_changed.count==6);
   owner.chosen=nullptr; tab.OnVisibilityChanged(content::Visibility::VISIBLE);
-  assert(owner.callbacks_.page_actions_changed.count==2);
+  assert(owner.callbacks_.page_actions_changed.count==6);
   owner.chosen=tab.page.get(); owner.callbacks_.page_actions_changed.bound=false;
   tab.OnVisibilityChanged(content::Visibility::VISIBLE);
-  assert(owner.callbacks_.page_actions_changed.count==2);
+  assert(owner.callbacks_.page_actions_changed.count==6);
   tab.owner_=nullptr; tab.OnVisibilityChanged(content::Visibility::VISIBLE);
 }
 void CheckFocus() {
   auto* runner=base::SingleThreadTaskRunner::GetCurrentDefault();
   WindowsWindow w; w.ClosePrivatePageActions(true);
+  assert(!w.private_tools_);
   assert(w.actions.closes==1 && !w.private_page_action_target_ && w.page.focus==0);
   runner->Run(); assert(w.page.focus==1);
   w.private_page_action_target_=w.current; w.ClosePrivatePageActions(true);
@@ -156,6 +178,7 @@ int main() {
 """.replace("ACTUAL", actual)
         .replace("FOCUS", focus)
         .replace("VISIBILITY", visibility)
+        .replace("EFFECTS", effects)
     )
     with tempfile.TemporaryDirectory(prefix="aven-private-actions-") as directory:
         path = Path(directory)

@@ -5,6 +5,7 @@ enum Action: Int32 {
     case addSpace, selectSpace, addTab, selectTab, updateTab, closeTab, addFolder, toggleFolder, togglePins
     case pinTab, unpinTab, makeEssential, moveTabToFolder, renameTab, setSidebarVisible, setSidebarPosition
     case returnToPinnedURL, addProfile, addTabToSplit, detachSplitPane, dissolveSplit, setSplitLayout, openInSplit
+    case openPickedFile
 }
 
 enum NavigationProfileDecision: Int32 {
@@ -24,6 +25,7 @@ private enum Flag {
     static let right: UInt32 = 1 << 5
     static let defaultProfile: UInt32 = 1 << 6
     static let pendingWebNavigation: UInt32 = 1 << 7
+    static let pickedLocalFile: UInt32 = 1 << 14
 }
 
 private struct Row {
@@ -115,6 +117,7 @@ final class DesktopWorkspace {
     private var quickViews: [UUID: (window: UUID, source: UUID, page: UUID, profile: UUID, closeRequest: UUID?)] = [:]
     private var auxiliaryPages: Set<UUID> = []
     let glances = DesktopGlances()
+    var deviceCaptures = DesktopDeviceCaptures()
     private var childRevisions: [UUID: Revisions] = [:]
     private var tabCloses: [UUID: PendingTabClose] = [:]
     struct SpaceProfilePlan {
@@ -129,6 +132,7 @@ final class DesktopWorkspace {
         var operation: DesktopSpaceChangeOperation = .profile
         var protection: SpaceProtectionSettings?
         var retiring: [UUID] = []
+        var selection: DesktopSidebarBatch?
         var transferReplacement: (previous: UUID, next: UUID)?
     }
     var spaceProfilePlans: [UUID: SpaceProfilePlan] = [:]
@@ -319,7 +323,7 @@ final class DesktopWorkspace {
             workspace = updated
         }
         if commit {
-            try mutate(in: target?.id ?? session.primaryWindowID, deselectOutside: tab, transfer)
+            try mutate(in: target?.id ?? session.primaryWindowID, deselectOutside: [tab], transfer)
         } else {
             var preview = destination
             try transfer(&preview)
@@ -491,6 +495,7 @@ final class DesktopWorkspace {
         quickViews = quickViews.filter { $0.value.window != id }
         spaceProfilePlans.removeValue(forKey: id)
         childRevisions.removeValue(forKey: id)
+        deviceCaptures.retire(id)
         session.closeWindow(id)
     }
 
@@ -550,7 +555,7 @@ final class DesktopWorkspace {
         guard !hasCloseConflict(tab, route: route) else { throw WorkspaceStatus.busy }
         let source = workspace.spaces[location.space].tabs[location.tab]
         guard !removePin || source.pinned else { throw WorkspaceStatus.invalid }
-        try mutate(in: window, deselectOutside: source.pinned && !removePin ? tab : nil) { workspace in
+        try mutate(in: window, deselectOutside: source.pinned && !removePin ? [tab] : []) { workspace in
             guard workspace.finishClosing(removePin ? source.removedPin() : source, selectNext: true) != nil else {
                 throw WorkspaceStatus.invalid
             }
@@ -1039,7 +1044,8 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         func apply(to workspace: inout Workspace) throws -> UUID? {
             guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
-                workspace.spaces[index].selectedTabID == selected, operation == .open || selected != nil
+                workspace.spaces[index].selectedTabID == selected,
+                operation == .open || operation == .closeGroup || selected != nil
             else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
             let ids: [UUID]
@@ -1384,11 +1390,15 @@ final class DesktopWorkspace {
     func applyRegularWindowNavigation(
         in child: UUID, action value: Int32, id: String, address: String, title: String, profile: UUID
     ) throws -> UUID? {
-        guard let action = Action(rawValue: value), action == .addTab || action == .updateTab
+        guard let action = Action(rawValue: value), [.addTab, .updateTab, .openPickedFile].contains(action)
         else { throw WorkspaceStatus.invalid }
         return try mutate(in: child) { workspace in
             guard let target = UUID(uuidString: id), action == .updateTab || target == workspace.selectedSpaceID
             else { throw WorkspaceStatus.invalid }
+            if action == .openPickedFile {
+                guard UUID(uuidString: title) == profile else { throw WorkspaceStatus.invalid }
+                return try apply(action, id: id, value: address, argument: title, workspace: &workspace)
+            }
             let tab = action == .updateTab ? target : nil
             if let tab, address.isEmpty {
                 guard let expected = workspace.profile(forTab: tab) else { throw WorkspaceStatus.invalid }
@@ -1506,13 +1516,13 @@ final class DesktopWorkspace {
     }
 
     fileprivate func apply(_ action: Action, id: String, value: String, argument: String) throws -> UUID? {
-        var resetPin: UUID?
+        var resetPins: [UUID] = []
         if action == .closeTab, let tab = UUID(uuidString: id), let workspace = snapshot,
             closeRoute(for: tab, in: workspace)?.pinned == true
         {
-            resetPin = tab
+            resetPins = [tab]
         }
-        return try mutate(in: session.primaryWindowID, deselectOutside: resetPin) { workspace in
+        return try mutate(in: session.primaryWindowID, deselectOutside: resetPins) { workspace in
             try apply(action, id: id, value: value, argument: argument, workspace: &workspace)
         }
     }
@@ -1592,7 +1602,7 @@ final class DesktopWorkspace {
     }
 
     func mutate<Result>(
-        in window: UUID, deselectOutside tab: UUID? = nil,
+        in window: UUID, deselectOutside tabs: [UUID] = [],
         replacingOutside: ((Result) -> (previous: UUID, next: UUID))? = nil,
         replacingOutsideTabs: ((Result) -> [(previous: UUID, next: UUID)])? = nil,
         changingProtection authorized: UUID? = nil,
@@ -1602,19 +1612,19 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         let previous = workspace
         let result = try change(&workspace)
-        if workspace != previous || tab != nil {
+        if workspace != previous || !tabs.isEmpty {
             workspace.pruneSavedNavigation()
             guard protectedAccess.permitsMutation(from: previous, to: workspace, changingProtection: authorized)
             else { throw WorkspaceStatus.unsupported }
             let isPrimary = window == session.primaryWindowID
             var affectedChildren = isPrimary ? [UUID: Workspace]() : [window: previous]
             let updated = try session.updateWorkspace(
-                workspace, in: window, deselectOutside: tab, replacingOutside: replacingOutside?(result),
+                workspace, in: window, deselectOutside: tabs, replacingOutside: replacingOutside?(result),
                 replacingOutsideTabs: replacingOutsideTabs?(result) ?? [],
                 refreshingSavedWindows: Dictionary(
                     uniqueKeysWithValues: activeRegularWindows.map { ($0.restorationID, $0.id) })
             ) { canonical in
-                if isPrimary || canonical != primary || tab != nil {
+                if isPrimary || canonical != primary || !tabs.isEmpty {
                     for child in childRevisions.keys where child != window {
                         affectedChildren[child] = session.snapshot(in: child)
                     }
@@ -1698,6 +1708,16 @@ final class DesktopWorkspace {
             guard let space = UUID(uuidString: id), workspace.spaceIndex(space) != nil
             else { throw WorkspaceStatus.invalid }
             workspace.selectedSpaceID = space
+        case .openPickedFile:
+            guard UUID(uuidString: id) == workspace.spaces[active].id,
+                UUID(uuidString: argument) == workspace.spaces[active].profileID
+            else { throw WorkspaceStatus.invalid }
+            let url = try desktopPickedFile(value)
+            let tab = try workspace.addDesktopTab(url, title: url.lastPathComponent, in: active, isPrivate: false)
+            guard let position = workspace.tabLocation(tab) else { throw WorkspaceStatus.invalid }
+            let profile = workspace.spaces[active].profileID
+            workspace.spaces[position.space].tabs[position.tab].recordFileSelection(in: profile)
+            return tab
         case .addTab:
             let url = try browserURL(value)
             return try workspace.addDesktopTab(url, title: argument, in: active, isPrivate: false)
@@ -1978,6 +1998,7 @@ extension Workspace {
             (tab.id == space.selectedTabID ? Flag.selected : 0) | (tab.pinned ? Flag.pinned : 0)
             | (isDesktopPage(tab.url) ? 0 : Flag.unsupportedNavigation)
             | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
+            | (tab.hasFileSelection(in: space.profileID) ? Flag.pickedLocalFile : 0)
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,

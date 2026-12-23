@@ -15,6 +15,37 @@ final class DesktopContentBlockingTests: XCTestCase {
         try body(owner, Unmanaged.passUnretained(owner).toOpaque(), path)
     }
 
+    func testSiteActionsUseTheCommittedAddressAndExactHost() throws {
+        try withWorkspace { _, handle, _ in
+            XCTAssertEqual(setDesktopContentBlockingException(handle, "example.com", 1, 0, 0, nil), 0)
+            for address in ["https://example.com:8443/path?a=1&b=2", "https://sub.example.com/"] {
+                var output = [String]()
+                withUnsafeMutablePointer(to: &output) { sink in
+                    visitDesktopPageSiteControls(handle, address, 0, sink) {
+                        context, settings, style, _, _, site, _, _, ads, trackers in
+                        context?.assumingMemoryBound(to: [String].self).pointee = [
+                            String(cString: settings), String(cString: style), String(cString: site),
+                            String(ads), String(trackers),
+                        ]
+                    }
+                }
+                let url = try XCTUnwrap(URL(string: address))
+                let host = try XCTUnwrap(url.host)
+                let destination = try XCTUnwrap(PageActionPresentation.siteSettingsURL(for: url))
+                XCTAssertEqual(
+                    output, [destination.absoluteString, host, host, host == "example.com" ? "1" : "0", "0"])
+            }
+            for (address, scope) in [
+                ("chrome://settings/", 0), ("file:///report.pdf", 0), ("https://user@example.com/", 0),
+                ("https://example.com/", 1), ("https://example.com/", -1),
+            ] {
+                visitDesktopPageSiteControls(handle, address, Int32(scope), nil) { _, _, _, _, _, _, _, _, _, _ in
+                    XCTFail("Site settings exposed outside a regular web page")
+                }
+            }
+        }
+    }
+
     func testIndependentSwitchesAndNormalizedExactHostExceptionsPersist() throws {
         try withWorkspace { owner, handle, path in
             XCTAssertEqual(setDesktopBrowserPreference(handle, 7, 0, nil), 0)

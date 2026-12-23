@@ -20,6 +20,95 @@ final class SplitDropBridgeTests: XCTestCase {
         try body(DesktopWorkspace(path: file.path), workspace, file)
     }
 
+    func testInactiveGridCloseIsOneSaveAndArchivesOnlyItsMembersInOrder() throws {
+        for refuse in [false, true] {
+            try withWorkspace { owner, original, file in
+                let space = original.spaces[0]
+                let ids = space.tabs.map(\.id)
+                let order = [ids[2], ids[1], ids[4], ids[3]]
+                try owner.mutate { workspace in
+                    XCTAssertTrue(workspace.spaces[0].applySplit(order, layout: .grid, focus: ids[2], beside: nil))
+                    workspace.spaces[0].selectedTabID = ids[0]
+                }
+                let before = try XCTUnwrap(owner.rawSnapshot)
+                let grid = try XCTUnwrap(before.spaces[0].splits.first)
+                var revision: UInt64 = 0
+                var rows: UInt64 = 0
+                func close(_ commit: Bool) throws -> UUID? {
+                    try owner.splitRegularWindow(
+                        in: nil, expectedSpace: space.id, selected: ids[0], target: grid.id, operation: .closeGroup,
+                        layout: "", workspaceRevision: &revision, rowsRevision: &rows, commit: commit)
+                }
+                XCTAssertNil(try close(false))
+                XCTAssertEqual(owner.rawSnapshot, before)
+                let previous = revision
+                if refuse {
+                    try FileManager.default.removeItem(at: file)
+                    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+                    XCTAssertThrowsError(try close(true))
+                    XCTAssertEqual(owner.rawSnapshot, before)
+                    XCTAssertEqual(owner.revision, previous)
+                } else {
+                    XCTAssertEqual(try close(true), ids[0])
+                    XCTAssertEqual(owner.revision, previous + 1)
+                    let result = try XCTUnwrap(owner.rawSnapshot)
+                    XCTAssertTrue(result.spaces[0].splits.isEmpty)
+                    XCTAssertEqual(result.spaces[0].tabs.map(\.id), [ids[0]])
+                    XCTAssertEqual(result.archivedTabs?.map(\.tab.id), order)
+                    XCTAssertEqual(try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)), result)
+                    XCTAssertThrowsError(try close(true))
+                }
+            }
+        }
+    }
+
+    func testDuplicateInactivePaneHonorsProfileAndUnsplitKeepsEveryTab() throws {
+        try withWorkspace { owner, original, _ in
+            let space = original.spaces[0]
+            let ids = space.tabs.map(\.id)
+            var other = original.profiles[0]
+            other.id = UUID()
+            try owner.mutate { workspace in
+                workspace.profiles.append(other)
+                workspace.spaces[0].tabs[2].profileID = other.id
+                XCTAssertTrue(
+                    workspace.spaces[0].applySplit(Array(ids.dropFirst()), layout: .grid, focus: ids[1], beside: nil))
+                workspace.spaces[0].selectedTabID = ids[0]
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot?.spaces[0])
+            let group = try XCTUnwrap(before.splits.first)
+            let source = try owner.duplicateTab(
+                in: nil, expectedSpace: space.id, tab: ids[2], expectedURL: nil, expectedProfile: nil, commit: false)
+            XCTAssertEqual(source.profile, other.id)
+            XCTAssertThrowsError(
+                try owner.duplicateTab(
+                    in: nil, expectedSpace: space.id, tab: ids[2], expectedURL: source.value,
+                    expectedProfile: space.profileID, commit: true))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0], before)
+            let copied = try owner.duplicateTab(
+                in: nil, expectedSpace: space.id, tab: ids[2], expectedURL: source.value,
+                expectedProfile: source.profile, commit: true)
+            let id = try XCTUnwrap(UUID(uuidString: copied.value))
+            let duplicate = try XCTUnwrap(owner.rawSnapshot?.spaces[0])
+            XCTAssertEqual(duplicate.splits, [group])
+            XCTAssertEqual(duplicate.selectedTabID, id)
+            XCTAssertEqual(duplicate.tabs.first(where: { $0.id == id })?.profileID, other.id)
+            XCTAssertEqual(duplicate.tabs.filter { $0.id != id }, before.tabs)
+            var revision: UInt64 = 0
+            var rows: UInt64 = 0
+            for commit in [false, true] {
+                _ = try owner.splitRegularWindow(
+                    in: nil, expectedSpace: space.id, selected: id, target: group.id, operation: .dissolve,
+                    layout: "", workspaceRevision: &revision, rowsRevision: &rows, commit: commit)
+            }
+            let after = try XCTUnwrap(owner.rawSnapshot?.spaces[0])
+            XCTAssertEqual(after.tabs, duplicate.tabs)
+            XCTAssertEqual(after.selectedTabID, id)
+            XCTAssertTrue(after.splits.isEmpty)
+            XCTAssertTrue(owner.rawSnapshot?.archivedTabs?.isEmpty ?? true)
+        }
+    }
+
     func testOutboundPlacementIsPureAndAtomicWithSurvivorSelection() throws {
         for placement: Int32 in [0, 1, 2, 3, 4, 5, 6] {
             try withWorkspace { owner, original, file in

@@ -1,5 +1,9 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/picture_in_picture.h"
+#include "aven_embedder/reader_article.h"
+#include "aven_embedder/sidebar_playback.h"
 #include "aven_embedder/web_file_input.h"
+#include "aven_embedder/web_prompt_text.h"
 #include "aven_embedder/aven_network_browser.h"
 #include "aven_embedder/aven_content_blocking.h"
 #import "aven_embedder/aven_extensions.h"
@@ -40,8 +44,6 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
-#include "components/web_distiller/core/distiller_options.h"
-#include "components/web_distiller/core/extraction_utils.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_database.h"
@@ -132,7 +134,6 @@
 #include "content/public/browser/media_session.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "media/base/media_content_type.h"
-#include "content/browser/media/session/media_session_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_mac.h"
 #include "content/browser/renderer_host/browser_compositor_view_mac.h"
@@ -618,15 +619,11 @@ class PageDialogs : public content::JavaScriptDialogManager {
                            DialogClosedCallback callback,
                            bool* suppressed) override {
     *suppressed = false;
-    std::u16string bounded_message;
-    std::u16string bounded_prompt;
-    // Match Chromium's tab-modal dialog bounds before native layout.
-    gfx::ElideRectangleString(message, 24, 80, false, &bounded_message);
-    gfx::ElideString(default_prompt, 2000, &bounded_prompt);
-    Present(contents, @"Website message",
-            base::SysUTF16ToNSString(bounded_message), DialogOrigin(frame),
+    const aven::WebPromptText text(message, default_prompt);
+    Present(contents, @"Website message", base::SysUTF16ToNSString(text.body),
+            DialogOrigin(frame),
             type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT
-                ? base::SysUTF16ToNSString(bounded_prompt)
+                ? base::SysUTF16ToNSString(text.response)
                 : nil,
             @"OK",
             type == content::JAVASCRIPT_DIALOG_TYPE_ALERT ? nil : @"Cancel", NO,
@@ -740,26 +737,15 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
   bool HasAction(media_session::mojom::MediaSessionAction action) const {
-    auto* session = content::MediaSession::GetIfExists(web_contents());
-    if (!session)
-      return false;
-    auto actions = session->GetMediaSessionActionsSync();
-    return std::ranges::find(actions, action) != actions.end();
+    return aven::HasMediaAction(web_contents(), action);
   }
   void CancelDialogsForLock() { dialogs_.CancelDialogs(web_contents(), true); }
   bool HasActiveMedia() const {
-    auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
-                         ->GetMediaStreamCaptureIndicator();
-    return !players_.empty() ||
-           indicator->IsCapturingUserMedia(web_contents()) ||
-           indicator->IsCapturingDisplay(web_contents()) ||
-           indicator->IsCapturingWindow(web_contents()) ||
-           indicator->IsCapturingTab(web_contents());
+    return aven::HasActiveMedia(web_contents(), playback_.playing());
   }
   bool IsMeeting() const {
-    return HasActiveMedia() &&
-           (HasAction(media_session::mojom::MediaSessionAction::kHangUp) ||
-            !connections_.empty());
+    return aven::IsMediaMeeting(web_contents(), playback_.playing(),
+                                connections_);
   }
   void OnPeerConnectionUpdated(content::GlobalRenderFrameHostId frame,
                                int lid,
@@ -770,14 +756,7 @@ class PageDelegate : public content::WebContentsObserver,
         content::WebContents::FromRenderFrameHost(host) != web_contents())
       return;
     const bool was_meeting = IsMeeting();
-    if (type == "onconnectionstatechange" || type == "connectionstatechange") {
-      if ((value == "connected" || value == "\"connected\""))
-        connections_.insert({frame, lid});
-      else if (value == "closed" || value == "failed" ||
-               value == "\"closed\"" || value == "\"failed\"")
-        connections_.erase({frame, lid});
-    } else if (type == "close")
-      connections_.erase({frame, lid});
+    aven::UpdateMeetingPeer(connections_, frame, lid, type, value);
     if (was_meeting != IsMeeting())
       [page_ notifyChange];
   }
@@ -792,59 +771,28 @@ class PageDelegate : public content::WebContentsObserver,
     std::erase_if(connections_, [host](const auto& item) {
       return item.first == host->GetGlobalId();
     });
-    std::erase_if(media_players_, [host](const auto& item) {
-      return item.first.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(players_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(unmuted_players_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(sidebar_videos_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
+    playback_.FrameDeleted(host->GetGlobalId());
     [page_ notifyChange];
   }
   void MediaStartedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id) override {
-    const bool first_playback = !media_players_.contains(id);
-    media_players_.insert_or_assign(id, info);
-    players_.insert(id);
-    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-    // Resuming an existing autoplay video can happen during an unrelated click.
-    if (first_playback && info.has_video && frame &&
-        frame->HasTransientUserActivation()) {
-      sidebar_videos_.insert(id);
-    }
-    RememberUnmutedVideo(id);
+    playback_.Start(info, id);
     [page_ notifyChange];
   }
   void MediaStoppedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id,
                            MediaStoppedReason reason) override {
-    players_.erase(id);
-    if (reason == MediaStoppedReason::kReachedEndOfStream) {
-      sidebar_videos_.erase(id);
-      media_players_.erase(id);
-    }
+    playback_.Stop(id, reason);
     [page_ notifyChange];
   }
   void MediaMetadataChanged(const MediaPlayerInfo& info,
                             const content::MediaPlayerId& id) override {
-    if (media_players_.contains(id))
-      media_players_.insert_or_assign(id, info);
-    RememberUnmutedVideo(id);
+    playback_.Metadata(info, id);
     [page_ notifyChange];
   }
   void MediaMutedStatusChanged(const content::MediaPlayerId& id,
                                bool muted) override {
-    if (muted) {
-      unmuted_players_.erase(id);
-    } else {
-      unmuted_players_.insert(id);
-      RememberUnmutedVideo(id);
-    }
+    playback_.Mute(id, muted);
     [page_ notifyChange];
   }
   void MediaEffectivelyFullscreenChanged(bool) override {
@@ -887,38 +835,22 @@ class PageDelegate : public content::WebContentsObserver,
     exit.toolTip = exit.title;
   }
   void MediaDestroyed(const content::MediaPlayerId& id) override {
-    players_.erase(id);
-    media_players_.erase(id);
-    unmuted_players_.erase(id);
-    sidebar_videos_.erase(id);
+    playback_.Destroy(id);
     [page_ notifyChange];
   }
   AVMediaKind MediaKind() const {
-    if (web_contents()->IsCrashed() || IsMeeting())
-      return AVMediaKindNone;
-    if (HasPresentedVideo())
-      return AVMediaKindVideo;
-    bool audio = false;
-    for (const auto& [id, info] : media_players_) {
-      const AVMediaKind kind = SidebarPlayerKind(id, info);
-      if (kind == AVMediaKindVideo)
+    using Kind = aven::SidebarPlayers::Kind;
+    switch (playback_.MediaKind(web_contents(), IsMeeting())) {
+      case Kind::kNone:
+        return AVMediaKindNone;
+      case Kind::kAudio:
+        return AVMediaKindAudio;
+      case Kind::kVideo:
         return AVMediaKindVideo;
-      audio |= kind == AVMediaKindAudio;
     }
-    return audio ? AVMediaKindAudio : AVMediaKindNone;
   }
   std::optional<bool> SidebarMediaPlaying() const {
-    if (HasPresentedVideo())
-      return HasPlayingMedia();
-    std::optional<bool> playing;
-    for (const auto& [id, info] : media_players_) {
-      if (SidebarPlayerKind(id, info) == AVMediaKindNone)
-        continue;
-      if (players_.contains(id))
-        return true;
-      playing = false;
-    }
-    return playing;
+    return playback_.Playing(web_contents());
   }
   void OnAudioStateChanged(bool) override { [page_ notifyChange]; }
   void DidUpdateAudioMutingState(bool) override { [page_ notifyChange]; }
@@ -937,67 +869,15 @@ class PageDelegate : public content::WebContentsObserver,
                            std::vector<media_session::MediaImage>>&) override {}
   void MediaSessionPositionChanged(
       const std::optional<media_session::MediaPosition>&) override {}
-  bool HasPlayingMedia() const { return !players_.empty(); }
   bool EnterPlayingVideoPictureInPicture() {
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    std::optional<content::MediaPlayerId> candidate;
-    for (const auto& [id, info] : media_players_) {
-      if (!players_.contains(id) || !info.has_video)
-        continue;
-      if (SidebarPlayerKind(id, info) != AVMediaKindVideo &&
-          !(web_contents()->HasActiveEffectivelyFullscreenVideo() &&
-            media->GetFullscreenVideoMediaPlayerId() == id))
-        continue;
-      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (!frame || !frame->IsActive() ||
-          !media->IsMediaPlayerRemoteAvailable(id))
-        continue;
-      if (candidate)
-        return false;
-      candidate = id;
-    }
-    if (!candidate)
-      return false;
-    // Chromium's default session action can pick a different player. Only
-    // delegate to an explicit site handler in the selected video's frame.
-    auto* session = static_cast<content::MediaSessionImpl*>(
-        content::MediaSession::GetIfExists(web_contents()));
-    constexpr auto action =
-        media_session::mojom::MediaSessionAction::kEnterPictureInPicture;
-    if (session && session->ShouldRouteAction(action) &&
-        session->GetRoutedFrame() ==
-            content::RenderFrameHost::FromID(candidate->frame_routing_id)) {
-      session->EnterPictureInPicture();
-      return true;
-    }
-    media->GetMediaPlayerRemote(*candidate)
-        ->RequestEnterPictureInPicture(std::nullopt);
-    return true;
+    const auto candidate = playback_.Video(web_contents());
+    return candidate && aven::EnterPlayingVideo(web_contents(), *candidate);
   }
-  std::vector<content::MediaPlayerId> ControllableAudioPlayers() const {
-    std::vector<content::MediaPlayerId> result;
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    for (const auto& [id, info] : media_players_) {
-      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (SidebarPlayerKind(id, info) == AVMediaKindAudio && frame &&
-          frame->IsActive() && media->IsMediaPlayerRemoteAvailable(id))
-        result.push_back(id);
-    }
-    return result;
+  bool CanTogglePlayback(bool playing) const {
+    return playback_.CanToggle(web_contents(), playing);
   }
-  void SetAudioPlaying(bool playing) {
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    for (const auto& id : ControllableAudioPlayers()) {
-      if (players_.contains(id) == playing)
-        continue;
-      if (playing)
-        media->GetMediaPlayerRemote(id)->RequestPlay(true);
-      else
-        media->GetMediaPlayerRemote(id)->RequestPause(true);
-    }
+  void TogglePlayback(bool playing) {
+    playback_.Toggle(web_contents(), playing);
   }
   bool IsPictureInPictureEnabled() const override {
     return !page_->_linkPreview && !page_->_accessLocked;
@@ -1006,13 +886,10 @@ class PageDelegate : public content::WebContentsObserver,
       content::WebContents* contents) override {
     if (page_->_linkPreview || page_->_accessLocked)
       return content::PictureInPictureResult::kNotSupported;
-    return PictureInPictureWindowManager::GetInstance()
-        ->EnterVideoPictureInPicture(contents);
+    return aven::EnterVideoPicture(contents);
   }
   void ExitPictureInPicture() override {
-    auto* manager = PictureInPictureWindowManager::GetInstance();
-    if (manager->GetWebContents() == web_contents())
-      PictureInPictureWindowManager::ExitPictureInPictureSoon();
+    aven::DeferPictureExit(web_contents());
   }
   void MediaPictureInPictureChanged(bool active) override {
     // Automatic entry can finish after the user has already returned.
@@ -1487,46 +1364,14 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
  private:
-  void RememberUnmutedVideo(const content::MediaPlayerId& id) {
-    auto it = media_players_.find(id);
-    if (it != media_players_.end() && it->second.has_video &&
-        it->second.has_audio && players_.contains(id) &&
-        unmuted_players_.contains(id)) {
-      sidebar_videos_.insert(id);
-    }
-  }
-  bool HasPresentedVideo() const {
-    return web_contents()->HasPictureInPictureVideo() ||
-           web_contents()->HasActiveEffectivelyFullscreenVideo();
-  }
-  AVMediaKind SidebarPlayerKind(const content::MediaPlayerId& id,
-                                const MediaPlayerInfo& info) const {
-    if (info.has_video)
-      return sidebar_videos_.contains(id) ? AVMediaKindVideo : AVMediaKindNone;
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    return info.has_audio && media->GetMediaPlayerContentType(id) ==
-                                 media::MediaContentType::kPersistent
-               ? AVMediaKindAudio
-               : AVMediaKindNone;
-  }
-  void ClearMediaPlayers() {
-    players_.clear();
-    media_players_.clear();
-    unmuted_players_.clear();
-    sidebar_videos_.clear();
-  }
+  void ClearMediaPlayers() { playback_ = {}; }
 
   __weak AVPageImpl* page_;
   GURL history_url_;
   PageDialogs dialogs_;
   bool escape_handled_ = false;
-  std::set<std::pair<content::GlobalRenderFrameHostId, int>> connections_;
-  std::set<content::MediaPlayerId> players_;
-  // Retain started players while paused so their controls remain available.
-  std::map<content::MediaPlayerId, MediaPlayerInfo> media_players_;
-  std::set<content::MediaPlayerId> unmuted_players_;
-  std::set<content::MediaPlayerId> sidebar_videos_;
+  aven::MeetingPeers connections_;
+  aven::SidebarPlayers playback_;
   mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{
       this};
 };
@@ -2134,16 +1979,7 @@ class PageDelegate : public content::WebContentsObserver,
               media_session::mojom::MediaPlaybackState::kPlaying);
 }
 - (BOOL)canTogglePlayback {
-  auto* session =
-      _contents ? content::MediaSession::GetIfExists(_contents.get()) : nullptr;
-  return _contents &&
-         (!_delegate->ControllableAudioPlayers().empty() ||
-          (session &&
-           (session->GetMediaSessionInfoSync()->is_controllable ||
-            _delegate->HasAction(
-                self.mediaPlaying
-                    ? media_session::mojom::MediaSessionAction::kPause
-                    : media_session::mojom::MediaSessionAction::kPlay))));
+  return _contents && _delegate->CanTogglePlayback(self.mediaPlaying);
 }
 - (BOOL)canGoToPreviousTrack {
   return _contents &&
@@ -2184,11 +2020,7 @@ class PageDelegate : public content::WebContentsObserver,
 - (BOOL)canFloatMeeting {
   if (!_contents || _closing || _accessLocked || _linkPreview)
     return NO;
-  auto* session = static_cast<content::MediaSessionImpl*>(
-      content::MediaSession::GetIfExists(_contents.get()));
-  return self.meeting && session &&
-         session->ShouldRouteAction(
-             media_session::mojom::MediaSessionAction::kEnterPictureInPicture);
+  return self.meeting && aven::PictureHandler(_contents.get());
 }
 - (void)setAudioMuted:(BOOL)muted {
   if (!_contents)
@@ -2264,70 +2096,29 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (void)extractReaderArticle:
     (void (^)(NSDictionary<NSString*, id>*))completion {
-  if (_accessLocked || !_contents || _contents->IsLoading() ||
-      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-      _contents->GetController().GetLastCommittedEntry()->GetPageType() !=
-          content::PAGE_TYPE_NORMAL) {
+  if (_accessLocked) {
     completion(nil);
     return;
   }
-  auto* frame = _contents->GetPrimaryMainFrame();
-  const auto document = frame->GetWeakDocumentPtr();
-  const std::string script =
-      "(() => { const article = " + web_distiller::GetDistillerScript({}) +
-      R"JS(
-    if (!article?.content || article.content.length > 2000000) return null;
-    const fragment = document.createElement('template');
-    fragment.innerHTML = article.content;
-    const blocks = [];
-    let remaining = 160000;
-    const selector = 'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote';
-    for (const node of fragment.content.querySelectorAll(selector)) {
-      if (node.querySelector(selector)) continue;
-      const text = node.textContent.trim().slice(0, Math.min(remaining, 4000));
-      if (!text || (node.tagName === 'H1' && text === article.title)) continue;
-      blocks.push({text, heading: /^H[1-6]$/.test(node.tagName)});
-      remaining -= text.length;
-      if (!remaining || blocks.length >= 400) break;
-    }
-    if (!blocks.length && article.textContent?.trim()) {
-      blocks.push({text: article.textContent.trim().slice(0, 4000), heading: false});
-    }
-    return {title: article.title?.slice(0, 512) ?? '', blocks};
-  })()
-  )JS";
-  frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value result) {
-        const auto* article = result.GetIfDict();
-        if (!document.AsRenderFrameHostIfValid() || !article) {
-          completion(nil);
-          return;
-        }
-        const auto* title = article->FindString("title");
-        const auto* blocks = article->FindList("blocks");
-        if (!title || !blocks || title->size() > 2048 || blocks->size() > 400) {
+  aven::ExtractReaderArticle(
+      _contents.get(),
+      base::BindOnce(^(std::optional<aven::ReaderSnapshot> article) {
+        if (!article) {
           completion(nil);
           return;
         }
         NSMutableArray* rows = [NSMutableArray array];
-        size_t total = 0;
-        for (const auto& block : *blocks) {
-          const auto* row = block.GetIfDict();
-          const auto* text = row ? row->FindString("text") : nullptr;
-          if (!text || text->size() > 16000 || (total += text->size()) > 640000)
-            continue;
+        for (const auto& block : article->blocks) {
           [rows addObject:@{
-            @"text" : base::SysUTF8ToNSString(*text),
-            @"heading" : @(row->FindBool("heading").value_or(false)),
+            @"text" : base::SysUTF8ToNSString(block.text),
+            @"heading" : @(block.heading),
           }];
         }
-        completion(rows.count ? @{
-          @"title" : base::SysUTF8ToNSString(*title),
+        completion(@{
+          @"title" : base::SysUTF8ToNSString(article->title),
           @"blocks" : rows
-        }
-                              : nil);
-      }),
-      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+        });
+      }));
 }
 - (void)openEssentialItem:(NSURL*)item
                 onPageURL:(NSURL*)pageURL
@@ -2546,26 +2337,8 @@ class PageDelegate : public content::WebContentsObserver,
       [self stopDeviceCapture];
       break;
     case AVPageActionTogglePlayback:
-      if (self.canTogglePlayback) {
-        auto* session = content::MediaSession::GetIfExists(_contents.get());
-        BOOL playing = self.mediaPlaying;
-        if (session && session->GetMediaSessionInfoSync()->is_controllable) {
-          if (playing)
-            session->Suspend(content::MediaSession::SuspendType::kUI);
-          else
-            session->Resume(content::MediaSession::SuspendType::kUI);
-        } else {
-          auto command = playing
-                             ? media_session::mojom::MediaSessionAction::kPause
-                             : media_session::mojom::MediaSessionAction::kPlay;
-          // Muted tabs lose session players; honor page handlers or control the
-          // live audio players directly.
-          if (session && _delegate->HasAction(command))
-            session->DidReceiveAction(command);
-          else
-            _delegate->SetAudioPlaying(!playing);
-        }
-      }
+      if (self.canTogglePlayback)
+        _delegate->TogglePlayback(self.mediaPlaying);
       break;
     case AVPageActionPreviousTrack:
       if (self.canGoToPreviousTrack)
@@ -2773,14 +2546,15 @@ class PageDelegate : public content::WebContentsObserver,
   NSWindow* source = self.nativeView.window;
   BOOL background = !_visible || !NSApp.active || source.miniaturized ||
                     (self.pictureInPicture && !source.keyWindow);
-  BOOL wasBackground = _pipBackground;
+  const auto change =
+      aven::PictureChange(_pipBackground, background, self.pictureInPicture,
+                          _pipAutomatic, _pipDismissed);
   _pipBackground = background;
-  if (!background) {
+  if (!background)
     _pipDismissed = NO;
-    if (_pipAutomatic && self.pictureInPicture)
-      [self exitPictureInPicture];
-  }
-  if (background && !wasBackground && !_pipDismissed && !self.pictureInPicture)
+  if (change == aven::PictureTransition::kExit)
+    [self exitPictureInPicture];
+  if (change == aven::PictureTransition::kEnter)
     [self enterPictureInPictureAutomatically:YES];
 }
 - (void)enterPictureInPictureAutomatically:(BOOL)automatic {

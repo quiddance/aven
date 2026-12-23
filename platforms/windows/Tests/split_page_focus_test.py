@@ -35,6 +35,7 @@ class SplitPageFocusTests(unittest.TestCase):
         actual = "\n".join(
             method(signature)
             for signature in (
+                "void BeforeUnloadFired(content::WebContents* page,",
                 "static bool IsNativeOwner(",
                 "static bool IsPrimarySiteFocus(",
                 "bool IsPinnedSplitPagePressOrigin(",
@@ -96,7 +97,10 @@ template<class T>struct WeakPtr{T*value=nullptr;std::weak_ptr<int>life;
  WeakPtr()=default;WeakPtr(std::nullptr_t){}WeakPtr(T*p,const std::shared_ptr<int>&l):value(p),life(l){}
  T*get()const{return life.expired()?nullptr:value;}T*operator->()const{return get();}T&operator*()const{return *get();}
  explicit operator bool()const{return get();}};
-template<class F,class W,class...A>auto BindOnce(F f,W w,A...a){return [=]()mutable{if(w)(w.get()->*f)(a...);};}
+template<class F,class W,class...A>auto BindOnce(F f,W w,A...a){return [=]()mutable{
+ if constexpr(std::is_member_function_pointer_v<F>){if(w)(w.get()->*f)(a...);}
+ else f(w,a...);
+};}
 struct Closure{std::function<void()>f;template<class F>void Reset(F value){f=std::move(value);}auto callback(){return f;}};
 struct SingleThreadTaskRunner{unsigned queued=0;static auto GetCurrentDefault(){static SingleThreadTaskRunner r;return &r;}
  void PostTask(int,std::function<void()>){++queued;}};
@@ -156,7 +160,21 @@ struct Pane{FrameView*frame=nullptr;WebView*web=nullptr;};
 struct Split{SplitLayout layout=SplitLayout::Columns;content::WebContents*selected=nullptr;
  std::vector<content::WebContents*>pages;};
 struct Target{HWND hwnd;};
-struct WindowsWindow{
+struct Desktop{
+ static inline bool quitting=false;
+ static bool ApplicationQuitPending(){return quitting;}
+ void BeforeUnloadFired(content::WebContents*,bool,bool*fire){*fire=false;quitting=false;}
+};
+struct WindowsWindow:Desktop{
+ bool child=false,pinned_close_queued_=false;
+ bool IsRegularChild()const{return child;}
+ bool WindowClosePending()const{return false;}
+ bool IsPendingWindowCloseCheck(content::WebContents*)const{return true;}
+ bool PinnedSplitBeforeUnload(content::WebContents*,bool,bool*){return false;}
+ struct Updates{bool restarting(){return false;}void CancelRestart(){assert(false);}};
+ Updates*BrowserUpdates(){return nullptr;}
+ static void TraceChildCancelFocus(HWND,int,int=0){}
+ void FocusRegularTabWhenActive(content::WebContents*target){assert(target==selected);++target->focuses;}
  std::shared_ptr<int>life=std::make_shared<int>(0);
  struct Factory{WindowsWindow*self;auto GetWeakPtr(){return base::WeakPtr<WindowsWindow>(self,self->life);}}weak_factory_{this};
  std::unique_ptr<views::Widget>renderer_=std::make_unique<views::Widget>();
@@ -194,6 +212,21 @@ void Reset(){foreground=1;focus=3;capture=0;hit=4;parent=1;endpoint=4;native_foc
  convert=true;conversions=0;expected_screen={2358,867};last_screen={};
  aura::focus_client.resets=0;on_native_focus={};base::SingleThreadTaskRunner::GetCurrentDefault()->queued=0;}
 int main(){
+ for(bool child:{false,true})for(int change=0;change<7;++change){
+  Reset();WindowsWindow c;c.child=child;Desktop::quitting=true;
+  bool fire=true;
+  c.BeforeUnloadFired(change==1?&c.other:&c.page,change==2,&fire);
+  assert(!fire&&!Desktop::quitting);
+  if(change==1||change==2){assert(!c.page_focus_handoff_.f);continue;}
+  assert(c.page_focus_handoff_.f&&!c.page.focuses);
+  if(change==3)c.page.frame.valid=false;
+  if(change==4)c.selected=&c.other;
+  if(change==5)c.host_=5;
+  if(change==6)Desktop::quitting=true;
+  c.page_focus_handoff_.f();
+  assert(c.page.focuses==(change==0)&&!c.other.focuses);
+  Desktop::quitting=false;
+ }
  ui::MouseEvent press;
  {
   Reset();WindowsWindow c;focus=9;capture=2;c.other.view.override_endpoint=9;

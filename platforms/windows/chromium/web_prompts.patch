@@ -1,0 +1,110 @@
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -24,6 +24,9 @@
+ #include "base/strings/string_util.h"
+ #include "base/types/optional_util.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/web_prompt_hooks.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/external_protocol/auto_launch_protocols_policy_handler.h"
+ #include "chrome/browser/external_protocol/constants.h"
+@@ -265,6 +268,15 @@
+     web_contents = web_contents->GetOutermostWebContents();
+     CHECK(web_contents);
+
++#if BUILDFLAG(IS_WIN)
++    if (aven::ShowExternalAppPrompt(escaped_url, web_contents,
++                                    initiating_origin, initiator_document,
++                                    program_name, has_user_gesture,
++                                    is_in_fenced_frame_tree)) {
++      return;
++    }
++#endif
++
+     // Skip if the WebContents instance is not prepared to show a dialog.
+     if (!web_modal::WebContentsModalDialogManager::FromWebContents(
+             web_contents)) {
+diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -5,6 +5,10 @@
+ #include <memory>
+ #include <string>
+ #include <utility>
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/web_prompt_hooks.h"
++#endif
+
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -257,6 +261,12 @@
+     const net::AuthChallengeInfo& auth_info,
+     content::WebContents* web_contents,
+     content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
++#if BUILDFLAG(IS_WIN)
++  if (aven::WebPromptPage::Get(web_contents)) {
++    return std::make_unique<aven::WebLoginHandler>(auth_info, web_contents,
++                                                   std::move(auth_required_callback));
++  }
++#endif
+   return std::make_unique<LoginHandlerViews>(auth_info, web_contents,
+                                              std::move(auth_required_callback));
+ }
+diff --git a/chrome/browser/ui/login/http_auth_coordinator.cc b/chrome/browser/ui/login/http_auth_coordinator.cc
+--- a/chrome/browser/ui/login/http_auth_coordinator.cc
++++ b/chrome/browser/ui/login/http_auth_coordinator.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/login/http_auth_coordinator.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/web_prompt.h"
++#endif
+
+ #include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/enterprise/net/enterprise_proxy_error_service_factory.h"
+@@ -248,7 +253,11 @@
+   web_modal::WebContentsModalDialogManager* manager =
+       web_modal::WebContentsModalDialogManager::FromWebContents(
+           web_contents_.get());
+-  if (!manager) {
++  if (!manager
++#if BUILDFLAG(IS_WIN)
++      && !aven::WebPromptPage::Get(web_contents_.get())
++#endif
++  ) {
+     std::move(callback_).Run(std::nullopt);
+     return;
+   }
+diff --git a/chrome/browser/ui/login/login_handler.cc b/chrome/browser/ui/login/login_handler.cc
+--- a/chrome/browser/ui/login/login_handler.cc
++++ b/chrome/browser/ui/login/login_handler.cc
+@@ -16,6 +16,9 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/synchronization/lock.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/web_prompt.h"
++#endif
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ #include "chrome/browser/tab_contents/tab_util.h"
+ #include "components/autofill/core/browser/logging/log_manager.h"
+@@ -294,6 +297,12 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_WIN)
++  // A native Aven sheet accepts only the answer to its own challenge.
++  if (aven::WebPromptPage::Get(web_contents_.get()))
++    return;
++#endif
++
+   // Only listen to notifications within a single BrowserContext.
+   if (source_browser_context != web_contents_->GetBrowserContext()) {
+     return;

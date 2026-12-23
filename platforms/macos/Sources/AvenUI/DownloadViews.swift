@@ -375,7 +375,7 @@ private struct DownloadActions: View {
             }
             .disabled(
                 ((action == .open || action == .reveal) && item.previewURL == nil)
-                    || (action == .remove && item.state == .running))
+                    || (action == .remove && !item.canHide))
             if action == .open {
                 Button("Copy \(item.fileTypeDescription)") { store.downloadAction("copy", item: item) }
                     .disabled(item.previewURL == nil)

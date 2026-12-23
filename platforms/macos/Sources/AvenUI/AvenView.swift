@@ -141,13 +141,15 @@ struct AvenView: View {
         return libraryPanelWidth(section)
     }
     private func libraryPanelWidth(_ section: LibrarySection) -> CGFloat {
+        if section == .folios { return min(340, max(240, availableWidth * 0.32)) }
         if section == .media { return min(mediaWidth, max(240, availableWidth - 286)) }
         if section == .spaces { return max(0, availableWidth - 6) }
         let limit = max(360, availableWidth - 280)
         return min(limit, 540)
     }
     private var sidebarSwipeEnabled: Bool {
-        (store.hasSpaceSidebar || store.librarySection != nil) && !store.commandBarPresented && !quickViewPresented
+        store.librarySection != .folios && (store.hasSpaceSidebar || store.librarySection != nil)
+            && !store.commandBarPresented && !quickViewPresented
             && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
             && !store.selectingScreenshotRegion && editingSpace == nil && creation == nil && tabEdit == nil
             && !popoverPresented && mediaLibrary.preview == nil && !downloadHover.isPresented && resizeStart == nil
@@ -991,6 +993,11 @@ struct AvenView: View {
                         .padding(.leading, store.sidebarVisible ? 0 : libraryPanelWidth(section) + 6)
                         .modifier(drawerTransition(.drawer))
                         .transition(.opacity)
+                } else if section == .folios, let library = store.folios {
+                    FolioPane(store: store, library: library, id: store.selectedFolioID, tabID: nil)
+                        .padding(.leading, store.sidebarVisible ? 0 : libraryPanelWidth(section) + 6)
+                        .modifier(drawerTransition(.drawer))
+                        .transition(.identity)
                 } else if section == .archived {
                     AvenUnavailableView(
                         "Archived Tabs", avenSymbol: "archivebox",

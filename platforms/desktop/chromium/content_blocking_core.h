@@ -14,6 +14,7 @@ struct ContentBlockingCore {
   decltype(&aven_core_workspace_set_browser_preference) set_preference =
       nullptr;
   decltype(&aven_core_dispose_string) dispose = nullptr;
+  decltype(&aven_core_workspace_visit_page_site_controls) visit_page = nullptr;
   bool complete() const {
     return workspace && visit && set_exception && set_preference && dispose;
   }

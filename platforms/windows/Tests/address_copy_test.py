@@ -45,13 +45,17 @@ struct ScopedClipboardWriter {
 enum class PinnedToastSymbol {kLink};
 namespace content {enum class Visibility {HIDDEN,OCCLUDED,VISIBLE};}
 struct GURL {
+  bool operator==(const GURL&) const = default;
   std::string value="https://example.test/path?query=yes#fragment";bool valid=true;
   auto spec()const{return value;}bool is_valid()const{return valid;}
 };
 struct Page {
   void*delegate=nullptr;bool destroyed=false;content::Visibility visibility=content::Visibility::VISIBLE;GURL url;
   void*GetDelegate(){return delegate;}bool IsBeingDestroyed(){return destroyed;}
+  bool pending=false,mismatch=false;
   auto GetVisibility(){return visibility;}auto GetVisibleURL(){return url;}
+  auto GetLastCommittedURL(){auto current=url;if(mismatch)current.value="stale";return current;}
+  Page& GetController(){return *this;}bool GetPendingEntry(){return pending;}
 };
 bool IsWindowVisible(HWND){return true;}bool IsWindowEnabled(HWND){return true;}
 struct WeakFactory {bool alive=true;bool GetWeakPtr(){return alive;}};
@@ -59,6 +63,10 @@ struct Owner {
   HWND host_=1;bool set_pinned_page_action_copy_=true,pinned_page_actions_bound_=true,shortcut_regular_bound_=false;
   bool primary_ready_=false,regular_child_ready_=false,pinned_close_queued_=false,pinned_retire_failed_=false,command_open_=false;
   bool allowed=true,regular=true,composing=false;Page page;bool has_page=true;WeakFactory weak_factory_;
+  bool mounted=true,unlocked=true,active_space=true;
+  bool RegularPageMounted(Page*)const{return mounted;}
+  bool InActiveSpace(Page*)const{return active_space;}
+  bool IsWorkspacePageAccessible(Page*)const{return unlocked;}
   Owner(){page.delegate=this;}
   bool CanTraversePageFocus()const{return allowed;}bool IsPinnedRegularOwner()const{return regular;}
   Page*active()const{return has_page?const_cast<Page*>(&page):nullptr;}
@@ -91,6 +99,11 @@ int main(){
   refuse([](Owner&o){o.allowed=false;});
   refuse([](Owner&o){o.regular=false;});
   refuse([](Owner&o){o.has_page=false;});
+  refuse([](Owner&o){o.page.pending=true;});
+  refuse([](Owner&o){o.page.mismatch=true;});
+  refuse([](Owner&o){o.mounted=false;});
+  refuse([](Owner&o){o.unlocked=false;});
+  refuse([](Owner&o){o.active_space=false;});
   refuse([](Owner&o){o.page.delegate=nullptr;});
   refuse([](Owner&o){o.page.destroyed=true;});
   refuse([](Owner&o){o.page.visibility=content::Visibility::HIDDEN;});

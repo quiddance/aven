@@ -67,6 +67,18 @@ extension AvenStore {
     func refreshTransparency() {
         guard let styles = styleUpdates.catalog.rendererStyles(preferences: preferences, isPrivate: isPrivate)
         else { return }
-        engine?.setTransparencyStyles(styles.defaults, overrides: styles.overrides, opaqueHosts: styles.opaqueHosts)
+        #if AVEN_FOLIO_SHARING && DEBUG
+            // Suppress our own install link locally. No browser identifier is sent to the site.
+            var rules = styles.overrides
+            var opaque = styles.opaqueHosts
+            for host in ["aven.space", "127.0.0.1"] {
+                let css = rules[host] ?? styles.defaults[host] ?? ""
+                if css.isEmpty { opaque.append(host) }
+                rules[host] = css + "\n[data-aven-folio-viewer] #aven-folio-download { display: none !important }"
+            }
+            engine?.setTransparencyStyles(styles.defaults, overrides: rules, opaqueHosts: opaque)
+        #else
+            engine?.setTransparencyStyles(styles.defaults, overrides: styles.overrides, opaqueHosts: styles.opaqueHosts)
+        #endif
     }
 }

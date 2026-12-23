@@ -268,7 +268,7 @@ bool CollectApplicationQuitParticipants(
       ApplicationQuitParticipant child;
       child.key = {reinterpret_cast<uintptr_t>(source.context),
                    source.generation, 3};
-      child.parent = reinterpret_cast<uintptr_t>(private_tab_context_.get());
+      child.parent = result.back().key;
       child.order = 0;
       child.prepare = base::BindRepeating(
           [](base::WeakPtr<WindowsWindow> owner, ShortcutRouteKey expected,
@@ -315,10 +315,9 @@ bool CollectApplicationQuitParticipants(
   }
   if (ApplicationPrimaryOwner() == this) {
     const auto core = GetLinksSettingsCore();
-    if (!core)
+    if (!core || !PinnedGlanceController::CollectApplicationQuitParticipants(
+                     result, core->workspace))
       return false;
-    PinnedGlanceController::CollectApplicationQuitParticipants(result,
-                                                               core->workspace);
   }
   return !!weak;
 }
@@ -387,7 +386,7 @@ bool BeginScopedApplicationQuit(ShortcutRouteKey source, bool restart) {
           std::move(done).Run(false, std::nullopt);
           return;
         }
-        if (!owner->GetWarnBeforeQuitting().value_or(false)) {
+        if (!ShouldWarnBeforeQuitting(owner->GetWarnBeforeQuitting())) {
           *consented = true;
           std::move(done).Run(true, std::nullopt);
           return;
@@ -434,9 +433,6 @@ bool BeginScopedApplicationQuit(ShortcutRouteKey source, bool restart) {
              std::shared_ptr<bool> consented, bool restart, bool success) {
             if (!owner)
               return;
-            if (restart && !success)
-              if (auto* updates = owner->BrowserUpdates())
-                updates->CancelRestart();
             if (!success && *close_tab &&
                 owner->ValidApplicationQuitSource(source) && page &&
                 owner->active() == page.get() &&

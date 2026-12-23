@@ -86,6 +86,70 @@ final class PrivateSplitBridgeTests: XCTestCase {
         }
     }
 
+    func testDuplicateAndCloseInactivePrivateGridKeepOtherSelectionAndRegularFile() throws {
+        try fixture { _, window, _, _ in
+            let space = try XCTUnwrap(window.snapshot?.spaces.first)
+            let ids = space.tabs.map(\.id)
+            var revision: UInt64 = 0
+            func apply(_ action: Int32, _ id: UUID, order: [UUID] = []) throws {
+                let selected = window.snapshot?.spaces[0].selectedTabID
+                for phase: Int32 in [0, 1] {
+                    _ = try window.split(
+                        phase: phase, operation: action, selected: selected, target: id, value: "", order: order,
+                        expectedRevision: &revision)
+                }
+            }
+            for id in ids.prefix(3) { try apply(0, id) }
+            let grid = try XCTUnwrap(window.snapshot?.spaces[0].activeSplit)
+            XCTAssertEqual(grid.tabIDs, [ids[4], ids[0], ids[1], ids[2]])
+            try apply(16, ids[0])
+            let duplicated = try XCTUnwrap(window.snapshot?.spaces[0])
+            let copy = try XCTUnwrap(duplicated.tabs.last)
+            XCTAssertFalse(ids.contains(copy.id))
+            XCTAssertEqual(copy.url, space.tabs[0].url)
+            XCTAssertNil(copy.profileID)
+            XCTAssertEqual(duplicated.selectedTabID, copy.id)
+            XCTAssertEqual(duplicated.splits, [grid])
+            XCTAssertThrowsError(try apply(15, grid.id, order: Array(grid.tabIDs.reversed())))
+            XCTAssertEqual(window.snapshot?.spaces[0], duplicated)
+            try apply(15, grid.id, order: grid.tabIDs)
+            let closed = try XCTUnwrap(window.snapshot?.spaces[0])
+            XCTAssertEqual(closed.tabs.map(\.id), [ids[3], copy.id])
+            XCTAssertEqual(closed.selectedTabID, copy.id)
+            XCTAssertTrue(closed.splits.isEmpty)
+        }
+    }
+
+    func testPrivateCloseTileRequiresTheOriginalGroupAndRevision() throws {
+        try fixture { _, window, _, _ in
+            let space = try XCTUnwrap(window.snapshot?.spaces.first)
+            let ids = space.tabs.map(\.id)
+            let selected = try XCTUnwrap(space.selectedTabID)
+            var revision: UInt64 = 0
+            func apply(_ phase: Int32, _ action: Int32, _ id: UUID, _ order: [UUID]) throws {
+                _ = try window.split(
+                    phase: phase, operation: action, selected: window.snapshot?.spaces[0].selectedTabID, target: id,
+                    value: "", order: order,
+                    expectedRevision: &revision)
+            }
+            for phase: Int32 in [0, 1] { try apply(phase, 0, ids[0], []) }
+            let group = try XCTUnwrap(window.snapshot?.spaces[0].activeSplit)
+            XCTAssertThrowsError(try apply(0, 17, ids[1], group.tabIDs))
+            XCTAssertThrowsError(try apply(0, 17, ids[0], Array(group.tabIDs.reversed())))
+            try apply(0, 17, ids[0], group.tabIDs)
+            _ = try window.apply(.updateTab, id: ids[0].uuidString, value: "", argument: "Changed")
+            let changed = window.snapshot
+            XCTAssertThrowsError(try apply(1, 17, ids[0], group.tabIDs))
+            XCTAssertEqual(window.snapshot, changed)
+            for phase: Int32 in [0, 1] { try apply(phase, 17, ids[0], group.tabIDs) }
+            XCTAssertThrowsError(try apply(1, 17, ids[0], group.tabIDs))
+            let result = try XCTUnwrap(window.snapshot?.spaces.first)
+            XCTAssertEqual(result.tabs.map(\.id), Array(ids.dropFirst()))
+            XCTAssertEqual(result.selectedTabID, selected)
+            XCTAssertTrue(result.splits.isEmpty)
+        }
+    }
+
     func testPrivateRefusalsGenerationAndPreviewRemainPure() throws {
         try fixture { _, window, _, _ in
             let before = try XCTUnwrap(window.snapshot)

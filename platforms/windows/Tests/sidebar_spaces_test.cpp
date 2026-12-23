@@ -1758,10 +1758,16 @@ struct SidebarSpacesTest {
     SplitActions actions;
     bool group_available = true;
     actions.query = [&](const auto&, uint64_t, auto action, const auto&) {
-      return action != PinnedSplitAction::kCloseGroup || group_available;
+      return action != PinnedSplitAction::kDuplicatePane &&
+             (action != PinnedSplitAction::kCloseGroup || group_available);
     };
     actions.prepare = [&](const auto& id, uint64_t ticket, auto action,
                           const auto&) {
+      if (action == PinnedSplitAction::kClosePane) {
+        Check(id == "pane-b" && ticket == 12, "Close Tile retargeted");
+        pane_ticket = ticket;
+        return uint64_t{18};
+      }
       Check(id == "pane-a" && ticket == 11 &&
                 action == PinnedSplitAction::kCloseGroup,
             "Group close retargeted its source or action");
@@ -1769,6 +1775,10 @@ struct SidebarSpacesTest {
       return uint64_t{19};
     };
     actions.commit = [&](uint64_t ticket) {
+      if (ticket == 18) {
+        ++pane_closes;
+        return true;
+      }
       Check(ticket == 19, "Group close changed its prepared ticket");
       ++group_commits;
       return true;
@@ -1786,11 +1796,8 @@ struct SidebarSpacesTest {
          false, "profile"}};
     const PinnedSidebarTarget targets[] = {
         {"space", 1}, {"pane-a", 11}, {"pane-b", 12}, {"other", 13}};
-    auto dispatch = [&](PinnedSidebarAction action, uint64_t ticket) {
-      Check(action == PinnedSidebarAction::kClose,
-            "Pane close changed its existing action");
-      ++pane_closes;
-      pane_ticket = ticket;
+    auto dispatch = [](PinnedSidebarAction, uint64_t) {
+      Check(false, "Split close bypassed document-bound preparation");
     };
     sidebar.Update(rows, targets, dispatch);
     Grid mounted;
@@ -1834,7 +1841,20 @@ struct SidebarSpacesTest {
           "Pane close did not keep its exact existing consent callback");
     panes[0].selected = false;
     rows[2].selected = true;
-    sidebar.Update(rows, targets, dispatch);
+    auto updated = std::to_array(targets);
+    updated[2].ticket = 14;
+    group_available = false;
+    sidebar.Update(rows, updated, dispatch);
+    group_available = true;
+    PumpUntil(
+        [&] {
+          const auto& close = sidebar.controls_[1].split_close;
+          return close && close.IsEnabled() &&
+                 close.Visibility() == Visibility::Visible &&
+                 Automation::AutomationProperties::GetAccessibilityView(
+                     close) == AccessibilityView::Content;
+        },
+        "Close Split View required pointer movement after ticket publication");
     auto& inactive = sidebar.controls_[1];
     sidebar.RefreshSplitHover(inactive.root, false);
     const auto log_inactive = [&](const char* phase) {
@@ -1881,12 +1901,15 @@ struct SidebarSpacesTest {
               inactive.pane_separators[0].Visibility() == Visibility::Visible,
           "Inactive Split retained segment fill or lost its short separator");
     sidebar.RefreshSplitHover(inactive.root, true);
-    Check(inactive.root.Background().as<SolidColorBrush>().Color().A ==
-                  Byte(0.10) &&
-              inactive.pane_closes[0].Visibility() == Visibility::Collapsed &&
-              inactive.pane_closes[1].Visibility() == Visibility::Collapsed &&
-              inactive.split_close.IsHitTestVisible(),
-          "Inactive Split hover did not offer only its whole-group close");
+    Check(
+        inactive.root.Background().as<SolidColorBrush>().Color().A ==
+                Byte(0.10) &&
+            inactive.pane_closes[0].Visibility() == Visibility::Collapsed &&
+            inactive.pane_closes[1].Visibility() == Visibility::Collapsed &&
+            inactive.split_close.IsHitTestVisible() &&
+            Automation::AutomationProperties::GetHelpText(
+                inactive.split_close) == L"Close all 2 tabs in this Split View",
+        "Inactive Split hover did not offer its scoped whole-group close");
     FrameworkElementAutomationPeer::CreatePeerForElement(inactive.split_close)
         .GetPattern(PatternInterface::Invoke)
         .as<IInvokeProvider>()
@@ -1907,8 +1930,10 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return menu.IsOpen() && close_group.IsLoaded(); },
               "Split context close did not mount");
     Check(close_group.IsEnabled() &&
-              close_group.Visibility() == Visibility::Visible,
-          "Eligible Split context close was unavailable");
+              close_group.Visibility() == Visibility::Visible &&
+              Automation::AutomationProperties::GetHelpText(close_group) ==
+                  L"Close all 2 tabs in this Split View",
+          "Eligible Split context close was unavailable or omitted its scope");
     FrameworkElementAutomationPeer::CreatePeerForElement(close_group)
         .GetPattern(PatternInterface::Invoke)
         .as<IInvokeProvider>()
@@ -1935,6 +1960,94 @@ struct SidebarSpacesTest {
               sidebar.controls_[1].pane_visuals[0].label.Children().GetAt(0) ==
                   first_icon,
           "Split refresh recreated the cached label/icon");
+    // Keep an explicit group command distinct from an inactive Split's ×.
+    group_available = true;
+    unsigned selected_closes = 0;
+    sidebar.BindBatch([&](const SpacesManagerRequest& request) {
+      if (request.action == SpacesManagerAction::kCheckSelection)
+        return true;
+      Check(request.action == SpacesManagerAction::kCloseSelection &&
+                request.ticket == 57 && request.request &&
+                std::wstring_view(request.text, request.text_count) ==
+                    L"pane-b,other",
+            "Selected Split × changed the selection");
+      ++selected_closes;
+      return true;
+    });
+    sidebar.BindSelection(
+        nullptr, [](void*, const char*, const char*, const char* clicked,
+                    const char*, const char* selected, int32_t modifiers,
+                    void* sink, void (*visit)(void*, const char*)) {
+          if (modifiers == 1 && std::string_view(clicked) == "pane-b")
+            visit(sink, "pane-b,other");
+          else
+            visit(sink, selected);
+          return true;
+        });
+    SpacesManagerRow entries[2]{};
+    entries[0].display = rows[1];
+    entries[1].display = rows[2];
+    SpacesManagerColumn column{};
+    column.id = "space";
+    column.profile_id = "profile";
+    column.ticket = 57;
+    column.selected = true;
+    column.capabilities =
+        SpacesManagerCapability(SpacesManagerAction::kMoveSelection);
+    column.rows = entries;
+    column.row_count = 2;
+    sidebar.UpdateBatch({&column, 1}, {});
+    sidebar.ResolveBatch("pane-b", 1);
+    const auto& selected_split = sidebar.controls_[1];
+    const auto selected_menu =
+        selected_split.pane_buttons[1].ContextFlyout().as<MenuFlyout>();
+    bool has_group = false;
+    for (const auto& item : selected_menu.Items()) {
+      const auto action = item.try_as<MenuFlyoutItem>();
+      has_group |= action && action.Text() == L"Close Split View";
+    }
+    Check(has_group &&
+              Automation::AutomationProperties::GetName(
+                  selected_split.split_close) == L"Close 2 Selected Tabs" &&
+              selected_split.pane_tiles[1]
+                      .Background()
+                      .as<SolidColorBrush>()
+                      .Color()
+                      .A == Byte(0.12),
+          "Selection obscured whole-group controls or lost its visual scope");
+    sidebar.InvokeSplitGroupClose(selected_split.split_close);
+    PumpUntil([&] { return selected_closes == 1; },
+              "The selected split × did not dispatch");
+    sidebar.UpdateBatch({&column, 1},
+                        {sidebar.batch_pending_, false, false, L"Cancelled"});
+    Check(sidebar.InBatch("pane-b") && sidebar.InBatch("other") &&
+              group_prepares == 2 && group_commits == 2 && pane_closes == 1,
+          "Declining bulk close lost the selection or closed another pane");
+    selected_menu.ShowAt(selected_split.pane_buttons[1]);
+    MenuFlyoutItem close_selection{nullptr};
+    PumpUntil(
+        [&] {
+          for (const auto& item : selected_menu.Items()) {
+            const auto action = item.try_as<MenuFlyoutItem>();
+            if (action && action.Text() == L"Close 2 Selected Tabs")
+              close_selection = action;
+          }
+          return selected_menu.IsOpen() && close_selection &&
+                 close_selection.IsLoaded();
+        },
+        "The selected menu omitted its bulk close command");
+    FrameworkElementAutomationPeer::CreatePeerForElement(close_selection)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    selected_menu.Hide();
+    PumpUntil([&] { return !selected_menu.IsOpen() && selected_closes == 2; },
+              "Bulk menu close did not dispatch after dismissal");
+    sidebar.UpdateBatch({&column, 1},
+                        {sidebar.batch_pending_, false, true, L""});
+    Check(!sidebar.InBatch("other") && !sidebar.InBatch("pane-b"),
+          "Committed bulk close retained its selection");
+    sidebar.BindBatch({});
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
     RECT client{};
@@ -7914,8 +8027,152 @@ struct SidebarSpacesTest {
               panel.origin_.ActualWidth() == width,
           "Losing the certificate moved the host or stranded focus");
     panel.Dismiss();
+    PumpUntil([&] { return actions.size() == 2; });
     Check(actions.size() == 2 && actions.back() == PageAction::kDismiss,
           "Dismissal inspected the certificate");
+    panel.Close();
+
+    struct Site {
+      bool ads = true;
+      bool priv = false;
+      bool pinned = false;
+      std::wstring css = L"body{color:red}";
+    } site;
+    PageToolBinding binding{
+        &site, 7,
+        [](void* ctx, uint64_t generation, PageTool command, const wchar_t* key,
+           bool enabled, void* output, PageToolVisitor visit) {
+          auto& site = *static_cast<Site*>(ctx);
+          if (generation != 7)
+            return false;
+          if (command == PageTool::kAllowAds) {
+            site.ads = enabled;
+            return true;
+          }
+          if (command == PageTool::kCSS) {
+            site.css = key;
+            return true;
+          }
+          if (command == PageTool::kPin) {
+            site.pinned = !site.pinned;
+            return true;
+          }
+          if (command != PageTool::kRead && command != PageTool::kReadPins)
+            return false;
+          PageToolState snapshot{};
+          snapshot.host = L"example.test";
+          snapshot.profile = L"Work";
+          snapshot.css = site.css.c_str();
+          snapshot.status = L"";
+          snapshot.blocking = snapshot.styles = !site.priv;
+          snapshot.private_page = site.priv;
+          snapshot.allow_ads = site.ads;
+          snapshot.ads = 7;
+          snapshot.trackers = 3;
+          PageToolChoice action{L"ext", L"Example", L"2", site.pinned,
+                                true,   nullptr,    0};
+          if (!site.priv) {
+            snapshot.extensions = &action;
+            snapshot.extension_count = 1;
+          }
+          visit(output, &snapshot);
+          return true;
+        },
+        false};
+    PageToolsDisplay tools;
+    tools.can_share = tools.can_save = tools.can_print = true;
+    tools.blocking = tools.block_ads = tools.block_trackers = true;
+    tools.styles = true;
+    tools.allow_ads = true;
+    panel.Update(&display, &connection, &tools);
+    binding.toolbar = true;
+    panel.SetTools(&binding);
+    binding.toolbar = false;
+    panel.SetTools(&binding);
+    panel.PresentTools();
+    panel.panel_.MaxHeight(155);
+    panel.panel_.IsHitTestVisible(true);
+    panel.panel_.Opacity(1);
+    panel.offset_.Y(0);
+    panel.open_ = std::make_shared<int>(0);
+    host.UpdateLayout();
+    Check(
+        panel.scroll_.ScrollableHeight() > 0 &&
+            panel.icon_.Visibility() == Visibility::Visible &&
+            panel.share_.IsEnabled() &&
+            panel.appearance_.Visibility() == Visibility::Visible &&
+            !panel.reader_button_.IsEnabled() && !panel.picture_.IsEnabled() &&
+            !panel.media_.IsEnabled() && panel.ads_switch_.IsOn() &&
+            !panel.trackers_switch_.IsOn() &&
+            panel.counts_.Text() == L"7  Ads blocked       3  Trackers blocked",
+        "A short window lost scrolling, blocking counts or capabilities");
+    panel.ads_switch_.IsOn(false);
+    Check(!site.ads, "The site exception was not revoked");
+    Check(PageActions::PinLabel(panel.model_.extensions.front(),
+                                panel.model_.profile) ==
+              L"Pin Example to this Space (“Work” profile)",
+          "Pin control does not identify the Space and effective profile");
+    panel.RunTool(PageTool::kPin, L"ext");
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Visible &&
+              Properties::GetName(panel.ExtensionPins()[0]) == L"Example",
+          "Pinned action did not appear beside the address");
+    const PageToolBinding different_profile{&site, 8, binding.perform, true};
+    panel.SetTools(&different_profile);
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Collapsed,
+          "An unavailable profile inherited the previous profile’s pin");
+    binding.toolbar = true;
+    panel.SetTools(&binding);
+    binding.toolbar = false;
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Visible,
+          "Returning to the original profile lost its extension pin");
+    panel.SetTools(nullptr);
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Collapsed,
+          "A retired toolbar binding retained a pin");
+    panel.appearance_.Focus(FocusState::Programmatic);
+    panel.ShowSection(PageActions::Section::kAppearance);
+    Check(panel.detail_host_.Text() == origin &&
+              panel.back_.FocusState() != FocusState::Unfocused,
+          "Appearance lost the committed origin or keyboard focus");
+    panel.Escape();
+    Check(panel.section_ == PageActions::Section::kOverview &&
+              actions.size() == 2 &&
+              panel.appearance_.FocusState() != FocusState::Unfocused,
+          "Escape during entry dismissed the panel or lost the invoker");
+    PumpUntil([&] { return !panel.slide_; });
+    panel.ShowSection(PageActions::Section::kAppearance);
+    PumpUntil([&] { return !panel.slide_; });
+    Check(panel.overview_.Visibility() == Visibility::Collapsed &&
+              panel.scroll_.ScrollableHeight() > 0 &&
+              !panel.transparent_.IsEnabled() &&
+              panel.enable_.Visibility() == Visibility::Visible,
+          "Appearance lost the global transparency gate or scrolling");
+    panel.ShowSection(PageActions::Section::kCSS);
+    Check(panel.css_.Text() == L"body{color:red}",
+          "The CSS editor lost the stored draft");
+    panel.css_.Text(L"body{color:blue}");
+    panel.RunTool(PageTool::kCSS, std::wstring(panel.css_.Text()));
+    Check(site.css == L"body{color:blue}" &&
+              panel.section_ == PageActions::Section::kAppearance,
+          "Saving CSS did not return to appearance");
+    panel.Escape();
+    panel.Escape();
+    PumpUntil([&] { return actions.size() == 3; });
+    Check(actions.back() == PageAction::kDismiss,
+          "Second Escape did not close the panel");
+    panel.Close();
+    tools = {};
+    tools.is_private = site.priv = true;
+    tools.muted = tools.can_mute = true;
+    panel.Update(&display, &connection, &tools);
+    panel.SetTools(&binding);
+    panel.PresentTools();
+    Check(panel.appearance_.Visibility() == Visibility::Collapsed &&
+              panel.settings_.Visibility() == Visibility::Collapsed &&
+              panel.extensions_.Visibility() == Visibility::Collapsed &&
+              !panel.share_.IsEnabled() && panel.media_.IsEnabled() &&
+              Properties::GetName(panel.media_) == L"Unmute Tab" &&
+              panel.private_note_.Visibility() == Visibility::Visible,
+          "Private restrictions disappeared or media targeted the wrong state");
     panel.Close();
     display.insecure = true;
     display.security = L"Connection is not secure";
@@ -7984,7 +8241,11 @@ struct SidebarSpacesTest {
         title.AttachCopy(actions.CopyAnchor());
         title.AttachAction(actions.Anchor());
       } else {
-        title.AttachPageActions(actions.Anchor(), actions.CopyAnchor());
+        title.AttachPageActions(actions.CopyAnchor(), actions.ExtensionPins(),
+                                actions.ReaderAnchor(), actions.Anchor());
+        for (const auto& pin : actions.ExtensionPins())
+          pin.Visibility(Visibility::Visible);
+        actions.ReaderAnchor().Visibility(Visibility::Visible);
       }
       actions.SetCopy(true);
       address.Update(L"https://example.invalid/long/address/that/must/truncate",
@@ -8005,7 +8266,7 @@ struct SidebarSpacesTest {
             title.Layout(width, left, right, height, 320, width);
             host.UpdateLayout();
             const auto regions = title.ControlRegions(host, 1);
-            Check(regions.size() == 8,
+            Check(regions.size() == (private_window ? 8 : 12),
                   "Compact title lost an interactive control region");
             const auto controls = title.Controls();
             const auto bounds = [&](const FrameworkElement& control) {
@@ -8027,14 +8288,28 @@ struct SidebarSpacesTest {
             const auto field = bounds(controls[6]);
             const auto first = bounds(controls[5]);
             Check(first.X >= reload.X + reload.Width + 12 - rounding &&
-                      field.Width >= 160 && field.Width <= 240 + rounding,
+                      field.Width >= (private_window ? 160 : 40) - rounding &&
+                      field.Width <= 240 + rounding,
                   "Compact address or navigation separation was lost");
             const auto copy = bounds(controls[5]);
-            const auto actions = bounds(controls[7]);
-            Check(
-                std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
-                    std::abs(actions.X - field.X - field.Width - 4) <= rounding,
-                "Copy/address/Page Actions order changed");
+            double edge = field.X + field.Width;
+            if (!private_window) {
+              for (const auto& pin : actions.ExtensionPins()) {
+                const auto rect = bounds(pin);
+                Check(std::abs(rect.X - edge) <= rounding &&
+                          pin.TabIndex() < actions.ReaderAnchor().TabIndex(),
+                      "Extension should precede Reader");
+                edge = rect.X + rect.Width;
+              }
+              const auto reader = bounds(actions.ReaderAnchor());
+              Check(std::abs(reader.X - edge) <= rounding,
+                    "Reader lost its slot beside Page Actions");
+              edge = reader.X + reader.Width;
+            }
+            const auto anchor = bounds(actions.Anchor());
+            Check(std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
+                      std::abs(anchor.X - edge - 4) <= rounding,
+                  "Copy/address/Page Actions order changed");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,
                     "Wide title navigation is not aligned to the page");
@@ -8060,7 +8335,8 @@ struct SidebarSpacesTest {
             host.UpdateLayout();
             Check(bounds(address.Control()).Width == field.Width,
                   "A connection change moved the address field");
-            const auto group = address.Root().Parent().as<Grid>();
+            const auto group =
+                address.Root().Parent().as<Grid>().Parent().as<Grid>();
             Check(group.ColumnDefinitions().Size() == 3 &&
                       group.Children().Size() == 3,
                   "Address group retains an extra private identity slot");

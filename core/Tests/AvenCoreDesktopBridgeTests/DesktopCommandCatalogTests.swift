@@ -153,7 +153,7 @@ final class DesktopCommandCatalogTests: XCTestCase {
         }
     }
 
-    func testSplitMemberCannotBePinnedOrDuplicatedAndPendingPaneCannotRotate() throws {
+    func testSplitMemberCanBeDuplicatedButNotPinnedAndPendingPaneCannotRotate() throws {
         try withWorkspace { _, seed in
             var workspace = seed
             let first = try XCTUnwrap(workspace.spaces[0].tabs.first)
@@ -165,7 +165,9 @@ final class DesktopCommandCatalogTests: XCTestCase {
             ]
             let actions = DesktopCommandCatalog.all.actions(
                 in: workspace, space: workspace.spaces[0], isPrivate: false)
-            for command in [BrowserCommand.pinTab, .duplicateTab, .addSplit, .rotateSplits] {
+            let duplicate = try XCTUnwrap(actions.first { $0.target == .command(.duplicateTab) })
+            XCTAssertNil(duplicate.unavailable)
+            for command in [BrowserCommand.pinTab, .addSplit, .rotateSplits] {
                 let row = try XCTUnwrap(actions.first { $0.target == .command(command) })
                 XCTAssertNotNil(row.unavailable)
             }

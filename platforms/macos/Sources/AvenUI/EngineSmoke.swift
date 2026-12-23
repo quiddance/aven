@@ -16,7 +16,8 @@ final class EngineSmoke {
         let suites = arguments.filter { $0.hasPrefix("--aven-smoke-") && $0.hasSuffix("-only") }
         var allowed = [
             "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
-            "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-pdf-only",
+            "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-folio-only",
+            "--aven-smoke-pdf-only",
         ]
         #if AVEN_EXAMPLE_MODULES
             allowed.append("--aven-smoke-module-settings-only")
@@ -101,6 +102,14 @@ final class EngineSmoke {
                 NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
         }
         Task {
+            if arguments.contains("--aven-smoke-folio-only") {
+                #if AVEN_FOLIO
+                    await checkFolioSplit()
+                #else
+                    finish(error: "Folio unavailable")
+                #endif
+                return
+            }
             if arguments.contains("--aven-smoke-pdf-only") {
                 await checkPDFViewer()
                 return
@@ -1776,7 +1785,7 @@ final class EngineSmoke {
             finish(error: "The removed New Document command is still in the menu"); return false
         }
         for command in BrowserCommand.allCases
-        where command != .newDocument && !command.isContextualShortcut
+        where command.isAvailableOnMac && !command.isContextualShortcut
             && !BrowserCommand.legacySpaceEditorCommands.contains(command)
         {
             guard let item = flatten(menu).first(where: { $0.identifier?.rawValue == command.rawValue }),

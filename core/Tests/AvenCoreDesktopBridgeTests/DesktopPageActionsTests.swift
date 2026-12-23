@@ -4,6 +4,20 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopPageActionsTests: XCTestCase {
+    func testMediaDismissalWaitsForPauseAndResetsOnReplayOrEnd() {
+        let waiting = desktopMediaDismissal(0, 1, 1, 1)
+        XCTAssertNotEqual(waiting, 0)
+        XCTAssertEqual(desktopMediaDismissal(waiting, 1, 1, 0), waiting)
+        let paused = desktopMediaDismissal(waiting, 1, 0, 0)
+        XCTAssertNotEqual(paused, 0)
+        XCTAssertEqual(desktopMediaDismissal(0, 1, 0, 1), paused)
+        XCTAssertEqual(desktopMediaDismissal(paused, 1, 0, 0), paused)
+        XCTAssertEqual(desktopMediaDismissal(paused, 1, 1, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(waiting, 0, 1, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(paused, 0, 0, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(0, 0, 0, 1), 0)
+    }
+
     private final class Presentation {
         var title = ""
         var detail = ""
@@ -65,6 +79,15 @@ final class DesktopPageActionsTests: XCTestCase {
         page.security = .secure
         XCTAssertEqual(page.connection.symbol, "connection.insecure")
         XCTAssertEqual(page.connection.title, "Connection is not secure")
+    }
+
+    func testLocalInformationIsReadOnly() {
+        let local = project("file:///Users/me/report.pdf", .unknown, certificate: true)
+        XCTAssertEqual(local.title, "Local file")
+        XCTAssertEqual(local.symbol, "info.circle")
+        XCTAssertFalse(local.inspect)
+        XCTAssertEqual(project("file://server/document", .unknown).title, "")
+        XCTAssertEqual(project("file:///report.pdf", .secure).title, "")
     }
 
     func testAddressModes() {

@@ -214,6 +214,7 @@ package struct CommandAction: Equatable, Sendable {
 }
 
 package enum CommandCatalogRow: Equatable {
+    case folio(UUID, String)
     case destination(CommandBarResult)
     case action(CommandAction)
     case browse(String)

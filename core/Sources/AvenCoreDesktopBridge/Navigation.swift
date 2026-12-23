@@ -47,6 +47,20 @@ func isDesktopPage(_ url: URL) -> Bool {
         && url.user == nil && url.password == nil
 }
 
+// This is a distinct browser command. Typed addresses, web navigation,
+// sharing, pasted links and external dispatch remain web-only.
+func desktopPickedFile(_ value: String) throws -> URL {
+    guard value.hasPrefix("file:///"), !value.contains("\\"),
+        let url = URL(string: value, encodingInvalidCharacters: false),
+        url.isFileURL, url.host?.isEmpty != false, url.query == nil, url.fragment == nil,
+        let path = String(value.dropFirst(8)).removingPercentEncoding,
+        let drive = path.first, drive.isASCII, drive.isLetter, path.dropFirst().hasPrefix(":/"),
+        !path.dropFirst(2).contains(":"), !path.contains("\0"), !path.contains("\\"),
+        !path.hasSuffix("/"), !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+    else { throw WorkspaceStatus.unsupported }
+    return url
+}
+
 func browserURL(_ value: String) throws -> URL {
     guard let url = URL(string: value), NavigationInput.isAllowed(url) else { throw WorkspaceStatus.invalid }
     guard isDesktopPage(url) else { throw WorkspaceStatus.unsupported }

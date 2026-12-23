@@ -23,6 +23,7 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var url: URL {
         didSet {
+            if url != oldValue { pickedLocalFile = nil }
             // Older workspaces saved the name without recording its page.
             if !pinned, customTitle != nil, customTitleURL == nil,
                 Self.comparableURL(url) != Self.comparableURL(oldValue)
@@ -31,6 +32,8 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
             }
         }
     }
+    // Native-only destination. Local documents and their tabs never enter a workspace snapshot.
+    package var folioID: UUID?
     public var title: String
     public var pinned: Bool
     public var pinnedURL: URL?
@@ -44,6 +47,24 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var muted: Bool?
     public var profileID: UUID?
     package var pendingWebNavigation: Bool?
+    // Copying a tab or switching profiles must not transfer a file selection.
+    private struct PickedFile: Codable, Equatable, Sendable {
+        let tab: UUID
+        let profile: UUID
+        let address: String
+    }
+    private var pickedLocalFile: PickedFile?
+
+    package mutating func recordFileSelection(in profile: UUID) {
+        guard url.isFileURL else { return }
+        pickedLocalFile = PickedFile(tab: id, profile: profile, address: url.absoluteString)
+    }
+
+    package func hasFileSelection(in spaceProfile: UUID) -> Bool {
+        guard let file = pickedLocalFile, url.isFileURL else { return false }
+        return file.tab == id && file.profile == (profileID ?? spaceProfile) && file.address == url.absoluteString
+    }
+
     public var lastVisitedAt: Date?
     public var liveItem: LiveFolderItem?
     public var essentialPreview: EssentialPreviewSettings?
@@ -102,6 +123,10 @@ public struct AvenFolder: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
+    package func usesProfile(_ profile: UUID) -> Bool {
+        profileID == profile || tabs.contains { $0.profileID == profile }
+    }
+
     public static let essentialsLimit = 12
     public var id: UUID
     public var name: String
@@ -172,7 +197,7 @@ public struct ArchivedTab: Codable, Identifiable, Equatable, Sendable {
 }
 
 public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case media = "Media", downloads = "Downloads", spaces = "Spaces", archived = "Archived Tabs"
+    case media = "Media", downloads = "Downloads", spaces = "Spaces", folios = "Folios", archived = "Archived Tabs"
     public var id: String { rawValue }
 }
 
@@ -248,6 +273,10 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         guard unsealedSpaces.isEmpty else { throw WorkspaceError.invalid }
+        if spaces.contains(where: { $0.tabs.contains { $0.folioID != nil } }) {
+            try excludingLocalFolios().encode(to: encoder)
+            return
+        }
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
         try values.encode(profiles, forKey: .profiles)
@@ -318,7 +347,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         migrateSmartFeatures()
         for index in profiles.indices where profiles[index].preferences?.pinnedExtensionIDs.isEmpty == false {
             let profile = profiles[index].id
-            let owners = spaces.filter { $0.profileID == profile || $0.tabs.contains { $0.profileID == profile } }
+            let owners = spaces.filter { $0.usesProfile(profile) }
             profiles[index].preferences?.migrateExtensionPins(to: owners.map(\.id))
         }
     }

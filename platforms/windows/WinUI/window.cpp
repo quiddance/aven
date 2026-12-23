@@ -22,6 +22,7 @@
 #include "../chromium/pinned_folder_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
 #include "../chromium/sidebar_favicon_bridge.h"
+#include "../chromium/device_capture_bridge.h"
 #include "../chromium/command_presentation_bridge.h"
 
 #include <algorithm>
@@ -68,12 +69,14 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "AppIcon.h"
+#include "AvenPrompt.h"
 #include "AvenView.h"
 #include "GlanceWindow.h"
 #include "GlanceQuickView.h"
 #include "PrivateWindow.h"
 #include "SettingsWindow.h"
 #include "QuitConfirmation.h"
+#include "WebPrompt.h"
 #include "LinkHoverPreview.h"
 
 namespace aven {
@@ -1349,6 +1352,37 @@ class AvenWindow {
     return view_->BindCommandPresentation(callbacks);
   }
 
+  bool PublishPlayback(HWND owner,
+                       void* context,
+                       void* sender,
+                       PlaybackAction send,
+                       std::span<const PlaybackRow> rows) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_ || regular_close_queued_ || !view_)
+      return false;
+    view_->SetPlayback(sender, send, rows);
+    return true;
+  }
+
+  bool UpdateCaptures(HWND owner,
+                      void* context,
+                      const DeviceCaptureDisplay* rows,
+                      size_t count,
+                      DeviceCaptureCallback action) {
+    if (!OwnsPinnedTabFocus(context, owner) || !primary_ready_ ||
+        primary_close_queued_ || regular_close_queued_ || !view_ ||
+        (count && !rows) || !action)
+      return false;
+    view_->UpdateCaptures(context, action, {rows, count});
+    return true;
+  }
+
+  bool PrepareCaptureSelection(HWND owner, void* context) {
+    return OwnsPinnedTabFocus(context, owner) && primary_ready_ &&
+           !primary_close_queued_ && !regular_close_queued_ && view_ &&
+           GetForegroundWindow() == owner && view_->PrepareCaptureSelection();
+  }
+
   bool UpdateFavicons(HWND owner,
                       void* context,
                       const SidebarFaviconDisplay* rows,
@@ -2414,6 +2448,15 @@ class AvenWindow {
                 ? settings_.CanSelectCommandSection(key.window, key.context)
                 : view_->CanBrowserShortcut(command));
   }
+  bool CanReloadSidebar(ShortcutRouteKey key, HWND input) const {
+    if (key.scope != 0 || !input || GetFocus() != input || !island_ || !site_ ||
+        !CanShortcutRoute(key, "reload") || !CanUsePageHistory(key.window))
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    return site && GetParent(site) == key.window && IsIslandTabFocused(site) &&
+           view_->SidebarTabFocused() && GetFocus() == input;
+  }
+
   bool PerformShortcutRoute(ShortcutRouteKey key, const char* command) {
     if (!CanShortcutRoute(key, command))
       return false;
@@ -2773,6 +2816,12 @@ class AvenWindow {
     return true;
   }
   bool SpacesManagerBound() const { return view_ && view_->SpacesManagerBound(); }
+  bool BindSidebarSelection(void* context, SidebarSelectionCallback callback) {
+    return view_ && view_->BindSidebarSelection(context, callback);
+  }
+  bool CloseSidebarSelection() {
+    return view_ && view_->CloseSidebarSelection();
+  }
   bool CanInvokeSpacesManager(uint64_t request) const {
     return view_ && view_->CanInvokeSpacesManager(request);
   }
@@ -2955,6 +3004,81 @@ class AvenWindow {
     view_->UpdateSplitRing(x, y, width, height, visible);
   }
 
+  bool PresentWebPrompt(HWND owner,
+                        void* context,
+                        uint64_t id,
+                        const WebPromptDisplay* request,
+                        WebPromptReply reply,
+                        const std::shared_ptr<AvenWindow>& retained) {
+    if (!id || !OwnsPinnedRegularRegistration(owner, context))
+      return false;
+    if (!request) {
+      if (id != web_prompt_id_ || !unload_dialog_)
+        return false;
+      unload_dialog_.Hide();
+      return true;
+    }
+    if (!reply || !primary_ready_ || primary_close_queued_ ||
+        regular_close_queued_ || GetForegroundWindow() != owner ||
+        !IsWindowVisible(owner) || !IsWindowEnabled(owner) || IsIconic(owner) ||
+        !CanUsePageHistory(owner))
+      return false;
+    winui::WebPromptCard card(view_->Root().XamlRoot(), *request);
+    unload_dialog_ = card.dialog;
+    web_prompt_id_ = id;
+    try {
+      view_->SetUnloadPromptPresented(true);
+      auto operation = card.dialog.ShowAsync();
+      operation.Completed([retained, owner, context, id, reply,
+                           input = card.input, password = card.password](
+                              const auto& completed, const auto status) {
+        if (retained->web_prompt_id_ != id)
+          return;
+        bool approved = false;
+        hstring text, secret;
+        try {
+          approved = status == Windows::Foundation::AsyncStatus::Completed &&
+                     completed.GetResults() == ContentDialogResult::Primary;
+          if (approved && input)
+            text = input.Text();
+          if (approved && password)
+            secret = password.Password();
+          if (password)
+            password.Password(L"");
+          if (input)
+            input.Text(L"");
+        } catch (const hresult_error&) {
+          approved = false;
+        }
+        retained->web_prompt_id_ = 0;
+        retained->unload_dialog_ = nullptr;
+        try {
+          if (retained->view_)
+            retained->view_->SetUnloadPromptPresented(false);
+          approved = approved && retained->primary_ready_ &&
+                     !retained->primary_close_queued_ &&
+                     !retained->regular_close_queued_ &&
+                     retained->OwnsPinnedRegularRegistration(owner, context) &&
+                     retained->CanUsePageHistory(owner);
+        } catch (const hresult_error&) {
+          approved = false;
+        }
+        if (approved)
+          reply(context, id, true, text.c_str(), text.size(), secret.c_str(),
+                secret.size());
+        else
+          reply(context, id, false, L"", 0, L"", 0);
+      });
+      return true;
+    } catch (const hresult_error&) {
+      web_prompt_id_ = 0;
+      unload_dialog_ = nullptr;
+      if (view_)
+        view_->SetUnloadPromptPresented(false);
+      return false;
+    }
+  }
+
   void ConfirmUnload(bool is_reload,
                      void* context,
                      void (*resolved)(void*, bool),
@@ -3055,7 +3179,7 @@ class AvenWindow {
   }
 
   void CancelUnload() {
-    if (unload_dialog_)
+    if (unload_dialog_ && !web_prompt_id_)
       unload_dialog_.Hide();
   }
 
@@ -3173,6 +3297,24 @@ class AvenWindow {
            view_ && (!IsRegularSecondary() || full_regular_window_);
   }
 
+  bool SetPinnedReaderContent(HWND owner,
+                              void* context,
+                              const ReaderDisplay& data,
+                              const ReaderBlockDisplay* blocks) {
+    return OwnsPinnedPageActions(owner, context) && primary_ready_ &&
+           !primary_close_queued_ && view_->SetReader(data, blocks);
+  }
+
+  bool SetPinnedPageTools(HWND owner,
+                          void* context,
+                          const PageToolBinding* binding) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_)
+      return false;
+    view_->SetPageTools(binding);
+    return true;
+  }
+
   bool SetPinnedPageActionDevTools(HWND owner, void* context, bool available) {
     if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
         primary_close_queued_) {
@@ -3225,7 +3367,8 @@ class AvenWindow {
   bool OpenPinnedPageActions(HWND owner, void* context) {
     return OwnsPinnedPageActions(owner, context) &&
            GetAncestor(GetForegroundWindow(), GA_ROOT) == owner &&
-           !primary_close_queued_ && CanUsePageHistory(owner) &&
+           !primary_close_queued_ && owner == hwnd_ && !settings_.open() &&
+           !unload_dialog_ && view_->CanUsePageHistory(true) &&
            view_->OpenPageActions();
   }
 
@@ -3246,9 +3389,10 @@ class AvenWindow {
   }
 
   void UpdatePageActions(const PageActionDisplay* display,
-                         const PageConnectionDisplay* connection = nullptr) {
+                         const PageConnectionDisplay* connection = nullptr,
+                         const PageToolsDisplay* tools = nullptr) {
     if (view_)
-      view_->UpdatePageActions(display, connection);
+      view_->UpdatePageActions(display, connection, tools);
   }
 
   void SetPageActionDevTools(bool available) {
@@ -4151,11 +4295,14 @@ class AvenWindow {
   }
 
   void Resize() {
-    if (!view_ || !hwnd_)
+    // Minimized windows keep their last usable island and renderer geometry.
+    // A zero-size pass would also detach the pane starting automatic PiP.
+    if (!view_ || !hwnd_ || IsIconic(hwnd_))
       return;
     RECT rect{};
-    GetClientRect(hwnd_, &rect);
-    if (site_ && rect.right > 0 && rect.bottom > 0) {
+    if (!GetClientRect(hwnd_, &rect) || rect.right <= 0 || rect.bottom <= 0)
+      return;
+    if (site_) {
       site_.MoveAndResize({0, 0, rect.right, rect.bottom});
       site_.MoveInZOrderAtBottom();
     }
@@ -4594,6 +4741,7 @@ class AvenWindow {
   std::shared_ptr<int> pinned_space_editor_binding_;
   winui::SettingsWindow settings_;
   ContentDialog unload_dialog_{nullptr};
+  uint64_t web_prompt_id_ = 0;
   Windows::Graphics::RectInt32 title_caption_{};
   std::vector<Windows::Graphics::RectInt32> title_regions_;
   Microsoft::UI::Input::InputNonClientPointerSource title_input_{nullptr};
@@ -5350,19 +5498,20 @@ std::shared_ptr<winui::PrivateWindow> FindPrivatePageActionsOwner(
 bool UpdatePageActionOwner(HWND owner,
                            void* context,
                            const PageActionDisplay* display,
-                           const PageConnectionDisplay* connection) {
+                           const PageConnectionDisplay* connection,
+                           const PageToolsDisplay* tools = nullptr) {
   try {
     const auto target = FindPinnedRegularOwner(owner, context);
     if (!target) {
       const auto child = FindPrivatePageActionsOwner(owner, context);
       if (!child)
         return false;
-      child->UpdatePageActions(display, connection);
+      child->UpdatePageActions(display, connection, tools);
       return true;
     }
     if (!target->OwnsPinnedPageActions(owner, context))
       return false;
-    target->UpdatePageActions(display, connection);
+    target->UpdatePageActions(display, connection, tools);
     return true;
   } catch (const hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
@@ -6732,6 +6881,7 @@ bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command) {
 }
 
 #include "ApplicationQuitUi.h"
+#include "AvenPromptUi.h"
 #include "DebuggingApproval.h"
 
 const ApplicationQuitUiApi application_quit_ui_api = {
@@ -7846,6 +7996,30 @@ std::shared_ptr<winui::PrivateWindow> FindPinnedPrivateLibraryOwner(
              : nullptr;
 }
 
+const DeviceCaptureApi device_capture_api = {
+    1, sizeof(DeviceCaptureApi),
+    [](HWND owner,
+       void* context,
+       const DeviceCaptureDisplay* rows,
+       size_t count,
+       DeviceCaptureCallback action) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target &&
+               target->UpdateCaptures(owner, context, rows, count, action);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->PrepareCaptureSelection(owner, context);
+      } catch (...) {
+        return false;
+      }
+    }};
+
 const SidebarFaviconsApi sidebar_favicons_api = {
     kSidebarFaviconsVersion, sizeof(SidebarFaviconsApi),
     [](HWND owner,
@@ -8140,6 +8314,30 @@ const PinnedMediaLibraryApi pinned_media_library_api = {
     },
 };
 
+const SidebarSelectionApi sidebar_selection_api = {
+    1,
+    sizeof(SidebarSelectionApi),
+    [](HWND owner, void* context, SidebarSelectionCallback callback) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->SpacesManagerBound() &&
+               target->BindSidebarSelection(context, callback);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->SpacesManagerBound() &&
+               target->CloseSidebarSelection();
+      } catch (const hresult_error&) {
+        // Never fall through to closing a different tab.
+        return true;
+      }
+    },
+};
+
 const SpacesManagerApi spaces_manager_api = {
     2,
     sizeof(SpacesManagerApi),
@@ -8177,11 +8375,17 @@ const SpacesManagerApi spaces_manager_api = {
               (!column.favicons && column.favicon_count) ||
               (column.locked && (column.row_count || column.favicon_count)))
             return false;
-          for (size_t row = 0; row < column.row_count; ++row)
-            if (!column.rows[row].display.id ||
-                !column.rows[row].display.title ||
-                !column.rows[row].display.icon)
+          for (size_t row = 0; row < column.row_count; ++row) {
+            const auto& display = column.rows[row].display;
+            if (!display.id || !display.title || !display.icon ||
+                (!display.split_panes && display.split_pane_count) ||
+                display.split_pane_count > 4)
               return false;
+            for (size_t pane = 0; pane < display.split_pane_count; ++pane)
+              if (!display.split_panes[pane].id ||
+                  !display.split_panes[pane].title)
+                return false;
+          }
         }
         return target->UpdateSpacesManager(columns, count, profiles,
                                            profile_count, protection, result,
@@ -8352,6 +8556,32 @@ const ReopenArchiveApi reopen_archive_api = {
 }  // namespace
 }  // namespace aven
 
+extern "C" __declspec(dllexport) bool AvenShowPrompt1(
+    aven::ShortcutRouteKey source,
+    aven::PromptKind kind,
+    const wchar_t* title,
+    const wchar_t* message,
+    size_t count,
+    const wchar_t* origin,
+    const wchar_t* initial,
+    size_t length,
+    const wchar_t* accept,
+    const wchar_t* cancel,
+    bool suppress,
+    void* token,
+    aven::PromptReply reply) {
+  return aven::ShowPrompt(source, kind, title, message, count, origin, initial,
+                          length, accept, cancel, suppress, token, reply);
+}
+extern "C" __declspec(dllexport) bool AvenPromptKey1(HWND foreground,
+                                                     unsigned key) {
+  return aven::HandlePromptKey(foreground, key);
+}
+extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
+                                                     bool approved) {
+  aven::EndPrompt(token, approved);
+}
+
 extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
   return &aven::api;
 }
@@ -8489,12 +8719,81 @@ AvenGetPinnedPageActionsApi1() {
   return &aven::pinned_page_actions_api;
 }
 
+extern "C" __declspec(dllexport) bool AvenSetPinnedReader2(
+    HWND owner,
+    void* context,
+    const aven::ReaderDisplay* data,
+    const aven::ReaderBlockDisplay* blocks) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target && data &&
+           target->SetPinnedReaderContent(owner, context, *data, blocks);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPlayback1(
+    HWND owner,
+    void* context,
+    void* sender,
+    aven::PlaybackAction send,
+    const aven::PlaybackRow* rows,
+    size_t count) {
+  try {
+    if (!sender || sender != context || !send || (count && !rows))
+      return false;
+    std::unordered_set<uint64_t> tokens;
+    for (size_t i = 0; i < count; ++i) {
+      const auto& row = rows[i];
+      if (!row.token || !tokens.insert(row.token).second || !row.title ||
+          (row.favicon_size && !row.favicon))
+        return false;
+    }
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PublishPlayback(owner, context, sender, send, {rows, count});
+  } catch (...) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPageTools2(
+    HWND owner,
+    void* context,
+    const aven::PageToolBinding* binding) {
+  try {
+    if (binding && (!binding->owner || !binding->perform))
+      return false;
+    if (auto target = aven::FindPinnedRegularOwner(owner, context))
+      return target->SetPinnedPageTools(owner, context, binding);
+    auto child = aven::FindPrivatePageActionsOwner(owner, context);
+    if (!child)
+      return false;
+    child->SetPageTools(binding);
+    return true;
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenUpdatePinnedPageActions2(
     HWND owner,
     void* context,
     const aven::PageActionDisplay* display,
     const aven::PageConnectionDisplay* connection) {
   return aven::UpdatePageActionOwner(owner, context, display, connection);
+}
+
+extern "C" __declspec(dllexport) bool AvenUpdatePinnedPageActions3(
+    HWND owner,
+    void* context,
+    const aven::PageActionDisplay* display,
+    const aven::PageConnectionDisplay* connection,
+    const aven::PageToolsDisplay* tools) {
+  return aven::UpdatePageActionOwner(owner, context, display, connection,
+                                     tools);
 }
 
 extern "C" __declspec(dllexport) bool
@@ -8587,6 +8886,21 @@ extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
   }
 }
 
+extern "C" __declspec(dllexport) bool AvenSetWebPrompt1(
+    HWND owner,
+    void* context,
+    uint64_t id,
+    const aven::WebPromptDisplay* request,
+    aven::WebPromptReply reply) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PresentWebPrompt(owner, context, id, request, reply, target);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
     HWND owner,
     bool is_reload,
@@ -8599,6 +8913,17 @@ extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
     return;
   }
   target->ConfirmUnload(is_reload, context, resolved, page_origin);
+}
+
+extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(
+    aven::ShortcutRouteKey key,
+    HWND input) {
+  try {
+    const auto owner = aven::FindPinnedRegularOwner(key.window, key.context);
+    return owner && owner->CanReloadSidebar(key, input);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) bool AvenCanUsePageHistory1(HWND owner) {
@@ -9458,6 +9783,11 @@ AvenGetPinnedSplitDropApi1() {
   return &aven::pinned_split_drop_api;
 }
 
+extern "C" __declspec(dllexport) const aven::DeviceCaptureApi*
+AvenGetPinnedDeviceCaptureApi1() {
+  return &aven::device_capture_api;
+}
+
 extern "C" __declspec(dllexport) const aven::SidebarFaviconsApi*
 AvenGetPinnedSidebarFaviconsApi1() {
   return &aven::sidebar_favicons_api;
@@ -9466,6 +9796,11 @@ AvenGetPinnedSidebarFaviconsApi1() {
 extern "C" __declspec(dllexport) const aven::CommandPresentationApi*
 AvenGetCommandPresentationApi1() {
   return &aven::command_presentation_api;
+}
+
+extern "C" __declspec(dllexport) const aven::SidebarSelectionApi*
+AvenGetSidebarSelectionApi1() {
+  return &aven::sidebar_selection_api;
 }
 
 extern "C" __declspec(dllexport) const aven::SpacesManagerApi*

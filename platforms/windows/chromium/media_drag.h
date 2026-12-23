@@ -376,6 +376,7 @@ class MediaDataObject final
   std::shared_ptr<PrivateMediaConsumer> private_consumer;
 
   bool Add(CLIPFORMAT format, const void* bytes, size_t size);
+  bool AddFile(const std::filesystem::path& path);
   HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format,
                                     STGMEDIUM* medium) override;
   HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override;
@@ -688,6 +689,12 @@ inline Microsoft::WRL::ComPtr<MediaDataObject> CreateMediaDrag(
     object->file = std::move(inspected);
     path = object->file.canonical_path;
   }
+  if (!object->AddFile(path))
+    return {};
+  return object;
+}
+
+inline bool MediaDataObject::AddFile(const std::filesystem::path& path) {
   const auto& value = path.native();
   std::vector<uint8_t> bytes(sizeof(DROPFILES) +
                              (value.size() + 2) * sizeof(wchar_t));
@@ -700,9 +707,7 @@ inline Microsoft::WRL::ComPtr<MediaDataObject> CreateMediaDrag(
   std::ranges::transform(
       std::as_bytes(std::span(value)), bytes.begin() + sizeof(DROPFILES),
       [](std::byte byte) { return std::to_integer<uint8_t>(byte); });
-  if (!object->Add(CF_HDROP, bytes.data(), bytes.size()))
-    return {};
-  return object;
+  return Add(CF_HDROP, bytes.data(), bytes.size());
 }
 
 }  // namespace aven::windows

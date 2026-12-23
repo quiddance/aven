@@ -103,7 +103,7 @@ public final class BrowserSession<PageID: Equatable> {
     }
 
     package func updateWorkspace(
-        _ snapshot: Workspace, in window: UUID, deselectOutside tab: UUID? = nil,
+        _ snapshot: Workspace, in window: UUID, deselectOutside tabs: [UUID] = [],
         replacingOutside replacement: (previous: UUID, next: UUID)? = nil,
         replacingOutsideTabs replacements: [(previous: UUID, next: UUID)] = [],
         refreshingSavedWindows: [UUID: UUID] = [:], persist: (Workspace) throws -> Void
@@ -111,7 +111,7 @@ public final class BrowserSession<PageID: Equatable> {
         guard selections[window] != nil else { return false }
         if !replacements.isEmpty {
             // A Space profile change rekeys every inherited tab in one save.
-            guard replacement == nil, tab == nil,
+            guard replacement == nil, tabs.isEmpty,
                 Set(replacements.map(\.previous)).count == replacements.count,
                 Set(replacements.map(\.next)).count == replacements.count
             else { return false }
@@ -139,7 +139,7 @@ public final class BrowserSession<PageID: Equatable> {
             }
         }
         var next = selections
-        if let tab {
+        for tab in tabs {
             for id in selections.keys where id != window { next[id]?.replace(tab, with: nil) }
         }
         if let replacement {

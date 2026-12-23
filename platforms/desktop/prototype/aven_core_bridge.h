@@ -57,8 +57,8 @@ char* aven_core_page_action_presentation(const char* committed_url,
                                          int32_t* insecure);
 
 // Optional rich presentation. Strings are borrowed during a single synchronous
-// callback. Same validation as above, plus chrome:// hosts with UNKNOWN for
-// read-only information. Invalid inputs never call the visitor.
+// callback. Same validation as above, plus chrome:// hosts and local files with
+// UNKNOWN for read-only information. Invalid inputs never call the visitor.
 typedef void (*AvenCorePageActionVisitor)(void* context,
                                           const char* title,
                                           const char* detail,
@@ -95,6 +95,7 @@ enum AvenCoreDownloadFlags {
   AVEN_DOWNLOAD_CAN_PAUSE = 1u << 3,
   AVEN_DOWNLOAD_CAN_CANCEL = 1u << 4,
   AVEN_DOWNLOAD_CAN_RESUME_NOW = 1u << 5,
+  AVEN_DOWNLOAD_CAN_HIDE = 1u << 6,
 };
 
 // Session-only records. Use one handle on the native host's UI thread.
@@ -173,6 +174,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
+  AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -199,6 +201,9 @@ enum AvenCoreWorkspaceAction {
   AVEN_WORKSPACE_DISSOLVE_SPLIT,
   AVEN_WORKSPACE_SET_SPLIT_LAYOUT,
   AVEN_WORKSPACE_OPEN_IN_SPLIT,
+  // Native picker only. id is the expected Space, value the file URL and
+  // argument the expected Space profile. Never use for web navigation.
+  AVEN_WORKSPACE_OPEN_PICKED_FILE,
 };
 
 // Use an absolute path in the app's own profile directory. A handle holds
@@ -381,7 +386,21 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CREATE_SPACE,
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
+  AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
+  AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
 };
+// Pure window-local selection. Supply non-null UTF-8 strings and
+// comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve
+// selection but exclude them from ranges. active may be empty. Modifiers are
+// Ctrl (1), Shift (2), both (3), or prune only (0, empty clicked). Dispose the
+// returned ordered UUID list with aven_core_dispose_string. Invalid input
+// returns NULL.
+char* aven_core_sidebar_selection(const char* space,
+                                  const char* active,
+                                  const char* clicked,
+                                  const char* ordered_csv,
+                                  const char* selected_csv,
+                                  int32_t modifiers);
 typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            uint64_t token,
                                            const char* space_id,
@@ -397,6 +416,11 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
 // rows. New private/protect target IDs cannot initialize native Profiles until
 // successful authenticated commit. Existing profile-change API stays separate
 // and retains its published semantics. Only this exact owner/token may commit.
+// Batch prepare takes the source Space and a counted name of comma-separated
+// tab UUIDs. Close has no destination or placement. Prefix verified unloaded
+// pins with '-' to remove them. All close members need retirement. Move uses
+// an unmarked list, destination and placement. Only rekeyed tabs retire.
+// Commit and cancel use the Space in the header returned at prepare.
 int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,
                                          AvenCoreRegularWindowHandle,
                                          int32_t phase,
@@ -1000,6 +1024,32 @@ typedef void (*AvenCoreArchiveVisitor)(void* context,
                                        const char* profile_id,
                                        double closed_at,
                                        int32_t restorable);
+
+// Device bits: 1 camera, 2 microphone. Query only the calling window's
+// retained pages. Out strings are borrowed through this synchronous visit.
+// Revisit on every action and require the same ticket before touching a page.
+typedef int32_t (*AvenCoreDeviceCaptureQuery)(void* context,
+                                              const char* tab,
+                                              const char** document,
+                                              const char** url);
+typedef void (*AvenCoreDeviceCaptureVisitor)(void* context,
+                                             const char* tab,
+                                             uint64_t ticket,
+                                             const char* title,
+                                             const char* host,
+                                             const char* devices,
+                                             int32_t bits);
+// Zero means visible. A nonzero value belongs to the same live document.
+int32_t aven_core_media_dismissal(int32_t previous,
+                                  int32_t available,
+                                  int32_t playing,
+                                  int32_t dismiss);
+int32_t aven_core_workspace_visit_device_captures(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    void* context,
+    AvenCoreDeviceCaptureQuery query,
+    AvenCoreDeviceCaptureVisitor visitor);
 
 // Most recently archived first. Null or empty query shows all matches. Null
 // or empty profile ID includes every profile. Timestamp is Unix seconds.
@@ -1764,6 +1814,8 @@ enum AvenCoreSplitOperation {
   AVEN_SPLIT_ROTATE,
   AVEN_SPLIT_DETACH,
   AVEN_SPLIT_DISSOLVE,
+  // Commit only after every live member of the captured group has consented.
+  AVEN_SPLIT_CLOSE_GROUP = 15,
 };
 enum AvenCoreSplitPhase { AVEN_SPLIT_VALIDATE = 0, AVEN_SPLIT_COMMIT };
 
@@ -1816,6 +1868,9 @@ char* aven_core_workspace_split_in_window(AvenCoreWorkspaceHandle workspace,
 // before/after (order holds optional anchor), 12 append URL to active Split.
 // Preparation only: 13 validates drag origins, 14 validates Add Split before
 // the user has chosen a URL or a tab. Neither can be committed.
+// 15 closes the exact ordered group after consent. 16 duplicates one member
+// as a standalone private tab. 17 closes one member of the exact ordered
+// group after consent. A successful group close may leave no selection.
 void aven_core_private_window_visit_splits(
     AvenCorePrivateWindowHandle handle,
     const char* generation,

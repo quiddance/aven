@@ -3,6 +3,8 @@ import Foundation
 
 enum DesktopSplitOperation: Int32 {
     case open, layout, moveLeft, moveRight, moveUp, moveDown, rotate, detach, dissolve
+    // Values 9 through 14 are already used by the private split bridge.
+    case closeGroup = 15
 }
 
 extension Workspace {
@@ -142,6 +144,17 @@ extension Workspace {
         case .detach:
             guard let remaining = spaces[index].removeSplitTab(target) else { throw WorkspaceStatus.invalid }
             if space.selectedTabID == target { _ = selectTab(remaining, visitedAt: Date()) }
+        case .closeGroup:
+            guard let group = space.splits.first(where: { $0.id == target }),
+                (2...SplitLayout.limit).contains(group.tabIDs.count),
+                Set(group.tabIDs).count == group.tabIDs.count
+            else { throw WorkspaceStatus.invalid }
+            // The caller holds the whole draft until every native document consents.
+            for id in group.tabIDs {
+                guard let tab = space.tabs.first(where: { $0.id == id }),
+                    finishClosing(tab.liveItem == nil ? tab : tab.removedPin(), selectNext: true) != nil
+                else { throw WorkspaceStatus.invalid }
+            }
         case .dissolve:
             guard dissolveSplit(target, inSpace: space.id) else { throw WorkspaceStatus.invalid }
         case .layout:

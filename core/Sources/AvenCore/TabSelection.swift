@@ -7,6 +7,11 @@ public struct TabSelection: Equatable, Sendable {
 
     public init() {}
 
+    package init(spaceID: UUID, ids: Set<UUID>) {
+        self.spaceID = spaceID
+        self.ids = ids
+    }
+
     public mutating func click(
         _ id: UUID, in space: UUID, order: [UUID], active: UUID?, range: Bool, individual: Bool
     ) {
@@ -51,6 +56,31 @@ extension AvenSpace {
         }
         result += sidebarTabRows.flatMap { tab in split(containing: tab.id)?.tabIDs ?? [tab.id] }
         return result
+    }
+}
+
+/// Remember which Spaces need a new selection before closing any pane.
+/// Closing a live pin resets it, so a surviving row can still be in the batch.
+package struct TabBatchClose {
+    private let closing: Set<UUID>
+    package let affectedSpaces: Set<UUID>
+
+    package init(ids: [UUID], in spaces: [AvenSpace]) {
+        let members = Set(ids)
+        closing = members
+        affectedSpaces = Set(
+            spaces.compactMap { space in
+                space.selectedTabID.map(members.contains) == true ? space.id : nil
+            })
+    }
+
+    package func tabForClose(_ tab: AvenTab, unloadedPin: Bool) -> AvenTab {
+        tab.liveItem != nil || unloadedPin ? tab.removedPin() : tab
+    }
+
+    package func selectSurvivor(in space: inout AvenSpace) {
+        guard affectedSpaces.contains(space.id) else { return }
+        space.selectedTabID = space.tabs.last { !closing.contains($0.id) }?.id
     }
 }
 
@@ -106,9 +136,13 @@ package struct TabBatchTransfer {
         if let before, ids.contains(before) { return .ready(Plan(workspace: workspace, replacements: [:], moved: [])) }
         var updated = workspace
         var replacements = [UUID: UUID]()
+        let members = Set(ids)
         for id in ids {
             guard let source = updated.tabLocation(id) else { return .rejected(.unavailable) }
-            if placement != .tabs || updated.spaces[source.space].id != destination {
+            // Reordering a split row must never carry unselected panes along with its anchor.
+            let split = updated.spaces[source.space].split(containing: id)
+            let partial = split?.tabIDs.contains { !members.contains($0) } == true
+            if partial || placement != .tabs || updated.spaces[source.space].id != destination {
                 _ = updated.spaces[source.space].removeSplitTab(id)
             }
             let request = TabTransfer(

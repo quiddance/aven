@@ -17,6 +17,7 @@ public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
     public var blocked = false
     package var fileIdentity: String?
     public var host: String { URL(string: source)?.host ?? "" }
+    package var canHide: Bool { state != .running }
     public var isScreenshot: Bool { id.hasPrefix("capture:") }
     public var progress: Double? { total > 0 ? min(1, Double(received) / Double(total)) : nil }
 
