@@ -5077,9 +5077,25 @@ checks or custom motion in either motion setting.
   requires the current primary window and a live, unexpired helper. Aven
   rechecks those conditions on activation. Settings participates in
   normal application quit, including the quit warning when enabled.
-  Cancellation or a page veto withholds installation approval. Only the
+  Cancellation or a page veto withholds installation approval. A live,
+  unexpired offer stays available for another restart attempt without a
+  second download. An expired or lost helper requires a new check. A
+  normal browser exit without approval still discards the offer. Only the
   final shutdown path can authorize replacement after successful quit.
   Closing Settings alone never approves an installation.
+
+**Windows update follow-up, 23 December 2026.** A failed staged sandbox
+access check keeps the restart action unavailable and reports recovery
+guidance in the existing status area. A failed check after quit goes through
+[update recovery](APP_UPDATES.md#windows-replacement-and-recovery). The
+existing keyboard, focus, announcement and motion behavior is unchanged.
+[QUI-154](https://linear.app/quiddance/issue/QUI-154) and Aven's update and
+quit code at `57afef48` inform this change. The
+[veto test](../platforms/windows/Tests/update_veto_test.py) exercises
+[restart control](../platforms/windows/chromium/browser_updates.h) with a
+controlled helper. [Rollback tests](../updater/access_test.go) use disposable
+trees. Signed installation, live beforeunload, keyboard, pointer, Narrator
+and reduced-motion runs remain unverified.
 
 **Behavioral sources.** Windows Settings parity item G08, Aven's macOS
 `SettingsWindow.swift`, [app update protocol](APP_UPDATES.md) and Windows
