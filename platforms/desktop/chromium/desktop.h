@@ -1035,6 +1035,7 @@ class Desktop : public content::WebContentsDelegate {
   struct ExternalLinkRequest {
     GURL url;
     bool glance_chord = false;
+    bool activation_requested = false;
     std::optional<ExternalLinkDestination> destination;
     std::string navigation_profile, load_error;
     bool switching = false, loading = false, loaded = false;
@@ -1055,6 +1056,8 @@ class Desktop : public content::WebContentsDelegate {
       std::shared_ptr<ExternalLinkRequest> request,
       bool windowless = false);
   virtual bool OwnsExternalActivation() const;
+  virtual bool CanActivateExternalWindow() const;
+  virtual void ActivateExternalWindow();
   virtual bool CanReceiveExternalLinks() const;
   virtual bool ShowWindowlessExternalGlance(const GURL& url,
                                             const std::string& profile,

@@ -10,6 +10,41 @@ For a quicker local build using prebuilt Chromium, see the [desktop prototype in
 
 The prototype's [end-to-end runner](Tests/prototype_e2e.ps1) verifies the native sidebar, tab and window lifecycle in the Windows guest. Add `-TestHoverClose` to exercise pointer-close after a divider resize. That sequence is intermittent and remains a separate diagnostic; the default run checks the accessible close action.
 
+## Installed release activation
+
+An installed bundle launches `Aven.exe` from its stable installation directory.
+The packaged shortcut must point at that executable and use AppUserModelID
+`Quiddance.Aven` to group with its taskbar windows. The repository does not
+create that shortcut. Use `%LOCALAPPDATA%\Aven\User Data` for normal release
+registration so links, bare starts and updater restarts share a singleton.
+Any explicit custom profile must also be supplied at launch to reuse it.
+`register_browser.ps1` prefers `Aven.exe` and falls back to the existing
+`chrome.exe` development layout. The helper's `-PlanOnly` flag previews
+the HKCU registration without writing it. Only Windows can choose the default.
+
+Chromium's launcher check also recognizes `Aven.exe` so non-component
+builds keep the child-process integrity mitigations and renderer policy
+extensions. Check the signed release separately from component builds.
+
+For release QA use a disposable Windows installation and user account.
+
+1. Run `Tests/register_browser_test.ps1`. Launch the package directly, via
+   its shortcut and after an update. Verify the profile, one taskbar group,
+   capture attribution, working page processes and no stock Chromium tasks.
+   Create a Space with a separate profile. Check that desktop shortcut
+   arguments, icons and application identity remain unchanged.
+2. In General, dismiss Default Apps, then select one and both web protocols.
+   Return each time and check the spoken and visible status, including an
+   unavailable handler and a failed registration. Exercise keyboard, pointer,
+   Narrator and reduced motion.
+3. Click one HTTP and one HTTPS link from another application. Repeat cold,
+   during pending setup, warm, minimized and on another virtual desktop.
+   Test the same URL twice, a surviving secondary window, an open draft,
+   a protected destination and Traffic Control routes to Glance and Space.
+   For each click record elapsed time to the first usable frame and counts
+   of destinations, blank tabs and duplicate deliveries. Check that only the
+   chosen destination gains focus. Launch without a URL to verify restoration.
+
 ## Run installed Aven
 
 From the repository, run `make windows-run` (`make run-windows` is an alias).

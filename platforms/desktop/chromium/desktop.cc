@@ -782,6 +782,27 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
       QueueExternal(url, chord);
   }
 
+  std::shared_ptr<Desktop> ExternalWindow() const {
+    std::shared_ptr<Desktop> fallback;
+    for (const auto& candidate : Windows()) {
+      auto owner = RetainRegisteredWindow(candidate.get());
+      if (!owner || !owner->CanActivateExternalWindow())
+        continue;
+      if (owner->OwnsExternalActivation())
+        return owner;
+      if (!fallback)
+        fallback = owner;
+    }
+    return fallback;
+  }
+
+  void ReopenExternalWindow() {
+    if (!external_ready_ || ApplicationQuitPending())
+      return;
+    if (auto owner = ExternalWindow())
+      owner->ActivateExternalWindow();
+  }
+
   void QueueExternal(const GURL& url, bool chord) {
     auto request = std::make_shared<Desktop::ExternalLinkRequest>();
     request->url = url;
@@ -830,8 +851,9 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     draining_external_ = true;
     auto& queued = external_links_.front();
     if (!queued.assigned) {
-      const auto owners = Windows();
-      if (owners.empty()) {
+      if (auto owner = ExternalWindow()) {
+        queued.source = owner->weak_.GetWeakPtr();
+      } else if (Windows().empty()) {
         if (!PrepareWindowlessOwner()) {
           external_links_.pop_front();
           draining_external_ = false;
@@ -842,14 +864,10 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
           return;
         }
         queued.source = windowless_external_->weak_.GetWeakPtr();
-      }
-      if (!owners.empty())
-        queued.source = owners.front();
-      for (const auto& owner : owners) {
-        if (owner && owner->OwnsExternalActivation()) {
-          queued.source = owner;
-          break;
-        }
+      } else {
+        // The surviving window is still being published or retired.
+        draining_external_ = false;
+        return;
       }
       queued.assigned = true;
     }
@@ -1097,6 +1115,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
                 return;
               }
               found->second.published = true;
+              parts->WakeExternal();
               std::move(ready).Run(true);
             },
             weak_.GetWeakPtr(), generation, std::move(ready)));
@@ -1196,6 +1215,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
                   found->second.published = true;
                 }
               }
+              parts->WakeExternal();
               const bool complete =
                   opened && owner->CompletePinnedGlanceReplacement();
               std::move(ready).Run(complete);
@@ -1504,6 +1524,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     retired_regular_windows_.push_back(
         found->second.window->weak_.GetWeakPtr());
     regular_windows_.erase(found);
+    WakeExternal();
     if (quit_owner) {
       if (primary_closed_ && regular_windows_.empty() && !windowless_external_)
         keep_alive_.reset();
@@ -1608,6 +1629,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
 #if BUILDFLAG(IS_WIN)
     if (regular_windows_.empty() && !windowless_external_)
       external_links_.clear();
+    WakeExternal();
     if (regular_windows_.empty())
 #else
     if (!child_ && detached_windows_.empty())
@@ -1718,7 +1740,12 @@ bool HandleDesktopExternalCommandLine(const base::CommandLine& command) {
     return false;
   const bool chord =
       (::GetKeyState(VK_CONTROL) & 0x8000) && (::GetKeyState(VK_MENU) & 0x8000);
-  for (const auto& argument : command.GetArgs()) {
+  const auto arguments = command.GetArgs();
+  if (arguments.empty() && Activation().parts &&
+      &command != base::CommandLine::ForCurrentProcess() &&
+      !command.HasSwitch("no-startup-window") && !command.HasSwitch("headless"))
+    Activation().parts->ReopenExternalWindow();
+  for (const auto& argument : arguments) {
     const GURL url(base::FilePath(argument).AsUTF8Unsafe());
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS())
       continue;
@@ -5855,6 +5882,7 @@ void DesktopParts::NativeRegularReady(uint64_t generation, bool ready) {
     return;
   }
   found->second.published = true;
+  WakeExternal();
   if (found->second.restored) {
     RestoreNextRegularWindow();
     return;
@@ -6539,7 +6567,14 @@ Desktop::ExternalLinkProgress Desktop::TryOpenExternalLink(
         !CanSwitchSpace())
       return ExternalLinkProgress::kWaiting;
     if (!RegularWindowHasForeground()) {
-      ActivateRegularWindow();
+      // Request foreground once. Recheck the owner, draft and destination on
+      // the next drain, even when restoration activated the HWND synchronously.
+      if (!std::exchange(request->activation_requested, true)) {
+        auto wake = ExternalLinkWake();
+        ActivateExternalWindow();
+        if (wake)
+          wake.Run();
+      }
       return ExternalLinkProgress::kWaiting;
     }
   }
@@ -6626,6 +6661,12 @@ bool Desktop::ShowWindowlessExternalGlance(const GURL&,
 
 bool Desktop::OwnsExternalActivation() const {
   return RegularWindowHasForeground();
+}
+bool Desktop::CanActivateExternalWindow() const {
+  return !closing_;
+}
+void Desktop::ActivateExternalWindow() {
+  ActivateRegularWindow();
 }
 bool Desktop::CanReceiveExternalLinks() const {
   return CanTraversePageFocus();
@@ -11530,6 +11571,7 @@ bool DesktopParts::DetachRegularTab(
               if (found != parts->regular_windows_.end() &&
                   found->second.window == target) {
                 found->second.published = true;
+                parts->WakeExternal();
                 target->PresentPreparedRegularTab();
                 if (parts && destination)
                   parts->SaveRegularLayout(*target);
