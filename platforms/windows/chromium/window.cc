@@ -5712,7 +5712,8 @@ class WindowsWindow final : public Desktop,
     header.profile = snapshot.profile;
     header.title = base::UTF16ToWide(snapshot.title);
     header.icon = base::UTF16ToWide(snapshot.icon);
-    header.flags = snapshot.collapsed ? kPinnedFolderCollapsed : 0;
+    header.flags = (snapshot.collapsed ? kPinnedFolderCollapsed : 0) |
+                   (snapshot.managed ? kPinnedFolderManaged : 0);
     for (size_t index = 0; index < snapshot.members.size(); ++index) {
       const auto& member = snapshot.members[index];
       auto& data = (*presentation)[index];

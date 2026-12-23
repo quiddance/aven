@@ -421,6 +421,41 @@ void BindNativeSpaces(Context* context) {
   }
 }
 
+// A pin can appear or disappear when the renderer opens or closes, even
+// with identical persisted workspace revisions. Never reuse a row ticket for
+// a different visible sequence.
+static bool SameNativeSpacesRows(const SpacesManagerSnapshot& left,
+                                 const SpacesManagerSnapshot& right) {
+  return left.revision == right.revision &&
+         left.rows_revision == right.rows_revision &&
+         std::ranges::equal(
+             left.columns, right.columns, [](const auto& a, const auto& b) {
+               return a.id == b.id &&
+                      std::ranges::equal(
+                          a.rows, b.rows, [](const auto& x, const auto& y) {
+                            return x.id == y.id && x.kind == y.kind &&
+                                   x.folder == y.folder;
+                          });
+             });
+}
+
+// Metadata for sleeping pins still authorizes commands, but it is not a
+// visible icon target. Split panes use their displayed anchor's ticket.
+static uint64_t NativeSpacesFaviconTicket(
+    const SpacesManagerRow& row,
+    const std::map<std::string_view, uint64_t>& panes) {
+  const auto kind = row.display.kind;
+  if (kind == SidebarRowKind::kEssential || kind == SidebarRowKind::kRegular ||
+      kind == SidebarRowKind::kPin || kind == SidebarRowKind::kFolderTab)
+    return row.ticket;
+  if (kind == SidebarRowKind::kSidebar || kind == SidebarRowKind::kSplit) {
+    const auto pane = panes.find(row.display.id);
+    if (pane != panes.end())
+      return pane->second;
+  }
+  return 0;
+}
+
 void PublishNativeSpaces() {
   if (!native_spaces_.bound || native_spaces_.publishing || !host_)
     return;
@@ -435,6 +470,14 @@ void PublishNativeSpaces() {
   auto snapshot = ReadSpacesManager();
   if (!snapshot)
     return;
+  if (!native_spaces_.snapshot ||
+      !SameNativeSpacesRows(*native_spaces_.snapshot, *snapshot)) {
+    native_spaces_.tickets.clear();
+    // A live-only change does not invalidate an unrelated Space style draft.
+    if (native_spaces_.editor && native_spaces_.editor_ticket)
+      native_spaces_.tickets[{native_spaces_.editor_space, {}}] =
+          native_spaces_.editor_ticket;
+  }
   if (!native_spaces_.snapshot ||
       native_spaces_.snapshot->revision != snapshot->revision ||
       native_spaces_.snapshot->rows_revision != snapshot->rows_revision) {
@@ -551,6 +594,7 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kRemoveProtection})
           column_capabilities |= SpacesManagerCapability(action);
       }
+      std::map<std::string_view, uint64_t> pane_tickets;
       for (const auto& row : source.rows) {
         auto& title = text.labels.emplace_back(
             base::UTF16ToWide(row.title), base::UTF16ToWide(row.icon),
@@ -583,6 +627,7 @@ void PublishNativeSpaces() {
                 source.rows, id, &SpacesManagerSnapshot::Row::id);
             if (pane == source.rows.end())
               continue;
+            pane_tickets.emplace(pane->id, ticket);
             titles.push_back(base::UTF16ToWide(pane->title));
             panes.push_back({pane->id.c_str(), titles.back().c_str(),
                              pane->id == split->selected});
@@ -620,6 +665,12 @@ void PublishNativeSpaces() {
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kCloseSplit);
+        if (row.flags & AVEN_WORKSPACE_MANAGED_FOLDER) {
+          for (auto edit : {SpacesManagerAction::kRenameFolder,
+                            SpacesManagerAction::kChangeFolderIcon,
+                            SpacesManagerAction::kRemoveFolder})
+            capabilities &= ~SpacesManagerCapability(edit);
+        }
         if (row.flags & AVEN_WORKSPACE_MOVE_TO_SPACE)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kMoveTab);
@@ -630,13 +681,16 @@ void PublishNativeSpaces() {
             {display, ticket, row.folder.c_str(), title.url.c_str(),
              title.pinned.c_str(), row.website_profile.c_str(), row.muted,
              row.pin_away, ManagerPinCloseRemoves(row.id), capabilities});
-        if (!row.url.empty()) {
-          auto& image = text.images.emplace_back(
-              ManagerSidebarFavicon(source.id, row.id));
-          text.favicons.push_back(
-              {row.id.c_str(), 0, ticket, title.icon.c_str(), image.live.data(),
-               image.live.size(), image.saved.data(), image.saved.size()});
-        }
+      }
+      for (const auto& row : text.rows) {
+        const auto ticket = NativeSpacesFaviconTicket(row, pane_tickets);
+        if (!ticket || !*row.url)
+          continue;
+        auto& image = text.images.emplace_back(
+            ManagerSidebarFavicon(source.id, row.display.id));
+        text.favicons.push_back({row.display.id, 0, ticket, row.display.icon,
+                                 image.live.data(), image.live.size(),
+                                 image.saved.data(), image.saved.size()});
       }
     }
     text.profile_labels.reserve(source.profiles.size());
@@ -865,7 +919,8 @@ PinnedFolderEditResult EditNativeSpacesFolder(HWND owner,
   if (!value || !NativeSpacesFolderCurrent(owner, token))
     return PinnedFolderEditResult::kStale;
   const auto saved = native_spaces_.folders.at(token);
-  if (!saved.selected.empty() || static_cast<uint32_t>(operation) > 2)
+  if (saved.snapshot.managed || !saved.selected.empty() ||
+      static_cast<uint32_t>(operation) > 2)
     return PinnedFolderEditResult::kStale;
   const int action = operation == PinnedFolderEdit::kRename ? 4
                      : operation == PinnedFolderEdit::kIcon ? 5
@@ -1086,8 +1141,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
                       host_, PinnedLibraryContext(), request.request)))
     return false;
   const auto current = ReadSpacesManager();
-  return current && current->revision == native_spaces_.snapshot->revision &&
-         current->rows_revision == native_spaces_.snapshot->rows_revision;
+  return current && SameNativeSpacesRows(*current, *native_spaces_.snapshot);
 }
 
 bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {

@@ -16,6 +16,12 @@ private enum RowKind: Int32 {
     case sidebar, profile, space, tab, essential, pin, folder, folderTab, divider, newTab, regular
 }
 
+extension AvenFolder {
+    var desktopFolderFlags: UInt32 {
+        (collapsed ? Flag.collapsed : 0) | (live != nil ? 1 << 13 : 0)
+    }
+}
+
 private enum Flag {
     static let selected: UInt32 = 1 << 0
     static let collapsed: UInt32 = 1 << 1
@@ -751,7 +757,7 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         visiting = true
         defer { visiting = false }
-        for folder in space.folders {
+        for folder in space.folders where folder.live == nil {
             Row(kind: .folder, id: folder.id.uuidString, containerID: space.id.uuidString, title: folder.name)
                 .visit(visitor, context: context)
         }
@@ -782,7 +788,7 @@ final class DesktopWorkspace {
         Row(
             kind: .folder, id: id.uuidString, containerID: space.id.uuidString,
             profileID: space.profileID.uuidString, title: folder.name, icon: folder.icon,
-            flags: folder.collapsed ? Flag.collapsed : 0
+            flags: folder.desktopFolderFlags
         ).visitFolder(visitor, context: context)
         for (tab, profile, visited) in members {
             Row(
@@ -1965,7 +1971,31 @@ final class DesktopWorkspace {
 }
 
 extension Workspace {
-    func visitDesktopRows(_ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    // Live pages belong to the host. Read only collapsed members of this
+    // window's presented Space and never persist a disclosure override.
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        guard let index = spaceIndex(selectedSpaceID), !spaces[index].pinsCollapsed else { return [] }
+        return spaces[index].openFolderTabs(context: context, loaded: loaded)
+    }
+}
+
+extension AvenSpace {
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        let collapsed = Set(folders.filter(\.collapsed).map(\.id))
+        guard !collapsed.isEmpty else { return [] }
+        var ids = Set<UUID>()
+        for tab in standaloneTabs {
+            guard let folder = tab.folderID, collapsed.contains(folder) else { continue }
+            if tab.id.uuidString.withCString({ loaded(context, $0) }) == 1 { ids.insert(tab.id) }
+        }
+        return ids
+    }
+}
+
+extension Workspace {
+    func visitDesktopRows(
+        _ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID> = []
+    ) {
         let visible = sidebarVisible != false
         let right = sidebarPosition == .right
         Row(kind: .sidebar, flags: (visible ? Flag.visible : 0) | (right ? Flag.right : 0))
@@ -1986,17 +2016,19 @@ extension Workspace {
             for tab in space.tabs {
                 row(for: tab, in: space, kind: .tab).visit(visitor, context: context)
             }
-            if active { visitSidebar(space, visitor: visitor, context: context) }
+            if active { visitSidebar(space, visitor: visitor, context: context, openTabIDs: openTabIDs) }
         }
     }
 
-    private func visitSidebar(_ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    private func visitSidebar(
+        _ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID>
+    ) {
         for tab in space.standaloneTabs where tab.isEssential {
             row(for: tab, in: space, kind: .essential).visit(visitor, context: context)
         }
         let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
         let folders = Dictionary(uniqueKeysWithValues: space.folders.map { ($0.id, $0) })
-        for item in SidebarRows(space: space, manager: false).items {
+        for item in SidebarRows(space: space, manager: false, openTabIDs: openTabIDs).items {
             let row: Row
             switch item {
             case .tab(let id):
@@ -2112,6 +2144,18 @@ public func closeWorkspaceUnloadedPin(
         outcome(failure as? WorkspaceStatus ?? .ioError, status: &status, error: error)
     }
     return status
+}
+
+@c(aven_core_workspace_visit_sidebar)
+public func visitWorkspaceSidebar(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ pages: UnsafeMutableRawPointer?,
+    _ loaded: DesktopTabLoaded?, _ context: UnsafeMutableRawPointer?, _ visitor: WorkspaceVisitor?
+) {
+    guard let visitor, let loaded else { return }
+    visitRegularSnapshot(handle, child) { snapshot in
+        let open = snapshot.openFolderTabs(context: pages, loaded: loaded)
+        snapshot.visitDesktopRows(visitor, context: context, openTabIDs: open)
+    }
 }
 
 @c(aven_core_workspace_visit)
