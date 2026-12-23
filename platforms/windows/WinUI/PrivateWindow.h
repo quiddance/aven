@@ -724,8 +724,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (!OwnsRecentOwner(owner, context) || !library_)
       return false;
     library_->BindMediaPanel(owner, context, action, [weak = weak_from_this()] {
-      if (auto self = weak.lock())
+      if (auto self = weak.lock()) {
+        // A mounted page stays blocked until the Media exit animation ends.
+        if (!self->library_->presented())
+          self->BlockBrowsing(self->command_open_ || self->prompt_);
         self->Layout();
+      }
     });
     return true;
   }
@@ -1125,7 +1129,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       downloads->ApplyTheme(PopupColor(),
                             Color(appearance::kPrivateBackground));
       footer_.Children().Append(button);
-      downloads->MountHover(sidebar_frame_, footer_);
+      downloads->MountHover(sidebar_frame_, footer_host_);
       downloads_ = std::move(downloads);
     }
     ConfigureDownloadLibrary();
@@ -1744,11 +1748,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     footer_.Margin({12, 0, 12, 8});
     tab_content.Children().Append(new_tab_);
     tab_content.Children().Append(tab_rows_);
-    Border footer_host;
-    footer_host.MinHeight(appearance::kSidebarFooterReservedHeight);
-    footer_host.Child(footer_);
-    Grid::SetRow(footer_host, 2);
-    sidebar_frame_.Children().Append(footer_host);
+    footer_host_.MinHeight(appearance::kSidebarFooterReservedHeight);
+    footer_host_.Child(footer_);
+    Grid::SetRow(footer_host_, 2);
+    sidebar_frame_.Children().Append(footer_host_);
 
     command_ = std::make_unique<CommandBar>(
         callbacks_.browser, style_,
@@ -2428,6 +2431,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   bool native_page_presentation_ = false, native_page_visible_ = false;
   RECT native_page_bounds_{};
   Grid root_, browsing_, sidebar_frame_, footer_;
+  Border footer_host_;
   ContentControl browsing_input_, sidebar_host_;
   TranslateTransform sidebar_offset_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard sidebar_motion_{nullptr};

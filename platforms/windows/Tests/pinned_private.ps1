@@ -1695,9 +1695,35 @@ function Invoke-PinnedPrivateWitness {
         }
         $state = [pscustomobject]@{ target=$target; viewport=$viewport; token=$token; route=$Route; label=$Label
             edit_id=($edit.GetRuntimeId() -join ',') }
+        if ($Route -ceq '/private-a') {
+            # The private sidebar wraps its footer. Mounting the hover panel on the
+            # inner grid used to disable both Library sections before any transfer.
+            Wait-Result 'private sidebar ready before shortcut' {
+                [PrivateNative]::GetForegroundWindow() -eq $target -and
+                    (Element $target 'Downloads' -Invokable)
+            } | Out-Null
+            Send-OwnedKeys $target '^+j'
+            Wait-Result 'empty private Downloads opens from the keyboard' {
+                (Read-PrivateDownloadControl $target 'Search Downloads' -WaitForNativeProvider) -and
+                    (Read-PrivateDownloadControl $target 'No Downloads Yet')
+            } | Out-Null
+            Assert-PrivateBrowserChromeHidden $target
+            Invoke-PrivateDownloadControl $target 'Media'
+            Wait-Result 'private Media keeps clipboard history unavailable' {
+                (Read-PrivateDownloadControl $target 'Search Media & Clipboard') -and
+                    (Read-PrivateDownloadControl $target 'Clipboard history is unavailable in private windows.')
+            } | Out-Null
+            Close-PrivateDownloadPanel $target
+            Wait-Result 'private footer returns after keyboard entry' {
+                $footer = Element $target 'Downloads' -Invokable
+                $footer -and $footer.Current.IsEnabled -and (Element $viewport $Label -TextInput)
+            } | Out-Null
+            Assert-PrivateDownloadDocument $state
+            $report.checks.Add('private_library_before_first_transfer')
+        }
         Open-PrivateDownloadPanel $target
         Wait-Result 'new private session has no previous download rows' {
-            Read-PrivateDownloadControl $target 'No Downloads'
+            Read-PrivateDownloadControl $target 'No Downloads Yet'
         } | Out-Null
         Close-PrivateDownloadPanel $target
         return $state
@@ -2477,7 +2503,7 @@ function Invoke-PinnedPrivateWitness {
     $freshViewport = Load-Private $freshPrivate '/private-relaunch'
     Open-PrivateDownloadPanel $freshPrivate
     Wait-Result 'new process private drawer has no previous session metadata' {
-        Read-PrivateDownloadControl $freshPrivate 'No Downloads'
+        Read-PrivateDownloadControl $freshPrivate 'No Downloads Yet'
     } | Out-Null
     if ((Read-PrivateDownloadControl $freshPrivate 'aven-private.txt') -or
         (Read-PrivateDownloadControl $freshPrivate 'aven-private-slow.bin') -or
