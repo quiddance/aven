@@ -99,7 +99,7 @@ extension AvenStore {
     public func closeSidebarTabs(_ ids: [UUID]) {
         guard !ids.isEmpty, Set(ids).count == ids.count, ids.allSatisfy({ tab($0) != nil }) else { return }
         let owners = ids.compactMap { space(containingTab: $0) }
-        let deselect = Set(owners.filter { $0.selectedTabID.map(ids.contains) == true }.map(\.id))
+        let batch = TabBatchClose(ids: ids, in: owners)
         confirmClose(currentPages: { store in ids.compactMap { store.pages[$0] } }) { [weak self] allowed in
             guard let self, allowed,
                 zip(ids, owners).allSatisfy({ id, owner in
@@ -109,13 +109,13 @@ extension AvenStore {
             for id in ids {
                 if let tab = self.tab(id) {
                     self.finishClosing(
-                        tab.liveItem != nil || self.canRemoveUnloadedPin(id) ? tab.removedPin() : tab,
+                        batch.tabForClose(tab, unloadedPin: self.canRemoveUnloadedPin(id)),
                         selectNext: false, refresh: false)
                 }
             }
-            for index in self.workspace.spaces.indices where deselect.contains(self.workspace.spaces[index].id) {
-                self.workspace.spaces[index].selectedTabID =
-                    self.workspace.spaces[index].tabs.last(where: { !ids.contains($0.id) })?.id
+            for index in self.workspace.spaces.indices
+            where batch.affectedSpaces.contains(self.workspace.spaces[index].id) {
+                batch.selectSurvivor(in: &self.workspace.spaces[index])
             }
             self.clearTabSelection()
             self.refreshWindowPages()

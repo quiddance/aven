@@ -8,7 +8,9 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <set>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +30,7 @@
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/pinned_return_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
+#include "../chromium/spaces_manager_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "../chromium/tab_window_drag_bridge.h"
 #include "SpaceEditor.h"
@@ -61,6 +64,7 @@ class SidebarSpaces {
   using OpenSpaceEditor = std::function<void(const Button&)>;
   using SpaceSettings = std::function<
       MenuFlyout(const Button&, const std::string&, std::function<bool()>)>;
+  using BatchCommand = std::function<bool(const SpacesManagerRequest&)>;
   using PinnedAction = std::function<void(PinnedSidebarAction, uint64_t)>;
   using DragOverlay =
       std::function<bool(const FrameworkElement&,
@@ -243,6 +247,22 @@ class SidebarSpaces {
       if (!lifetime.expired())
         QueueScrollRefresh();
     };
+    viewport_.Background(style_.clear());
+    viewport_.Tapped([this, life = std::weak_ptr<int>(lifetime_)](
+                         auto&&, const Input::TappedRoutedEventArgs& args) {
+      if (life.expired() || batch_ids_.empty() || drag_ || args.Handled())
+        return;
+      auto node = args.OriginalSource().try_as<DependencyObject>();
+      while (node && node != viewport_) {
+        if (node.try_as<Controls::Primitives::ButtonBase>() ||
+            node.try_as<TextBox>() ||
+            node.try_as<Controls::Primitives::ScrollBar>())
+          return;
+        node = Media::VisualTreeHelper::GetParent(node);
+      }
+      if (node)
+        DeselectTabs();
+    });
     viewport_.LayoutUpdated(refresh);
     viewport_.SizeChanged(refresh);
     scroll_.SizeChanged(refresh);
@@ -573,8 +593,9 @@ class SidebarSpaces {
       else if (last_[i].kind == SidebarRowKind::kSplit && pinned())
         RefreshSplitVisual(last_[i], controls_[i]);
       else
-        UpdateTabBodyBrushes(controls_[i],
-                             RowAway(last_[i]) && !last_[i].selected);
+        UpdateTabBodyBrushes(controls_[i], RowAway(last_[i]) &&
+                                               !last_[i].selected &&
+                                               !InBatch(last_[i].id));
     }
   }
 
@@ -605,6 +626,19 @@ class SidebarSpaces {
     return folder_preview_->Refresh(old, replacement, rows);
   }
   void FolderObserveOutside(const MSG& message) {
+    // WinUI may deliver Click after key-up. Retain only the press packet.
+    if (message.message == WM_LBUTTONDOWN ||
+        message.message == WM_POINTERDOWN) {
+      mouse_press_time_ = message.time;
+      mouse_modifiers_ = 0;
+      if (message.message == WM_LBUTTONDOWN) {
+        mouse_modifiers_ = message.wParam & (MK_CONTROL | MK_SHIFT);
+      } else {
+        POINTER_INFO info{};
+        if (GetPointerInfo(GET_POINTERID_WPARAM(message.wParam), &info))
+          mouse_modifiers_ = info.dwKeyStates & (MK_CONTROL | MK_SHIFT);
+      }
+    }
     folder_preview_->ObserveOutside(message);
   }
   void FolderDismiss() { folder_preview_->Dismiss(); }
@@ -1093,6 +1127,8 @@ class SidebarSpaces {
                                   {},
                                   info.ticket};
         drag_->split_tab = tab;
+        if (InBatch(info.key))
+          drag_->batch_epoch = batch_generation_;
         drag_->split_face = make_weak(controls_[row].pane_buttons[pane]);
         drag_->source_control = make_weak(button);
         drag_->source_kind = SidebarRowKind::kRegular;
@@ -1130,8 +1166,8 @@ class SidebarSpaces {
   bool OwnsSplitDropCapture(uint64_t serial,
                             HWND capture,
                             bool released) const {
-    if (!drag_ || drag_->serial != serial || !drag_->started ||
-        drag_->canceled || drag_->released != released ||
+    if (!drag_ || drag_->batch_epoch || drag_->serial != serial ||
+        !drag_->started || drag_->canceled || drag_->released != released ||
         GetCapture() != capture)
       return false;
     const auto source = CurrentDragSourceControl();
@@ -1858,6 +1894,10 @@ class SidebarSpaces {
                  ticket(PinnedSidebarQuickViewID(pane.id)) == ticket(pane.id)});
       }
     }
+    if (!batch_ids_.empty() &&
+        (!same_owner || mode_changed || clear_space == display.end() ||
+         batch_space_ != clear_space->id || BatchActiveChanged(next)))
+      DeselectTabs();
     if (committed_preview_ &&
         (mode_changed || !same_owner || !MatchesCommittedPreview(next)))
       HideGhost();
@@ -1946,6 +1986,8 @@ class SidebarSpaces {
       for (size_t i = 0; i < last_.size(); ++i) {
         Refresh(last_[i], controls_[i]);
       }
+      if (!batch_ids_.empty())
+        PaintBatch();
       if (preserve_drag && drag_->started) {
         if (const auto source = RowRoot(drag_->id)) {
           source.Opacity(drag_->source_opacity * 0.35);
@@ -2266,6 +2308,8 @@ class SidebarSpaces {
     essentials_.Visibility(private_mode_ || tabs_only_ ? Visibility::Collapsed
                                                        : Visibility::Visible);
     UpdateSpaceSettingsMenu();
+    if (!batch_ids_.empty())
+      PaintBatch();
     RefreshSplitJoinLabels();
     folder_preview_->SourceChanged();
     if (!lifetime.expired() && next_space == SelectedSpaceID() && direction)
@@ -2466,7 +2510,510 @@ class SidebarSpaces {
   };
 
   integrations::Query integration_query_;
+  struct BatchMenu {
+    MenuFlyout group{nullptr};
+    Controls::Primitives::FlyoutBase original{nullptr};
+  };
+
+  struct BatchDestination {
+    SpacesManagerPlacement placement = SpacesManagerPlacement::kUnchanged;
+    std::string space, folder, before;
+  };
+  using BatchAction = SpacesManagerAction;
+  using BatchPlacement = SpacesManagerPlacement;
+  BatchCommand batch_command_;
+  SidebarSelectionCallback resolve_selection_ = nullptr;
+  void* selection_context_ = nullptr;
+  std::set<std::string> batch_members_;
+  std::string batch_csv_;
+  std::string batch_space_, batch_profile_, batch_active_, batch_active_pin_;
+  bool batch_protected_ = false;
+  uint64_t batch_ticket_ = 0, batch_serial_ = uint64_t{1} << 63;
+  uint64_t batch_pending_ = 0, batch_generation_ = 0;
+  std::set<std::string> batch_ids_;
+  std::map<std::string, std::string> batch_panes_;
+  std::vector<std::pair<std::string, std::wstring>> batch_spaces_,
+      batch_folders_;
+
+  std::string BatchID(std::string_view key) const {
+    if (key.find(':') == std::string_view::npos)
+      return std::string(key);
+    const auto mapped = batch_panes_.find(std::string(key));
+    return mapped == batch_panes_.end() ? std::string() : mapped->second;
+  }
+
+  bool InBatch(std::string_view key) const {
+    return !batch_ids_.empty() && batch_ids_.contains(BatchID(key));
+  }
+
+  static bool BatchRow(SidebarRowKind kind) {
+    return kind == SidebarRowKind::kRegular || kind == SidebarRowKind::kPin ||
+           kind == SidebarRowKind::kEssential ||
+           kind == SidebarRowKind::kFolderTab;
+  }
+
+  bool BatchActiveChanged(std::span<const Row> rows) const {
+    std::string_view selected;
+    for (const auto& row : rows) {
+      if (BatchRow(row.kind) && row.selected)
+        selected = row.id;
+      for (const auto& pane : row.panes)
+        if (pane.selected)
+          selected = pane.id;
+    }
+    return !selected.empty() && batch_active_ != selected;
+  }
+
+ public:
+  void BindSelection(void* context, SidebarSelectionCallback callback) {
+    selection_context_ = context;
+    resolve_selection_ = callback;
+    DeselectTabs();
+    for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
+      controls_[i].pinned_menu_kind.reset();
+      controls_[i].pane_menu_bound = false;
+      Refresh(last_[i], controls_[i]);
+    }
+  }
+
+  void BindBatch(BatchCommand command) {
+    resolve_selection_ = nullptr;
+    selection_context_ = nullptr;
+    batch_command_ = std::move(command);
+    batch_ticket_ = batch_pending_ = 0;
+    DeselectTabs();
+  }
+
+  void UpdateBatch(std::span<const SpacesManagerColumn> columns,
+                   const SpacesManagerResult& result) {
+    if (!batch_command_ || !resolve_selection_)
+      return;
+    const auto source =
+        std::ranges::find(columns, true, &SpacesManagerColumn::selected);
+    const bool available =
+        source != columns.end() && !source->locked &&
+        (source->capabilities &
+         SpacesManagerCapability(BatchAction::kMoveSelection));
+    const bool changed = !available || batch_space_ != source->id ||
+                         batch_profile_ != source->profile_id ||
+                         batch_protected_ != source->protected_space;
+    const bool completed =
+        batch_pending_ && result.request == batch_pending_ && !result.busy;
+    if (completed || changed)
+      batch_pending_ = 0;
+    batch_ticket_ = available ? source->ticket : 0;
+    batch_space_ = available ? source->id : "";
+    batch_profile_ = available ? source->profile_id : "";
+    batch_protected_ = available && source->protected_space;
+    batch_spaces_.clear();
+    batch_active_pin_.clear();
+    batch_members_.clear();
+    batch_folders_.clear();
+    batch_panes_.clear();
+    if (available) {
+      for (const auto& column : columns)
+        if (!column.locked && !column.selected)
+          batch_spaces_.emplace_back(column.id, column.name);
+      for (const auto& item : std::span(source->rows, source->row_count)) {
+        const auto& display = item.display;
+        if (display.kind == SidebarRowKind::kFolder) {
+          batch_folders_.emplace_back(display.id, display.title);
+        } else if (display.kind == SidebarRowKind::kSplit) {
+          for (size_t i = 0; i < display.split_pane_count; ++i) {
+            const auto id = display.split_panes[i].id;
+            batch_panes_.emplace(
+                std::string(display.id) + ":" + std::to_string(i), id);
+            batch_members_.emplace(id);
+          }
+        } else if (BatchRow(display.kind) ||
+                   display.kind == SidebarRowKind::kSidebar) {
+          batch_members_.emplace(display.id);
+          // A pin inside a collapsed folder is published as tab metadata.
+          if (display.selected &&
+              (display.kind == SidebarRowKind::kPin ||
+               display.kind == SidebarRowKind::kFolderTab ||
+               (display.kind == SidebarRowKind::kSidebar && display.pinned)))
+            batch_active_pin_ = display.id;
+        }
+      }
+    }
+    if (changed || (completed && result.succeeded)) {
+      DeselectTabs();
+    } else if (!batch_ids_.empty()) {
+      ResolveBatch({}, 0);
+      if (completed)
+        PaintBatch();
+    }
+  }
+
+  bool DeselectTabs() {
+    if (batch_ids_.empty())
+      return false;
+    batch_ids_.clear();
+    batch_csv_.clear();
+    ++batch_generation_;
+    PaintBatch();
+    AnnounceSelection();
+    return true;
+  }
+
+  bool CloseSelection() {
+    if (batch_ids_.empty())
+      return false;
+    if (!batch_pending_ && !DragActive() && !InlineTabRenameActive())
+      QueueBatch({});
+    return true;
+  }
+
+ private:
+  void ResolveBatch(std::string_view key,
+                    int32_t modifiers,
+                    bool explicit_add = false) {
+    if (!batch_ticket_ || !resolve_selection_ || !batch_command_ ||
+        batch_space_ != SelectedSpaceID() || (batch_pending_ && modifiers))
+      return;
+
+    // The sidebar carries surrogate pane keys. The manager owns the backing
+    // tab IDs and also lists members hidden inside collapsed folders.
+    std::string active, active_key, order;
+    std::set<std::string> visible;
+    const auto append = [&](const std::string& id, bool hidden) {
+      if (!order.empty())
+        order += ',';
+      if (hidden)
+        order += '-';
+      order += id;
+    };
+    const auto observe = [&](const auto& item) {
+      auto id = BatchID(item.id);
+      if (item.ticket && batch_members_.contains(id) &&
+          visible.insert(id).second) {
+        append(id, false);
+        if (item.selected) {
+          active = id;
+          active_key = item.id;
+        }
+      }
+    };
+    for (const auto& row : last_) {
+      if (BatchRow(row.kind))
+        observe(row);
+      for (const auto& pane : row.panes)
+        observe(pane);
+    }
+    // Remember the identity of an already hidden active pin for its first
+    // reveal. Only visible rows supply the anchor and order for range clicks.
+    if (active_key.empty() && !visible.contains(batch_active_pin_))
+      active_key = batch_active_pin_;
+    const auto clicked = BatchID(key);
+    if (modifiers && !visible.contains(clicked))
+      return;
+    // Add on the active row requests a single-row range. Plain Ctrl+click
+    // intentionally toggles the active tab back out of an empty selection.
+    if (explicit_add && batch_ids_.empty() && active == clicked)
+      modifiers = 2;
+    // Visible ranges follow the displayed order. Only hidden rows
+    // come from the supplementary manager projection.
+    for (const auto& id : batch_members_) {
+      if (!visible.contains(id))
+        append(id, true);
+    }
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto generation = batch_generation_;
+    const auto ticket = batch_ticket_;
+    const auto space = batch_space_;
+    const auto selected = batch_csv_;
+    std::optional<std::string> output;
+    if (!resolve_selection_(
+            selection_context_, space.c_str(), active.c_str(), clicked.c_str(),
+            order.c_str(), selected.c_str(), modifiers, &output,
+            [](void* sink, const char* csv) {
+              if (csv)
+                *static_cast<std::optional<std::string>*>(sink) = csv;
+            }) ||
+        life.expired() || !output || generation != batch_generation_ ||
+        ticket != batch_ticket_ || space != batch_space_)
+      return;
+    // A disclosure may temporarily remove the active pin from the projection.
+    if (modifiers && (!active_key.empty() || batch_ids_.empty()))
+      batch_active_ = active_key;
+    if (*output == batch_csv_)
+      return;
+    batch_csv_ = std::move(*output);
+    batch_ids_.clear();
+    for (size_t start = 0; start < batch_csv_.size();) {
+      const auto end = batch_csv_.find(',', start);
+      batch_ids_.insert(batch_csv_.substr(start, end - start));
+      if (end == std::string::npos)
+        break;
+      start = end + 1;
+    }
+    ++batch_generation_;
+    PaintBatch();
+    AnnounceSelection();
+  }
+
+  bool SendBatch(const BatchDestination& destination, bool check) {
+    if (!batch_command_ || batch_ids_.empty() || batch_pending_ ||
+        !batch_ticket_ || batch_space_ != SelectedSpaceID() || !active_ ||
+        !pinned())
+      return false;
+    const std::wstring members(batch_csv_.begin(), batch_csv_.end());
+    const auto source = batch_space_;
+    const bool close = destination.placement == BatchPlacement::kUnchanged;
+    SpacesManagerRequest request{};
+    request.action = check   ? BatchAction::kCheckSelection
+                     : close ? BatchAction::kCloseSelection
+                             : BatchAction::kMoveSelection;
+    request.ticket = batch_ticket_;
+    request.source_space = source.c_str();
+    request.destination_space = destination.space.c_str();
+    request.folder = destination.folder.c_str();
+    request.anchor = destination.before.c_str();
+    request.placement = destination.placement;
+    request.text = members.data();
+    request.text_count = members.size();
+    if (!check)
+      request.request = batch_pending_ = ++batch_serial_;
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    auto dispatch = batch_command_;
+    const bool ok = dispatch(request);
+    if (!ok && !lifetime.expired() && !check)
+      batch_pending_ = 0;
+    return ok;
+  }
+
+  void QueueBatch(BatchDestination destination) {
+    if (batch_pending_)
+      return;
+    viewport_.DispatcherQueue().TryEnqueue(
+        [this, life = std::weak_ptr<int>(lifetime_), epoch = batch_generation_,
+         ticket = batch_ticket_, destination = std::move(destination)] {
+          if (!life.expired() && epoch == batch_generation_ &&
+              ticket == batch_ticket_)
+            SendBatch(destination, false);
+        });
+  }
+
+  void AppendSelectionToggle(const MenuFlyout& menu,
+                             const std::string& key,
+                             bool remove) {
+    MenuFlyoutItem toggle;
+    toggle.Text(remove ? L"Remove from Tab Selection"
+                       : L"Add to Tab Selection");
+    // A menu can outlive a split reorder. Hold the actual member ID and
+    // owner ticket from opening, never just its replaceable pane index.
+    struct Target {
+      std::string id;
+      uint64_t ticket, epoch;
+    };
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto target = std::make_shared<Target>();
+    const auto capture = [this, life, key, target] {
+      if (!life.expired())
+        *target = {BatchID(key), batch_ticket_, batch_generation_};
+    };
+    if (remove)
+      capture();  // Built during Opening.
+    else
+      menu.Opening([capture](auto&&, auto&&) { capture(); });
+    toggle.Click([this, life, key, target, remove](auto&&, auto&&) {
+      if (!life.expired() && target->ticket &&
+          target->ticket == batch_ticket_ &&
+          target->epoch == batch_generation_ && target->id == BatchID(key) &&
+          InBatch(key) == remove)
+        ResolveBatch(key, 1, !remove);
+    });
+    menu.Items().Append(toggle);
+  }
+
+  hstring CloseSelectionLabel() const {
+    return hstring(
+        L"Close " + std::to_wstring(batch_ids_.size()) +
+        (batch_ids_.size() == 1 ? L" Selected Tab" : L" Selected Tabs"));
+  }
+
+  bool SplitHasSelection(const Row& row) const {
+    return std::ranges::any_of(
+        row.panes, [this](const Pane& pane) { return InBatch(pane.id); });
+  }
+
+  void AnnounceSelection() const {
+    if (!scroll_.IsLoaded())
+      return;
+    using namespace Automation::Peers;
+    auto peer = FrameworkElementAutomationPeer::FromElement(scroll_);
+    if (!peer)
+      peer = FrameworkElementAutomationPeer::CreatePeerForElement(scroll_);
+    if (peer) {
+      const auto count = batch_ids_.size();
+      const auto message =
+          count == 0 ? std::wstring(L"Tab selection cleared")
+                     : std::to_wstring(count) +
+                           (count == 1 ? L" tab selected" : L" tabs selected");
+      peer.RaiseNotificationEvent(AutomationNotificationKind::Other,
+                                  AutomationNotificationProcessing::MostRecent,
+                                  message, L"Aven.SidebarSelection");
+    }
+  }
+
+  using BatchMenuCommit = std::shared_ptr<std::function<void()>>;
+  void PopulateBatchMenu(const MenuFlyout& menu,
+                         const std::string& key,
+                         uint32_t fixed,
+                         const BatchMenuCommit& commit) {
+    while (menu.Items().Size() > fixed)
+      menu.Items().RemoveAtEnd();
+    if (!InBatch(key))
+      return;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto epoch = batch_generation_;
+    const auto ticket = batch_ticket_;
+    const auto space = batch_space_;
+    const auto folders = batch_folders_, spaces = batch_spaces_;
+    const auto current = [this, life, epoch, ticket] {
+      return !life.expired() && epoch == batch_generation_ &&
+             ticket == batch_ticket_ && !batch_pending_;
+    };
+    const auto prepare = [this, current, commit](const MenuFlyoutItem& item,
+                                                 BatchDestination destination) {
+      item.Click([this, current, commit, destination](auto&&, auto&&) {
+        if (current()) {
+          *commit = [this, current, destination] {
+            if (current())
+              QueueBatch(destination);
+          };
+        }
+      });
+    };
+    MenuFlyoutItem close;
+    close.Text(CloseSelectionLabel());
+    close.IsEnabled(ticket && !batch_pending_);
+    prepare(close, {});
+    menu.Items().Append(close);
+    const auto add = [&](const MenuFlyoutSubItem& submenu,
+                         const std::wstring& label,
+                         BatchDestination destination) {
+      MenuFlyoutItem item;
+      item.Text(hstring(label));
+      item.IsEnabled(current() && SendBatch(destination, true));
+      prepare(item, destination);
+      submenu.Items().Append(item);
+    };
+    MenuFlyoutSubItem move;
+    move.Text(L"Move Selected Tabs to");
+    add(move, L"Essentials", {BatchPlacement::kEssentials, space, {}, {}});
+    add(move, L"Pins", {BatchPlacement::kPins, space, {}, {}});
+    add(move, L"Tabs", {BatchPlacement::kTabs, space, {}, {}});
+    if (!folders.empty())
+      move.Items().Append(MenuFlyoutSeparator());
+    for (const auto& [id, name] : folders)
+      add(move, name, {BatchPlacement::kFolder, space, id, {}});
+    menu.Items().Append(move);
+    if (!spaces.empty()) {
+      MenuFlyoutSubItem other;
+      other.Text(L"Move Selected Tabs to Space");
+      for (const auto& [id, name] : spaces)
+        add(other, name, {BatchPlacement::kTabs, id, {}, {}});
+      menu.Items().Append(other);
+    }
+    if (life.expired())
+      return;
+    menu.Items().Append(MenuFlyoutSeparator());
+    AppendSelectionToggle(menu, key, true);
+    MenuFlyoutItem clear;
+    clear.Text(L"Deselect Tabs");
+    clear.Click([this, life, epoch](auto&&, auto&&) {
+      if (!life.expired() && epoch == batch_generation_)
+        DeselectTabs();
+    });
+    menu.Items().Append(clear);
+  }
+
+  void SetTabStatus(const Button& button,
+                    const std::string& key,
+                    bool active) const {
+    std::wstring status = active ? L"Selected" : L"";
+    if (InBatch(key)) {
+      status = active ? L"Active, in tab selection, " : L"In tab selection, ";
+      status += std::to_wstring(batch_ids_.size()) + L" selected";
+    }
+    Automation::AutomationProperties::SetItemStatus(button, hstring(status));
+  }
+
+  void SetBatchMenu(const Button& button,
+                    const std::string& key,
+                    bool active,
+                    BatchMenu& menus,
+                    bool pane = false) {
+    if (!button)
+      return;
+    const bool selected = InBatch(key);
+    SetTabStatus(button, key, active);
+    if (selected) {
+      if (menus.group && button.ContextFlyout() == menus.group)
+        return;
+      menus.original = button.ContextFlyout();
+      menus.group = MenuFlyout();
+      // Explicit split commands keep the original whole-group target and
+      // prepare/commit protocol even when the inline × acts on a selection.
+      if (pane && split_actions_.query) {
+        AddPinnedSplitItems(menus.group, key, button, true);
+        menus.group.Items().Append(MenuFlyoutSeparator());
+      }
+      const auto fixed = menus.group.Items().Size();
+      menus.group.Items().Append(MenuFlyoutItem());
+      const auto commit = std::make_shared<std::function<void()>>();
+      menus.group.Opening([this, life = std::weak_ptr<int>(lifetime_), key,
+                           commit, weak = make_weak(menus.group), fixed,
+                           anchor = make_weak(button)](auto&&, auto&&) {
+        const auto popup = weak.get();
+        const auto source = anchor.get();
+        if (!life.expired() && popup && source &&
+            source.ContextFlyout() == popup)
+          PopulateBatchMenu(popup, key, fixed, commit);
+      });
+      // A menu is a competing command surface until its popup has closed.
+      menus.group.Closed([commit](auto&&, auto&&) {
+        if (auto run = std::exchange(*commit, nullptr))
+          run();
+      });
+      button.ContextFlyout(menus.group);
+    } else if (menus.group) {
+      if (button.ContextFlyout() == menus.group)
+        button.ContextFlyout(menus.original);
+      menus = {};
+    }
+  }
+
+  void PaintBatch() {
+    if (last_.size() != controls_.size())
+      return;
+    for (size_t i = 0; i < last_.size(); ++i) {
+      const auto& row = last_[i];
+      auto& control = controls_[i];
+      if (row.kind == SidebarRowKind::kSplit) {
+        if (control.pane_buttons.size() != row.panes.size())
+          continue;
+        control.pane_batch.resize(row.panes.size());
+        for (size_t j = 0; j < row.panes.size(); ++j)
+          SetBatchMenu(control.pane_buttons[j], row.panes[j].id,
+                       row.panes[j].selected, control.pane_batch[j], true);
+        RefreshSplitVisual(row, control);
+      } else if (BatchRow(row.kind)) {
+        SetBatchMenu(control.button, row.id, row.selected, control.batch);
+        RefreshCloseLabel(row, control.close);
+        if (row.kind == SidebarRowKind::kEssential)
+          UpdateEssentialBrushes(row, control);
+        else
+          RefreshTabVisual(row, control, false);
+      }
+    }
+  }
+
   struct RowControls {
+    BatchMenu batch;
+    std::vector<BatchMenu> pane_batch;
     std::shared_ptr<integrations::Preview> preview;
     Grid root{nullptr};
     FrameworkElement drop_target{nullptr};
@@ -3430,6 +3977,10 @@ class SidebarSpaces {
            hover = style_.essential_hover().Color(),
            pressed = style_.essential_pressed().Color(),
            outline = style_.clear().Color();
+      if (!row.selected && InBatch(row.id)) {
+        fill = hover = style_.primary().Color();
+        fill.A = hover.A = 36;
+      }
       if (row.selected) {
         const bool tinted = !style_.high_contrast() && !palette.empty();
         const auto accent =
@@ -3450,8 +4001,7 @@ class SidebarSpaces {
       control.essential_pressed.GradientStops().GetAt(i).Color(pressed);
       control.essential_outline.GradientStops().GetAt(i).Color(outline);
     }
-    Automation::AutomationProperties::SetItemStatus(
-        control.button, row.selected ? L"Selected" : L"");
+    SetTabStatus(control.button, row.id, row.selected);
   }
 
   void UpdateTabBodyBrushes(RowControls& control, bool hover) const {
@@ -3478,7 +4028,7 @@ class SidebarSpaces {
     control.button.CornerRadius(
         Radius(away ? appearance::kSidebarButtonCornerRadius
                     : appearance::kTabRowCornerRadius));
-    const bool body_hover = away && !row.selected;
+    const bool body_hover = away && !row.selected && !InBatch(row.id);
     UpdateTabBodyBrushes(control, body_hover);
     if (away) {
       if (!control.away_visual) {
@@ -3511,7 +4061,9 @@ class SidebarSpaces {
       SidebarHoverTransition(control.root);
     else
       control.root.BackgroundTransition(nullptr);
-    control.root.Background(row.selected               ? style_.selected()
+    control.root.Background(row.selected ? style_.selected()
+                            : InBatch(row.id)
+                                ? Brush(style_.primary().Color(), 0.10)
                             : control.hovered && !away ? style_.row_hover()
                                                        : style_.clear());
     control.root.CornerRadius(Radius(appearance::kTabRowCornerRadius));
@@ -3888,6 +4440,8 @@ class SidebarSpaces {
     std::vector<DragShift> shifted;
     std::vector<SourceAccessibility> accessibility;
     double source_opacity = 1;
+    uint64_t batch_epoch = 0;
+    std::vector<std::pair<UIElement, double>> companions;
     std::vector<PlacementIntent> placements;
     std::vector<DropArea> areas, base_areas;
     std::optional<DropIntent> essential_slot;
@@ -4255,8 +4809,12 @@ class SidebarSpaces {
     }
     Automation::AutomationProperties::SetAccessibilityView(
         element, Automation::Peers::AccessibilityView::Raw);
-    if (const auto control = element.try_as<Control>())
-      control.IsTabStop(false);
+    if (const auto control = element.try_as<Control>()) {
+      // Keep the focused batch source focused while its ghost is visible.
+      // All other tab stops are restored together with their source opacity.
+      if (!drag_->batch_epoch || control.FocusState() == FocusState::Unfocused)
+        control.IsTabStop(false);
+    }
     for (int i = 0; i < VisualTreeHelper::GetChildrenCount(element); ++i) {
       if (const auto child =
               VisualTreeHelper::GetChild(element, i).try_as<UIElement>())
@@ -4356,6 +4914,21 @@ class SidebarSpaces {
       drag.source_opacity = face.Opacity();
       face.Opacity(drag.source_opacity * 0.35);
       MaskDragSource(face);
+    }
+    if (drag.batch_epoch) {
+      const auto mute = [&](const UIElement& element, const std::string& key) {
+        if (element && key != drag.id && InBatch(key)) {
+          drag.companions.emplace_back(element, element.Opacity());
+          element.Opacity(element.Opacity() * .35);
+        }
+      };
+      for (size_t i = 0; i < last_.size(); ++i) {
+        const auto& row = last_[i];
+        if (BatchRow(row.kind))
+          mute(controls_[i].root, row.id);
+        for (size_t j = 0; j < row.panes.size(); ++j)
+          mute(controls_[i].pane_tiles[j], row.panes[j].id);
+      }
     }
     drag_trace(263);
     drag_trace(264);
@@ -4462,7 +5035,7 @@ class SidebarSpaces {
     const auto destination_ids = EssentialPreviewIDs(drop);
     auto ids = destination_ids;
     const bool reserve_source =
-        drag_->source_kind == SidebarRowKind::kEssential;
+        drag_->batch_epoch || drag_->source_kind == SidebarRowKind::kEssential;
     if (reserve_source) {
       ids.clear();
       for (const auto& row : last_) {
@@ -4744,13 +5317,23 @@ class SidebarSpaces {
            suppressed_click_ == id;
   }
 
+  // A ticketed member in another window has no single-row reorder profile.
+  // A batch uses its own membership, owner and native placement validation.
+  bool BatchDragSource(const Row& row, uint64_t epoch) const {
+    return epoch && epoch == batch_generation_ && !batch_pending_ &&
+           batch_ticket_ && pinned() && !private_mode_ && row.ticket &&
+           row.split_id.empty() && BatchRow(row.kind) && InBatch(row.id);
+  }
+
   bool IsCurrentTabDragControl(std::string_view id,
-                               const Button& button) const {
+                               const Button& button,
+                               uint64_t batch_epoch) const {
     if (!button || !button.IsEnabled() ||
         button.Visibility() != Visibility::Visible)
       return false;
     const auto row = std::ranges::find(last_, id, &Row::id);
-    if (row == last_.end() || !Draggable(*row))
+    if (row == last_.end() ||
+        !(batch_epoch ? BatchDragSource(*row, batch_epoch) : Draggable(*row)))
       return false;
     const auto& control = controls_[row - last_.begin()];
     return control.root &&
@@ -4772,6 +5355,9 @@ class SidebarSpaces {
       return nullptr;
     const auto source = drag_->source_control.get();
     if (drag_->split_source) {
+      if (drag_->batch_epoch &&
+          !BatchDragSource(*drag_->split_source, drag_->batch_epoch))
+        return nullptr;
       if (!source || !source.IsEnabled() ||
           source.Visibility() != Visibility::Visible || !source.XamlRoot() ||
           source.XamlRoot() != viewport_.XamlRoot())
@@ -4787,7 +5373,7 @@ class SidebarSpaces {
     const auto row = std::ranges::find(last_, drag_->id, &Row::id);
     if (row == last_.end() || row->kind != drag_->source_kind ||
         row->ticket != drag_->source_ticket ||
-        !IsCurrentTabDragControl(drag_->id, source))
+        !IsCurrentTabDragControl(drag_->id, source, drag_->batch_epoch))
       return nullptr;
     const auto& control = controls_[row - last_.begin()];
     return (control.pin_return == source) == drag_->source_return ? source
@@ -4825,13 +5411,53 @@ class SidebarSpaces {
     const auto point = args.GetCurrentPoint(viewport_);
     if (!point.Properties().IsLeftButtonPressed())
       return;
+    if (batch_pending_)
+      return;
     const auto row = std::ranges::find(last_, id, &Row::id);
-    if (row == last_.end() || !Draggable(*row))
+    const uint64_t batch_epoch = InBatch(id) ? batch_generation_ : 0;
+    if (row == last_.end() && batch_epoch) {
+      // A selected sidebar pane has no standalone row. Use its mounted
+      // button as the drag source without arming a renderer split operation.
+      for (size_t i = 0; i < last_.size(); ++i) {
+        const auto& panes = last_[i].panes;
+        const auto pane = std::ranges::find(panes, id, &Pane::id);
+        if (pane == panes.end() || !pane->ticket ||
+            controls_[i].pane_buttons[pane - panes.begin()] != button)
+          continue;
+        if (!HasDragPointerCapture(button, pointer.PointerId()) &&
+            !button.CapturePointer(pointer))
+          return;
+        drag_ = Drag{std::string(id),
+                     pointer.PointerId(),
+                     point.Position(),
+                     RowBounds(button),
+                     0,
+                     ++pointer_serial_};
+        drag_->split_source = Row{SidebarRowKind::kRegular,
+                                  pane->id,
+                                  last_[i].profile_id,
+                                  pane->title,
+                                  L"",
+                                  false,
+                                  false,
+                                  false,
+                                  false,
+                                  "",
+                                  {},
+                                  pane->ticket};
+        drag_->source_control = make_weak(button);
+        drag_->split_face = make_weak(button);
+        drag_->source_kind = SidebarRowKind::kRegular;
+        drag_->source_ticket = pane->ticket;
+        drag_->batch_epoch = batch_epoch;
+        drag_->location = point.Position();
+        return;
+      }
+    }
+    if (!IsCurrentTabDragControl(id, button, batch_epoch))
       return;
     const auto& control = controls_[row - last_.begin()];
     const auto grid = control.root;
-    if (!grid || !IsCurrentTabDragControl(id, button))
-      return;
     const auto source_kind = row->kind;
     const auto source_ticket = row->ticket;
     const bool source_return = control.pin_return == button;
@@ -4850,9 +5476,9 @@ class SidebarSpaces {
     std::vector<PlacementIntent> placements;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto prepare_placement = prepare_pinned_placement_;
-    if (pinned() && !prepare_placement)
-      return;
-    if (pinned() && prepare_placement) {
+    if (pinned() && !batch_epoch) {
+      if (!prepare_placement)
+        return;
       const auto source_ready =
           prepare_placement(std::string(id), source_ticket,
                             PinnedTabPlacement::kBefore, std::string(id));
@@ -4878,7 +5504,7 @@ class SidebarSpaces {
         return;
     }
     if (revision != reorder_revision_ || !can_reorder_ || !can_reorder_() ||
-        !IsCurrentTabDragControl(id, button))
+        !IsCurrentTabDragControl(id, button, batch_epoch))
       return;
     const auto current_row = std::ranges::find(last_, id, &Row::id);
     if (current_row == last_.end() || current_row->kind != source_kind ||
@@ -4894,6 +5520,7 @@ class SidebarSpaces {
     QueueScrollRefresh();
     drag_ = Drag{std::string(id), pointer.PointerId(), point.Position(),
                  RowBounds(grid), generation,          ++pointer_serial_};
+    drag_->batch_epoch = batch_epoch;
     drag_->placements = std::move(placements);
     drag_->source_control = make_weak(button);
     drag_->source_kind = source_kind;
@@ -5002,11 +5629,11 @@ class SidebarSpaces {
       const auto hit_bounds = clip(hit, scrolling);
       drop.hit_area = hit_bounds.Width * hit_bounds.Height;
       const float edge = std::min(7.0f, frame.Height / 4);
-      if (pinned() && !private_mode_ && !drag_->split_source &&
+      if (!drag_->batch_epoch && pinned() && !private_mode_ &&
+          !drag_->split_source &&
           (row.kind == SidebarRowKind::kRegular ||
            row.kind == SidebarRowKind::kSplit) &&
-          point.Y > frame.Y + edge &&
-          point.Y < frame.Y + frame.Height - edge) {
+          point.Y > frame.Y + edge && point.Y < frame.Y + frame.Height - edge) {
         const auto source = DragSourceRow();
         drop.split_join = source ? SidebarSplitJoinPosition(row, *source,
                                                              point, frame)
@@ -5040,7 +5667,7 @@ class SidebarSpaces {
         continue;
       const auto prepared = std::ranges::find(drag_->placements, area.placement,
                                               &PlacementIntent::placement);
-      if (prepared == drag_->placements.end())
+      if (!drag_->batch_epoch && prepared == drag_->placements.end())
         continue;
       DropIntent drop{{},
                       {},
@@ -5048,7 +5675,7 @@ class SidebarSpaces {
                       false,
                       area.placement == PinnedTabPlacement::kEssentials,
                       !area.line,
-                      prepared->ticket,
+                      drag_->batch_epoch ? 0 : prepared->ticket,
                       area.placement};
       drop.priority = area.priority;
       drop.hit_area = hit.Width * hit.Height;
@@ -5072,7 +5699,8 @@ class SidebarSpaces {
         ptrdiff_t remaining = 0;
         for (const auto& member : last_) {
           if (member.kind != SidebarRowKind::kEssential ||
-              member.id == drag_->id)
+              member.id == drag_->id ||
+              (drag_->batch_epoch && InBatch(member.id)))
             continue;
           // Existing Essentials need an anchored reorder, including the tail.
           drop.after = remaining++ != slot;
@@ -5091,9 +5719,105 @@ class SidebarSpaces {
     return best;
   }
 
+  std::optional<BatchDestination> BatchDrop(const DropIntent& drop) const {
+    if (!drag_ || !drag_->batch_epoch ||
+        batch_generation_ != drag_->batch_epoch || !InBatch(drag_->id) ||
+        drop.split_join)
+      return std::nullopt;
+    BatchDestination target{BatchPlacement::kTabs, batch_space_, {}, {}};
+    switch (drop.operation) {
+      case PinnedTabPlacement::kEssentials:
+        target.placement = BatchPlacement::kEssentials;
+        return target;
+      case PinnedTabPlacement::kTabs:
+        return target;
+      case PinnedTabPlacement::kPins:
+        target.placement = BatchPlacement::kPins;
+        return target;
+      case PinnedTabPlacement::kFolderFirst:
+      case PinnedTabPlacement::kFolder:
+        target.placement = BatchPlacement::kFolder;
+        target.folder = drop.anchor;
+        if (drop.operation == PinnedTabPlacement::kFolderFirst) {
+          auto folder = std::ranges::find(last_, drop.anchor, &Row::id);
+          if (folder == last_.end() || folder->kind != SidebarRowKind::kFolder)
+            return std::nullopt;
+          while (++folder != last_.end() &&
+                 folder->kind == SidebarRowKind::kFolderTab) {
+            if (!InBatch(folder->id)) {
+              target.before = folder->id;
+              break;
+            }
+          }
+        }
+        return target;
+      default:
+        break;
+    }
+    auto anchor = std::ranges::find(last_, drop.anchor, &Row::id);
+    if (anchor == last_.end() || InBatch(anchor->id))
+      return std::nullopt;
+    if (anchor->kind == SidebarRowKind::kPin ||
+        anchor->kind == SidebarRowKind::kFolder)
+      target.placement = BatchPlacement::kPins;
+    else if (anchor->kind == SidebarRowKind::kEssential)
+      target.placement = BatchPlacement::kEssentials;
+    else if (anchor->kind == SidebarRowKind::kFolderTab) {
+      auto parent = anchor;
+      while (parent != last_.begin() &&
+             parent->kind == SidebarRowKind::kFolderTab)
+        --parent;
+      if (parent->kind != SidebarRowKind::kFolder)
+        return std::nullopt;
+      target.placement = BatchPlacement::kFolder;
+      target.folder = parent->id;
+    }
+    if (drop.after)
+      ++anchor;
+    for (; anchor != last_.end(); ++anchor) {
+      if (target.placement == BatchPlacement::kFolder &&
+          anchor->kind != SidebarRowKind::kFolderTab)
+        break;
+      if (InBatch(anchor->id))
+        continue;
+      const auto kind = anchor->kind;
+      if ((target.placement == BatchPlacement::kTabs &&
+           (kind == SidebarRowKind::kRegular ||
+            kind == SidebarRowKind::kSplit)) ||
+          (target.placement == BatchPlacement::kPins &&
+           (kind == SidebarRowKind::kPin || kind == SidebarRowKind::kFolder)) ||
+          (target.placement == BatchPlacement::kEssentials &&
+           kind == SidebarRowKind::kEssential) ||
+          target.placement == BatchPlacement::kFolder) {
+        target.before = anchor->id;
+        break;
+      }
+    }
+    return target;
+  }
+
   std::optional<DropIntent> PrepareDrop(std::optional<DropIntent> drop) {
     if (!drop || !drag_)
       return std::nullopt;
+    if (drag_->batch_epoch) {
+      const auto destination = BatchDrop(*drop);
+      if (!destination)
+        return std::nullopt;
+      const auto& previous = drag_->prepared_drop;
+      if (!previous || previous->anchor != drop->anchor ||
+          previous->operation != drop->operation ||
+          previous->after != drop->after) {
+        drag_->prepared_drop = drop;
+        const auto serial = drag_->serial;
+        const auto life = std::weak_ptr<int>(lifetime_);
+        const bool valid = SendBatch(*destination, true);
+        if (life.expired() || !drag_ || drag_->serial != serial ||
+            drag_->batch_epoch != batch_generation_)
+          return std::nullopt;
+        drag_->prepared_drop_valid = valid;
+      }
+      return drag_->prepared_drop_valid ? drop : std::nullopt;
+    }
     if ((drop->ticket && !drag_->split_source && !drop->split_join) ||
         !pinned()) {
       drop->legacy = !pinned();
@@ -5263,6 +5987,8 @@ class SidebarSpaces {
   }
 
   bool PreviewWindowDrag(bool released) {
+    if (drag_ && drag_->batch_epoch)
+      return false;
     const auto row = DragSourceRow();
     if (!drag_ || private_mode_ || drag_->split_source || !row ||
         row->kind != SidebarRowKind::kRegular || row->pinned ||
@@ -5381,7 +6107,10 @@ class SidebarSpaces {
     face.slash.Foreground(style_.secondary());
     Grid::SetColumn(face.slash, 1);
     content.Children().Append(face.slash);
-    face.title.Text(row.title);
+    face.title.Text(drag_ && drag_->batch_epoch
+                        ? hstring(std::to_wstring(batch_ids_.size()) +
+                                  (batch_ids_.size() == 1 ? L" tab" : L" tabs"))
+                        : hstring(row.title));
     face.title.FontSize(13);
     face.title.FontWeight(Windows::UI::Text::FontWeights::Medium());
     face.title.TextTrimming(TextTrimming::CharacterEllipsis);
@@ -5579,7 +6308,8 @@ class SidebarSpaces {
       if (!drag_trace_lifetime.expired())
         TraceSidebarPublish(stage, kind);
     };
-    const bool tile = drop && drop->tile;
+    // A group keeps its count legible, including over a narrow Essential.
+    const bool tile = !drag_->batch_epoch && drop && drop->tile;
     const bool first_preview = !drag_->preview_tile.has_value();
     if (first_preview) {
       ghost_face_ = DragVisual(source, tile);
@@ -6241,14 +6971,16 @@ class SidebarSpaces {
     drag_trace(202);
     drag_->location = point;
     const auto source = DragSourceRow();
-    if (!source || !Draggable(*source)) {
+    if (!source || (!drag_->batch_epoch && !Draggable(*source))) {
       CancelDrag();
       return;
     }
     if (!drag_->started) {
       if (!drag_->threshold_crossed)
         return;
-      StartDragRow(static_cast<size_t>(source - last_.data()));
+      StartDragRow(drag_->split_source
+                       ? last_.size()
+                       : static_cast<size_t>(source - last_.data()));
       if (lifetime.expired() || !DragActive() || drag_->serial != serial ||
           drag_->released)
         return;
@@ -6295,6 +7027,8 @@ class SidebarSpaces {
   }
 
   uint64_t PreviewSplitDrop(bool released) {
+    if (drag_ && drag_->batch_epoch)
+      return 0;
     if (!pinned() || !drag_ || !drag_->started || drag_->canceled ||
         !split_drop_.preview ||
         (drag_->serial >= (uint64_t{1} << 63) && !drag_->split_source))
@@ -6449,7 +7183,7 @@ class SidebarSpaces {
     }
     if (!drag_->started) {
       const auto source = std::ranges::find(last_, drag_->id, &Row::id);
-      if (source == last_.end()) {
+      if (source == last_.end() && !drag_->split_source) {
         CancelDrag();
         EndDrag();
         return;
@@ -6539,6 +7273,13 @@ class SidebarSpaces {
     const auto source = DragSourceRow();
     if (!drop || !source) {
       CancelDrag();
+      EndDrag();
+      return;
+    }
+    if (drag_->batch_epoch) {
+      const auto destination = BatchDrop(*drop);
+      if (destination)
+        QueueBatch(*destination);
       EndDrag();
       return;
     }
@@ -6673,6 +7414,14 @@ class SidebarSpaces {
       }
     }
     drag_->accessibility.clear();
+    for (const auto& [element, opacity] : drag_->companions) {
+      try {
+        element.Opacity(opacity);
+      } catch (const hresult_error&) {
+        // Continue restoring surviving rows after a sidebar refresh.
+      }
+    }
+    drag_->companions.clear();
     try {
       if (drag_->split_source) {
         if (const auto face = drag_->split_face.get())
@@ -6761,7 +7510,7 @@ class SidebarSpaces {
           });
     }
     const auto split_finished =
-        drag_->split_source ? split_drop_.finished : nullptr;
+        !drag_->split_tab.empty() ? split_drop_.finished : nullptr;
     const auto split_serial = drag_->serial;
     if (drag_->split_source) {
       if (const auto source = drag_->source_control.get())
@@ -6828,7 +7577,6 @@ class SidebarSpaces {
           button.IsEnabled(pane.ticket != 0);
           const auto& close = control.pane_closes[index];
           close.IsEnabled(pane.ticket != 0);
-          Name(close, hstring(L"Close " + text));
         }
         const auto label = hstring(text);
         Name(button, label);
@@ -6844,8 +7592,9 @@ class SidebarSpaces {
             AddPinnedDuplicateItem(menu, pane.id, button);
           if (split_actions_.query)
             AddPinnedSplitItems(menu, pane.id, button, true);
-          button.ContextFlyout(
-              duplicate_tab_ || split_actions_.query ? menu : nullptr);
+          if (resolve_selection_)
+            AppendSelectionToggle(menu, pane.id, false);
+          button.ContextFlyout(menu.Items().Size() ? menu : nullptr);
         }
         if (control.pane_visuals.size() < row.panes.size())
           control.pane_visuals.resize(row.panes.size());
@@ -6854,8 +7603,7 @@ class SidebarSpaces {
         if (button.Content() != content)
           button.Content(content);
         button.Background(style_.clear());
-        Automation::AutomationProperties::SetItemStatus(
-            button, pane.selected ? L"Selected" : L"");
+        SetTabStatus(button, pane.id, pane.selected);
       }
       if (pinned()) {
         RefreshSplitVisual(row, control);
@@ -6946,18 +7694,22 @@ class SidebarSpaces {
           control.pin_return.Visibility(pin_return ? Visibility::Visible
                                                    : Visibility::Collapsed);
         }
-        if (control.close) {
-          const auto action = pinned() && IsReturnPin(row)
-                                  ? PinCloseTitle(row.remove_pin)
-                                  : L"Close";
-          const hstring name(action + std::wstring(L" ") + row.title);
-          Name(control.close, name);
-          ToolTipService::SetToolTip(control.close, box_value(name));
-        }
+        RefreshCloseLabel(row, control.close);
         break;
     }
-    Automation::AutomationProperties::SetItemStatus(
-        button, row.selected ? L"Selected" : L"");
+    SetTabStatus(button, row.id, row.selected);
+  }
+
+  void RefreshCloseLabel(const Row& row, const Button& close) const {
+    if (!close)
+      return;
+    const auto action =
+        pinned() && IsReturnPin(row) ? PinCloseTitle(row.remove_pin) : L"Close";
+    const auto name = InBatch(row.id)
+                          ? CloseSelectionLabel()
+                          : hstring(action + std::wstring(L" ") + row.title);
+    Name(close, name);
+    ToolTipService::SetToolTip(close, box_value(name));
   }
 
   Grid RefreshSplitLabel(TabVisual& visual,
@@ -6995,10 +7747,11 @@ class SidebarSpaces {
     const bool focused =
         std::ranges::any_of(control.pane_buttons, HeadingFocused);
     SidebarHoverTransition(control.root);
-    control.root.Background(Brush(style_.primary().Color(), active ? 0.16
-                                                            : control.hovered
-                                                                ? 0.10
-                                                                : 0));
+    const bool selected = SplitHasSelection(row);
+    control.root.Background(
+        Brush(style_.primary().Color(), active                         ? 0.16
+                                        : control.hovered && !selected ? 0.10
+                                                                       : 0));
     const auto reveal = [&](const Button& button, bool available) {
       const bool visible =
           available && (control.hovered || focused || HeadingFocused(button));
@@ -7012,14 +7765,25 @@ class SidebarSpaces {
     };
     for (size_t i = 0; i < row.panes.size(); ++i) {
       control.pane_tiles[i].Background(
-          Brush(style_.primary().Color(),
-                active ? row.panes[i].selected ? 0.15 : 0.08 : 0));
+          Brush(style_.primary().Color(), row.panes[i].selected      ? 0.15
+                                          : InBatch(row.panes[i].id) ? 0.12
+                                          : active                   ? 0.08
+                                                                     : 0));
       control.pane_tiles[i].ColumnDefinitions().GetAt(1).Width(
           {active                      ? 23.0
            : i + 1 == row.panes.size() ? 26.0
                                        : 0.0,
            GridUnitType::Pixel});
-      reveal(control.pane_closes[i], active);
+      const auto& close = control.pane_closes[i];
+      const auto label =
+          InBatch(row.panes[i].id)
+              ? CloseSelectionLabel()
+              : hstring(L"Close Split pane " + row.panes[i].title + L", pane " +
+                        std::to_wstring(i + 1) + L" of " +
+                        std::to_wstring(row.panes.size()));
+      Name(close, label);
+      ToolTipService::SetToolTip(close, box_value(label));
+      reveal(close, active);
       if (i < control.pane_separators.size()) {
         control.pane_separators[i].Background(
             Brush(style_.primary().Color(), 0.16));
@@ -7029,11 +7793,18 @@ class SidebarSpaces {
     }
     if (control.split_close) {
       const bool permitted =
-          !row.panes.empty() && split_actions_.query &&
-          split_actions_.query(row.panes.front().id, row.panes.front().ticket,
-                               PinnedSplitAction::kCloseGroup, "");
-      const hstring help(L"Close all " + std::to_wstring(row.panes.size()) +
-                         L" tabs in this Split View");
+          selected ? batch_ticket_ && !batch_pending_
+                   : !row.panes.empty() && split_actions_.query &&
+                         split_actions_.query(
+                             row.panes.front().id, row.panes.front().ticket,
+                             PinnedSplitAction::kCloseGroup, "");
+      const hstring label =
+          selected ? CloseSelectionLabel() : hstring(L"Close Split View");
+      Name(control.split_close, label);
+      const hstring help =
+          selected ? label
+                   : hstring(L"Close all " + std::to_wstring(row.panes.size()) +
+                             L" tabs in this Split View");
       Automation::AutomationProperties::SetHelpText(control.split_close, help);
       ToolTipService::SetToolTip(control.split_close, box_value(help));
       control.split_close.IsEnabled(permitted);
@@ -7042,15 +7813,20 @@ class SidebarSpaces {
   }
 
   void InvokeSplitGroupClose(const Button& sender) {
-    if (!sender.IsEnabled() || !split_actions_.prepare ||
-        !split_actions_.commit || !split_actions_.can_commit ||
-        !split_actions_.can_commit())
+    if (!sender.IsEnabled())
       return;
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
       const auto& row = last_[i];
       if (row.kind == SidebarRowKind::kSplit &&
           controls_[i].split_close == sender && !row.panes.empty() &&
           std::ranges::none_of(row.panes, &Pane::selected)) {
+        if (SplitHasSelection(row)) {
+          CloseSelection();
+          return;
+        }
+        if (!split_actions_.prepare || !split_actions_.commit ||
+            !split_actions_.can_commit || !split_actions_.can_commit())
+          return;
         const auto token = split_actions_.prepare(
             row.panes.front().id, row.panes.front().ticket,
             PinnedSplitAction::kCloseGroup, "");
@@ -7230,6 +8006,8 @@ class SidebarSpaces {
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     if (pinned()) {
+      if (!manager_menu_ && !tabs_only_ && !private_mode_)
+        TrackTabModifiers(button);
       button.Click([this, id = row.id](const auto& sender, auto&&) {
         if (!TabClickBlocked(id))
           InvokePinnedRow(sender.template as<Button>(), id,
@@ -7373,6 +8151,10 @@ class SidebarSpaces {
       button.HorizontalAlignment(HorizontalAlignment::Stretch);
       button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
       if (pinned()) {
+        if (interactive && !manager_menu_ && !tabs_only_ && !private_mode_) {
+          TrackTabModifiers(button);
+          AddTabDrag(button, pane.id);
+        }
         if (interactive)
           button.Click([this, id = pane.id](const auto& sender, auto&&) {
             InvokePinnedRow(sender.template as<Button>(), id,
@@ -7648,6 +8430,66 @@ class SidebarSpaces {
     return close;
   }
 
+  DWORD mouse_press_time_ = 0;
+  WPARAM mouse_modifiers_ = 0;
+  weak_ref<Button> pressed_tab_;
+  Windows::System::VirtualKeyModifiers pressed_keys_{};
+  void TrackTabModifiers(const Button& button) {
+    using namespace Input;
+    // WinUI can deliver Click after the corresponding key-up. Use the
+    // modifiers that belonged to this specific mouse press.
+    button.AddHandler(
+        UIElement::PointerPressedEvent(),
+        box_value(PointerEventHandler(
+            [this, life = std::weak_ptr<int>(lifetime_)](
+                const auto& sender, const PointerRoutedEventArgs& args) {
+              if (life.expired())
+                return;
+              pressed_tab_ = make_weak(sender.template as<Button>());
+              using Modifiers = Windows::System::VirtualKeyModifiers;
+              pressed_keys_ = args.KeyModifiers();
+              if (GetTickCount() - mouse_press_time_ <= GetDoubleClickTime()) {
+                if (mouse_modifiers_ & MK_CONTROL)
+                  pressed_keys_ |= Modifiers::Control;
+                if (mouse_modifiers_ & MK_SHIFT)
+                  pressed_keys_ |= Modifiers::Shift;
+              }
+              mouse_modifiers_ = 0;
+            })),
+        true);
+    button.AddHandler(
+        UIElement::PointerReleasedEvent(),
+        box_value(PointerEventHandler(
+            [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+              if (!life.expired())
+                pressed_tab_ = {};
+            })),
+        true);
+  }
+
+  bool HandleSelectionClick(const Button& button,
+                            std::string_view id,
+                            bool close) {
+    if (!resolve_selection_)
+      return false;
+    if (close)
+      return InBatch(id) && CloseSelection();
+    using Modifiers = Windows::System::VirtualKeyModifiers;
+    const auto keys =
+        pressed_tab_.get() == button ? pressed_keys_ : Modifiers::None;
+    pressed_tab_ = {};
+    const bool range = (keys & Modifiers::Shift) != Modifiers::None ||
+                       (GetKeyState(VK_SHIFT) & 0x8000);
+    const bool toggle = (keys & Modifiers::Control) != Modifiers::None ||
+                        (GetKeyState(VK_CONTROL) & 0x8000);
+    if (range || toggle) {
+      ResolveBatch(id, (toggle ? 1 : 0) | (range ? 2 : 0));
+      return true;
+    }
+    DeselectTabs();
+    return false;
+  }
+
   void InvokePinnedRow(const Button& button,
                        std::string_view id,
                        PinnedSidebarAction action) {
@@ -7661,6 +8503,10 @@ class SidebarSpaces {
       if (row.id == id &&
           (button == (close ? control.close : control.button) ||
            (!close && row.quick_view && button == control.quick_view))) {
+        if ((close || (action == PinnedSidebarAction::kSelect &&
+                       button == control.button)) &&
+            HandleSelectionClick(button, id, close))
+          return;
         DispatchPinnedAction(action, id,
                              close && IsReturnPin(row) ? row.pin_close_ticket
                                                        : row.ticket);
@@ -7673,6 +8519,10 @@ class SidebarSpaces {
              (!close && row.panes[pane].quick_view &&
               pane < control.pane_quick_views.size() &&
               button == control.pane_quick_views[pane]))) {
+          if ((close || (action == PinnedSidebarAction::kSelect &&
+                         button == control.pane_buttons[pane])) &&
+              HandleSelectionClick(button, id, close))
+            return;
           if (close && split_actions_.prepare) {
             if (!split_actions_.commit || !split_actions_.can_commit ||
                 !split_actions_.can_commit())
@@ -8537,7 +9387,8 @@ class SidebarSpaces {
     control.split_menu = split;
     control.pin_close_menu_ticket = row.pin_close_ticket;
     if (!pin && !rename && !move && !duplicate && !window && !placement &&
-        !split && !return_ticket && !row.pin_close_ticket) {
+        !split && !return_ticket && !row.pin_close_ticket &&
+        !resolve_selection_) {
       control.button.ContextFlyout(nullptr);
       return;
     }
@@ -8570,6 +9421,8 @@ class SidebarSpaces {
       AddPinnedReturnItem(menu, row.id, control.button);
     if (row.pin_close_ticket)
       AddPinnedPinCloseItem(menu, row, control.button);
+    if (resolve_selection_)
+      AppendSelectionToggle(menu, row.id, false);
     menu.Opening([this, lifetime = std::weak_ptr<int>(lifetime_),
                   owner = pinned_owner_, id = row.id,
                   anchor = make_weak(control.button),

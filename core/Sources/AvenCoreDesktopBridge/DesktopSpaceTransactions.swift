@@ -3,6 +3,9 @@ import Foundation
 
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
+    case closeSelection = 10, moveSelection = 11
+
+    var isSelection: Bool { self == .closeSelection || self == .moveSelection }
 }
 
 extension DesktopWorkspace {
@@ -13,7 +16,7 @@ extension DesktopWorkspace {
     ) throws -> SpaceProfilePlan {
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            [.deleteSpace, .createSpace, .transfer, .groupTabs].contains(operation)
+            operation.isSelection || [.deleteSpace, .createSpace, .transfer, .groupTabs].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
         let sourceWindow = window ?? primaryWindowID
@@ -26,7 +29,37 @@ extension DesktopWorkspace {
         let purpose: DesktopSpaceAuthentication.Purpose?
         var transferPlacement = placement
         var transferBefore = before
-        if operation == .groupTabs {
+        var selection: DesktopSidebarBatch?
+        if operation.isSelection {
+            guard method == nil, moving == nil, let requested, let index = original.spaceIndex(requested)
+            else { throw WorkspaceStatus.invalid }
+            let source = original.spaces[index]
+            let batch = try DesktopSidebarBatch(name, in: source)
+            try batch.validate(in: original, destination: target ?? source.id, owner: self)
+            selection = batch
+            protection = nil
+            purpose = nil
+            if operation == .closeSelection {
+                guard target == nil, placement == nil, before == nil else { throw WorkspaceStatus.invalid }
+                space = requested
+                profile = source.profileID
+                retiring = batch.ids
+                try batch.close(in: &updated, index: index)
+            } else {
+                guard let target, let placement, let destination = original.spaces.first(where: { $0.id == target })
+                else { throw WorkspaceStatus.invalid }
+                space = target
+                profile = destination.profileID
+                let result = try batch.move(in: original, to: destination, placement: placement, before: before)
+                updated = result.workspace
+                for id in batch.ids {
+                    if let next = result.replacements[id] {
+                        retiring.append(id)
+                        replacements.append((id, next))
+                    }
+                }
+            }
+        } else if operation == .groupTabs {
             guard method == nil, let requested, let moving, let before,
                 let grouping = TabGrouping(moving: moving, beside: before, name: name, in: original),
                 grouping.sourceID == requested,
@@ -163,7 +196,8 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs: throw WorkspaceStatus.invalid
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .closeSelection, .moveSelection:
+                throw WorkspaceStatus.invalid
             }
         }
         var transferReplacement: (previous: UUID, next: UUID)?
@@ -217,6 +251,7 @@ extension DesktopWorkspace {
         plan.operation = operation
         plan.protection = protection
         plan.retiring = retiring
+        plan.selection = selection
         plan.transferReplacement = transferReplacement
         spaceProfilePlans[sourceWindow] = plan
         if let protection, let purpose {
@@ -249,6 +284,7 @@ extension DesktopWorkspace {
         guard let current = rawCommandSnapshot(in: window), current == plan.original else {
             throw WorkspaceStatus.invalid
         }
+        try plan.selection?.validate(in: current, destination: plan.space, owner: self)
         if plan.protection != nil {
             guard authenticated, let request = spaceAuthentication, request.token == token, request.window == window,
                 request.identity.space == plan.space, request.identity.profile == plan.profile,
@@ -261,9 +297,14 @@ extension DesktopWorkspace {
         }
         // Access-only revocation during this exact device prompt does not alter
         // the independent creation draft or its original durable Workspace.
-        let replacements = plan.replacements
+        // Cross-Space moves prune old selections. Only an in-place profile
+        // change rekeys tab selections throughout the session.
+        let replacements = plan.operation == .moveSelection ? [] : plan.replacements
+        let resetPins =
+            plan.operation == .closeSelection
+            ? plan.retiring.filter { plan.updated.tabLocation($0) != nil } : []
         _ = try mutate(
-            in: source,
+            in: source, deselectOutside: resetPins,
             replacingOutside: plan.transferReplacement.map { pair in { _ in pair } },
             replacingOutsideTabs: plan.transferReplacement == nil ? { $0 } : nil,
             changingProtection: [.protectSpace, .createPrivateSpace, .removeProtection].contains(plan.operation)
@@ -318,7 +359,9 @@ public func changeDesktopSpace(
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
         let prepared: DesktopWorkspace.SpaceProfilePlan
         if phase == 0 {
-            guard ticket.pointee == 0, authenticated == 0 else { throw WorkspaceStatus.invalid }
+            guard ticket.pointee == 0, authenticated == 0,
+                !operation.isSelection || placement == 3 || rawFolder.isEmpty
+            else { throw WorkspaceStatus.invalid }
             prepared = try owner.prepareSpaceChange(
                 in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: name,
                 method: method == 0 ? nil : method == 1 ? .deviceOwner : .password,

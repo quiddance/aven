@@ -1575,6 +1575,7 @@ class WindowsWindow final : public Desktop,
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
     spaces_manager_api_ = primary.spaces_manager_api_;
+    sidebar_selection_api_ = primary.sidebar_selection_api_;
     pinned_media_library_api_ = primary.pinned_media_library_api_;
     media_panel_api_ = primary.media_panel_api_;
     sidebar_favicons_ = primary.sidebar_favicons_;
@@ -2469,6 +2470,14 @@ class WindowsWindow final : public Desktop,
     const auto* manager = get_spaces ? get_spaces() : nullptr;
     if (ValidSpacesManagerApi(manager))
       spaces_manager_api_ = manager;
+    const auto get_selection = reinterpret_cast<GetSidebarSelectionApi>(
+        base::GetFunctionPointerFromNativeLibrary(
+            library, kGetSidebarSelectionApiSymbol));
+    const auto* selection = get_selection ? get_selection() : nullptr;
+    if (selection && selection->version == 1 &&
+        selection->size == sizeof(SidebarSelectionApi) && selection->bind &&
+        selection->close)
+      sidebar_selection_api_ = selection;
     bind_pinned_selected_close_ = reinterpret_cast<BindPinnedSelectedClose>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kBindPinnedSelectedCloseSymbol));
@@ -4685,9 +4694,10 @@ class WindowsWindow final : public Desktop,
       const std::vector<SplitGroup>& live_groups,
       bool complete_splits) const {
     std::vector<SplitGroup> with_saved;
-    const auto& groups =
-        complete_splits ? live_groups
-                        : (with_saved = GetSplitGroups(&complete_splits, true));
+    std::set<std::string> other_window_panes;
+    const auto& groups = complete_splits ? live_groups : with_saved;
+    if (!complete_splits)
+      with_saved = GetSplitGroups(&complete_splits, true, &other_window_panes);
     if (!complete_splits)
       return std::nullopt;
     const auto sidebar = Sidebar();
@@ -4878,18 +4888,20 @@ class WindowsWindow final : public Desktop,
               const auto key =
                   row.id + ":" + std::to_string(split.panes.size());
               const auto& id = group->second->pane_ids[split.panes.size()];
+              const bool remote = other_window_panes.contains(id);
               split.panes.push_back(
                   tab(SidebarRowKind::kSplit, key,
                       id == group->second->anchor_id ? row.title
+                      : remote                       ? u"Split pane"
                       : pane                         ? std::u16string()
                                                      : u"Sleeping tab",
                       {},
                       pane ? pane->GetWeakPtr()
                            : base::WeakPtr<content::WebContents>(),
-                      false, row.id, group->second));
+                      remote, row.id, group->second));
               auto& target = targets.at(key);
               target.split_tab = id;
-              if (!pane)
+              if (!pane && !remote)
                 CanSelectSavedRegularTab(id, nullptr, false, &target.saved_tab);
             }
             break;
@@ -13026,6 +13038,18 @@ class WindowsWindow final : public Desktop,
     return saved;
   }
 
+  // A different window's split can share this Space. Keep local commands
+  // available, but never treat a remote pane as a sleeping local page.
+  auto LocalSidebarSplitGroups(bool* complete) {
+    std::set<std::string> remote;
+    auto groups = GetSplitGroups(complete, true, &remote);
+    std::erase_if(groups, [&](const auto& group) {
+      return std::ranges::any_of(
+          group.pane_ids, [&](const auto& id) { return remote.contains(id); });
+    });
+    return groups;
+  }
+
   std::optional<PinnedSplitRequest> ReadPinnedSplitRequest(
       HWND owner,
       const char* id,
@@ -13107,7 +13131,7 @@ class WindowsWindow final : public Desktop,
     }
     if (action == PinnedSplitAction::kCloseGroup) {
       bool complete = false;
-      const auto groups = GetSplitGroups(&complete, true);
+      const auto groups = LocalSidebarSplitGroups(&complete);
       const auto group = std::ranges::find_if(groups, [&](const auto& group) {
         return std::ranges::find(group.pane_ids, request.tab) !=
                group.pane_ids.end();
@@ -13142,7 +13166,7 @@ class WindowsWindow final : public Desktop,
     }
     if (action == PinnedSplitAction::kClosePane) {
       bool complete = false;
-      const auto groups = GetSplitGroups(&complete, true);
+      const auto groups = LocalSidebarSplitGroups(&complete);
       const auto group = std::ranges::find_if(groups, [&](const auto& item) {
         return std::ranges::find(item.pane_ids, request.tab) !=
                item.pane_ids.end();
@@ -13275,7 +13299,7 @@ class WindowsWindow final : public Desktop,
         request->action == PinnedSplitAction::kDuplicatePane) {
       if (request->action == PinnedSplitAction::kClosePane) {
         bool complete = false;
-        const auto groups = GetSplitGroups(&complete, true);
+        const auto groups = LocalSidebarSplitGroups(&complete);
         if (!complete || std::ranges::none_of(groups, [&](const auto& group) {
               return group.id == request->group &&
                      std::ranges::find(group.pane_ids, request->tab) !=

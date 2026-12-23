@@ -2807,6 +2807,12 @@ class AvenWindow {
     return true;
   }
   bool SpacesManagerBound() const { return view_ && view_->SpacesManagerBound(); }
+  bool BindSidebarSelection(void* context, SidebarSelectionCallback callback) {
+    return view_ && view_->BindSidebarSelection(context, callback);
+  }
+  bool CloseSidebarSelection() {
+    return view_ && view_->CloseSidebarSelection();
+  }
   bool CanInvokeSpacesManager(uint64_t request) const {
     return view_ && view_->CanInvokeSpacesManager(request);
   }
@@ -8299,6 +8305,30 @@ const PinnedMediaLibraryApi pinned_media_library_api = {
     },
 };
 
+const SidebarSelectionApi sidebar_selection_api = {
+    1,
+    sizeof(SidebarSelectionApi),
+    [](HWND owner, void* context, SidebarSelectionCallback callback) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->SpacesManagerBound() &&
+               target->BindSidebarSelection(context, callback);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->SpacesManagerBound() &&
+               target->CloseSidebarSelection();
+      } catch (const hresult_error&) {
+        // Never fall through to closing a different tab.
+        return true;
+      }
+    },
+};
+
 const SpacesManagerApi spaces_manager_api = {
     2,
     sizeof(SpacesManagerApi),
@@ -8336,11 +8366,17 @@ const SpacesManagerApi spaces_manager_api = {
               (!column.favicons && column.favicon_count) ||
               (column.locked && (column.row_count || column.favicon_count)))
             return false;
-          for (size_t row = 0; row < column.row_count; ++row)
-            if (!column.rows[row].display.id ||
-                !column.rows[row].display.title ||
-                !column.rows[row].display.icon)
+          for (size_t row = 0; row < column.row_count; ++row) {
+            const auto& display = column.rows[row].display;
+            if (!display.id || !display.title || !display.icon ||
+                (!display.split_panes && display.split_pane_count) ||
+                display.split_pane_count > 4)
               return false;
+            for (size_t pane = 0; pane < display.split_pane_count; ++pane)
+              if (!display.split_panes[pane].id ||
+                  !display.split_panes[pane].title)
+                return false;
+          }
         }
         return target->UpdateSpacesManager(columns, count, profiles,
                                            profile_count, protection, result,
@@ -9740,6 +9776,11 @@ AvenGetPinnedSidebarFaviconsApi1() {
 extern "C" __declspec(dllexport) const aven::CommandPresentationApi*
 AvenGetCommandPresentationApi1() {
   return &aven::command_presentation_api;
+}
+
+extern "C" __declspec(dllexport) const aven::SidebarSelectionApi*
+AvenGetSidebarSelectionApi1() {
+  return &aven::sidebar_selection_api;
 }
 
 extern "C" __declspec(dllexport) const aven::SpacesManagerApi*

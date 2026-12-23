@@ -1960,6 +1960,94 @@ struct SidebarSpacesTest {
               sidebar.controls_[1].pane_visuals[0].label.Children().GetAt(0) ==
                   first_icon,
           "Split refresh recreated the cached label/icon");
+    // Keep an explicit group command distinct from an inactive Split's ×.
+    group_available = true;
+    unsigned selected_closes = 0;
+    sidebar.BindBatch([&](const SpacesManagerRequest& request) {
+      if (request.action == SpacesManagerAction::kCheckSelection)
+        return true;
+      Check(request.action == SpacesManagerAction::kCloseSelection &&
+                request.ticket == 57 && request.request &&
+                std::wstring_view(request.text, request.text_count) ==
+                    L"pane-b,other",
+            "Selected Split × changed the selection");
+      ++selected_closes;
+      return true;
+    });
+    sidebar.BindSelection(
+        nullptr, [](void*, const char*, const char*, const char* clicked,
+                    const char*, const char* selected, int32_t modifiers,
+                    void* sink, void (*visit)(void*, const char*)) {
+          if (modifiers == 1 && std::string_view(clicked) == "pane-b")
+            visit(sink, "pane-b,other");
+          else
+            visit(sink, selected);
+          return true;
+        });
+    SpacesManagerRow entries[2]{};
+    entries[0].display = rows[1];
+    entries[1].display = rows[2];
+    SpacesManagerColumn column{};
+    column.id = "space";
+    column.profile_id = "profile";
+    column.ticket = 57;
+    column.selected = true;
+    column.capabilities =
+        SpacesManagerCapability(SpacesManagerAction::kMoveSelection);
+    column.rows = entries;
+    column.row_count = 2;
+    sidebar.UpdateBatch({&column, 1}, {});
+    sidebar.ResolveBatch("pane-b", 1);
+    const auto& selected_split = sidebar.controls_[1];
+    const auto selected_menu =
+        selected_split.pane_buttons[1].ContextFlyout().as<MenuFlyout>();
+    bool has_group = false;
+    for (const auto& item : selected_menu.Items()) {
+      const auto action = item.try_as<MenuFlyoutItem>();
+      has_group |= action && action.Text() == L"Close Split View";
+    }
+    Check(has_group &&
+              Automation::AutomationProperties::GetName(
+                  selected_split.split_close) == L"Close 2 Selected Tabs" &&
+              selected_split.pane_tiles[1]
+                      .Background()
+                      .as<SolidColorBrush>()
+                      .Color()
+                      .A == Byte(0.12),
+          "Selection obscured whole-group controls or lost its visual scope");
+    sidebar.InvokeSplitGroupClose(selected_split.split_close);
+    PumpUntil([&] { return selected_closes == 1; },
+              "The selected split × did not dispatch");
+    sidebar.UpdateBatch({&column, 1},
+                        {sidebar.batch_pending_, false, false, L"Cancelled"});
+    Check(sidebar.InBatch("pane-b") && sidebar.InBatch("other") &&
+              group_prepares == 2 && group_commits == 2 && pane_closes == 1,
+          "Declining bulk close lost the selection or closed another pane");
+    selected_menu.ShowAt(selected_split.pane_buttons[1]);
+    MenuFlyoutItem close_selection{nullptr};
+    PumpUntil(
+        [&] {
+          for (const auto& item : selected_menu.Items()) {
+            const auto action = item.try_as<MenuFlyoutItem>();
+            if (action && action.Text() == L"Close 2 Selected Tabs")
+              close_selection = action;
+          }
+          return selected_menu.IsOpen() && close_selection &&
+                 close_selection.IsLoaded();
+        },
+        "The selected menu omitted its bulk close command");
+    FrameworkElementAutomationPeer::CreatePeerForElement(close_selection)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    selected_menu.Hide();
+    PumpUntil([&] { return !selected_menu.IsOpen() && selected_closes == 2; },
+              "Bulk menu close did not dispatch after dismissal");
+    sidebar.UpdateBatch({&column, 1},
+                        {sidebar.batch_pending_, false, true, L""});
+    Check(!sidebar.InBatch("other") && !sidebar.InBatch("pane-b"),
+          "Committed bulk close retained its selection");
+    sidebar.BindBatch({});
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
     RECT client{};
