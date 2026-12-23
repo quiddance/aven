@@ -109,13 +109,31 @@ package final class FolioLibrary: ObservableObject {
         }
         entry.modified = Date()
         entries[index] = entry
+        save(entry)
+    }
+
+    private func save(_ entry: Entry) {
         do {
             try write(entry)
-            unsaved.remove(id)
+            unsaved.remove(entry.id)
         } catch {
             // Keep the in-memory revision for retry, even if the editor is dismissed.
-            unsaved.insert(id)
+            unsaved.insert(entry.id)
         }
+    }
+
+    package func confirmQuit(
+        ask: @escaping FolioQuit.Ask, checkPages: @escaping FolioQuit.CheckPages, completion: @escaping (Bool) -> Void
+    ) {
+        FolioQuit.confirm(
+            pending: { [self] () -> [UUID: Entry] in
+                guard !unsaved.isEmpty else { return [:] }
+                return Dictionary(uniqueKeysWithValues: entries.filter { unsaved.contains($0.id) }.map { ($0.id, $0) })
+            },
+            save: { [self] id in
+                if let current = entry(id) { save(current) }
+            },
+            ask: ask, checkPages: checkPages, completion: completion)
     }
 }
 

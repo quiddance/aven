@@ -843,21 +843,41 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func confirmQuit(_ completion: @escaping (Bool) -> Void) {
+        let finish: (Bool) -> Void = { [self] allowed in
+            checkingQuit = false
+            completion(allowed)
+        }
+        guard let library = store.folios else { confirmPages(finish); return }
+        library.confirmQuit(
+            ask: { [self] count, respond in
+                let parent = NSApp.keyWindow ?? onboardingWindow ?? window
+                if parent?.isVisible == false || parent?.isMiniaturized == true {
+                    parent?.deminiaturize(nil)
+                    parent?.makeKeyAndOrderFront(nil)
+                }
+                AvenPrompt.unsavedFolios(count, restarting: updates.restarting)
+                    .presentChoice(in: parent, alternateTitle: "Retry") { outcome in
+                        // A retry or a change from another window can require a new sheet.
+                        DispatchQueue.main.async {
+                            switch outcome {
+                            case .cancel: respond(.cancel)
+                            case .accept: respond(.discard)
+                            case .alternate: respond(.retry)
+                            }
+                        }
+                    }
+            }, checkPages: confirmPages, completion: finish)
+    }
+
+    private func confirmPages(_ completion: @escaping (Bool) -> Void) {
         store.confirmQuit { [self] allowed in
-            guard allowed else { checkingQuit = false; completion(false); return }
-            let coordinators = [glances].compactMap { $0 } + regularChildren.compactMap(\.glances)
+            guard allowed else { completion(false); return }
+            let coordinators =
+                [glances].compactMap { $0 } + regularChildren.compactMap(\.glances)
                 + [privateWindow?.glances].compactMap { $0 }
             confirmGlances(coordinators) { [self] allowed in
-                guard allowed else { checkingQuit = false; completion(false); return }
-                if let privateWindow {
-                    privateWindow.store.confirmQuit { [self] allowed in
-                        checkingQuit = false
-                        completion(allowed)
-                    }
-                } else {
-                    checkingQuit = false
-                    completion(true)
-                }
+                guard allowed, let privateWindow else { completion(allowed); return }
+                privateWindow.store.confirmQuit(completion)
             }
         }
     }
