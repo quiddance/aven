@@ -64,6 +64,8 @@ void RetirePrivateMediaExports(const std::string& profile) {
   if (std::erase_if(native_clipboard_->entries,
                     [&](const auto& item) { return item.profile == profile; }))
     ++native_clipboard_->revision;
+  native_media_exports_->Cleanup(native_clipboard_->entries,
+                                 windows::MediaNow());
   for (const bool is_private : {false, true}) {
     auto& state = NativeMedia(is_private);
     for (auto* entries : {&state.files, &state.downloads})
@@ -366,8 +368,8 @@ static std::vector<uint8_t> ReadMediaFixtureFile(const base::FilePath& path,
     return {};
   return bytes;
 }
-static windows::MediaClipboardSnapshot CaptureMediaFixture(
-    base::FilePath root) {
+static windows::MediaClipboardSnapshot CaptureMediaFixture(base::FilePath root,
+                                                           DWORD expected) {
   windows::MediaClipboardSnapshot snapshot;
   if (root.empty())
     return snapshot;
@@ -377,7 +379,7 @@ static windows::MediaClipboardSnapshot CaptureMediaFixture(
   if (sequence.empty())
     return snapshot;
   const std::string sequence_text(sequence.begin(), sequence.end());
-  if (!base::StringToUint(sequence_text, &value))
+  if (!base::StringToUint(sequence_text, &value) || value != expected)
     return snapshot;
   snapshot.sequence = value;
   snapshot.captured_at = windows::MediaNow();
@@ -482,6 +484,9 @@ void BindNativeMedia(Context* context, bool is_private) {
           }))
     return;
   NativeMedia(is_private).bound = true;
+  // Establish a baseline before the first poll, even with Media closed.
+  UpdateNativeClipboardOwner(NativeClipboardSequence());
+  ScheduleNativeClipboardExpiry();
   if (!native_media_timer_.IsRunning())
     native_media_timer_.Start(FROM_HERE, base::Milliseconds(750), this,
                               &WindowsWindow::PollNativeMedia);
@@ -757,14 +762,20 @@ void PublishNativeMedia(bool is_private) {
     return;
   auto& state = NativeMedia(is_private);
   std::vector<windows::MediaRecord> items;
-  if (!is_private)
-    items = native_clipboard_->entries;
+  const double now = windows::MediaNow();
+  if (!is_private) {
+    for (const auto& item : native_clipboard_->entries) {
+      if ((!item.expires || item.expires > now) &&
+          NativeMediaProfileAccessible(item.profile))
+        items.push_back(item);
+    }
+  }
+  const bool has_clips = !items.empty();
   const auto merged = windows::MergeMediaFiles(state.downloads, state.files);
-  items.insert(items.end(), merged.begin(), merged.end());
-  if (!is_private)
-    std::erase_if(items, [&](const auto& item) {
-      return !NativeMediaProfileAccessible(item.profile);
-    });
+  for (const auto& item : merged) {
+    if (is_private || NativeMediaProfileAccessible(item.profile))
+      items.push_back(item);
+  }
   std::vector<MediaPanelRow> rows;
   for (const auto& item : items) {
     if (!state.query.empty() &&
@@ -777,12 +788,11 @@ void PublishNativeMedia(bool is_private) {
                     item.clipboard, !item.path.empty()});
   }
   const auto notice = state.notice;
+  state.published = native_clipboard_->revision;
   media_panel_api_->update(
       NativeMediaOwner(is_private), NativeMediaContext(is_private), rows.data(),
-      rows.size(), state.loading, native_clipboard_->paused,
-      !is_private && !native_clipboard_->entries.empty(), is_private,
-      notice.c_str());
-  state.published = native_clipboard_->revision;
+      rows.size(), state.loading, !is_private && native_clipboard_->paused,
+      has_clips, is_private, notice.c_str());
 }
 void CompleteNativeMediaDownloads(
     const std::shared_ptr<NativeMediaDownloadBatch>& batch) {
@@ -1004,13 +1014,59 @@ void ReleaseNativePrivateClipboardBarrier() {
         NativeClipboardSequence());
 }
 
-void PollNativeMedia() {
-  const double now = windows::MediaNow();
-  native_clipboard_->Expire(now);
-  std::set<std::string> profiles;
-  for (const auto& profile : PinnedLibraryProfiles())
-    profiles.insert(profile.id);
-  native_clipboard_->Prune(profiles);
+// Polling windows share a session. Resolve the nearest Aven owner even when
+// an inactive window polls first, or a popup has several intermediate owners.
+void UpdateNativeClipboardOwner(DWORD sequence) {
+  const HWND foreground = GetForegroundWindow();
+  const HWND root =
+      foreground ? GetAncestor(foreground, GA_ROOTOWNER) : nullptr;
+  HWND window = foreground;
+  for (unsigned depth = 0; window && depth < 32; ++depth) {
+    const HWND parent = GetWindow(window, GW_OWNER);
+    for (const auto& [key, owner] : LegacyCallbacks()) {
+      if (!owner || owner->native_clipboard_ != native_clipboard_)
+        continue;
+      if (windows::MediaForegroundIsPrivate(window, parent, root,
+                                            owner->private_key_.window)) {
+        native_clipboard_->EnterPrivate(sequence);
+        return;
+      }
+      if (window != owner->host_)
+        continue;
+      if (!owner->native_media_.bound || owner->primary_ready_ ||
+          owner->regular_child_ready_ || owner->native_space_locked_) {
+        native_clipboard_->ActivateRegular(window, {}, sequence);
+      } else {
+        native_clipboard_->ActivateRegular(
+            window, owner->PinnedLibraryProfileID(), sequence);
+      }
+      return;
+    }
+    window = parent;
+  }
+  // Unknown external applications retain the last regular association.
+  // An unresolved ownership chain cannot grant capture authority.
+  if (window)
+    native_clipboard_->EnterPrivate(sequence);
+}
+
+void ScheduleNativeClipboardExpiry() {
+  native_clipboard_expiry_.Stop();
+  if (const double next = native_clipboard_->NextExpiry()) {
+    native_clipboard_expiry_.Start(
+        FROM_HERE, base::Seconds(std::max(0.0, next - windows::MediaNow())),
+        this, &WindowsWindow::ExpireNativeClipboard);
+  }
+}
+
+void ExpireNativeClipboard() {
+  if (native_clipboard_->Expire(windows::MediaNow()))
+    NotifyNativeClipboardChanged();
+  else
+    ScheduleNativeClipboardExpiry();
+}
+
+void PruneNativeMediaExports(double now) {
   if (native_private_media_export_ &&
       (native_private_media_export_->signal->canceled ||
        !NativeMediaCurrent(native_private_media_export_->is_private) ||
@@ -1021,55 +1077,58 @@ void PollNativeMedia() {
        !FindNativeMedia(native_private_media_export_->is_private,
                         native_private_media_export_->item.token)))
     CancelNativePrivateMediaExport();
-  if (NativeMediaCurrent(false) && !native_private_media_export_) {
-    const auto candidate =
-        std::ranges::find_if(native_clipboard_->entries, [&](const auto& item) {
-          return !item.image.empty() &&
-                 IsEncryptedPrivateProfile(item.profile) &&
-                 NativeMediaProfileAccessible(item.profile);
-        });
-    if (candidate != native_clipboard_->entries.end())
-      PrepareNativePrivateMediaExport(false, *candidate);
-  }
   native_media_exports_->Cleanup(native_clipboard_->entries, now);
+}
+
+// A preview or pending drag may belong to another window. Do not leave it
+// alive until that window's next poll. Snapshot weak owners before UI calls.
+void NotifyNativeClipboardChanged() {
+  std::vector<base::WeakPtr<WindowsWindow>> owners;
+  for (const auto& [key, owner] : LegacyCallbacks()) {
+    if (owner && owner->native_clipboard_ == native_clipboard_ &&
+        owner->native_media_.bound)
+      owners.push_back(owner);
+  }
+  for (const auto& owner : owners) {
+    if (!owner)
+      continue;
+    owner->ScheduleNativeClipboardExpiry();
+    owner->PruneNativeMediaExports(windows::MediaNow());
+    const auto token = owner->native_media_.privacy_preview;
+    if (token && !owner->FindNativeMedia(false, token))
+      owner->CloseNativeMediaPreview(false, true);
+    if (owner)
+      owner->PublishNativeMedia(false);
+  }
+}
+
+void PollNativeMedia() {
+  const double now = windows::MediaNow();
+  const auto revision = native_clipboard_->revision;
+  native_clipboard_->Expire(now);
+  std::set<std::string> profiles;
+  for (const auto& profile : PinnedLibraryProfiles())
+    profiles.insert(profile.id);
+  native_clipboard_->Prune(profiles);
+  PruneNativeMediaExports(now);
   std::erase_if(native_media_.downloads, [&](const auto& item) {
     return !profiles.contains(item.profile);
   });
-  const HWND foreground = GetForegroundWindow();
-  const HWND root =
-      foreground ? GetAncestor(foreground, GA_ROOTOWNER) : nullptr;
-  // A private popup's root owner is the regular window that owns the private
-  // window. Check its direct owner before allowing regular capture to resume.
-  const bool own_private = windows::MediaForegroundIsPrivate(
-      foreground, foreground ? GetWindow(foreground, GW_OWNER) : nullptr, root,
-      private_key_.window);
-  const bool own_regular =
-      foreground == host_ || (root == host_ && !own_private);
-  if (own_private ||
-      (private_key_.window && !native_private_activation_bound_)) {
-    MarkNativePrivateClipboard();
-  } else if (own_regular && NativeMediaOwner(false) && !primary_ready_ &&
-             !regular_child_ready_) {
-    const auto profile = PinnedLibraryProfileID();
-    if (native_clipboard_->active_owner != host_ ||
-        native_clipboard_->active_profile != profile ||
-        native_clipboard_->private_active) {
-      native_clipboard_->ActivateRegular(host_, profile,
-                                         NativeClipboardSequence());
-    }
+  if (revision != native_clipboard_->revision) {
+    const auto life = weak_factory_.GetWeakPtr();
+    NotifyNativeClipboardChanged();
+    if (!life)
+      return;
   }
   const auto sequence = NativeClipboardSequence();
-  const bool profile_accessible =
-      !native_clipboard_->active_profile.empty() &&
-      NativeMediaProfileAccessible(native_clipboard_->active_profile);
-  if (native_clipboard_->paused || native_clipboard_->private_active ||
-      !profile_accessible)
+  UpdateNativeClipboardOwner(sequence);
+  if (!sequence || !native_clipboard_->seen || native_clipboard_->paused ||
+      native_clipboard_->private_active ||
+      native_clipboard_->active_profile.empty() ||
+      !NativeMediaProfileAccessible(native_clipboard_->active_profile))
     native_clipboard_->seen = sequence;
-  if (!native_clipboard_->reading && !native_clipboard_->paused &&
-      !native_clipboard_->private_active &&
-      !native_clipboard_->HasPrivateBarrier() &&
-      native_clipboard_->active_owner == host_ && profile_accessible &&
-      sequence && sequence != native_clipboard_->seen) {
+  if (!native_clipboard_->reading &&
+      native_clipboard_->CanRead(host_, sequence)) {
     native_clipboard_->reading = true;
     const auto profile = native_clipboard_->active_profile;
     const auto generation = native_clipboard_->capture_generation;
@@ -1079,9 +1138,10 @@ void PollNativeMedia() {
         ->PostTaskAndReplyWithResult(
             FROM_HERE,
             base::BindOnce(
-                [](bool fixture, base::FilePath root) {
-                  auto snapshot = fixture ? CaptureMediaFixture(root)
-                                          : windows::CaptureMediaClipboard();
+                [](bool fixture, base::FilePath root, DWORD expected) {
+                  auto snapshot =
+                      fixture ? CaptureMediaFixture(root, expected)
+                              : windows::CaptureMediaClipboard(expected);
                   const auto core =
                       GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
                   const auto policy =
@@ -1093,26 +1153,33 @@ void PollNativeMedia() {
                   windows::ClassifyMediaClipboard(snapshot, policy);
                   return snapshot;
                 },
-                NativeMediaFixture(), NativeMediaFixtureRoot()),
+                NativeMediaFixture(), NativeMediaFixtureRoot(), sequence),
             base::BindOnce(
                 [](base::WeakPtr<WindowsWindow> owner,
-                   std::shared_ptr<windows::MediaClipboardHistory> history,
+                   std::weak_ptr<windows::MediaClipboardHistory> session,
                    std::string profile, uint64_t generation,
                    DWORD expected_sequence,
                    windows::MediaClipboardSnapshot snapshot) {
+                  const auto history = session.lock();
+                  if (!history)
+                    return;
                   history->reading = false;
-                  if (!owner || history->capture_generation != generation ||
-                      history->private_active || history->HasPrivateBarrier() ||
+                  if (!owner || history->capture_generation != generation)
+                    return;
+                  const auto current = owner->NativeClipboardSequence();
+                  owner->UpdateNativeClipboardOwner(current);
+                  if (history->capture_generation != generation ||
+                      !history->CanRead(owner->host_, current) ||
                       snapshot.sequence != expected_sequence ||
-                      !owner->NativeMediaProfileAccessible(profile) ||
-                      snapshot.sequence != owner->NativeClipboardSequence())
+                      current != expected_sequence ||
+                      !owner->NativeMediaProfileAccessible(profile))
                     return;
                   history->Accept(std::move(snapshot), profile,
                                   windows::MediaNow());
-                  owner->PublishNativeMedia(false);
+                  owner->NotifyNativeClipboardChanged();
                 },
-                weak_factory_.GetWeakPtr(), native_clipboard_, profile,
-                generation, sequence));
+                weak_factory_.GetWeakPtr(), std::weak_ptr(native_clipboard_),
+                profile, generation, sequence));
   }
   for (const bool is_private : {false, true}) {
     if (!NativeMediaCurrent(is_private))
@@ -1169,7 +1236,7 @@ void PollNativeMedia() {
             std::move(vault), std::move(private_access));
       }
     }
-    if (state.published != native_clipboard_->revision)
+    if (!is_private && state.published != native_clipboard_->revision)
       PublishNativeMedia(is_private);
     if (now - state.refreshed >= 30)
       RefreshNativeMedia(is_private);
@@ -1300,15 +1367,13 @@ bool RunNativeMedia(bool is_private,
     if (is_private ||
         (action == MediaPanelAction::kPauseClipboard && token > 1))
       return false;
-    ++native_clipboard_->capture_generation;
     if (action == MediaPanelAction::kPauseClipboard)
       native_clipboard_->Pause(token != 0, NativeClipboardSequence());
     else if (action == MediaPanelAction::kClearClipboard)
       native_clipboard_->Clear(NativeClipboardSequence());
     else
       native_clipboard_->Remove(token);
-    PollNativeMedia();
-    PublishNativeMedia(false);
+    NotifyNativeClipboardChanged();
     return true;
   }
   auto item = FindNativeMedia(is_private, token);
@@ -1569,6 +1634,7 @@ std::shared_ptr<windows::MediaExports> native_media_exports_ =
 std::shared_ptr<NativePrivateMediaExport> native_private_media_export_;
 uint64_t native_private_media_export_request_ = 0;
 base::RepeatingTimer native_media_timer_;
+base::OneShotTimer native_clipboard_expiry_;
 bool native_private_activation_bound_ = false;
 HWND native_failed_private_owner_ = nullptr;
 
