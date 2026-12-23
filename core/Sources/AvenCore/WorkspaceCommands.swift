@@ -147,8 +147,7 @@ extension Workspace {
     }
 
     package mutating func exportSpace(_ id: UUID, toSpace target: UUID) -> Bool {
-        guard id != target, let source = spaceIndex(id).map({ spaces[$0] }), source.protection == nil,
-            !source.tabs.isEmpty,
+        guard id != target, let source = spaceIndex(id).map({ spaces[$0] }), canExportSpace(source),
             let index = spaceIndex(target)
         else { return false }
         let folder = AvenFolder(name: source.name)
@@ -158,7 +157,7 @@ extension Workspace {
             ? source.tabs
             : source.selectionOrder(includingHidden: true).compactMap { id in source.tabs.first { $0.id == id } }
         // shortcut: export flattens pin folders; preserve their hierarchy when nested folders are supported.
-        spaces[index].tabs += exportedTabs.map { tab in
+        spaces[index].tabs += exportedTabs.filter { $0.folioID == nil }.map { tab in
             var copy = AvenTab(url: tab.pinnedURL ?? tab.url, title: tab.displayTitle, pinned: true)
             copy.customTitle = tab.activeCustomTitle
             copy.icon = tab.icon

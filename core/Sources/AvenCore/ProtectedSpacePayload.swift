@@ -9,6 +9,7 @@ package struct ProtectedSpacePayload: Codable, Sendable {
     package let trafficRules: [TrafficRule]
 
     package init(workspace: Workspace, space id: UUID) throws {
+        let workspace = workspace.excludingLocalFolios()
         guard let space = workspace.spaces.first(where: { $0.id == id }),
             (1...2).contains(space.protection?.storageVersion ?? 0), workspace.unsealedSpaces.contains(id),
             let profile = workspace.profiles.first(where: { $0.id == space.profileID })

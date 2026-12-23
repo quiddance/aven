@@ -23,8 +23,11 @@ struct TabFavicon: View {
     var body: some View {
         let tab = store.tabForDisplay(tab)
         Group {
-            if let icon = tab.icon { Text(icon).font(.system(size: size)) }
-            else if let image = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:)) {
+            if tab.folioID != nil {
+                Image(avenSymbol: "doc.text", size: size - 2)
+            } else if let icon = tab.icon {
+                Text(icon).font(.system(size: size))
+            } else if let image = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:)) {
                 Image(nsImage: image).resizable().scaledToFit()
             } else { Image(avenSymbol: "globe", size: size - 2).foregroundStyle(.secondary) }
         }.frame(width: size, height: size).accessibilityHidden(true)
@@ -1258,6 +1261,15 @@ private struct TabContextMenu: View {
     var body: some View {
         if store.tabSelection.ids.contains(tab.id), store.selectedSidebarTabIDs.count > 1 {
             TabSelectionMenu(ids: store.selectedSidebarTabIDs, space: space, store: store)
+        } else if let id = tab.folioID {
+            Button("Show in Folios") {
+                store.selectedFolioID = id
+                store.librarySection = .folios
+            }
+            Button("Rename…", action: rename)
+            Button("Open in Split View") { store.openInSplit(tab.id) }.disabled(!store.canAddSplit)
+            Divider()
+            Button("Close Tab") { store.closeTab(tab.id) }
         } else {
             Button("Copy Link") { store.copyLink(tab.id) }
             Menu("Share") {

@@ -10,6 +10,18 @@ import SwiftUI
 @MainActor
 public func showAvenPreview() {
     avenWindow = AvenWindowController(engine: nil)
+    #if AVEN_FOLIO
+        // Start only the dedicated interface preview in Folios, leaving custom workspaces alone.
+        let preview = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("preview-workspace.json")
+        if let store = avenWindow?.store, store.workspaceURL == preview {
+            do {
+                try store.completeOnboarding()
+                store.librarySection = .folios
+            } catch {
+                store.error = "Couldn’t prepare the Folio preview. " + error.localizedDescription
+            }
+        }
+    #endif
     avenWindow?.presentAtLaunch()
     NSApp.activate(ignoringOtherApps: true)
 }
@@ -273,6 +285,16 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             showOnboarding()
         case .browser:
             restoreRegularWindows()
+            #if AVEN_FOLIO
+                if CommandLine.arguments.contains("--preview-folios"),
+                    Bundle.main.object(forInfoDictionaryKey: "AvenDevelopmentBuild") as? Bool == true,
+                    store.folios != nil, !store.isPrivate, !store.isSpaceLocked(store.space.id),
+                    store.error == nil
+                {
+                    store.librarySection = .folios
+                    store.selectedFolioID = nil
+                }
+            #endif
             showFrontWindow()
             startUpdates()
             DispatchQueue.main.async { [weak self] in
@@ -1121,6 +1143,21 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard activeGlances.activeSession == nil, !event.isARepeat,
                 (keyWindow.firstResponder as? NSTextView)?.hasMarkedText() != true
             else { return event }
+            #if AVEN_FOLIO
+                if let text = keyWindow.firstResponder as? FolioTextView {
+                    text.cancelOperation(nil)
+                    return nil
+                }
+                if let canvas = keyWindow.firstResponder as? FolioMetalView, canvas.cancelGesture() { return nil }
+                var view = keyWindow.firstResponder as? NSView
+                while let current = view {
+                    if let player = current as? FolioInlinePlayer {
+                        player.hidePlayer()
+                        return nil
+                    }
+                    view = current.superview
+                }
+            #endif
             if store.dismissActiveFeature() {
                 recentModifiers = []
                 return nil

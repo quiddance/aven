@@ -108,7 +108,9 @@ import AvenCore
         }
 
         static func managedRoot() throws -> URL {
-            #if AVEN_PAIRING_PREVIEW && DEBUG
+            #if AVEN_FOLIO_SHARING && DEBUG
+                let directory = "Aven/ManagedFolioPreview"
+            #elseif AVEN_PAIRING_PREVIEW && DEBUG
                 let directory = "Aven/ManagedPairingPreview"
             #else
                 let directory = "Aven/Managed"
@@ -231,12 +233,12 @@ import AvenCore
             try Self.decode(await receive(handle), for: operation)
         }
 
-        private func receive(_ handle: OpaquePointer) async throws -> Data {
+        func receive(_ handle: OpaquePointer, capacity: Int = 16384) async throws -> Data {
             defer {
                 if Task.isCancelled { tessera_cancel_v1(handle) }
                 tessera_release_v1(handle)
             }
-            var buffer = [UInt8](repeating: 0, count: 16384)
+            var buffer = [UInt8](repeating: 0, count: capacity)
             while true {
                 try Task.checkCancellation()
                 let result = buffer.withUnsafeMutableBufferPointer { bytes in
@@ -251,7 +253,7 @@ import AvenCore
                 case -5: throw ManagedError.unsupported
                 case -6: throw ManagedError.conflict
                 case -7: throw CancellationError()
-                case 1...16384:
+                case 1...Int32(capacity):
                     return Data(buffer.prefix(Int(result)))
                 default: throw ManagedError.invalid
                 }
@@ -272,7 +274,9 @@ func configuredIdentity(_ independent: any ManagedProvider) -> any ManagedProvid
     #endif
 }
 
-#if AVEN_TESSERA
+// The sharing preview only calls Tessera from explicit Folio actions.
+// Keep Settings and background account services in standalone mode.
+#if AVEN_TESSERA && !AVEN_FOLIO_SHARING
     let managedProvider = configuredIdentity(TesseraProvider())
 #else
     let managedProvider = configuredIdentity(StandaloneProvider())

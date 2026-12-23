@@ -7,11 +7,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from engine import AVEN_VERSION, build_custos, stage_swift_resources
+from engine import AVEN_VERSION, build_canvas, build_custos, stage_swift_resources
 
 root = Path(__file__).resolve().parents[1]
 build = root / ".local/swift-build"
 build_custos()
+build_canvas()
 subprocess.run(["swift", "build", "--scratch-path", str(build), "--product", "AvenPreview"], cwd=root, check=True)
 binary = Path(
     subprocess.check_output(

@@ -1,0 +1,23 @@
+[package]
+name = "folio-toolbar"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+eidos = { path = "../../../eidos/crates/eidos" }
+
+[package.metadata.eidos]
+title = "Folio"
+identifier = "dev.aven.folio.toolbar"
+width = 480
+height = 48
+
+[package.metadata.eidos.native.apple]
+entry = "external"
+
+[package.metadata.eidos.native.windows]
+entry = "external"

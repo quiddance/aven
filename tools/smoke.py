@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual embedded Chromium renderer with local HTTP fixtures."""
 
+import base64
 import ctypes
 import fcntl
 import json
@@ -99,6 +100,28 @@ class Fixture(BaseHTTPRequestHandler):
             except OSError:
                 return
             marker.with_suffix(".closed").touch()
+            return
+        if self.path == "/folio-page":
+            body = (
+                b"<!doctype html><html><head><title>Field notes</title>"
+                b'<meta name="description" content="A local study">'
+                b'<meta property="og:image" content="/folio.png"></head><body></body></html>'
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/folio.png":
+            body = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if self.path == "/glance-colors":
             body = (
@@ -606,6 +629,7 @@ def main(
     tab_switch_only=False,
     glance_focus_only=False,
     glance_colors_only=False,
+    folio_only=False,
     pdf_only=False,
     fullscreen_only=False,
     dock_only=False,
@@ -621,6 +645,8 @@ def main(
         raise RuntimeError("Module checks require the hidden example build; no app was launched.")
     if headless:
         require_headless_app(app)
+        if folio_only and b"folio-rich-text" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+            raise RuntimeError("This build cannot run hidden Folio checks; no app was launched.")
         if pdf_only and b"aven-local-headless-pdf-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
             raise RuntimeError("This build cannot run hidden PDF checks; no app was launched.")
         if (
@@ -752,6 +778,8 @@ def main(
                 args.append("--aven-smoke-renderer-stability-only")
             if tab_switch_only:
                 args.append("--aven-smoke-tab-switch-only")
+            if folio_only:
+                args.append("--aven-smoke-folio-only")
             if pdf_only:
                 args.append("--aven-smoke-pdf-only")
             if glance_colors_only:
@@ -1000,6 +1028,19 @@ def main(
                         "website-profile-storage-isolation",
                         "website-profile-redirect-before-request",
                     }
+                if folio_only:
+                    expected = {
+                        "bridge-version",
+                        "folio-command-split",
+                        "folio-split-header",
+                        "folio-viewport-cache",
+                        "folio-image-cache",
+                        "folio-paste-preview",
+                        "folio-provider-parity",
+                        "folio-image-paste",
+                        "folio-inline-layout",
+                        "folio-rich-text",
+                    }
                 if pdf_only:
                     expected = {
                         "bridge-version",
@@ -1218,6 +1259,7 @@ LOCAL_HEADLESS_SUITES = {
     "--history-only",
     "--glance-colors-only",
     "--module-settings-only",
+    "--folio-only",
 }
 
 
@@ -1270,6 +1312,7 @@ def run_cli(args):
         tab_switch_only="--tab-switch-only" in args[2:],
         glance_focus_only="--glance-focus-only" in args[2:],
         glance_colors_only="--glance-colors-only" in args[2:],
+        folio_only="--folio-only" in args[2:],
         pdf_only="--pdf-only" in args[2:],
         fullscreen_only="--fullscreen-only" in args[2:],
         dock_only="--dock-only" in args[2:],

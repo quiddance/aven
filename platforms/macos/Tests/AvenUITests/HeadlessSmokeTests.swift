@@ -13,6 +13,7 @@ final class HeadlessSmokeTests: XCTestCase {
         XCTAssertFalse(
             EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pdf-only", "--aven-smoke-history-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-vpn-only"]))
+        XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-folio-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-glance-colors-only"]))
         XCTAssertFalse(
             EngineSmoke.headlessEnabled(

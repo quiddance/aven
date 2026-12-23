@@ -95,7 +95,10 @@ struct QuiddanceProject {
                 description: "Via inspired how Aven routes traffic from each Space through OpenConnect.",
                 repository: "aven/tree/main/network/vpn", notice: "VPNNotices"),
         ]
-        #if AVEN_TESSERA
+        #if AVEN_FOLIO_SHARING
+            projects.append(
+                Self(name: "Tessera", description: "Tessera protects access to shared Folios.", repository: "tessera"))
+        #elseif AVEN_TESSERA
             projects.append(
                 Self(
                     name: "Tessera", description: "Tessera manages device identity for connected services.",

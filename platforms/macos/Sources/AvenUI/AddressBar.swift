@@ -26,7 +26,7 @@ struct AddressBar: View {
             }.buttonStyle(AvenButtonStyle(layout: .row, radius: store.selectedTab == nil ? 12 : 8))
                 .accessibilityLabel("Address bar")
                 .accessibilityHint(insecure ? "Connection is not secure" : "")
-            if store.selectedTab != nil {
+            if store.selectedTab != nil && store.selectedTab?.folioID == nil {
                 if store.readerAvailable {
                     let reading = store.readerArticle?.tabID == store.selectedTab?.id
                     let title = reading ? "Exit Reader Mode" : "Enter Reader Mode"
@@ -49,6 +49,7 @@ struct AddressBar: View {
                 }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(
                     store.shortcutHelp("Copy Current URL", .copyURL)
                 ).accessibilityLabel("Copy Current URL")
+                    .modifier(FolioAddressDrag(store: store))
                     .modifier(SidebarSecondaryControl(presented: actionsPresented))
                 PermissionSiteButton(request: permissionRequest, actionsPresented: actionsPresented) {
                     actionsPresented.toggle()
@@ -81,7 +82,7 @@ extension AvenStore {
         _ = selectedPageLoad?.site
         let page = selectedPage
         var result = PageActionPresentation()
-        result.tabURL = selectedTab?.url
+        result.tabURL = selectedTab?.folioID == nil ? selectedTab?.url : nil
         result.pageURL = page?.url
         result.security = (page?.connectionSecurity ?? .unknown).presentation
         result.isPrivate = isPrivate

@@ -75,11 +75,14 @@ extension Workspace {
             spaces[index].tabs[position.tab].title = tab.pinnedTitle ?? tab.title
         } else {
             dismissLiveItem(tab.id)
-            var archived = tab
-            archived.liveItem = nil
-            if archivedTabs == nil { archivedTabs = [] }
-            archivedTabs?.append(
-                ArchivedTab(tab: archived, spaceID: spaces[index].id, profileID: tab.profileID ?? spaces[index].profileID))
+            if tab.folioID == nil {
+                var archived = tab
+                archived.liveItem = nil
+                if archivedTabs == nil { archivedTabs = [] }
+                archivedTabs?.append(
+                    ArchivedTab(
+                        tab: archived, spaceID: spaces[index].id, profileID: tab.profileID ?? spaces[index].profileID))
+            }
             spaces[index].tabs.remove(at: position.tab)
         }
         if spaces[index].selectedTabID == tab.id {
