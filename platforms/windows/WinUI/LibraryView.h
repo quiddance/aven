@@ -902,12 +902,16 @@ class LibraryView {
     for (size_t index = 0; index < count; ++index)
       starts.push_back(rows[index].started);
     const auto headings = DownloadDayHeadings(starts.data(), count);
+    const auto times =
+        media ? std::vector<DownloadTime>() : DownloadTimes(starts);
     std::vector<MediaRowContent> content;
     for (size_t index = 0; index < count; ++index) {
       const auto& row = rows[index];
-      content.push_back({row.token, row.name, row.detail, row.kind,
+      const auto time = times.empty() ? DownloadTime() : times[index];
+      content.push_back({row.token, row.name, time.local + row.detail, row.kind,
                          headings.empty() ? L"" : headings[index].c_str(),
-                         row.started, row.progress, row.state, row.actions});
+                         row.started, row.progress, row.state, row.actions,
+                         time.timestamp});
     }
     // Keep the gesture target alive across selection-only refreshes.
     if (!media && rows_.Children().Size() && content == media_row_content_ &&
@@ -921,6 +925,7 @@ class LibraryView {
       SetDownloadResultsMessage(count, message);
       return;
     }
+    const auto row_revision = ++media_revision_;
     media_row_content_ = std::move(content);
     media_row_more_ = more;
     media_row_buttons_.clear();
@@ -949,8 +954,12 @@ class LibraryView {
             heading, Automation::Peers::AutomationHeadingLevel::Level2);
         rows_.Children().Append(heading);
       }
-      auto button = style_.MakeButton(
-          hstring(std::wstring(row.name) + L", " + row.detail));
+      const auto& displayed = media_row_content_[index];
+      const hstring description(std::wstring(row.name) + L", " + row.detail +
+                                displayed.timestamp);
+      auto button = style_.MakeButton(description);
+      if (!media)
+        ToolTipService::SetToolTip(button, box_value(description));
       button.Tag(box_value(hstring(std::to_wstring(row.token))));
       button.HorizontalAlignment(HorizontalAlignment::Stretch);
       button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
@@ -981,10 +990,11 @@ class LibraryView {
         if (thumbnail_sources_.contains(row.token))
           image.Source(thumbnail_sources_.at(row.token));
         else if (row.state == 1 && std::wstring(row.kind) == L"image") {
-          image.Loaded([this, generation = content_generation_,
+          image.Loaded([this, generation = content_generation_, row_revision,
                         life = std::weak_ptr<int>(lifetime_),
                         token = row.token](auto&&, auto&&) {
-            if (life.expired() || generation != content_generation_)
+            if (life.expired() || generation != content_generation_ ||
+                row_revision != media_revision_)
               return;
             if (CurrentMediaToken(token))
               SendMedia(MediaLibraryAction::kThumbnail, token);
@@ -995,7 +1005,7 @@ class LibraryView {
       auto name = Label(row.name, 13, false);
       content.Children().Append(name);
       if (!media) {
-        content.Children().Append(Label(row.detail, 11, true));
+        content.Children().Append(Label(displayed.detail.c_str(), 11, true));
         button.MinHeight(row.state == 0 ? 65 : 55);
         if (row.state == 0) {
           ProgressBar progress;
@@ -1007,10 +1017,11 @@ class LibraryView {
         }
       }
       button.Content(content);
-      button.Click([this, generation = content_generation_,
+      button.Click([this, generation = content_generation_, row_revision,
                     life = std::weak_ptr<int>(lifetime_),
                     token = row.token](auto&&, auto&&) {
-        if (life.expired() || generation != content_generation_)
+        if (life.expired() || generation != content_generation_ ||
+            row_revision != media_revision_)
           return;
         if (CurrentMediaToken(token))
           SendMedia(MediaLibraryAction::kSelect, token);
@@ -1018,11 +1029,11 @@ class LibraryView {
       media_row_buttons_.push_back(button);
       if (!media && (row.actions & 1)) {
         button.DoubleTapped(
-            [this, generation = content_generation_,
+            [this, generation = content_generation_, row_revision,
              life = std::weak_ptr<int>(lifetime_), token = row.token](
                 auto&&, const Input::DoubleTappedRoutedEventArgs& args) {
               if (life.expired() || generation != content_generation_ ||
-                  !CurrentMediaToken(token))
+                  row_revision != media_revision_ || !CurrentMediaToken(token))
                 return;
               args.Handled(true);
               SendMedia(MediaLibraryAction::kOpen, token);
@@ -1033,23 +1044,28 @@ class LibraryView {
           MediaLibraryAction::kOpen,   MediaLibraryAction::kReveal,
           MediaLibraryAction::kPause,  MediaLibraryAction::kResume,
           MediaLibraryAction::kCancel, MediaLibraryAction::kCopyLink,
-          MediaLibraryAction::kRemove};
+          MediaLibraryAction::kRemove, MediaLibraryAction::kCopyFile};
       const wchar_t* titles[] = {L"Open",
                                  L"Show in File Explorer",
                                  L"Pause",
                                  L"Resume",
                                  L"Cancel Download",
                                  L"Copy Download Link",
-                                 L"Remove from List"};
-      for (size_t action = 0; action < std::size(actions); ++action) {
+                                 L"Hide from Aven",
+                                 L"Copy File"};
+      for (const size_t action : {0u, 7u, 1u, 2u, 3u, 4u, 5u, 6u}) {
         if (!(row.actions & (1u << action)))
           continue;
+        if (actions[action] == MediaLibraryAction::kRemove &&
+            menu.Items().Size())
+          menu.Items().Append(MenuFlyoutSeparator());
         MenuFlyoutItem item;
         item.Text(titles[action]);
-        item.Click([this, generation = content_generation_,
+        item.Click([this, generation = content_generation_, row_revision,
                     life = std::weak_ptr<int>(lifetime_), token = row.token,
                     action = actions[action]](auto&&, auto&&) {
-          if (life.expired() || generation != content_generation_)
+          if (life.expired() || generation != content_generation_ ||
+              row_revision != media_revision_)
             return;
           if (CurrentMediaToken(token))
             SendMedia(action, token);
@@ -1065,7 +1081,20 @@ class LibraryView {
         ColumnDefinition trailing;
         trailing.Width({1, GridUnitType::Auto});
         line.ColumnDefinitions().Append(trailing);
+        ColumnDefinition options;
+        options.Width({1, GridUnitType::Auto});
+        line.ColumnDefinitions().Append(options);
         line.Children().Append(button);
+        auto more_actions = style_.MakeButton(
+            hstring(std::wstring(L"Actions for ") + row.name), true);
+        more_actions.Content(Glyph(L"\uE712", 14));
+        more_actions.VerticalAlignment(VerticalAlignment::Center);
+        const hstring menu_tag(std::to_wstring(row.token) + L":menu");
+        more_actions.Tag(box_value(menu_tag));
+        more_actions.Flyout(menu);
+        more_actions.IsEnabled(menu.Items().Size() != 0);
+        Grid::SetColumn(more_actions, 2);
+        line.Children().Append(more_actions);
         const int control = row.actions & (1u << 2)   ? 2
                             : row.actions & (1u << 3) ? 3
                             : row.actions & (1u << 1) ? 1
@@ -1085,10 +1114,11 @@ class LibraryView {
                                           std::to_wstring(control));
           action.Tag(box_value(action_tag));
           action.VerticalAlignment(VerticalAlignment::Center);
-          action.Click([this, generation = content_generation_,
+          action.Click([this, generation = content_generation_, row_revision,
                         life = std::weak_ptr<int>(lifetime_), token = row.token,
                         control](auto&&, auto&&) {
-            if (life.expired() || generation != content_generation_)
+            if (life.expired() || generation != content_generation_ ||
+                row_revision != media_revision_)
               return;
             if (CurrentMediaToken(token))
               SendMedia(control == 1   ? MediaLibraryAction::kReveal
@@ -1104,6 +1134,8 @@ class LibraryView {
         } else {
           rows_.Children().Append(line);
         }
+        if (focus_token == menu_tag && may_restore())
+          focus_restored = more_actions.Focus(FocusState::Programmatic);
       }
       if (focus_token == std::to_wstring(row.token) && may_restore())
         focus_restored = button.Focus(FocusState::Programmatic);
@@ -1933,6 +1965,34 @@ class LibraryView {
                              : L"Select a Download");
   }
 
+  struct DownloadTime {
+    std::wstring local, timestamp;
+  };
+
+  static std::vector<DownloadTime> DownloadTimes(
+      const std::vector<double>& starts) {
+    try {
+      using Windows::Globalization::DateTimeFormatting::DateTimeFormatter;
+      const DateTimeFormatter date(L"shortdate"), time(L"shorttime");
+      const auto zone = Windows::Globalization::Calendar().GetTimeZone();
+      std::vector<DownloadTime> times(starts.size());
+      for (size_t i = 0; i < starts.size(); ++i) {
+        if (!(starts[i] >= 0 && starts[i] <= 253402300799.0))
+          continue;
+        const auto timestamp =
+            winrt::clock::from_time_t(static_cast<std::time_t>(starts[i]));
+        const auto local = time.Format(timestamp, zone);
+        times[i].local = std::wstring(local.c_str()) + L" · ";
+        times[i].timestamp = std::wstring(L", ") +
+                             date.Format(timestamp, zone).c_str() + L" " +
+                             local.c_str();
+      }
+      return times;
+    } catch (const hresult_error&) {
+      return {};
+    }
+  }
+
   static std::vector<hstring> DownloadDayHeadings(const double* started,
                                                   size_t count) {
     if (!started || !count)
@@ -2731,6 +2791,7 @@ class LibraryView {
     double started, progress;
     int32_t state;
     uint32_t actions;
+    std::wstring timestamp;
     bool operator==(const MediaRowContent&) const = default;
   };
   std::vector<MediaRowContent> media_row_content_;

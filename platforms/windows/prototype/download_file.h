@@ -3,6 +3,8 @@
 
 #include <windows.h>
 
+#include <array>
+#include <bit>
 #include <filesystem>
 #include <iterator>
 #include <memory>
@@ -185,6 +187,97 @@ inline InspectedDownloadPath InspectDownloadPath(std::filesystem::path path,
   result.state = DownloadFileState::kPresent;
   result.identity = std::move(identity);
   return result;
+}
+
+// File IDs only locate candidates. Never expose the handle returned by
+// OpenFileById to a consumer or follow a move outside this directory.
+inline InspectedDownloadPath FindRenamedDownload(
+    const std::filesystem::path& previous,
+    std::string_view identity) {
+  // Missing means we ruled out a supported rename. An inconclusive lookup
+  // (including a sharing violation) must leave the stored row retryable.
+  const auto missing = [] {
+    InspectedDownloadPath result;
+    result.state = DownloadFileState::kMissing;
+    return result;
+  };
+  if (!identity.starts_with("windows:") || previous.extension().empty())
+    return missing();
+  auto parent = InspectDownloadPath(previous.parent_path(), true);
+  if (parent.state == DownloadFileState::kMissing)
+    return missing();
+  if (parent.state != DownloadFileState::kPresent)
+    return {};
+  const auto directory = parent.handles.back().get();
+  FILE_ID_INFO volume{};
+  if (!GetFileInformationByHandleEx(directory, FileIdInfo, &volume,
+                                    sizeof(volume)) ||
+      !identity.starts_with(
+          "windows:" + std::to_string(volume.VolumeSerialNumber) + ":"))
+    return {};
+  const auto hex_id = identity.substr(identity.rfind(':') + 1);
+  std::array<BYTE, sizeof(FILE_ID_128)> bytes{};
+  constexpr std::string_view hex = "0123456789abcdef";
+  if (hex_id.size() != bytes.size() * 2)
+    return {};
+  for (size_t index = 0; index < bytes.size(); ++index) {
+    const auto high = hex.find(hex_id[2 * index]);
+    const auto low = hex.find(hex_id[2 * index + 1]);
+    if (high == hex.npos || low == hex.npos)
+      return {};
+    bytes[index] = static_cast<BYTE>((high << 4) | low);
+  }
+
+  FILE_ID_DESCRIPTOR descriptor{};
+  descriptor.dwSize = sizeof(descriptor);
+  descriptor.Type = ExtendedFileIdType;
+  descriptor.ExtendedFileId = std::bit_cast<FILE_ID_128>(bytes);
+  const auto locate = [&] {
+    return OpenFileById(directory, &descriptor, FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ, nullptr, FILE_FLAG_OPEN_REPARSE_POINT);
+  };
+  auto raw = locate();
+  if (raw == INVALID_HANDLE_VALUE) {
+    auto error = GetLastError();
+    // Only fall back for unsupported ID formats. Never turn a refusal
+    // into a definitive miss by trying a different ID.
+    const auto words = std::bit_cast<std::array<LONGLONG, 2>>(bytes);
+    if ((error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED ||
+         error == ERROR_INVALID_FUNCTION) &&
+        words[1] == 0 && words[0] != 0) {
+      descriptor.Type = FileIdType;
+      descriptor.FileId.QuadPart = words[0];
+      raw = locate();
+      if (raw == INVALID_HANDLE_VALUE)
+        error = GetLastError();
+    }
+    if (raw == INVALID_HANDLE_VALUE)
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+                 ? missing()
+                 : InspectedDownloadPath{};
+  }
+  const DownloadFileHandle held(raw);
+  std::wstring candidate(32768, L'\0');
+  const auto length = GetFinalPathNameByHandleW(
+      raw, candidate.data(), static_cast<DWORD>(candidate.size()),
+      VOLUME_NAME_DOS);
+  if (!length || length >= candidate.size() ||
+      !candidate.starts_with(L"\\\\?\\"))
+    return {};
+  const std::filesystem::path path(candidate.substr(4, length - 4));
+  if (path.parent_path() != parent.canonical_path ||
+      path.extension() != previous.extension())
+    return missing();
+  // A file reappearing after the initial miss needs a fresh observation.
+  if (path == previous)
+    return {};
+  auto checked = InspectDownloadPath(path, false);
+  if (checked.state != DownloadFileState::kPresent ||
+      checked.canonical_path != path)
+    return {};
+  if (checked.identity != identity)
+    return missing();
+  return checked;
 }
 
 }  // namespace aven::windows

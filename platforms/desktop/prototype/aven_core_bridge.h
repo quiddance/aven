@@ -95,6 +95,7 @@ enum AvenCoreDownloadFlags {
   AVEN_DOWNLOAD_CAN_PAUSE = 1u << 3,
   AVEN_DOWNLOAD_CAN_CANCEL = 1u << 4,
   AVEN_DOWNLOAD_CAN_RESUME_NOW = 1u << 5,
+  AVEN_DOWNLOAD_CAN_HIDE = 1u << 6,
 };
 
 // Session-only records. Use one handle on the native host's UI thread.
