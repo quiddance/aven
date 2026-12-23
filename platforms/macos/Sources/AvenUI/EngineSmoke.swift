@@ -2997,6 +2997,16 @@ final class EngineSmoke {
                 NSApp.sendEvent(event)
             }
         }
+        func matchesPreview(_ expected: SplitDropPreview) -> Bool {
+            guard let actual = splitDrag.splitPreview, actual.ids == expected.ids,
+                actual.layout == expected.layout, actual.sizing == expected.sizing
+            else { return false }
+            // Thirds can round differently between the preview and the smoke driver on Intel.
+            let a = actual.frame
+            let b = expected.frame
+            return abs(a.minX - b.minX) < 0.001 && abs(a.minY - b.minY) < 0.001
+                && abs(a.width - b.width) < 0.001 && abs(a.height - b.height) < 0.001
+        }
         var dragStatus = ""
         func drag(from start: NSPoint, to end: NSPoint, preview: () -> Bool) async -> Bool {
             activateTestWindow()
@@ -3027,7 +3037,7 @@ final class EngineSmoke {
                 }
                 try? await Task.sleep(for: .milliseconds(16))
             }
-            let showedPreview = preview()
+            let showedPreview = await waitFor(preview, iterations: 20)
             dragStatus =
                 "previewVerified=\(showedPreview), lifted=\(splitDrag.tabID != nil), "
                 + "layout=\(splitDrag.splitPreview?.layout.rawValue ?? "nil"), position=\(splitDrag.location)"
@@ -3045,6 +3055,17 @@ final class EngineSmoke {
         let start = point(
             in: source, x: source.nativeView.bounds.midX + SplitTileControls.gripOffset,
             y: SplitTileControls.centerInset)
+        guard let grid = store.space.activeSplit, grid.layout == .grid,
+            let board = splitDrag.destinations.values.first(where: { $0.split != nil })?.frame
+        else {
+            finish(error: "The four-pane grid was not registered for drops"); return false
+        }
+        // Localhost panes include the Developer toolbar. During a drag the page fills the
+        // entire destination slot. Only the restored page should match the old viewport.
+        let slot = SplitLayout.grid.frames(in: board, sizing: grid.sizing)[3]
+        var swapped = ids
+        swapped.swapAt(0, 3)
+        let expectedGrid = SplitDropPreview(ids: swapped, layout: .grid, frame: slot, sizing: grid.sizing)
         let targetSize = target.nativeView.bounds.size
         let end = point(in: target, x: target.nativeView.bounds.midX, y: target.nativeView.bounds.midY)
         let targetGrip = point(
@@ -3074,27 +3095,25 @@ final class EngineSmoke {
                 preview: {
                     let ghost = point(in: source, x: source.nativeView.bounds.midX, y: 18)
                     let size = source.nativeView.bounds.size
-                    return source.nativeView.window === self.window && abs(ghost.x - end.x) < 3
-                        && abs(ghost.y - end.y) < 3
-                        && abs(size.width - targetSize.width) < 1 && abs(size.height - targetSize.height) < 1
+                    return matchesPreview(expectedGrid) && source.nativeView.window === self.window
+                        && abs(ghost.x - end.x) < 3 && abs(ghost.y - end.y) < 3
+                        && abs(size.width - slot.width) < 1 && abs(size.height - slot.height) < 1
                 }),
-            await waitFor({ store.visibleTabIDs.last == ids[0] })
+            await waitFor({ store.visibleTabIDs == swapped && store.space.activeSplit?.id == grid.id })
         else {
             finish(error: "Dragging the split grip did not swap its live tile: \(dragStatus)"); return false
         }
         guard
             await waitFor({
-                source.nativeView.window === self.window
-                    && abs(
-                        point(in: source, x: source.nativeView.bounds.midX, y: source.nativeView.bounds.midY).x - end.x)
-                        < 1
+                let bounds = source.nativeView.bounds
+                let center = point(in: source, x: bounds.midX, y: bounds.midY)
+                return source.nativeView.window === self.window
+                    && abs(center.x - end.x) < 1 && abs(center.y - end.y) < 1
+                    && abs(bounds.width - targetSize.width) < 1 && abs(bounds.height - targetSize.height) < 1
             })
         else {
             finish(error: "Rearranged split page was not restored at its destination"); return false
         }
-        _ = await waitFor({
-            abs(point(in: source, x: source.nativeView.bounds.midX, y: source.nativeView.bounds.midY).y - end.y) < 1
-        })
         let grip = point(
             in: source, x: source.nativeView.bounds.midX + SplitTileControls.gripOffset,
             y: SplitTileControls.centerInset)
@@ -3157,7 +3176,7 @@ final class EngineSmoke {
             let end = windowPoint(x: web.minX + web.width * transition.x, y: web.minY + web.height * transition.y)
             let expected = SplitDropPreview(
                 ids: order, layout: transition.layout, frame: transition.layout.frames(in: web)[transition.slot])
-            guard await drag(from: grip, to: end, preview: { splitDrag.splitPreview == expected }),
+            guard await drag(from: grip, to: end, preview: { matchesPreview(expected) }),
                 await waitFor({ store.space.splitLayout == transition.layout && store.visibleTabIDs == order }),
                 store.space.activeSplit?.id == original.id
             else {
@@ -3195,7 +3214,7 @@ final class EngineSmoke {
         let expectedOrder = [pair[1], pair[0]]
         let expectedPreview = SplitDropPreview(
             ids: expectedOrder, layout: .stacked, frame: SplitLayout.stacked.frames(in: web)[1])
-        guard await drag(from: pairGrip, to: bottom, preview: { splitDrag.splitPreview == expectedPreview }),
+        guard await drag(from: pairGrip, to: bottom, preview: { matchesPreview(expectedPreview) }),
             await waitFor({ store.space.splitLayout == .stacked && store.visibleTabIDs == expectedOrder }),
             store.space.activeSplit?.id == group.id
         else {
@@ -3227,8 +3246,12 @@ final class EngineSmoke {
         func row(_ id: UUID, receiving incoming: UUID) -> CGRect? {
             splitDrag.destinations.values.first { destination in
                 let point = CGPoint(x: destination.frame.midX, y: destination.frame.midY)
-                guard case .splitRow(let plan) = destination.cue?(incoming, point) else { return false }
-                return plan.anchor == id
+                // Before Option is held the center of a loose pin offers grouping.
+                switch destination.cue?(incoming, point) {
+                case .splitRow(let plan): return plan.anchor == id
+                case .insertion(_, .pins, _, let group): return group == id
+                default: return false
+                }
             }?.frame
         }
 
@@ -3240,11 +3263,11 @@ final class EngineSmoke {
             }?.frame
         }
 
-        func sendMouse(_ type: NSEvent.EventType, at point: CGPoint) {
+        func sendMouse(_ type: NSEvent.EventType, at point: CGPoint, flags: NSEvent.ModifierFlags = []) {
             guard let root = window.contentView else { return }
             let local = NSPoint(x: point.x, y: root.isFlipped ? point.y : root.bounds.height - point.y)
             if let event = NSEvent.mouseEvent(
-                with: type, location: root.convert(local, to: nil), modifierFlags: [],
+                with: type, location: root.convert(local, to: nil), modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
             {
@@ -3258,7 +3281,7 @@ final class EngineSmoke {
             guard await waitFor({ row(anchor, receiving: moving) != nil && sourceRow(moving) != nil }),
                 let source = sourceRow(moving), let initialTarget = row(anchor, receiving: moving)
             else {
-                finish(error: "Sidebar did not register the split source and target"); return false
+                finish(error: "Missing \(plan.ids.count)-pane sidebar split source or target"); return false
             }
             activateTestWindow()
             let start = CGPoint(x: source.midX, y: source.midY)
@@ -3270,24 +3293,40 @@ final class EngineSmoke {
                 sendMouse(.leftMouseUp, at: start)
                 finish(error: "A vertical mouse drag did not lift the sidebar tab"); return false
             }
-            if source.midY < initialTarget.midY {
-                guard await waitFor({ row(anchor, receiving: moving) != initialTarget }) else {
+            // A lifted tab stays in its slot. Sample through the layout animation so an
+            // unchanged first frame alone cannot satisfy the retained-row check.
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(30))
+                guard splitDrag.tabID == moving, row(anchor, receiving: moving) == initialTarget else {
                     sendMouse(.leftMouseUp, at: start)
-                    finish(error: "The row below the lifted tab did not move"); return false
+                    finish(error: "The sidebar split target moved or disappeared during lift"); return false
                 }
             }
-            guard let target = row(anchor, receiving: moving) else {
-                sendMouse(.leftMouseUp, at: start)
-                finish(error: "Sidebar split target disappeared during the drag"); return false
-            }
+            let target = initialTarget
             let end = CGPoint(x: target.minX + target.width * fraction, y: target.midY)
+            let flags: NSEvent.ModifierFlags = store.tab(anchor)?.pinned == true ? .option : []
             sendMouse(.leftMouseDragged, at: end)
+            // The synthetic drag does not change physical key state. Press Option over
+            // the pin through the same flagsChanged event the drag session observes.
+            func option(_ state: NSEvent.ModifierFlags) {
+                if let event = NSEvent.keyEvent(
+                    with: .flagsChanged, location: .zero, modifierFlags: state,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58)
+                {
+                    NSApp.sendEvent(event)
+                }
+            }
+            if !flags.isEmpty { option(flags) }
+            defer {
+                if !flags.isEmpty { option([]) }
+            }
             guard await waitFor({ self.splitDrag.sidebarSplit == plan }) else {
-                sendMouse(.leftMouseUp, at: end)
-                finish(error: "Sidebar did not preview the planned \(plan.layout.rawValue) slot")
+                sendMouse(.leftMouseUp, at: end, flags: flags)
+                finish(error: "Sidebar did not preview the planned \(plan.layout.rawValue) slot at \(fraction)")
                 return false
             }
-            sendMouse(.leftMouseUp, at: end)
+            sendMouse(.leftMouseUp, at: end, flags: flags)
             guard await waitFor({ store.visibleTabIDs == plan.ids && store.space.splitLayout == plan.layout }),
                 store.sidebarTabIDs.contains(anchor), !store.sidebarTabIDs.contains(moving)
             else {
