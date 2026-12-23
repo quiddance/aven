@@ -1647,11 +1647,20 @@ class AvenView {
   }
 
   void BindMediaPanel(void* context, MediaPanelCallback action) {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     library_.BindMediaPanel(
         native_, context, action,
-        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
+        [this, life] {
           if (!life.expired())
             LayoutPage();
+        },
+        [this, life](HWND owner, const auto& popup) {
+          return !life.expired() && owner == native_ &&
+                 !application_quit_key_ && SplitSurfaceAvailable() &&
+                 !split_board_.GestureActive() && !split_board_.MenuOpen() &&
+                 !split_resize_.Active() &&
+                 (split_resize_.OwnsIdlePopup(owner, popup) ||
+                  split_board_.OwnsIdlePopup(owner, popup));
         });
   }
   bool MediaPanelBound() const { return library_.MediaPanelBound(); }
@@ -1744,6 +1753,10 @@ class AvenView {
     library_.BindRail(context, action);
   }
 
+  bool UpdateDownloadsQuery(const wchar_t* query) {
+    return library_.UpdateDownloadsQuery(query);
+  }
+
   void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
     library_.SelectSection(section, query);
     LayoutPage();
@@ -1788,6 +1801,11 @@ class AvenView {
   bool OpenArchive() { return OpenLibrary(false); }
 
   bool OpenDownloadLibrary() { return OpenLibrary(true); }
+
+  bool DownloadsLibraryOpen() const {
+    // The fallback Media grid uses the same row actions as Downloads.
+    return library_.downloads_open() && !library_.media_open();
+  }
 
   bool OpenLibrarySection(LibrarySection section) {
     return OpenLibrary(section != LibrarySection::kArchive, section);

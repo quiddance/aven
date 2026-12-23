@@ -9018,6 +9018,8 @@ struct SidebarSpacesTest {
     column.tint = L"";
     column.selected = true;
     column.ticket = 11;
+    column.capabilities =
+        SpacesManagerCapability(SpacesManagerAction::kEditSpace);
     column.style = {column.id, column.name, column.symbol, column.tint};
     column.rows = rows.data();
     column.row_count = rows.size();
@@ -9057,6 +9059,9 @@ struct SidebarSpacesTest {
               "Programmatic Spaces entry emitted a search command");
         library.Root().UpdateLayout();
         auto& card = *library.spaces_manager_.entries_.at(column.id);
+        PumpUntil(
+            [&] { return card.edit.FocusState() != FocusState::Unfocused; },
+            "Spaces did not focus the selected column's mounted Edit button");
         const auto row = card.sidebar->RowRoot("pin");
         const auto transitions = card.sidebar->rows_.ChildrenTransitions();
         const auto essential_transitions =
@@ -10149,8 +10154,11 @@ struct SidebarSpacesTest {
         std::fflush(stdout);
       };
       log_lifecycle("retired_invoke_done");
+      constexpr wchar_t retained_query[] = L"retained search";
+      const auto mounted_editor = library.search_;
+      library.SelectSection(LibrarySection::kDownloads, retained_query);
+      mounted_editor.Select(2, 5);
       if (animated) {
-        library.SelectSection(LibrarySection::kDownloads, L"");
         const auto rapid_outgoing = library.outgoing_;
         const auto source_panel = library.section_panel_;
         library.section_motion_.Pause();
@@ -10158,7 +10166,7 @@ struct SidebarSpacesTest {
             std::chrono::milliseconds(60));
         const double source_opacity = source_panel.Opacity();
         const double source_x = library.section_offsets_[0].X();
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         const auto fresh = library.section_motion_.Children();
         Check(source_opacity > 0 && source_opacity < 1 &&
                   (!animated || (source_x > 0 && source_x < 12)) &&
@@ -10207,8 +10215,7 @@ struct SidebarSpacesTest {
               "Library section completion cleared its incoming controls or "
               "dispatched an action");
       } else {
-        library.SelectSection(LibrarySection::kDownloads, L"");
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         Check(!library.outgoing_ && !library.outgoing_motion_ &&
                   !library.section_motion_ &&
                   library.section_panel_.Opacity() == 1 &&
@@ -10216,7 +10223,12 @@ struct SidebarSpacesTest {
                   library.section_offsets_[0].X() == 0,
               "Reduced-motion section replacement retained old visuals");
       }
-      library.SelectSection(LibrarySection::kArchive, L"");
+      library.SelectSection(LibrarySection::kArchive, retained_query);
+      Check(library.search_ == mounted_editor &&
+                mounted_editor.Text() == retained_query &&
+                mounted_editor.SelectionStart() == 2 &&
+                mounted_editor.SelectionLength() == 5,
+            "Rapid Library switches changed the mounted editor or selection");
       const auto before_close = library.outgoing_;
       const auto closed_search = library.search_;
       library.Close();
