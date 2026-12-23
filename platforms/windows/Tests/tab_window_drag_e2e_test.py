@@ -2,7 +2,6 @@
 
 import hashlib
 import importlib.util
-import json
 import re
 import unittest
 from pathlib import Path
@@ -15,7 +14,8 @@ INPUT = ROOT / "platforms/windows/Tests/pinned_input.cs"
 LEAF = ROOT / "platforms/windows/Tests/pinned_tab_window_drag.ps1"
 START = "    // Opt-in external tab-window witness;"
 END = "    // End opt-in external tab-window witness.\n"
-LEGACY_SHA = "663A6209F486B2A235CDA79CA8069AD91E6FB2EEC9D27E5737A8878B7E79118F"
+# The checked-in input fixture (e8609285) also contains Split and Quick View.
+LEGACY_SHA = "D7A379BD449AF3413558E52E991286017700645E7541B0671342E9CF02F1E9E9"
 
 
 def extension():
@@ -63,6 +63,10 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
         self.assertNotIn("--motion", capture)
         self.assertIn("-f $before[0],$featurePid,$exe,$bmp", capture)
         self.assertEqual(capture.count("ObserveHeldTabWindowDrag($Proof)"), 3)
+        self.assertIn("$pointer=$Proof.Destination.Point", capture)
+        self.assertIn("$ghost.Left+$ghost.Width/2-$pointer.X", capture)
+        self.assertIn("$ghost.Top+$ghost.Height/2-$pointer.Y", capture)
+        self.assertIn("source_dpi=$sourceDpi;preview_dpi=$dpi;target_dpi=$targetDpi", capture)
         helper = ROOT / "platforms/windows/Tests/window_capture.cpp"
         self.assertEqual(
             hashlib.sha256(helper.read_bytes()).hexdigest().upper(),
@@ -80,6 +84,20 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
         self.assertEqual(source.count("TWD-SetupActivate $featurePrimary"), 1)
         self.assertLess(source.index("TWD-SetupActivate $featurePrimary"), source.index("$case.phase='outside-cancel'"))
         self.assertIn("TWD-Retained $source $sourceBefore;TWD-Pulse $source", source)
+
+    def test_escape_hides_the_preview_while_held_and_return_traverses_history(self):
+        source = LEAF.read_text()
+        drag = leaf_function("TWD-Drag")
+        escape = drag.index("::PressEscape(")
+        release = drag.index("$proof.Dispose()")
+        self.assertIn("::TabWindowDragGhost(", drag[escape:release])
+        self.assertIn("Feature-Require $hidden", drag[escape:release])
+        self.assertIn("::TabWindowDragGhost(", drag[release:])
+        back = source.index("Feature-Button 'Back'", source.index("$case.phase='return-to-owned-window'"))
+        forward = source.index("Feature-Button 'Forward'", back)
+        self.assertIn("$document.href -ceq $initialDocument.href", source[back:forward])
+        self.assertIn("$document.draft -ceq $sourceBefore.value", source[back:forward])
+        self.assertIn("TWD-Retained $source $returned -SameEndpoint", source[forward:])
 
     def test_desktop_and_final_product_require_explicit_admission(self):
         source = LEAF.read_text()
@@ -171,7 +189,8 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
 
     def test_no_existing_case_or_fixture_caller_changes(self):
         expected = {
-            "pinned_features.ps1": "ED9B1D6D311352B5BAABD771F639FDFBFC402D6D32CCC034E9403F297E937019",
+            # Includes the QUI-171 address checks from c1679a47.
+            "pinned_features.ps1": "F81A7A0067997FA83242F9D1A03C242E730C4722AEA15F5E0E3D91FAC1F84E8E",
             "pinned_child_fixture.py": "AB1D19F97A8A38080DBFEEF4FA2A0080487AF82DB4B50DFDC5C0345EAC30E1AB",
         }
         for name, digest in expected.items():
@@ -179,14 +198,23 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((LEAF.parent / name).read_bytes()).hexdigest().upper(), digest)
 
     def test_task_binding_is_an_exact_reversible_single_case_seam(self):
-        recipe = ROOT / ".local/windows-tab-window-drag/e2e/binding-recipe.json"
-        data = json.loads(recipe.read_text())
-        source = (ROOT / data["path"]).read_text()
-        self.assertEqual(source.count(data["old"]), 1)
-        mapped = source.replace(data["old"], data["new"])
-        self.assertEqual(mapped.count(data["new"]), 1)
-        self.assertEqual(mapped.replace(data["new"], data["old"]), source)
-        self.assertNotIn("--force-renderer-accessibility", data["new"])
+        # Reproduce the opt-in overlay in memory, without an ignored local checkout.
+        source = (LEAF.parent / "pinned_features.ps1").read_text()
+        original = (
+            "            . (Join-Path $PSScriptRoot 'pinned_multiwindow.ps1')\n"
+            "            Invoke-PinnedMultiWindowWitness $original"
+        )
+        replacement = (
+            "            . (Join-Path $PSScriptRoot 'pinned_tab_window_drag.ps1')\n"
+            "            Invoke-PinnedTabWindowDragWitness $original $report.tab_window_drag_admission\n"
+            "            if ($feature.tab_window_drag.pending.Count) { $feature.pending.Add("
+            "'TabWindowDrag runtime admission or menu seam remains pending.'); return }"
+        )
+        self.assertEqual(source.count(original), 1)
+        mapped = source.replace(original, replacement)
+        self.assertEqual(mapped.count(replacement), 1)
+        self.assertEqual(mapped.replace(replacement, original), source)
+        self.assertNotIn("--force-renderer-accessibility", replacement)
         for name in (INPUT, LEAF):
             raw = name.read_bytes()
             self.assertNotIn(b"\r", raw)

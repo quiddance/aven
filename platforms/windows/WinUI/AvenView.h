@@ -1272,8 +1272,9 @@ class AvenView {
           const UINT dpi = GetDpiForWindow(owner);
           if (!dpi || !std::isfinite(offset.X) || !std::isfinite(offset.Y))
             return std::nullopt;
-          const double x = offset.X * dpi / 96.0;
-          const double y = offset.Y * dpi / 96.0;
+          const double scale = dpi / 96.0;
+          const double x = offset.X * scale;
+          const double y = offset.Y * scale;
           if (!std::isfinite(x) || !std::isfinite(y) ||
               x < std::numeric_limits<LONG>::min() ||
               x > std::numeric_limits<LONG>::max() ||
@@ -1327,6 +1328,8 @@ class AvenView {
                                                   float(screen.y / scale)};
       auto local =
           root_.TransformToVisual(spaces_.Root()).TransformPoint(root_point);
+      if (!std::isfinite(local.X) || !std::isfinite(local.Y))
+        return false;
       if (local.X < 0 || local.X >= spaces_.Root().ActualWidth() ||
           local.Y < 0 || local.Y >= spaces_.Root().ActualHeight())
         local.Y = std::numeric_limits<float>::max();
@@ -1335,6 +1338,15 @@ class AvenView {
         return false;
       cue = spaces_.Root().TransformToVisual(root_).TransformBounds(cue);
     }
+    // Use the same destination scale for the hit and the painted cue.
+    // A reflow or monitor change cannot authorize an invisible insertion.
+    if (!std::isfinite(cue.X) || !std::isfinite(cue.Y) ||
+        !std::isfinite(cue.Width) || !std::isfinite(cue.Height) || cue.X < 0 ||
+        cue.Y < 0 || cue.Width <= 0 || cue.Height <= 0 ||
+        (cue.X + cue.Width) * scale > std::numeric_limits<LONG>::max() ||
+        (cue.Y + cue.Height) * scale > std::numeric_limits<LONG>::max() ||
+        GetDpiForWindow(native_) / 96.0 != scale)
+      return false;
     POINT first{LONG(std::lround(cue.X * scale)),
                 LONG(std::lround(cue.Y * scale))};
     POINT last{LONG(std::lround((cue.X + cue.Width) * scale)),

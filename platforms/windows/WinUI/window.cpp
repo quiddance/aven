@@ -394,18 +394,27 @@ class SidebarDragGhost {
       cues_.RequestedTheme(root.ActualTheme());
       if (!ConfigureChildren())
         throw_hresult(E_FAIL);
-      if (GetForegroundWindow() != owner_ || GetFocus() != focus ||
-          GetCapture() != capture || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
-          source_.get() != source || pointer_ != pointer || serial_ != serial ||
-          !SourceCaptured(source, pointer, origin, root))
+      const auto current = [&] {
+        return valid_ && window_ && GetForegroundWindow() == owner_ &&
+               GetFocus() == focus && GetCapture() == capture &&
+               (GetAsyncKeyState(VK_LBUTTON) & 0x8000) &&
+               source_.get() == source && pointer_ == pointer &&
+               serial_ == serial &&
+               SourceCaptured(source, pointer, origin, root);
+      };
+      if (!current())
         throw_hresult(E_CHANGED_STATE);
       const auto position =
           origin.TransformToVisual(root).TransformPoint(offset);
+      if (outside) {
+        PositionWindowPreview(screen, position, dpi, current);
+        return true;
+      }
       if (!std::isfinite(position.X) || !std::isfinite(position.Y) ||
-          (!outside && (position.X < -client.right / scale ||
-                        position.X > client.right / scale * 2 ||
-                        position.Y < -client.bottom / scale ||
-                        position.Y > client.bottom / scale * 2)))
+          position.X < -client.right / scale ||
+          position.X > client.right / scale * 2 ||
+          position.Y < -client.bottom / scale ||
+          position.Y > client.bottom / scale * 2)
         throw_hresult(E_INVALIDARG);
       const LONG width =
           static_cast<LONG>(std::ceil((ghost.MaxWidth() + 2 * kInset) * scale));
@@ -413,15 +422,6 @@ class SidebarDragGhost {
           std::ceil((ghost.MaxHeight() + 2 * kInset) * scale));
       const double left_px = std::floor((position.X - kInset) * scale);
       const double top_px = std::floor((position.Y - kInset) * scale);
-      if (outside && (left_px < double(std::numeric_limits<LONG>::min()) -
-                                    std::min(0L, screen.x) ||
-                      left_px > double(std::numeric_limits<LONG>::max()) -
-                                    std::max(0L, screen.x) - width ||
-                      top_px < double(std::numeric_limits<LONG>::min()) -
-                                   std::min(0L, screen.y) ||
-                      top_px > double(std::numeric_limits<LONG>::max()) -
-                                   std::max(0L, screen.y) - height))
-        throw_hresult(E_INVALIDARG);
       const LONG left = static_cast<LONG>(left_px);
       const LONG top = static_cast<LONG>(top_px);
       const RECT intended{left, top, left + width, top + height};
@@ -456,12 +456,12 @@ class SidebarDragGhost {
       RECT visible{};
       // Clip the surface, never the pointer/grab offset or the live page
       // region.
-      if (!outside && !IntersectRect(&visible, &envelope, &client)) {
+      if (!IntersectRect(&visible, &envelope, &client)) {
         ShowWindow(window_, SW_HIDE);
         return true;
       }
       // Keep stationary cues in one owner-relative plane as the face moves.
-      const RECT clipped = outside ? envelope : client;
+      const RECT clipped = client;
       const LONG visible_width = clipped.right - clipped.left;
       const LONG visible_height = clipped.bottom - clipped.top;
       canvas_.Width(visible_width / scale);
@@ -474,10 +474,7 @@ class SidebarDragGhost {
       if (!SetWindowPos(window_, HWND_TOP, screen.x + clipped.left,
                         screen.y + clipped.top, visible_width, visible_height,
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) ||
-          GetForegroundWindow() != owner_ || GetFocus() != focus ||
-          GetCapture() != capture || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
-          source_.get() != source || pointer_ != pointer || serial_ != serial ||
-          !SourceCaptured(source, pointer, origin, root))
+          !current())
         throw_hresult(E_CHANGED_STATE);
       return valid_;
     } catch (const hresult_error& error) {
@@ -537,6 +534,81 @@ class SidebarDragGhost {
   }
 
  private:
+  static constexpr double kTitleX = 160;
+  static constexpr double kTitleY = 20;
+
+  static std::optional<RECT> PreviewFrame(POINT origin,
+                                          Windows::Foundation::Point pointer,
+                                          UINT source_dpi,
+                                          UINT popup_dpi,
+                                          double width,
+                                          double height) {
+    // Keep the transparent host centered on the physical pointer. Using
+    // the card center instead can alternate the majority display as its DPI
+    // changes. Allow room for the longer side of the card in each direction.
+    if (!source_dpi || !popup_dpi || !std::isfinite(pointer.X) ||
+        !std::isfinite(pointer.Y) || !std::isfinite(width) ||
+        !std::isfinite(height) || width <= 0 || height <= 0)
+      return std::nullopt;
+    const double source = source_dpi / 96.0;
+    const double popup = popup_dpi / 96.0;
+    const double x = origin.x + std::round(pointer.X * source);
+    const double y = origin.y + std::round(pointer.Y * source);
+    const double half_width =
+        std::ceil((std::max(kTitleX, width - kTitleX) + kInset) * popup);
+    const double half_height =
+        std::ceil((std::max(kTitleY, height - kTitleY) + kInset) * popup);
+    constexpr double limit = std::numeric_limits<LONG>::max();
+    if (2 * half_width > limit || 2 * half_height > limit ||
+        x - half_width < std::numeric_limits<LONG>::min() ||
+        y - half_height < std::numeric_limits<LONG>::min() ||
+        x + half_width > limit || y + half_height > limit)
+      return std::nullopt;
+    return RECT{
+        static_cast<LONG>(x - half_width), static_cast<LONG>(y - half_height),
+        static_cast<LONG>(x + half_width), static_cast<LONG>(y + half_height)};
+  }
+
+  void PositionWindowPreview(POINT screen,
+                             Windows::Foundation::Point pointer,
+                             UINT source_dpi,
+                             const auto& current) {
+    if (!current())
+      throw_hresult(E_CHANGED_STATE);
+    UINT popup_dpi = GetDpiForWindow(window_);
+    UINT frame_dpi;
+    LONG width, height;
+    do {
+      frame_dpi = popup_dpi;
+      const auto frame = PreviewFrame(screen, pointer, source_dpi, frame_dpi,
+                                      ghost_.MaxWidth(), ghost_.MaxHeight());
+      if (!frame)
+        throw_hresult(E_INVALIDARG);
+      width = frame->right - frame->left;
+      height = frame->bottom - frame->top;
+      if (!current() ||
+          !SetWindowPos(window_, HWND_TOP, frame->left, frame->top, width,
+                        height,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) ||
+          !current())
+        throw_hresult(E_CHANGED_STATE);
+      popup_dpi = GetDpiForWindow(window_);
+      if (!popup_dpi)
+        throw_hresult(E_CHANGED_STATE);
+      // Only an increase needs more room. A smaller card fits the same
+      // envelope without moving the host back across a display boundary.
+    } while (popup_dpi > frame_dpi);
+    const double w = width * 96.0 / popup_dpi;
+    const double h = height * 96.0 / popup_dpi;
+    canvas_.Width(w);
+    canvas_.Height(h);
+    Canvas::SetLeft(ghost_, w / 2 - kTitleX);
+    Canvas::SetTop(ghost_, h / 2 - kTitleY);
+    site_.MoveAndResize({0, 0, width, height});
+    if (!current())
+      throw_hresult(E_CHANGED_STATE);
+  }
+
   static bool SourceCaptured(const Button& source,
                              uint32_t pointer,
                              const FrameworkElement& origin,

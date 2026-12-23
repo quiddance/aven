@@ -85,6 +85,7 @@ struct TabWindowDragApi {
                    const TabWindowDragSnapshot*);
   // Retire only this held UI gesture on native document/access/owner changes.
   // A previously accepted released commit has a separate Native subject lease.
+  // Zero requests synchronous Escape for the foreground sidebar's own drag.
   bool (*invalidate)(HWND owner, void* context, uint64_t serial);
   // Target lookup/cues never activate a window or mutate the workspace.
   bool (*target)(HWND owner, void* context, POINT screen, TabWindowDropTarget*);
