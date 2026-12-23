@@ -22,6 +22,7 @@
 #include "aven_desktop/link_hover_policy.h"
 #include "aven_desktop/native_command_presentation.h"
 #include "aven_desktop/native_size_move.h"
+#include "aven_desktop/pinned_file_input.h"
 #include "aven_desktop/pinned_private_download_origin.h"
 #include "aven_desktop/pinned_library_page_fade.h"
 #include "aven_desktop/pinned_private_tab_pages.h"
@@ -92,7 +93,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       base::RepeatingCallback<bool(const GURL&)> permits,
       base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit,
       base::RepeatingCallback<void(Action)> action,
-      base::RepeatingCallback<bool(content::WebContents*)> is_insecure);
+      base::RepeatingCallback<bool(content::WebContents*)> is_insecure,
+      base::RepeatingCallback<std::wstring(const GURL&)> address_label);
 
   ~PinnedPrivatePage() override;
 
@@ -791,9 +793,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                    !tabs_close_dispatched_);
     const GURL visible = page ? page->GetVisibleURL() : GURL();
     const std::wstring title = page ? base::UTF16ToWide(page->GetTitle()) : L"";
-    const std::wstring address = visible.is_valid()
-                                     ? base::UTF8ToWide(visible.spec())
-                                     : L"Search or enter a URL";
+    const std::wstring address = address_label_.Run(visible);
     const PrivateWindowPage display{
         title.c_str(),
         address.c_str(),
@@ -933,6 +933,12 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   raw_ptr<const PrivateFindApi> find_api_ = nullptr;
   std::unique_ptr<FindSession> find_;
   std::u16string find_query_;
+
+  PinnedFileInput file_input_;
+
+  void RunFileChooser(content::RenderFrameHost* frame,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override;
 
   content::WebContents* CurrentPage() const {
     return tabs_ ? tabs_->selected() : page_.get();
@@ -1655,6 +1661,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   const base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit_;
   const base::RepeatingCallback<void(Action)> action_;
   const base::RepeatingCallback<bool(content::WebContents*)> is_insecure_;
+  const base::RepeatingCallback<std::wstring(const GURL&)> address_label_;
   std::unique_ptr<content::WebContents> page_;
   std::unique_ptr<views::Widget> widget_;
   PinnedLibraryPageFade library_page_fade_;
@@ -1820,7 +1827,8 @@ inline PinnedPrivatePage::PinnedPrivatePage(
     base::RepeatingCallback<bool(const GURL&)> permits,
     base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit,
     base::RepeatingCallback<void(Action)> action,
-    base::RepeatingCallback<bool(content::WebContents*)> is_insecure)
+    base::RepeatingCallback<bool(content::WebContents*)> is_insecure,
+    base::RepeatingCallback<std::wstring(const GURL&)> address_label)
     : owner_(owner),
       key_(key),
       profile_(profile),
@@ -1828,7 +1836,8 @@ inline PinnedPrivatePage::PinnedPrivatePage(
       permits_(std::move(permits)),
       commit_(std::move(commit)),
       action_(std::move(action)),
-      is_insecure_(std::move(is_insecure)) {}
+      is_insecure_(std::move(is_insecure)),
+      address_label_(std::move(address_label)) {}
 
 inline PinnedPrivatePage::~PinnedPrivatePage() {
   DismissFind(false);
@@ -3116,6 +3125,37 @@ inline HWND PinnedPrivatePage::DownloadViewport(content::WebContents& page,
     return nullptr;
   }
   return viewport;
+}
+
+inline void PinnedPrivatePage::RunFileChooser(
+    content::RenderFrameHost* frame,
+    scoped_refptr<content::FileSelectListener> listener,
+    const blink::mojom::FileChooserParams& params) {
+  file_input_.Run(
+      frame, std::move(listener), params, CurrentPage(), key_.window,
+      widget_.get(),
+      base::BindRepeating(
+          [](base::WeakPtr<PinnedPrivatePage> owner, PrivateWindowKey key,
+             content::WebContents* page) {
+            return owner && owner->key_ == key && owner->IsOwnedWindow() &&
+                   !Desktop::ApplicationQuitPending() &&
+                   !owner->close_requested_ && !owner->close_pending_ &&
+                   !owner->dialog_ && !owner->command_open_ &&
+                   !owner->recent_presented_ && !owner->page_library_ &&
+                   owner->page_visible_ && owner->library_page_fade_.ready() &&
+                   !owner->tabs_presentation_failed_ &&
+                   !owner->tabs_close_dispatched_ &&
+                   (!owner->tabs_ ||
+                    (!owner->tabs_->busy() && !owner->tabs_->closing())) &&
+                   owner->CurrentPage() == page &&
+                   page->GetDelegate() == owner.get() &&
+                   page->GetBrowserContext() == &*owner->profile_ &&
+                   owner->profile_->IsOffTheRecord() &&
+                   !owner->profile_->ShutdownStarted() && owner->web_ &&
+                   owner->web_->web_contents() == page &&
+                   owner->web_->IsDrawn();
+          },
+          weak_.GetWeakPtr(), key_));
 }
 
 inline void PinnedPrivatePage::CanDownload(

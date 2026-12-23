@@ -3245,9 +3245,10 @@ class AvenWindow {
                L"Microsoft.UI.Content.PopupWindowSiteBridge";
   }
 
-  void UpdatePageActions(const PageActionDisplay* display) {
+  void UpdatePageActions(const PageActionDisplay* display,
+                         const PageConnectionDisplay* connection = nullptr) {
     if (view_)
-      view_->UpdatePageActions(display);
+      view_->UpdatePageActions(display, connection);
   }
 
   void SetPageActionDevTools(bool available) {
@@ -5346,6 +5347,29 @@ std::shared_ptr<winui::PrivateWindow> FindPrivatePageActionsOwner(
     HWND owner,
     void* context);
 
+bool UpdatePageActionOwner(HWND owner,
+                           void* context,
+                           const PageActionDisplay* display,
+                           const PageConnectionDisplay* connection) {
+  try {
+    const auto target = FindPinnedRegularOwner(owner, context);
+    if (!target) {
+      const auto child = FindPrivatePageActionsOwner(owner, context);
+      if (!child)
+        return false;
+      child->UpdatePageActions(display, connection);
+      return true;
+    }
+    if (!target->OwnsPinnedPageActions(owner, context))
+      return false;
+    target->UpdatePageActions(display, connection);
+    return true;
+  } catch (const hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
 const PinnedPageActionsApi pinned_page_actions_api = {
     [](HWND owner, void* context, PageActionCallback action) {
       try {
@@ -5360,23 +5384,7 @@ const PinnedPageActionsApi pinned_page_actions_api = {
       }
     },
     [](HWND owner, void* context, const PageActionDisplay* display) {
-      try {
-        const auto target = FindPinnedRegularOwner(owner, context);
-        if (!target) {
-          const auto child = FindPrivatePageActionsOwner(owner, context);
-          if (!child)
-            return false;
-          child->UpdatePageActions(display);
-          return true;
-        }
-        if (!target->OwnsPinnedPageActions(owner, context))
-          return false;
-        target->UpdatePageActions(display);
-        return true;
-      } catch (const hresult_error& error) {
-        OutputDebugStringW(error.message().c_str());
-        return false;
-      }
+      return UpdatePageActionOwner(owner, context, display, nullptr);
     },
     [](HWND owner, void* context) {
       try {
@@ -8479,6 +8487,14 @@ AvenGetPageActionsApi1() {
 extern "C" __declspec(dllexport) const aven::PinnedPageActionsApi*
 AvenGetPinnedPageActionsApi1() {
   return &aven::pinned_page_actions_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenUpdatePinnedPageActions2(
+    HWND owner,
+    void* context,
+    const aven::PageActionDisplay* display,
+    const aven::PageConnectionDisplay* connection) {
+  return aven::UpdatePageActionOwner(owner, context, display, connection);
 }
 
 extern "C" __declspec(dllexport) bool

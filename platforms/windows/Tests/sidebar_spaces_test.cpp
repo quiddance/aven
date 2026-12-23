@@ -7864,6 +7864,100 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !general.root().IsLoaded(); });
   }
 
+  static void PageConnectionHeader(OwnedWindow& owner,
+                                   const Grid& application_host) {
+    using Properties = Automation::AutomationProperties;
+    SidebarStyle style;
+    PageActions panel(style, nullptr);
+    std::vector<PageAction> actions;
+    panel.Bind(&actions, [](void* context, PageAction action) {
+      static_cast<std::vector<PageAction>*>(context)->push_back(action);
+    });
+    Grid host;
+    host.Width(304);
+    host.Children().Append(panel.panel_);
+    owner.value.Content(host);
+    PumpUntil([&] { return panel.panel_.IsLoaded(); });
+    const wchar_t* origin =
+        L"https://subdomain-with-a-very-long-name.example.test:8443";
+    PageActionDisplay display{origin, L"Connection is secure", 100, false, true,
+                              true};
+    PageConnectionDisplay connection{L"connection.secure", L"Encrypted", false,
+                                     true, false};
+    panel.Update(&display, &connection);
+    host.UpdateLayout();
+    const auto width = panel.origin_.ActualWidth();
+    Check(panel.connection_.ActualWidth() == 28 &&
+              std::wstring_view(panel.origin_.Text()).find(L"…") !=
+                  std::wstring_view::npos &&
+              Properties::GetName(panel.origin_) == origin &&
+              panel.certificate_.Visibility() == Visibility::Visible &&
+              Properties::GetName(panel.certificate_) == display.security &&
+              Properties::GetHelpText(panel.certificate_) ==
+                  L"Encrypted View Certificate",
+          "Certificate lost its fixed slot, complete origin or status");
+    panel.open_ = std::make_shared<int>(0);
+    Automation::Peers::ButtonAutomationPeer(panel.certificate_)
+        .GetPattern(Automation::Peers::PatternInterface::Invoke)
+        .as<Automation::Provider::IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return !actions.empty(); });
+    Check(actions.front() == PageAction::kCertificate,
+          "The header button did not request certificate inspection");
+    panel.certificate_.Focus(FocusState::Programmatic);
+    connection.can_inspect = false;
+    panel.Update(&display, &connection);
+    host.UpdateLayout();
+    Check(panel.certificate_.Visibility() == Visibility::Collapsed &&
+              panel.security_.Visibility() == Visibility::Visible &&
+              panel.close_.FocusState() != FocusState::Unfocused &&
+              panel.origin_.ActualWidth() == width,
+          "Losing the certificate moved the host or stranded focus");
+    panel.Dismiss();
+    Check(actions.size() == 2 && actions.back() == PageAction::kDismiss,
+          "Dismissal inspected the certificate");
+    panel.Close();
+    display.insecure = true;
+    display.security = L"Connection is not secure";
+    connection.symbol = L"connection.insecure";
+    connection.detail = L"Avoid sensitive input";
+    panel.Update(&display, &connection);
+    Check(panel.security_.Text() == icons::FontGlyph(L"connection.insecure") &&
+              Properties::GetName(panel.security_) == display.security &&
+              Properties::GetHelpText(panel.security_) == connection.detail,
+          "Read-only connection status lost its warning or spoken advice");
+    const SitePermissionDisplay request{1,        L"https://request.test",
+                                        L"",      L"Notifications",
+                                        L"Allow", L"Block",
+                                        false,    true};
+    panel.SetPermission(&request, nullptr);
+    panel.Update(&display, &connection);
+    Check(
+        panel.connection_.Visibility() == Visibility::Collapsed &&
+            panel.normal_.Visibility() == Visibility::Collapsed &&
+            Properties::GetName(panel.Anchor()) == L"Site Permission Request" &&
+            Properties::GetName(panel.origin_) == L"Site Permission Request" &&
+            panel.Anchor().Foreground() == style.accent(),
+        "A page update overrode a quiet permission request");
+    panel.SetPermission(nullptr, nullptr);
+    Check(Properties::GetName(panel.origin_) == origin &&
+              panel.connection_.Visibility() == Visibility::Visible,
+          "Permission dismissal did not restore the page origin");
+    connection = {L"info.circle", L"", false, false, true};
+    display = {
+        L"chrome://settings", L"Aven internal page", 100, false, false, false};
+    panel.Update(&display, &connection);
+    Check(panel.normal_.Visibility() == Visibility::Collapsed &&
+              panel.certificate_.Visibility() == Visibility::Collapsed &&
+              panel.security_.Text() == icons::FontGlyph(L"info.circle"),
+          "Internal information exposed a page action");
+    panel.Update(nullptr);
+    Check(!panel.Anchor().IsEnabled() && panel.origin_.Text().empty(),
+          "Retired page still exposes connection information");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !panel.panel_.IsLoaded(); });
+  }
+
   static void TitleBarLayout(OwnedWindow& owner, const Grid& application_host) {
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
@@ -7947,6 +8041,25 @@ struct SidebarSpacesTest {
             for (size_t i = 0; i < controls.size(); ++i)
               Check(controls[i].TabIndex() == static_cast<int>(i),
                     "Title keyboard order differs from visual order");
+            address.Update(L"Search or Enter URL…", false);
+            host.UpdateLayout();
+            const auto empty = bounds(address.Control());
+            Check(empty.Width == field.Width && empty.X == field.X &&
+                      address.Control().IsHitTestVisible(),
+                  "Empty address changed the layout or disabled input");
+            for (const auto x : {empty.X + 1, empty.X + empty.Width - 1}) {
+              const Windows::Foundation::Point point{
+                  x, empty.Y + empty.Height / 2};
+              Check(VisualTreeHelper::FindElementsInHostCoordinates(
+                        point, address.Control(), false)
+                        .First()
+                        .HasCurrent(),
+                    "An edge of the empty field missed the address button");
+            }
+            address.Update(L"http://example.test", true);
+            host.UpdateLayout();
+            Check(bounds(address.Control()).Width == field.Width,
+                  "A connection change moved the address field");
             const auto group = address.Root().Parent().as<Grid>();
             Check(group.ColumnDefinitions().Size() == 3 &&
                       group.Children().Size() == 3,
@@ -10240,6 +10353,7 @@ struct SidebarSpacesTest {
         LibraryMotion(owner, application_host);
         LibraryViewportBounds(owner, application_host);
         TitleBarLayout(owner, application_host);
+        PageConnectionHeader(owner, application_host);
         ApplicationIconControls(owner, application_host);
         ShortcutHints();
         ShortcutSettingsControls(owner, application_host);

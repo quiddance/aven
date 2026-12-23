@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -62,20 +63,51 @@ class PageActions {
     body.Spacing(10);
     origin_.FontWeight(Windows::UI::Text::FontWeight{600});
     origin_.TextTrimming(TextTrimming::CharacterEllipsis);
+    origin_size_ =
+        origin_.SizeChanged([this](auto&&, const SizeChangedEventArgs& event) {
+          FitOrigin(event.NewSize().Width);
+        });
     Grid header;
     header.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition connection_column;
+    connection_column.Width({1, GridUnitType::Auto});
+    header.ColumnDefinitions().Append(connection_column);
     ColumnDefinition close_column;
     close_column.Width({1, GridUnitType::Auto});
     header.ColumnDefinitions().Append(close_column);
     origin_.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(origin_);
+    connection_.Width(28);
+    connection_.Height(28);
+    Grid::SetColumn(connection_, 1);
+    security_.FontFamily(SharedIconFont());
+    security_.FontSize(17);
+    security_.IsTextScaleFactorEnabled(false);
+    security_.TextAlignment(TextAlignment::Center);
+    security_.VerticalAlignment(VerticalAlignment::Center);
+    connection_.Children().Append(security_);
+    certificate_ = style.MakeButton(L"View Certificate", true);
+    certificate_.Width(28);
+    certificate_.Height(28);
+    certificate_icon_ = NamedGlyph(L"info.circle", 17);
+    Automation::AutomationProperties::SetAccessibilityView(
+        certificate_icon_, Automation::Peers::AccessibilityView::Raw);
+    certificate_.Content(certificate_icon_);
+    certificate_.Visibility(Visibility::Collapsed);
+    certificate_.Click([this](auto&&, auto&&) {
+      if (open_ && action_ && can_inspect_ && !permission_token_ &&
+          !password_token_ && !read_only_)
+        action_(context_, PageAction::kCertificate);
+    });
+    connection_.Children().Append(certificate_);
+    header.Children().Append(connection_);
     auto close = style.MakeButton(L"Close Page Actions", true);
     close_ = close;
     close.Content(Glyph(L"\uE711", 12));
     close.Width(26);
     close.Height(24);
     close.Click([this](auto&&, auto&&) { Dismiss(); });
-    Grid::SetColumn(close, 1);
+    Grid::SetColumn(close, 2);
     header.Children().Append(close);
     body.Children().Append(header);
 
@@ -117,17 +149,6 @@ class PageActions {
       zoom.Children().Append(button);
     }
     normal_.Children().Append(zoom);
-    security_.TextWrapping(TextWrapping::Wrap);
-    normal_.Children().Append(security_);
-    certificate_ = style.MakeButton(L"View Certificate");
-    certificate_.Content(box_value(L"View Certificate"));
-    certificate_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    certificate_.Visibility(Visibility::Collapsed);
-    certificate_.Click([this](auto&&, auto&&) {
-      if (open_ && action_)
-        action_(context_, PageAction::kCertificate);
-    });
-    normal_.Children().Append(certificate_);
     body.Children().Append(normal_);
     permission_.Spacing(10);
     permission_.Visibility(Visibility::Collapsed);
@@ -162,7 +183,10 @@ class PageActions {
     panel_.Child(body);
   }
 
-  ~PageActions() { Close(); }
+  ~PageActions() {
+    origin_.SizeChanged(origin_size_);
+    Close();
+  }
 
   Button Anchor() const { return anchor_; }
   Button CopyAnchor() const { return copy_; }
@@ -190,26 +214,51 @@ class PageActions {
                        : surface));
     high_contrast_ = contrast;
     dark_ = theme == ElementTheme::Dark;
+    ApplyConnectionColor();
   }
 
-  void Update(const PageActionDisplay* page) {
+  void Update(const PageActionDisplay* page,
+              const PageConnectionDisplay* connection = nullptr) {
     anchor_.IsEnabled(page != nullptr);
-    if (!page) {
+    read_only_ = connection && connection->read_only;
+    if (!page || read_only_) {
       SetPassword(nullptr, nullptr);
       SetPermission(nullptr, nullptr);
-      SetCertificate(false);
+      SetDevTools(false);
+    }
+    if (!page) {
       Close();
+      page_origin_ = hstring();
+      SetOrigin({});
+      SetCertificate(false);
       return;
     }
-    origin_.Text(page->origin);
-    ToolTipService::SetToolTip(origin_, box_value(hstring(page->origin)));
-    security_.Text(page->security);
-    if (page->insecure && !high_contrast_) {
-      security_.Foreground(dark_ ? Brush({255, 255, 179, 170})
-                                 : Brush({255, 137, 36, 27}));
-    } else {
-      security_.ClearValue(TextBlock::ForegroundProperty());
-    }
+    page_origin_ = page->origin;
+    if (!permission_token_ && !password_token_)
+      SetOrigin(page_origin_);
+    const std::wstring_view symbol =
+        connection ? connection->symbol : L"info.circle";
+    const auto glyph = icons::FontGlyph(symbol);
+    security_.Text(glyph ? glyph : icons::FontGlyph(L"info.circle"));
+    certificate_icon_.Glyph(security_.Text());
+    insecure_ = page->insecure;
+    warning_ = connection && connection->warning;
+    secure_ = symbol == L"connection.secure";
+    ApplyConnectionColor();
+    const hstring title(page->security);
+    const hstring detail(connection ? connection->detail : L"");
+    const auto summary = detail.empty() ? title : title + L"\n" + detail;
+    Name(security_, title);
+    Automation::AutomationProperties::SetHelpText(security_, detail);
+    ToolTipService::SetToolTip(security_, box_value(summary));
+    Name(certificate_, title);
+    Automation::AutomationProperties::SetHelpText(
+        certificate_, detail.empty() ? hstring(L"View Certificate")
+                                     : detail + L" View Certificate");
+    ToolTipService::SetToolTip(certificate_,
+                               box_value(summary + L"\nView Certificate"));
+    SetCertificate(connection && connection->can_inspect);
+    RefreshHeader();
     const auto percent = std::to_wstring(page->zoom_percent) + L"%";
     if (open_ && ((!page->can_zoom_out &&
                    zoom_[0].FocusState() != FocusState::Unfocused) ||
@@ -239,11 +288,14 @@ class PageActions {
   }
 
   void SetCertificate(bool available) {
-    if (open_ && !available &&
+    can_inspect_ = available && !read_only_ && anchor_.IsEnabled();
+    if (open_ && !can_inspect_ &&
         certificate_.FocusState() != FocusState::Unfocused)
-      zoom_[1].Focus(FocusState::Programmatic);
-    certificate_.Visibility(available ? Visibility::Visible
-                                      : Visibility::Collapsed);
+      close_.Focus(FocusState::Programmatic);
+    certificate_.Visibility(can_inspect_ ? Visibility::Visible
+                                         : Visibility::Collapsed);
+    security_.Visibility(can_inspect_ ? Visibility::Collapsed
+                                      : Visibility::Visible);
   }
 
   void SetPermission(const SitePermissionDisplay* request,
@@ -259,8 +311,7 @@ class PageActions {
       Close();
     permission_token_ = token;
     permission_action_ = action;
-    normal_.Visibility(token ? Visibility::Collapsed : Visibility::Visible);
-    permission_.Visibility(token ? Visibility::Visible : Visibility::Collapsed);
+    RefreshHeader();
     const auto label = token ? L"Site Permission Request" : L"Page Actions";
     Name(anchor_, label);
     ToolTipService::SetToolTip(anchor_, box_value(label));
@@ -268,10 +319,9 @@ class PageActions {
       anchor_.Foreground(permission_accent_);
     else
       anchor_.ClearValue(Control::ForegroundProperty());
+    SetOrigin(request ? hstring(label) : page_origin_);
     if (!request)
       return;
-    origin_.Text(L"Site Permission Request");
-    ToolTipService::SetToolTip(origin_, box_value(L"Site Permission Request"));
     permission_origin_.Text(request->origin);
     permission_embedding_.Text(request->embedding);
     permission_embedding_.Visibility(
@@ -302,16 +352,14 @@ class PageActions {
         SetPermission(nullptr, nullptr);
       return;
     }
-    normal_.Visibility(Visibility::Collapsed);
-    permission_.Visibility(Visibility::Visible);
+    RefreshHeader();
     const auto title =
         request->update ? L"Update password?" : L"Save password?";
     Name(anchor_, title);
     ToolTipService::SetToolTip(anchor_, box_value(title));
     if (!high_contrast_)
       anchor_.Foreground(permission_accent_);
-    origin_.Text(title);
-    ToolTipService::SetToolTip(origin_, box_value(title));
+    SetOrigin(title);
     permission_origin_.Text(request->origin);
     permission_embedding_.Visibility(Visibility::Collapsed);
     permission_message_.Text(
@@ -349,7 +397,7 @@ class PageActions {
       }
       open_ = std::make_shared<int>(0);
       panel_.UpdateLayout();
-      if (permission_token_ || password_token_)
+      if (permission_token_ || password_token_ || read_only_)
         close_.Focus(FocusState::Programmatic);
       else if (zoom_[2].IsEnabled())
         zoom_[2].Focus(FocusState::Programmatic);
@@ -398,6 +446,82 @@ class PageActions {
   }
 
  private:
+  friend struct SidebarSpacesTest;
+
+  void RefreshHeader() {
+    const bool prompt = permission_token_ || password_token_;
+    connection_.Visibility(prompt ? Visibility::Collapsed
+                                  : Visibility::Visible);
+    normal_.Visibility(prompt || read_only_ ? Visibility::Collapsed
+                                            : Visibility::Visible);
+    permission_.Visibility(prompt ? Visibility::Visible
+                                  : Visibility::Collapsed);
+  }
+
+  void SetOrigin(const hstring& origin) {
+    if (full_origin_ == origin)
+      return;
+    full_origin_ = origin;
+    Name(origin_, origin);
+    ToolTipService::SetToolTip(origin_, box_value(origin));
+    FitOrigin(origin_.ActualWidth());
+  }
+
+  void FitOrigin(double width) {
+    if (width <= 0 || full_origin_.empty() || permission_token_ ||
+        password_token_) {
+      origin_.Text(full_origin_);
+      return;
+    }
+    // Chromium serializes origins as ASCII, including punycode. Preserve the
+    // trailing domain and port as well as the scheme at narrow widths.
+    TextBlock measure;
+    measure.FontFamily(origin_.FontFamily());
+    measure.FontSize(origin_.FontSize());
+    measure.FontWeight(origin_.FontWeight());
+    const auto fits = [&](const hstring& text) {
+      measure.Text(text);
+      constexpr auto infinite = std::numeric_limits<float>::infinity();
+      measure.Measure({infinite, infinite});
+      return measure.DesiredSize().Width <= width;
+    };
+    if (fits(full_origin_)) {
+      origin_.Text(full_origin_);
+      return;
+    }
+    const std::wstring_view source(full_origin_);
+    const auto truncate = [&](size_t count) {
+      const auto suffix = (count + 1) / 2;
+      return hstring(std::wstring(source.substr(0, count - suffix)) + L"…" +
+                     std::wstring(source.substr(source.size() - suffix)));
+    };
+    size_t low = 0, high = source.size();
+    while (low + 1 < high) {
+      const auto mid = (low + high) / 2;
+      if (fits(truncate(mid)))
+        low = mid;
+      else
+        high = mid;
+    }
+    origin_.Text(truncate(low));
+  }
+
+  void ApplyConnectionColor() {
+    if (high_contrast_ || (!secure_ && !insecure_)) {
+      security_.ClearValue(TextBlock::ForegroundProperty());
+      certificate_icon_.ClearValue(IconElement::ForegroundProperty());
+      return;
+    }
+    const auto color =
+        secure_
+            ? (dark_ ? Brush({255, 102, 223, 154}) : Brush({255, 0, 105, 58}))
+        : warning_
+            ? (dark_ ? Brush({255, 255, 190, 92}) : Brush({255, 147, 75, 0}))
+            : (dark_ ? Brush({255, 255, 179, 170}) : Brush({255, 150, 35, 28}));
+    security_.Foreground(color);
+    certificate_icon_.Foreground(color);
+  }
+
   void Dismiss() {
     if (open_ && action_)
       action_(context_, PageAction::kDismiss);
@@ -427,6 +551,15 @@ class PageActions {
   bool copy_supported_ = false;
   Border panel_;
   TextBlock origin_, security_;
+  winrt::event_token origin_size_{};
+  Grid connection_;
+  FontIcon certificate_icon_{nullptr};
+  hstring page_origin_, full_origin_;
+  bool can_inspect_ = false;
+  bool read_only_ = false;
+  bool insecure_ = false;
+  bool warning_ = false;
+  bool secure_ = false;
   Button devtools_{nullptr};
   Button certificate_{nullptr}, close_{nullptr};
   StackPanel normal_, permission_;

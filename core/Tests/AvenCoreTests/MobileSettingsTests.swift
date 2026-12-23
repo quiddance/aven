@@ -11,12 +11,12 @@ final class MobileSettingsTests: XCTestCase {
         let pinned = AvenTab(url: url, title: "Pin", pinned: true)
         workspace.spaces[0].tabs = [pinned]
         workspace.spaces[0].selectedTabID = pinned.id
-        workspace.applyMobileStartupSelection()
+        workspace.applyStartupSelection()
         XCTAssertEqual(workspace.spaces[0].selectedTabID, pinned.id)
 
         preferences.restoreSession = false
         workspace.preferences = preferences
-        workspace.applyMobileStartupSelection()
+        workspace.applyStartupSelection()
         XCTAssertNil(workspace.spaces[0].selectedTabID)
         XCTAssertEqual(workspace.spaces[0].tabs, [pinned])
         XCTAssertEqual(workspace.selectedSpaceID, workspace.spaces[0].id)

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -43,12 +45,28 @@ func download(ctx context.Context, client *http.Client, item artifact, destinati
 }
 
 func unpack(ctx context.Context, archive, destination string) error {
+	return unpackFiles(ctx, archive, destination, nil, nil)
+}
+
+type archiveContents map[string][sha256.Size]byte
+
+func unpackFiles(ctx context.Context, archive, destination string, files archiveContents, item *artifact) error {
 	file, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	compressed, err := gzip.NewReader(archiveReader{ctx, file})
+	// Download closes its file before extraction. Authenticate the exact
+	// compressed stream that supplies the candidate, including any bytes
+	// following the tar end marker, before accepting the staged contents.
+	var source io.Reader = archiveReader{ctx, file}
+	hash := sha256.New()
+	var limited *io.LimitedReader
+	if item != nil {
+		limited = &io.LimitedReader{R: source, N: item.Size + 1}
+		source = io.TeeReader(limited, hash)
+	}
+	compressed, err := gzip.NewReader(source)
 	if err != nil {
 		return err
 	}
@@ -93,7 +111,14 @@ func unpack(ctx context.Context, archive, destination string) error {
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, reader)
+			var copyErr error
+			if files != nil {
+				hash := sha256.New()
+				_, copyErr = io.Copy(io.MultiWriter(out, hash), reader)
+				files[local] = [sha256.Size]byte(hash.Sum(nil))
+			} else {
+				_, copyErr = io.Copy(out, reader)
+			}
 			if err := errors.Join(copyErr, out.Close()); err != nil {
 				return err
 			}
@@ -107,6 +132,14 @@ func unpack(ctx context.Context, archive, destination string) error {
 			links = append(links, symlink{target, filepath.FromSlash(link)})
 		default:
 			return fmt.Errorf("unsupported update archive entry %q", header.Name)
+		}
+	}
+	if item != nil {
+		if _, err := io.Copy(io.Discard, source); err != nil {
+			return err
+		}
+		if limited.N != 1 || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), item.SHA256) {
+			return errors.New("update archive changed after download")
 		}
 	}
 	if len(links) == 0 {
@@ -134,9 +167,17 @@ func unpack(ctx context.Context, archive, destination string) error {
 	return nil
 }
 
+// As in platforms/windows/install_access.ps1, keep browser data out of
+// directories that receive the two app-code capability grants.
+//
+//go:embed windows_browser_data.regex
+var browserDataPattern string
+
+var windowsBrowserData = regexp.MustCompile(strings.TrimSpace(browserDataPattern))
+
 func windowsArchivePath(name string) bool {
 	for part := range strings.SplitSeq(name, "/") {
-		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || windowsBrowserData.MatchString(part) {
 			return false
 		}
 	}
