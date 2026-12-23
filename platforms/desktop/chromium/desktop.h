@@ -656,6 +656,20 @@ class Desktop : public content::WebContentsDelegate {
   std::u16string AddressLabel(const GURL& url) const;
 #endif
 #if BUILDFLAG(IS_WIN)
+  struct DeviceCapture {
+    uint64_t ticket;
+    base::WeakPtr<content::WebContents> page;
+    std::u16string title, host, devices;
+    int32_t bits;
+  };
+  bool SupportsDeviceCaptures() const;
+  bool CanRetainDeviceCapture(content::WebContents* page) const;
+  std::optional<std::vector<DeviceCapture>> DeviceCaptures();
+  void SelectCapture(uint64_t ticket);
+  static void StopDeviceCapture(content::WebContents* page);
+  void StopOwnedDeviceCaptures();
+  virtual void DeviceCaptureUnavailable();
+  virtual void DeviceCaptureChanged() {}
   virtual void ConfigureSitePermissionPage(content::WebContents*);
   virtual void ConfigureCredentialPage(content::WebContents*);
 #endif
@@ -2001,6 +2015,9 @@ class Desktop : public content::WebContentsDelegate {
 #endif
   std::string active_space_id_;
   std::string space_profile_id_;
+#if BUILDFLAG(IS_WIN)
+  bool capture_projection_active_ = false;
+#endif
   std::unique_ptr<SwiftWorkspace> owned_swift_workspace_;
   raw_ptr<SwiftWorkspace> swift_workspace_ = nullptr;
   std::unique_ptr<RegularWindow> regular_window_;

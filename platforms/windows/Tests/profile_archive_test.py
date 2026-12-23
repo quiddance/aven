@@ -131,6 +131,10 @@ class Desktop {
   content::WebContents* active() const { return selected; }
   void NotifyOtherWindowOfWorkspaceChange() { ++notifications; }
   void Update() { ++updates; }
+  void CloseApprovedPage(base::WeakPtr<content::WebContents> page) {
+    assert(page && page->state->close_committed);
+    page->ClosePage();
+  }
   std::u16string ArchiveInactiveProfileTabs();
 };
 void content::WebContents::ClosePage() {

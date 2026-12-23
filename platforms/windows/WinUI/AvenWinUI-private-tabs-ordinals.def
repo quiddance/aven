@@ -106,3 +106,4 @@ EXPORTS
   AvenShowPinnedTabToast1 @104
   AvenBindPrivateCopy1 @105
     AvenGetContentBlockingSettingsApi1 @106
+    AvenGetPinnedDeviceCaptureApi1 @119

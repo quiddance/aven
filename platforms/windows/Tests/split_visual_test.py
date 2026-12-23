@@ -536,6 +536,15 @@ struct WindowsWindow{
   if(ticket!=row || (own?!CanTraversePinnedSplitClose(own):!CanTraversePageFocus()))return std::nullopt;PinnedSplitRequest result;result.space=space;result.selected=selected;result.widget=renderer_;
   for(auto*page:members){if(!page->loaded||page->owner!=this)return std::nullopt;result.close_group.push_back({page,{page->document},"profile","https://owned.test/"});}return result;
  }
+ struct Preview {
+  struct {base::WeakPtr<content::WebContents> page;} source_;
+  void CloseSource(bool,const content::WeakDocumentPtr*){assert(false);}
+ };
+ std::vector<Preview*> QuickViews(){return {};}
+ void CloseApprovedPage(base::WeakPtr<content::WebContents> page){
+  assert(page&&page->state.close_committed&&tab_closes_.at(page.get())==TabClosePhase::kUnloading);
+  page->ClosePage();
+ }
  void RequestTabClose(content::WebContents*,bool,const content::WeakDocumentPtr*);
  bool CloseSidebarPageAfterConsent(base::WeakPtr<content::WebContents>,content::WeakDocumentPtr);
 
