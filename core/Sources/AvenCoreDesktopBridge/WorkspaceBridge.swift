@@ -115,6 +115,7 @@ final class DesktopWorkspace {
     private var quickViews: [UUID: (window: UUID, source: UUID, page: UUID, profile: UUID, closeRequest: UUID?)] = [:]
     private var auxiliaryPages: Set<UUID> = []
     let glances = DesktopGlances()
+    var deviceCaptures = DesktopDeviceCaptures()
     private var childRevisions: [UUID: Revisions] = [:]
     private var tabCloses: [UUID: PendingTabClose] = [:]
     struct SpaceProfilePlan {
@@ -491,6 +492,7 @@ final class DesktopWorkspace {
         quickViews = quickViews.filter { $0.value.window != id }
         spaceProfilePlans.removeValue(forKey: id)
         childRevisions.removeValue(forKey: id)
+        deviceCaptures.retire(id)
         session.closeWindow(id)
     }
 

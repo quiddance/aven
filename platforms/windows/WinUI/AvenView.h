@@ -24,6 +24,7 @@
 #include "BrowserBackground.h"
 #include "CommandBar.h"
 #include "CommandScrim.h"
+#include "DeviceCaptureList.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -200,7 +201,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 3; ++index) {
+    for (int index = 0; index < 4; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -295,7 +296,9 @@ class AvenView {
     } else {
       footer_.Child(space_picker_.Control());
     }
-    Grid::SetRow(footer_, 2);
+    Grid::SetRow(captures_.Root(), 2);
+    sidebar_.Children().Append(captures_.Root());
+    Grid::SetRow(footer_, 3);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -1376,6 +1379,24 @@ class AvenView {
         args.Handled(true);
       }
     });
+  }
+
+  void UpdateCaptures(void* context,
+                      DeviceCaptureCallback action,
+                      std::span<const DeviceCaptureDisplay> sources) {
+    captures_.Update(background_.style(), context, action, sources);
+  }
+
+  bool PrepareCaptureSelection() {
+    if (HasCompetingCommandSurface() || recent_tabs_.open() ||
+        spaces_.FolderEditing())
+      return false;
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    if (command_bar_.presented())
+      command_bar_.Dismiss(false);
+    if (!life.expired() && library_.open())
+      CloseLibrary(false);
+    return !life.expired() && CanShowRecentTabs() && !library_.open();
   }
 
   void CloseRegularChildCommand() { command_bar_.Dismiss(false); }
@@ -4018,6 +4039,7 @@ class AvenView {
   SplitResizeControls split_resize_;
   std::function<bool()> resize_owner_;
   TabSidebar tabs_;
+  DeviceCaptureList captures_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;

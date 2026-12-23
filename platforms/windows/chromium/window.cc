@@ -48,6 +48,8 @@
 #include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
+#include "aven_desktop/device_capture_bridge.h"
+#include "aven_desktop/device_capture_request.h"
 #include "aven_desktop/password_prompt.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
@@ -141,6 +143,7 @@
 #include "base/win/windowsx_shim.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
@@ -2391,6 +2394,14 @@ class WindowsWindow final : public Desktop,
     api_ = get_api();
     if (!api_)
       return false;
+    const auto get_capture = reinterpret_cast<GetDeviceCaptureApi>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetDeviceCaptureApiSymbol));
+    const auto* capture = get_capture ? get_capture() : nullptr;
+    if (capture && capture->version == 1 &&
+        capture->size == sizeof(DeviceCaptureApi) && capture->update &&
+        capture->prepare_selection)
+      device_capture_ui_ = capture;
     const auto get_favicons = reinterpret_cast<GetSidebarFaviconsApi>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kGetSidebarFaviconsApiSymbol));
@@ -4129,6 +4140,9 @@ class WindowsWindow final : public Desktop,
         !pinned_recent_->suspended)
       PublishPinnedRecentTabs();
     UpdateNativeSpaceAccess();
+    DeviceCaptureChanged();
+    if (!resize_window)
+      return;
     if (hover_preview_)
       hover_preview_->Validate();
     PublishNativeSpaces();
@@ -4229,6 +4243,99 @@ class WindowsWindow final : public Desktop,
                  loading, selected != nullptr);
     PublishSidebarFavicons();
     UpdatePinnedPageActions();
+  }
+
+  void DeviceCaptureUnavailable() override {
+    capture_ui_ready_ = false;
+    if (capture_ui_stopping_)
+      return;
+    capture_ui_stopping_ = true;
+    const auto window = weak_factory_.GetWeakPtr();
+    StopOwnedDeviceCaptures();
+    if (window)
+      capture_ui_stopping_ = false;
+  }
+
+  void DeviceCaptureChanged() override {
+    // A reversible window close can temporarily suspend its controls.
+    // Confirmed unload and Space lock release devices independently.
+    if (capture_ui_stopping_ || capture_ui_updating_ || WindowClosePending())
+      return;
+    if (!device_capture_ui_ || !host_ || primary_ready_ ||
+        regular_child_ready_ || pinned_close_queued_ || pinned_retire_failed_ ||
+        !IsPinnedRegularOwner()) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    const auto sources = DeviceCaptures();
+    if (sources && sources->empty() && capture_ui_ready_ &&
+        !capture_ui_populated_)
+      return;
+    struct Labels {
+      std::wstring title, host, devices;
+    };
+    std::vector<Labels> labels;
+    std::vector<DeviceCaptureDisplay> rows;
+    if (sources) {
+      labels.reserve(sources->size());
+      for (const auto& source : *sources) {
+        const auto& display = labels.emplace_back(Labels{
+            base::UTF16ToWide(source.title), base::UTF16ToWide(source.host),
+            base::UTF16ToWide(source.devices)});
+        rows.push_back({source.ticket, display.title.c_str(),
+                        display.host.c_str(), display.devices.c_str(),
+                        source.bits});
+      }
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    auto* const presentation = PresentationContext();
+    capture_ui_ready_ = false;
+    capture_ui_updating_ = true;
+    const bool ready = device_capture_ui_->update(
+        host_, presentation, rows.data(), rows.size(),
+        [](void* context, uint64_t ticket, DeviceCaptureAction action) {
+          auto* owner = CallbackWindow<WindowPresentationContext>(context);
+          if (owner && owner->PresentationContext() == context)
+            owner->RunDeviceCaptureAction(ticket, action);
+        });
+    if (!window)
+      return;
+    capture_ui_updating_ = false;
+    capture_ui_populated_ = !rows.empty();
+    if (!ready || !sources || PresentationContext() != presentation ||
+        !IsPinnedRegularOwner()) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    capture_ui_ready_ = true;
+  }
+
+  void RunDeviceCaptureAction(uint64_t ticket, DeviceCaptureAction action) {
+    if (!ticket || !capture_ui_ready_ || !device_capture_ui_ ||
+        !IsPinnedRegularOwner() || !IsWindowEnabled(host_) ||
+        GetForegroundWindow() != host_ || pinned_close_queued_ ||
+        pinned_retire_failed_ || WindowClosePending())
+      return;
+    const auto current = DeviceCaptures();
+    if (!current) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    const auto row =
+        std::ranges::find(*current, ticket, &DeviceCapture::ticket);
+    if (row == current->end() || !row->page)
+      return;
+    if (action == DeviceCaptureAction::kStop) {
+      StopDeviceCapture(row->page.get());
+      return;
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    auto* const context = PresentationContext();
+    if (action == DeviceCaptureAction::kSelect &&
+        device_capture_ui_->prepare_selection(host_, context) && window &&
+        PresentationContext() == context && PrepareSpaceSwitch() && window &&
+        PresentationContext() == context && RegularWindowHasForeground())
+      SelectCapture(ticket);
   }
 
   void QuickViewFaviconChanged() override { PublishSidebarFavicons(); }
@@ -18115,6 +18222,78 @@ class WindowsWindow final : public Desktop,
       UpdatePinnedPageActions();
   }
 
+  bool MayRequestDevices(content::WebContents* page,
+                         content::RenderFrameHost* frame,
+                         const url::Origin& origin) const {
+    return capture_ui_ready_ && SupportsDeviceCaptures() &&
+           set_pinned_site_permission_ && SitePermissionPage::Get(page) &&
+           IsDeviceRequester(page, frame, origin) &&
+           CanRetainDeviceCapture(page) && InActiveSpace(page) &&
+           RegularWindowHasForeground() && RegularPageMounted(page) &&
+           page->GetVisibility() == content::Visibility::VISIBLE;
+  }
+
+  bool CheckMediaAccessPermission(content::RenderFrameHost* frame,
+                                  const url::Origin& origin,
+                                  blink::mojom::MediaStreamType type) override {
+    using Type = blink::mojom::MediaStreamType;
+    const auto target = CurrentPinnedPageActionTarget();
+    return (type == Type::DEVICE_AUDIO_CAPTURE ||
+            type == Type::DEVICE_VIDEO_CAPTURE) &&
+           target && MayRequestDevices(target->page.get(), frame, origin) &&
+           MediaCaptureDevicesDispatcher::GetInstance()
+               ->CheckMediaAccessPermission(frame, origin, type);
+  }
+
+  void RequestMediaAccessPermission(
+      content::WebContents* page,
+      const content::MediaStreamRequest& request,
+      content::MediaResponseCallback callback) override {
+    using Result = blink::mojom::MediaStreamRequestResult;
+    const auto target = CurrentPinnedPageActionTarget();
+    auto* frame = content::RenderFrameHost::FromID(request.render_process_id,
+                                                   request.render_frame_id);
+    if (!IsDeviceRequest(request) || !target || target->page.get() != page ||
+        !MayRequestDevices(page, frame, request.url_origin)) {
+      std::move(callback).Run({}, Result::PERMISSION_DENIED, nullptr);
+      return;
+    }
+    auto ticket = BeginDeviceRequest(page);
+    if (!ticket) {
+      std::move(callback).Run({}, Result::PERMISSION_DENIED, nullptr);
+      return;
+    }
+    MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+        page, request,
+        base::BindOnce(
+            [](std::shared_ptr<const int> /*ticket*/,
+               base::WeakPtr<WindowsWindow> owner,
+               PinnedPageActionTarget target,
+               content::WeakDocumentPtr requester, url::Origin origin,
+               content::MediaResponseCallback callback,
+               const blink::mojom::StreamDevicesSet& devices, Result result,
+               std::unique_ptr<content::MediaStreamUI> ui) {
+              if (result == Result::OK) {
+                const auto current =
+                    owner ? owner->CurrentPinnedPageActionTarget()
+                          : std::nullopt;
+                if (!ui || !current ||
+                    !SamePinnedPageActionTarget(target, *current) ||
+                    !owner->MayRequestDevices(
+                        target.page.get(), requester.AsRenderFrameHostIfValid(),
+                        origin)) {
+                  std::move(callback).Run({}, Result::PERMISSION_DENIED,
+                                          nullptr);
+                  return;
+                }
+              }
+              std::move(callback).Run(devices, result, std::move(ui));
+            },
+            std::move(ticket), weak_factory_.GetWeakPtr(), *target,
+            frame->GetWeakDocumentPtr(), request.url_origin,
+            std::move(callback)));
+  }
+
   void ConfigureSitePermissionPage(content::WebContents* page) override {
     auto* profile =
         page ? Profile::FromBrowserContext(page->GetBrowserContext()) : nullptr;
@@ -23294,6 +23473,11 @@ class WindowsWindow final : public Desktop,
   PreTranslatePinnedBrowserMessage pinned_pretranslate_ = nullptr;
   raw_ptr<const PinnedPrivateWindowApi> pinned_private_api_ = nullptr;
   raw_ptr<const SidebarFaviconsApi> sidebar_favicons_ = nullptr;
+  raw_ptr<const DeviceCaptureApi> device_capture_ui_ = nullptr;
+  bool capture_ui_ready_ = false;
+  bool capture_ui_populated_ = false;
+  bool capture_ui_stopping_ = false;
+  bool capture_ui_updating_ = false;
   raw_ptr<const CommandPresentationApi> command_presentation_api_ = nullptr;
   SyncPrivateWindowTabs sync_private_tabs_ = nullptr;
   SyncPinnedPrivateWindowDownloads sync_private_downloads_ = nullptr;

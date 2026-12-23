@@ -74,6 +74,8 @@
     <ClInclude Include="LibraryView.h" />
     <ClInclude Include="MediaPanel.h" />
     <ClInclude Include="SpacesManager.h" />
+    <ClInclude Include="DeviceCaptureList.h" />
+    <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />

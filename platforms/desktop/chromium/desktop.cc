@@ -148,6 +148,8 @@
 #include "aven_desktop/pinned_create_new_bridge.h"
 #include "aven_desktop/pinned_folder_bridge.h"
 #include "aven_desktop/protected_page_hold.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "aven_desktop/protected_profile_ui.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
@@ -212,6 +214,14 @@ bool RetireWindowsProtectionStorage(std::shared_ptr<WindowsVault> vault) {
 }
 #endif
 namespace {
+
+void CloseApprovedPage(base::WeakPtr<content::WebContents> page) {
+#if BUILDFLAG(IS_WIN)
+  Desktop::StopDeviceCapture(page.get());
+#endif
+  if (page)
+    page->ClosePage();
+}
 
 #if BUILDFLAG(IS_WIN)
 class PrivateProfileCreationObservation;
@@ -1925,6 +1935,10 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_dispose_string>(library, "aven_core_dispose_string");
     profile_accessible_ = Symbol<&aven_core_workspace_profile_accessible>(
         library, "aven_core_workspace_profile_accessible");
+#if BUILDFLAG(IS_WIN)
+    visit_captures_ = Symbol<&aven_core_workspace_visit_device_captures>(
+        library, "aven_core_workspace_visit_device_captures");
+#endif
     visit_archive_ = Symbol<&aven_core_workspace_visit_archive>(
         library, "aven_core_workspace_visit_archive");
     prepare_archive_ = Symbol<&aven_core_workspace_prepare_archive_restore>(
@@ -3442,6 +3456,58 @@ class Desktop::SwiftWorkspace {
       return profile.id == id;
     });  // Legacy open refuses protected Workspaces.
   }
+#if BUILDFLAG(IS_WIN)
+  struct CaptureSnapshot {
+    struct Live {
+      base::WeakPtr<content::WebContents> page;
+      std::string document;
+      std::string url;
+      int32_t bits;
+      bool emitted = false;
+    };
+    bool valid = true;
+    std::set<uint64_t> tickets;
+    std::map<std::string, Live, std::less<>> live;
+    std::vector<DeviceCapture> rows;
+  };
+
+  bool SupportsDeviceCaptures() const { return visit_captures_ != nullptr; }
+  bool ProjectDeviceCaptures(const RegularWindow* window,
+                             CaptureSnapshot& snapshot) const {
+    return visit_captures_ &&
+           visit_captures_(
+               workspace_, window ? window->handle.get() : nullptr, &snapshot,
+               [](void* context, const char* tab, const char** document,
+                  const char** url) -> int32_t {
+                 const auto& live =
+                     static_cast<CaptureSnapshot*>(context)->live;
+                 const auto found = live.find(tab);
+                 if (found == live.end())
+                   return 0;
+                 *document = found->second.document.c_str();
+                 *url = found->second.url.c_str();
+                 return found->second.bits;
+               },
+               [](void* context, const char* tab, uint64_t ticket,
+                  const char* title, const char* host, const char* devices,
+                  int32_t bits) {
+                 auto& data = *static_cast<CaptureSnapshot*>(context);
+                 const auto found = data.live.find(tab);
+                 if (found == data.live.end() || found->second.bits != bits ||
+                     found->second.emitted || !ticket ||
+                     !data.tickets.insert(ticket).second) {
+                   data.valid = false;
+                   return;
+                 }
+                 found->second.emitted = true;
+                 data.rows.push_back({ticket, found->second.page,
+                                      base::UTF8ToUTF16(title),
+                                      base::UTF8ToUTF16(host),
+                                      base::UTF8ToUTF16(devices), bits});
+               }) == AVEN_WORKSPACE_OK &&
+           snapshot.valid && snapshot.rows.size() == snapshot.live.size();
+  }
+#endif
   bool SupportsArchive(const RegularWindow* window) const {
     return visit_archive_ && prepare_archive_ &&
            (window ? !!restore_archive_window_ : !!restore_archive_);
@@ -5502,6 +5568,10 @@ class Desktop::SwiftWorkspace {
       finish_windows_removal_ = nullptr;
 #endif
   decltype(&aven_core_workspace_retire_encrypted_mount) retire_encrypted_ = nullptr;
+#endif
+#if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_workspace_visit_device_captures) visit_captures_ =
+      nullptr;
 #endif
   decltype(&aven_core_workspace_visit_archive) visit_archive_ = nullptr;
   decltype(&aven_core_workspace_prepare_archive_restore) prepare_archive_ =
@@ -13566,7 +13636,7 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     }
     for (const auto& current : request->pages) {
       if (current.page)
-        current.page->ClosePage();
+        CloseApprovedPage(current.page);
     }
     auto finish = base::BindOnce(
         [](std::shared_ptr<SpaceProfileChange> change, std::string error) {
@@ -13712,7 +13782,7 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
   }
   for (const auto& current : request->pages) {
     if (current.page)
-      current.page->ClosePage();
+      CloseApprovedPage(current.page);
   }
   for (const auto& owner : request->owners) {
     if (owner)
@@ -13784,6 +13854,9 @@ bool Desktop::SetProtectedPageSurfacesLocked(content::WebContents* page,
       permissions->set_web_contents_supports_permission_requests(true);
     return retained != nullptr;
   }
+  StopDeviceCapture(page);
+  if (!retained)
+    return false;
   if (auto* delegate = page->GetDelegate()) {
     if (auto* dialogs = delegate->GetJavaScriptDialogManager(page))
       dialogs->CancelDialogs(page, true);
@@ -17058,7 +17131,7 @@ std::u16string Desktop::ArchiveInactiveProfileTabs() {
       // No unload/beforeunload handler was present; use the normal
       // CloseContents and posted Remove cleanup rather than destroying a
       // browsing widget.
-      retained->ClosePage();
+      CloseApprovedPage(retained);
     }
   }
   if (primary && changed) {
@@ -18113,7 +18186,7 @@ void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
   FocusActive(false);
   if (active_ == replacement_page && CanFocusAfterSpaceSwitch())
     replacement_page->Focus();
-  page->ClosePage();
+  CloseApprovedPage(page->GetWeakPtr());
 }
 
 void Desktop::LoadVisiblePage(content::WebContents* page) {
@@ -20758,7 +20831,7 @@ void Desktop::RequestTabClose(content::WebContents* page,
     page->DispatchBeforeUnload(false);
   } else if (!swift_workspace_ || CommitTabClose(page)) {
     tab_closes_.emplace(page, TabClosePhase::kUnloading);
-    page->ClosePage();
+    CloseApprovedPage(original);
   }
   clear_unused_intent();
 }
@@ -20803,7 +20876,7 @@ void Desktop::BeginChildTabClose(content::WebContents* page,
   if (prior_consent) {
     if (FinishChildTabClose(page, true)) {
       tab_closes_[page] = TabClosePhase::kUnloading;
-      page->ClosePage();
+      CloseApprovedPage(page->GetWeakPtr());
     } else
       tab_closes_.erase(page);
   } else if (!DevToolsWindow::InterceptPageBeforeUnload(page))
@@ -21339,8 +21412,7 @@ void Desktop::CheckWindowClose() {
   for (const auto& page : pages) {
     if (!owner)
       return;
-    if (page)
-      page->ClosePage();
+    CloseApprovedPage(page);
   }
   if (owner && tabs_.empty() && QuickViews().empty())
     CloseWindow();
@@ -21493,6 +21565,7 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
     if (close) {
       pending->second = TabClosePhase::kUnloading;
       *proceed_to_fire_unload = true;
+      StopDeviceCapture(page);
     } else {
       DevToolsWindow::OnPageCloseCanceled(page);
       TabState::Get(page)->selected_close_document.reset();
@@ -21513,6 +21586,9 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
   if (close) {
     tab->second = TabClosePhase::kUnloading;
     *proceed_to_fire_unload = true;
+#if BUILDFLAG(IS_WIN)
+    StopDeviceCapture(page);
+#endif
     return;
   }
   DevToolsWindow::OnPageCloseCanceled(page);
@@ -22318,7 +22394,7 @@ void Desktop::FinishRendererProfileReplacement(int64_t navigation_id,
   // Consent and the successful save authorize retiring only this document.
   retiring_profile_page_ = std::move(*slot);
   tabs_.erase(slot);
-  page->ClosePage();
+  CloseApprovedPage(page);
   if (!owner)
     return;
   NotifyOtherWindowOfWorkspaceChange();
@@ -22867,6 +22943,136 @@ SidebarFaviconData Desktop::SidebarFavicon(const std::string& id,
 }
 
 #if BUILDFLAG(IS_WIN)
+bool Desktop::SupportsDeviceCaptures() const {
+  return swift_workspace_ && swift_workspace_->SupportsDeviceCaptures();
+}
+
+bool Desktop::CanRetainDeviceCapture(content::WebContents* page) const {
+  if (!page || !swift_workspace_ || unloading_ ||
+      page == retiring_profile_page_.get() || !IsWorkspacePageAccessible(page))
+    return false;
+  const auto* state = TabState::Get(page);
+  const auto close = tab_closes_.find(page);
+  return state && !state->close_committed && !state->protection_hold &&
+         !page->GetBrowserContext()->IsOffTheRecord() &&
+         (close == tab_closes_.end() ||
+          close->second != TabClosePhase::kUnloading) &&
+         std::ranges::find(tabs_, page,
+                           &std::unique_ptr<content::WebContents>::get) !=
+             tabs_.end();
+}
+
+std::optional<std::vector<Desktop::DeviceCapture>> Desktop::DeviceCaptures() {
+  if (!SupportsDeviceCaptures())
+    return std::nullopt;
+  auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
+                       ->GetMediaStreamCaptureIndicator();
+  SwiftWorkspace::CaptureSnapshot snapshot;
+  // tabs() only exposes the active Space. Keep the engine snapshot scoped
+  // to this owner's actual retained pages, including background Spaces.
+  for (const auto& tab : tabs_) {
+    auto* page = tab.get();
+    const int32_t bits = (indicator->IsCapturingVideo(page) ? 1 : 0) |
+                         (indicator->IsCapturingAudio(page) ? 2 : 0);
+    if (!bits || !CanRetainDeviceCapture(page))
+      continue;
+    const auto* frame = page->GetPrimaryMainFrame();
+    if (!frame || !frame->IsActive())
+      return std::nullopt;
+    SwiftWorkspace::CaptureSnapshot::Live live{
+        page->GetWeakPtr(), frame->GetDocumentToken().ToString(),
+        page->GetLastCommittedURL().spec(), bits};
+    if (!snapshot.live.emplace(TabState::Get(page)->id, std::move(live)).second)
+      return std::nullopt;
+  }
+  // Visit once on the transition to idle to invalidate tickets. Avoid
+  // traversing every saved tab during ordinary idle navigation updates.
+  if (snapshot.live.empty() && !capture_projection_active_)
+    return std::vector<DeviceCapture>();
+  if (!swift_workspace_->ProjectDeviceCaptures(regular_window_.get(), snapshot))
+    return std::nullopt;
+  capture_projection_active_ = !snapshot.rows.empty();
+  return std::move(snapshot.rows);
+}
+
+void Desktop::SelectCapture(uint64_t ticket) {
+  if (!CanSwitchSpace() || switching_space_ || !CanFocusAfterSpaceSwitch())
+    return;
+  const auto rows = DeviceCaptures();
+  if (!rows) {
+    DeviceCaptureUnavailable();
+    return;
+  }
+  const auto row = std::ranges::find(*rows, ticket, &DeviceCapture::ticket);
+  if (row == rows->end() || !row->page)
+    return;
+  const auto* state = TabState::Get(row->page.get());
+  if (InActiveSpace(row->page.get())) {
+    SelectSidebarPage(row->page);
+    return;
+  }
+  if (IsDetachedWindow())
+    return;
+  const auto space =
+      swift_workspace_->Space(state->space_id, regular_window_.get());
+  const auto pending = PendingProfiles(space);
+  if (!pending)
+    return;
+  if (!pending->empty()) {
+    LoadWorkspaceProfiles(*pending, base::BindOnce(
+                                        [](base::WeakPtr<Desktop> owner,
+                                           uint64_t ticket, std::string error) {
+                                          if (owner && error.empty())
+                                            owner->SelectCapture(ticket);
+                                        },
+                                        weak_.GetWeakPtr(), ticket));
+    return;
+  }
+  if (!swift_workspace_->Select(AVEN_WORKSPACE_SELECT_TAB, state->id,
+                                regular_window_.get()))
+    return;
+  DismissFind(false);
+  RestoreSpace(swift_workspace_->Space({}, regular_window_.get()), true);
+}
+
+void Desktop::DeviceCaptureUnavailable() {
+  StopOwnedDeviceCaptures();
+}
+
+void Desktop::StopOwnedDeviceCaptures() {
+  // Projection may be unavailable. Snapshot engine ownership directly, then
+  // recheck it after each potentially reentrant Chromium stop callback.
+  const auto owner = weak_.GetWeakPtr();
+  std::vector<base::WeakPtr<content::WebContents>> pages;
+  auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
+                       ->GetMediaStreamCaptureIndicator();
+  for (const auto& tab : tabs_) {
+    if (tab->GetDelegate() == this && !tab->IsBeingDestroyed() &&
+        !tab->GetBrowserContext()->IsOffTheRecord() &&
+        indicator->IsCapturingUserMedia(tab.get()))
+      pages.push_back(tab->GetWeakPtr());
+  }
+  for (const auto& page : pages) {
+    if (!owner)
+      return;
+    if (page && page->GetDelegate() == this &&
+        std::ranges::find(tabs_, page.get(),
+                          &std::unique_ptr<content::WebContents>::get) !=
+            tabs_.end())
+      StopDeviceCapture(page.get());
+  }
+}
+
+void Desktop::StopDeviceCapture(content::WebContents* page) {
+  if (page && !page->IsBeingDestroyed()) {
+    auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
+                         ->GetMediaStreamCaptureIndicator();
+    if (indicator->IsCapturingUserMedia(page))
+      indicator->StopMediaCapturing(page,
+                                    MediaStreamCaptureIndicator::kUserMedia);
+  }
+}
+
 void Desktop::ConfigureSitePermissionPage(content::WebContents*) {}
 void Desktop::ConfigureCredentialPage(content::WebContents*) {}
 #endif
@@ -22924,10 +23130,30 @@ SidebarFaviconData Desktop::TabFavicon(content::WebContents* page) const {
 }
 
 void Desktop::NavigationStateChanged(content::WebContents* page,
-                                     content::InvalidateTypes) {
+                                     content::InvalidateTypes flags) {
+#if BUILDFLAG(IS_WIN)
+  if (flags & content::INVALIDATE_TYPE_TAB) {
+    const auto owner = weak_.GetWeakPtr();
+    const auto retained = page->GetWeakPtr();
+    // An approved request can start after unload consent or a Space lock.
+    if (MediaCaptureDevicesDispatcher::GetInstance()
+            ->GetMediaStreamCaptureIndicator()
+            ->IsCapturingUserMedia(page) &&
+        !CanRetainDeviceCapture(page))
+      StopDeviceCapture(page);
+    if (!owner || !retained)
+      return;
+  }
+#endif
   SaveTab(page);
   if (InActiveSpace(page))
     Update();
+#if BUILDFLAG(IS_WIN)
+  else if (flags &
+           (content::INVALIDATE_TYPE_TAB | content::INVALIDATE_TYPE_TITLE |
+            content::INVALIDATE_TYPE_URL))
+    DeviceCaptureChanged();
+#endif
 }
 
 void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
