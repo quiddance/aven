@@ -44,6 +44,9 @@ final class TabPreviews: ObservableObject {
     }
 
     static func source(_ id: UUID, in store: AvenStore) -> Source? {
+        _ = store.pageLoad(for: id)?.url
+        _ = store.pageLoad(for: id)?.committedURL
+        _ = store.pageLoad(for: id)?.loading
         guard let key = key(id, in: store), let page = store.pages[id], !page.loading,
             page.committedURL == key.url, page.url == key.url
         else { return nil }
@@ -216,7 +219,7 @@ struct RecentTabSwitcher: View {
                     HStack {
                         if gallery, layout.compact, store.recentTabIDs.indices.contains(store.recentTabIndex) {
                             let id = store.recentTabIDs[store.recentTabIndex]
-                            if let tab = store.tab(id), let space = store.space(containingTab: id) {
+                            if let tab = store.tabForDisplay(id), let space = store.space(containingTab: id) {
                                 TabFavicon(tab: tab, store: store, size: 16)
                                 Text(title(for: tab)).foregroundStyle(.primary).lineLimit(1)
                                 Text(space.name).lineLimit(1)
@@ -254,7 +257,7 @@ struct RecentTabSwitcher: View {
 
     private func choices(_ layout: TabGalleryLayout?) -> some View {
         ForEach(Array(store.recentTabIDs.enumerated()), id: \.element) { index, id in
-            if let tab = store.tab(id), let space = store.space(containingTab: id) {
+            if let tab = store.tabForDisplay(id), let space = store.space(containingTab: id) {
                 let highlighted = index == store.recentTabIndex
                 let title = title(for: tab)
                 Button {

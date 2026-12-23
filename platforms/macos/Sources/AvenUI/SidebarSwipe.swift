@@ -10,7 +10,8 @@ struct SidebarSwipe: Equatable {
     let next: UUID?
     var amount: CGFloat = 0
     var finished = false
-    var previewingDownloads = false
+    var towardPrevious = false
+    var previewingDownloads: Bool { librarySection == nil && previous == nil && towardPrevious }
     var committedSpace: UUID?
 
     init?(selection: UUID, spaces: [UUID], librarySection: LibrarySection? = nil) {
@@ -22,7 +23,9 @@ struct SidebarSwipe: Equatable {
     }
 
     var panes: [UUID] {
-        librarySection == nil && !previewingDownloads ? [previous, source, next].compactMap { $0 } : [source]
+        guard librarySection == nil else { return [source] }
+        if towardPrevious { return previous.map { [$0, source] } ?? [source] }
+        return next.map { [source, $0] } ?? [source]
     }
     var includesDrawer: Bool { librarySection != nil || previous == nil }
     var opensDrawer: Bool { librarySection == nil && previous == nil && amount >= 0.5 }
@@ -60,7 +63,35 @@ final class SidebarSwipeProgress: ObservableObject {
 final class SidebarSwipeSession: ObservableObject {
     @Published private(set) var swipe: SidebarSwipe?
     let progress = SidebarSwipeProgress()
+    // A hidden sidebar drops its view tree. Keep only the bounded pictures
+    // with this window's session so reopening can use the same slide.
+    let paneCache = SpacePaneCache()
+    weak var paneSurface: SpacePaneSurface?
+    private(set) var nativeDestination: UUID?
     var selectionAnimating = false
+
+    func select(_ id: UUID, store: AvenStore, reduceMotion: Bool) {
+        guard store.space.id != id else { store.selectSidebarSpace(id); return }
+        if nativeDestination != nil { paneSurface?.finish() }
+        if !reduceMotion, !selectionAnimating, swipe == nil, !store.isPrivate, store.librarySection == nil,
+            let plan = SidebarSpaceSlide(from: store.space.id, to: id, in: store.presentationWorkspace.spaces),
+            let paneSurface, paneSurface.start(plan)
+        {
+            selectionAnimating = true
+            nativeDestination = id
+        }
+        store.selectSidebarSpace(id)
+        if store.space.id != id { paneSurface?.finish() }
+    }
+
+    func didFinish(_ surface: SpacePaneSurface) {
+        guard paneSurface === surface, nativeDestination != nil else { return }
+        selectionAnimating = false
+        nativeDestination = nil
+        // Surface teardown may happen inside an AppKit layout pass.
+        Task { @MainActor [weak self] in self?.objectWillChange.send() }
+    }
+
     private var cancelledBySystem = false
 
     func begin(
@@ -71,7 +102,7 @@ final class SidebarSwipeSession: ObservableObject {
         else {
             return nil
         }
-        swipe.previewingDownloads = towardDownloads && swipe.librarySection == nil && swipe.previous == nil
+        swipe.towardPrevious = towardDownloads
         cancelledBySystem = false
         progress.amount = 0
         self.swipe = swipe
@@ -119,10 +150,10 @@ final class SidebarSwipeSession: ObservableObject {
         }
         // Only mount the destination on the active side. Rebuild once if a
         // reversal crosses the origin, never for samples within the same side.
-        if swipe.librarySection == nil, swipe.previous == nil, swipe.amount != 0,
-            swipe.previewingDownloads != (swipe.amount > 0), !finished, swipe.committedSpace == nil
+        if swipe.librarySection == nil, swipe.amount != 0,
+            swipe.towardPrevious != (swipe.amount > 0), !finished, swipe.committedSpace == nil
         {
-            swipe.previewingDownloads = swipe.amount > 0
+            swipe.towardPrevious = swipe.amount > 0
             self.swipe = swipe
         }
         // Only the lightweight layout modifiers observe the continuous samples.
@@ -138,9 +169,9 @@ final class SidebarSwipeSession: ObservableObject {
             withTransaction(transaction) {
                 self.swipe = swipe
                 if let acceptedSpace {
-                    store.selectSpace(acceptedSpace)
+                    store.selectSidebarSpace(acceptedSpace)
                 } else if swipe.committedSpace == nil && swipe.destination != swipe.source {
-                    store.selectSpace(swipe.destination)
+                    store.selectSidebarSpace(swipe.destination)
                 }
             }
         }

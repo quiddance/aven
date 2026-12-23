@@ -53,7 +53,8 @@ struct PageActions: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        let _ = store.selectedPageLoad?.favicon
+        return HStack(spacing: 10) {
             Group {
                 if let favicon = store.selectedPage?.favicon {
                     Image(nsImage: favicon).resizable().scaledToFit()
@@ -137,6 +138,8 @@ struct PageActions: View {
             Label("Content blocking", avenSymbol: "shield.lefthalf.filled")
                 .font(.system(size: 12, weight: .semibold))
             HStack(spacing: 12) {
+                let _ = store.selectedPageLoad?.blockedAds
+                let _ = store.selectedPageLoad?.blockedTrackers
                 blockingCount(store.selectedPage?.blockedAds ?? 0, label: "Ads blocked")
                 blockingCount(store.selectedPage?.blockedTrackers ?? 0, label: "Trackers blocked")
             }.font(.system(size: 10)).foregroundStyle(.secondary)

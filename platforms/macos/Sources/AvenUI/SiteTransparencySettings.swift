@@ -12,6 +12,7 @@ struct SiteTransparencySettings: View {
     }
 
     var body: some View {
+        let _ = store.selectedPageLoad?.url
         let results = hosts
         VStack(alignment: .leading, spacing: 10) {
             HStack {

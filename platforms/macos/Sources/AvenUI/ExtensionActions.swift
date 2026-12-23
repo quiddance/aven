@@ -77,6 +77,7 @@ struct ExtensionActions: View {
     let onAction: (AVExtensionPopup?) -> Void
 
     var body: some View {
+        let _ = store.selectedPageLoad?.extensions
         let items = ExtensionActionItem.items(for: store.selectedPage)
         let availableIDs = Set(items.map(\.id))
         let profile = store.selectedProfileID
@@ -267,6 +268,7 @@ struct ExtensionToolbarRow<Menu: View>: View {
         let preferences = store.profilePreferences(store.selectedProfileID)
         let space = store.space.id
         guard capacity > 0, !preferences.extensionPins(in: space).isEmpty else { return [] }
+        let _ = store.selectedPageLoad?.extensions
         let items = ExtensionActionItem.items(for: store.selectedPage)
         let pins = preferences.visibleExtensionPins(in: space, availableIDs: Set(items.map(\.id)))
         return pins.prefix(capacity).compactMap { id in items.first { $0.id == id } }

@@ -85,6 +85,65 @@ private struct AvenPopoverKey: PreferenceKey {
     }
 }
 
+/// Resolve anchors in the hosted list, then recreate them in the window
+/// tree. Only the overlay observes changes, including live preview content.
+@MainActor
+final class AvenPopoverRelay: ObservableObject {
+    fileprivate struct Item {
+        let entry: AvenPopoverEntry
+        let frame: CGRect
+    }
+    @Published fileprivate var items: [Item] = []
+
+    private struct Sender: NSViewRepresentable {
+        let relay: AvenPopoverRelay
+        let items: [Item]
+
+        func makeNSView(context: Context) -> NSView { NSView() }
+
+        func updateNSView(_ view: NSView, context: Context) {
+            DispatchQueue.main.async { [weak view, weak relay] in
+                guard view?.window != nil, let relay, !items.isEmpty || !relay.items.isEmpty else { return }
+                relay.items = items
+            }
+        }
+    }
+
+    func source<Content: View>(_ content: Content) -> some View {
+        content.backgroundPreferenceValue(AvenPopoverKey.self) { entries in
+            GeometryReader { geometry in
+                Sender(relay: self, items: entries.map { Item(entry: $0, frame: geometry[$0.anchor]) })
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    struct Anchors: View {
+        @ObservedObject var relay: AvenPopoverRelay
+
+        var body: some View {
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(relay.items, id: \.entry.id) { item in
+                    Color.clear.frame(width: item.frame.width, height: item.frame.height)
+                        .anchorPreference(key: AvenPopoverKey.self, value: .bounds) { anchor in
+                            let entry = item.entry
+                            return [
+                                AvenPopoverEntry(
+                                    id: entry.id, anchor: anchor, edge: entry.edge, hover: entry.hover,
+                                    priority: entry.priority, content: entry.content, dismiss: entry.dismiss)
+                            ]
+                        }
+                        .offset(x: item.frame.minX, y: item.frame.minY)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct AvenPopoverAnchor<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     let edge: Edge

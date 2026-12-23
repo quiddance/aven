@@ -27,6 +27,30 @@ final class FolderDisclosureTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].tabs, space.tabs)
     }
 
+    func testProjectionSharesFolderMembersWithoutLosingCollapsedOrSplitState() throws {
+        var space = fixture().spaces[0]
+        let folder = space.folders[0]
+        let other = AvenFolder(name: "Second")
+        space.folders.append(other)
+        let ids = space.tabs.map(\.id)
+        space.tabs[1].folderID = other.id
+        space.pinnedOrder = [.folder(other.id), .folder(folder.id)]
+        let projected = SidebarRows(space: space, manager: false, openTabIDs: [ids[2]])
+        XCTAssertEqual(projected.roots, space.pinnedOrder)
+        XCTAssertEqual(projected.folderTabs[folder.id]?.map(\.id), [ids[0], ids[2]])
+        XCTAssertEqual(projected.folderTabs[other.id]?.map(\.id), [ids[1]])
+        XCTAssertEqual(projected.pins, [.folder(other.id), .tab(ids[1]), .folder(folder.id), .tab(ids[2]), .pinsEnd])
+        let expanding = SidebarRows(space: space, manager: false, disclosure: [folder.id: false])
+        XCTAssertEqual(
+            expanding.pins, [.folder(other.id), .tab(ids[1]), .folder(folder.id), .tab(ids[0]), .tab(ids[2]), .pinsEnd])
+        XCTAssertTrue(space.folders[0].collapsed)
+
+        _ = space.applySplit([ids[0], ids[3]], layout: .automatic(tileCount: 2), focus: ids[0], beside: nil)
+        let split = SidebarRows(space: space, manager: false, openTabIDs: Set(ids))
+        XCTAssertEqual(split.folderTabs[folder.id]?.map(\.id), [ids[2]])
+        XCTAssertEqual(split.regular, [.tab(ids[0])])
+    }
+
     func testPartialRowsParticipateInNumberedAndSequentialNavigation() {
         let workspace = fixture(), ids = workspace.spaces[0].tabs.map(\.id)
         let open: Set<UUID> = [ids[1]]

@@ -1,4 +1,5 @@
 import AppKit
+import AvenKit
 import SwiftUI
 
 struct PageLoadingIndicator: View {
@@ -49,11 +50,14 @@ struct PageLoadingIndicator: View {
 struct PageStatusControls<Accessory: View>: View {
     let loading: Bool
     var progress: Double = 0
+    var load: PageLoadPresentation?
     @ViewBuilder let accessory: Accessory
 
     var body: some View {
         HStack(spacing: 8) {
-            if loading { PageLoadingIndicator(progress: progress, inset: 0) }
+            if load?.loading ?? loading {
+                PageLoadingIndicator(progress: load?.progress ?? progress, inset: 0)
+            }
             accessory
         }.padding(16)
     }
