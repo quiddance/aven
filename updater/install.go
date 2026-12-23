@@ -39,7 +39,7 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 			return errors.New("run the Windows updater from a private directory outside the installation")
 		}
 	}
-	installed, err := os.Stat(root)
+	installed, err := installationIdentity(root)
 	if err != nil {
 		return err
 	}
@@ -58,9 +58,13 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 	if err != nil {
 		return fmt.Errorf("Aven’s installation directory must be writable: %w", err)
 	}
+	staged, err := installationIdentity(staging)
+	if err != nil {
+		return err
+	}
 	preserve := false
 	defer func() {
-		if !preserve {
+		if !preserve && sameDirectory(staging, staged) {
 			_ = os.RemoveAll(staging)
 		}
 	}()
@@ -82,10 +86,17 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 	if runtime.GOOS == "darwin" {
 		next += ".app"
 	}
-	if err := os.Mkdir(next, 0o755); err != nil {
+	if !sameDirectory(staging, staged) {
+		return errors.New("the update staging directory changed")
+	}
+	if err := createCandidate(next); err != nil {
 		return err
 	}
-	if err := unpack(transfer, archive, next); err != nil {
+	var files archiveContents
+	if runtime.GOOS == "windows" {
+		files = make(archiveContents)
+	}
+	if err := unpackFiles(transfer, archive, next, files, item); err != nil {
 		return err
 	}
 	if err := os.Remove(archive); err != nil {
@@ -109,6 +120,10 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 	if err := verifyPlatform(transfer, root, next); err != nil {
 		return err
 	}
+	verify, err := candidateVerifier(transfer, next, files)
+	if err != nil {
+		return err
+	}
 	finishTransfer()
 	if err := json.NewEncoder(output).Encode(updateEvent{
 		Type: "ready", Version: manifest.Version, Notes: manifest.Notes, Expires: manifest.Expires.Unix(),
@@ -128,7 +143,7 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 	if err := waitForExit(wait, pid); err != nil {
 		return fmt.Errorf("Aven did not exit before installation: %w", err)
 	}
-	preserve, err = install(root, staging, next, installed, config, manifest.Expires)
+	preserve, err = install(root, staging, next, installed, config, manifest.Expires, verify)
 	if err != nil {
 		message := err.Error()
 		if preserve {
@@ -136,7 +151,7 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 		}
 		resultErr := writeFailure(resultPath, message)
 		// Relaunch the original installation only if it still occupies the path.
-		if current, statErr := os.Stat(root); statErr == nil && os.SameFile(current, installed) {
+		if sameDirectory(root, installed) {
 			return errors.Join(err, resultErr, relaunch(root))
 		}
 		return errors.Join(err, resultErr)
@@ -152,21 +167,48 @@ func requireExecutable(path string) error {
 	return nil
 }
 
-func install(root, staging, next string, installed os.FileInfo, config configuration, expires time.Time) (bool, error) {
+// Stat the handle now. On Windows a path-only Stat can defer reading the file
+// ID until SameFile, long after the installation has been replaced.
+func installationIdentity(root string) (os.FileInfo, error) {
+	dir, err := os.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.Stat()
+}
+
+func sameDirectory(path string, expected os.FileInfo) bool {
+	current, err := os.Lstat(path)
+	return err == nil && current.IsDir() && os.SameFile(current, expected)
+}
+
+type verifyCandidate func(string) error
+
+func install(root, staging, next string, installed os.FileInfo, config configuration, expires time.Time, verify verifyCandidate) (bool, error) {
 	lock := filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".update-lock")
 	if err := os.Mkdir(lock, 0o700); err != nil {
 		return false, fmt.Errorf("could not lock the installation for replacement: %w", err)
 	}
 	defer os.Remove(lock)
-	current, err := os.Lstat(root)
-	if err != nil || !os.SameFile(current, installed) {
+	// The user may have left an offer pending for hours. Verify again before
+	// the first rename, then check the installed path before starting it.
+	if err := verify(next); err != nil {
+		return false, err
+	}
+	if !sameDirectory(root, installed) {
 		return false, errors.New("the installation changed while the update was being prepared")
 	}
 	actual, err := readConfig(root)
 	if err != nil || actual.Version != config.Version || !sameTrust(actual, config) || !expires.After(time.Now()) {
 		return false, errors.New("the staged release or installed update configuration is no longer current")
 	}
-	return replace(root, next, filepath.Join(staging, "previous"), relaunch)
+	return replace(root, next, filepath.Join(staging, "previous"), func(path string) error {
+		if err := verify(path); err != nil {
+			return err
+		}
+		return relaunch(path)
+	})
 }
 
 func replace(root, next, previous string, launch func(string) error) (bool, error) {

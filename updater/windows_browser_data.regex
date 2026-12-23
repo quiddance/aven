@@ -1,0 +1,1 @@
+(?i)^(User Data|Default|Profile .+|Guest Profile|System Profile|Local State|Preferences|Secure Preferences|Workspace\.json|History(-journal)?|Cookies(-journal)?|Login Data(-journal)?|Web Data(-journal)?|AvenDownloads\.sqlite(-.+)?|Session Storage|Local Storage|IndexedDB|Service Worker|Sessions|Code Cache|Cache|Crashpad|BrowserMetrics)$

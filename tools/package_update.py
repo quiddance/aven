@@ -204,6 +204,16 @@ def windows_updater_source(directory, arch):
     return source
 
 
+def windows_updater_notices():
+    licenses = ROOT / "network/vpn/licenses"
+    return (
+        "Aven Windows updater\n\nGo runtime and standard library, golang.org/x/sys v0.29.0\n\n"
+        + (licenses / "x-sys-LICENSE").read_text(encoding="utf-8")
+        + "\n"
+        + (licenses / "x-sys-PATENTS").read_text(encoding="utf-8")
+    )
+
+
 def stage_mac_installer(helper, info):
     """Package the background installer separately so Launch Services owns its lifetime."""
     installer = helper.parent / "Aven Installer.app" / "Contents"
@@ -243,6 +253,8 @@ def configure(args):
         helper.parent.mkdir(parents=True, exist_ok=True)
         config.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, helper)
+        if args.os == "windows":
+            (root / "AvenUpdaterNotices.txt").write_text(windows_updater_notices(), encoding="utf-8")
         if args.os == "darwin":
             stage_mac_installer(helper, info)
         config.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
@@ -257,11 +269,23 @@ def pack(args):
     executable, helper, config = paths(root, args.os)
     if not all(path.is_file() for path in (executable, helper, config)):
         raise ValueError("Configure the release installation before packaging")
+    entries = sorted(root.rglob("*"))
+    if args.os == "windows":
+        pattern = (ROOT / "updater/windows_browser_data.regex").read_text(encoding="utf-8").strip()
+        browser_data = re.compile(pattern)
+        if any(browser_data.fullmatch(path.name) for path in entries):
+            raise ValueError("Remove browser data from the Windows installation before packaging")
+        notice = root / "AvenUpdaterNotices.txt"
+        if (
+            notice.is_symlink()
+            or not notice.is_file()
+            or notice.read_text(encoding="utf-8") != windows_updater_notices()
+        ):
+            raise ValueError("Missing or changed AvenUpdaterNotices.txt. Reconfigure the Windows release.")
     if args.os == "linux":
         check_linux_vault(root, args.arch)
     if args.os == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(root)], check=True)
-    entries = sorted(root.rglob("*"))
     if args.os == "windows":
         check_windows_runtime(root, args.arch, entries)
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".aven-artifact-", delete=False) as stream:
