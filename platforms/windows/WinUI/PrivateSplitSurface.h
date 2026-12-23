@@ -178,7 +178,7 @@ class PrivateSplitSurface {
       Cancel();
     if (life.expired())
       return;
-    sidebar_.Root().IsEnabled(!blocked);
+    sidebar_.Root().IsHitTestVisible(!blocked);
     resize_.Refresh();
     if (!life.expired())
       callbacks_.blocked(callbacks_.context, owner_, blocked);
@@ -202,7 +202,14 @@ class PrivateSplitSurface {
                            action == PinnedSidebarAction::kClose);
         },
         owner_);
-    return board_.UpdateControls(root_.XamlRoot(), owner_, panes);
+    // A new private window publishes its empty sidebar before XAML attaches
+    // the root. There are no pane controls to position until the first split.
+    const auto xaml = root_.XamlRoot();
+    if (!xaml && panes.empty()) {
+      board_.ClearControls();
+      return true;
+    }
+    return board_.UpdateControls(xaml, owner_, panes);
   }
   bool Hover(const char* id) {
     if (!Available()) {

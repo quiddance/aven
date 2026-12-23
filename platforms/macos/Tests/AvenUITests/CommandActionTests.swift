@@ -409,9 +409,10 @@ final class CommandActionTests: XCTestCase {
         session.query = "docs"
         let rows = ranked(session, tabs: [], providers: [provider]).map(CommandRow.destination)
         XCTAssertEqual(rows.first, .destination(.navigation))
-        XCTAssertEqual(CommandRow.providerForTab(rows.first, rows: rows, searching: true), provider)
-        XCTAssertNil(CommandRow.providerForTab(rows.first, rows: rows, searching: false))
-        XCTAssertEqual(CommandRow.providerForTab(rows.last, rows: rows, searching: false), provider)
+        XCTAssertEqual(
+            CommandRow.providerForTab(rows.first, rows: rows, input: NavigationInput.resolve(session.query)), provider)
+        XCTAssertNil(CommandRow.providerForTab(rows.first, rows: rows, input: nil))
+        XCTAssertEqual(CommandRow.providerForTab(rows.last, rows: rows, input: nil), provider)
         _ = session.submit(.provider(provider), canNavigate: true, addingSplit: false)
         session.query = "example.com"
         let results = ranked(session, tabs: [], providers: [provider])

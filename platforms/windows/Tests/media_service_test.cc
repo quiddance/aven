@@ -348,6 +348,9 @@ int wmain(int argc, wchar_t** argv) {
   const auto regular_one = reinterpret_cast<HWND>(uintptr_t{1});
   const auto regular_two = reinterpret_cast<HWND>(uintptr_t{2});
   const auto unmonitored_private = reinterpret_cast<HWND>(uintptr_t{3});
+  // The low 32 bits alone cannot distinguish these two window identities.
+  const auto second_private = reinterpret_cast<HWND>((uintptr_t{1} << 32) | 3);
+  history.AddPrivateBarrier(second_private, 10);
   history.AddPrivateBarrier(unmonitored_private, 10);
   history.ActivateRegular(regular_two, "profile-b", 11);
   assert(history.HasPrivateBarrier() && history.private_active);
@@ -357,10 +360,18 @@ int wmain(int argc, wchar_t** argv) {
   assert(history.HasPrivateBarrier() && history.private_active);
   history.RemovePrivateBarrier(unmonitored_private, 14);
   history.ActivateRegular(regular_two, "profile-b", 14);
-  assert(!history.HasPrivateBarrier() && !history.private_active);
-  accept({14, personal}, "profile-b", policy, 232);
+  assert(history.HasPrivateBarrier() && history.private_active);
+  const auto generation = history.capture_generation;
+  history.RemovePrivateBarrier(unmonitored_private, 14);
+  assert(history.capture_generation == generation);
+  accept({15, personal}, "profile-b", policy, 232);
   assert(history.entries.empty());
-  accept({15, personal}, "profile-b", policy, 233);
+  history.RemovePrivateBarrier(second_private, 16);
+  history.ActivateRegular(regular_two, "profile-b", 16);
+  assert(!history.HasPrivateBarrier() && !history.private_active);
+  accept({16, personal}, "profile-b", policy, 232);
+  assert(history.entries.empty());
+  accept({17, personal}, "profile-b", policy, 233);
   assert(history.entries.size() == 1);
   history.Clear(9);
   {

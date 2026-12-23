@@ -55,7 +55,7 @@ diff --git a/base/message_loop/message_pump_win.h b/base/message_loop/message_pu
 +#include "base/functional/callback.h"
  #include "base/location.h"
  #include "base/memory/raw_ptr.h"
- #include "base/message_loop/message_pump.h"
+ #include "base/memory/stack_allocated.h"
 @@ -142,6 +143,12 @@
    bool HandleNestedNativeLoopWithApplicationTasks(
        bool application_tasks_desired) override;

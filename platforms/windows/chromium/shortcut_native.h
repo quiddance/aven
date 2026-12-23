@@ -296,14 +296,10 @@ bool RunBrowserSplitShortcut(ShortcutRouteKey key, const std::string& command) {
     return false;
   if (index == 0)
     return OpenSplitCommand();
-  const std::array<PinnedSplitAction, 7> actions{
-      PinnedSplitAction::kAddPane,   PinnedSplitAction::kMoveLeft,
-      PinnedSplitAction::kMoveRight, PinnedSplitAction::kMoveUp,
-      PinnedSplitAction::kMoveDown,  PinnedSplitAction::kRotate,
-      PinnedSplitAction::kDetach};
+  static_assert(names.size() == kSplitShortcutActions.size());
   const auto selected = Sidebar().selected_tab_id;
-  const auto ticket =
-      PreparePinnedSplit(host_, selected.c_str(), 0, actions[index], "");
+  const auto ticket = PreparePinnedSplit(host_, selected.c_str(), 0,
+                                         kSplitShortcutActions[index], "");
   return ticket && CommitPinnedSplit(host_, ticket);
 }
 static bool IsQuickViewTabShortcut(const std::string& command) {

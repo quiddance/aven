@@ -2064,7 +2064,7 @@ class Surface final : public views::View,
   friend class SidebarTabButton;
   friend struct WindowTabDrag;
   void RunWindowTabDrag();
-  void Submit(std::optional<size_t> row, bool provider_only);
+  bool Submit(std::optional<size_t> row, bool provider_only);
   void RefreshCommandRows();
   void UpdatePanes(const SplitGroup* split);
   bool ResizeSplit(SplitDivider::ID id, int phase, int translation);
@@ -3783,7 +3783,8 @@ Surface::Surface(LinuxWindow& window, Profile* profile)
   input_->SetPlaceholderText(u"Search or Enter URL…");
   input_->GetViewAccessibility().SetName(u"Search or Enter URL");
   result_ = button(panel_, u"Enter a web address or search.",
-                   base::BindRepeating(&Surface::Submit, base::Unretained(this),
+                   base::BindRepeating(base::IgnoreResult(&Surface::Submit),
+                                       base::Unretained(this),
                                        std::optional<size_t>(), false));
   result_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   result_->SetStyle(ui::ButtonStyle::kTonal);
@@ -10338,16 +10339,8 @@ bool Surface::HandleKeyEvent(views::Textfield* field,
       }
       return destination_.url.is_valid();
     case ui::VKEY_TAB:
-      if (ranked_command_ && !event.IsShiftDown()) {
-        const auto rows = window_->CommandRows();
-        if (std::ranges::any_of(rows, [](const auto& row) {
-              return row.selected && row.type == CommandRowType::kProvider;
-            })) {
-          Submit(std::nullopt, true);
-          return true;
-        }
-      }
-      return false;
+      return ranked_command_ && !event.IsShiftDown() &&
+             Submit(std::nullopt, true);
     case ui::VKEY_BACK:
       if (ranked_command_ && input_->GetText().empty() &&
           !window_->CommandProvider().empty()) {
@@ -10361,9 +10354,9 @@ bool Surface::HandleKeyEvent(views::Textfield* field,
   }
 }
 
-void Surface::Submit(std::optional<size_t> row, bool provider_only) {
-  if (!command_open_)
-    return;
+bool Surface::Submit(std::optional<size_t> row, bool provider_only) {
+  if (!command_open_ || (provider_only && !ranked_command_))
+    return false;
   if (ranked_command_ && split_command_) {
     auto available = base::BindRepeating(
         [](base::WeakPtr<Surface> surface) {
@@ -10375,11 +10368,14 @@ void Surface::Submit(std::optional<size_t> row, bool provider_only) {
         row, provider_only, available, available,
         base::BindOnce(&Surface::FinishSplitSubmission,
                        weak_factory_.GetWeakPtr()));
+    if (provider_only && result == CommandSubmission::kNone)
+      return false;
     FinishSplitSubmission(result);
-    return;
+    return result != CommandSubmission::kNone;
   }
   if (ranked_command_) {
-    switch (window_->SubmitCommand(row, provider_only)) {
+    const auto result = window_->SubmitCommand(row, provider_only);
+    switch (result) {
       case CommandSubmission::kDismiss:
         Dismiss();
         break;
@@ -10389,16 +10385,18 @@ void Surface::Submit(std::optional<size_t> row, bool provider_only) {
         input_->RequestFocus();
         break;
       case CommandSubmission::kNone:
-        RefreshCommandRows();
+        if (!provider_only)
+          RefreshCommandRows();
         break;
     }
-    return;
+    return result != CommandSubmission::kNone;
   }
-  if (destination_.url.is_valid()) {
-    const GURL url = destination_.url;
-    Dismiss();
-    window_->Submit(url, new_tab_);
-  }
+  if (!destination_.url.is_valid())
+    return false;
+  const GURL url = destination_.url;
+  Dismiss();
+  window_->Submit(url, new_tab_);
+  return true;
 }
 
 void Surface::RefreshCommandRows() {
@@ -10424,7 +10422,8 @@ void Surface::RefreshCommandRows() {
     size_t index = command_buttons_.size();
     auto* control =
         command_rows_->AddChildView(std::make_unique<views::MdTextButton>(
-            base::BindRepeating(&Surface::Submit, base::Unretained(this),
+            base::BindRepeating(base::IgnoreResult(&Surface::Submit),
+                                base::Unretained(this),
                                 std::optional<size_t>(index), false),
             u""));
     control->SetHorizontalAlignment(gfx::ALIGN_LEFT);

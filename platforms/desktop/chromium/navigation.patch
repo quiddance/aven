@@ -5,7 +5,7 @@
  #include "chrome/browser/chrome_content_browser_client.h"
  
 +#if defined(AVEN_DESKTOP)
-+#include "aven_desktop/desktop.h"
++#include "aven_desktop/desktop_navigation.h"
 +#endif
 +
  #include <algorithm>

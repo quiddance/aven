@@ -551,8 +551,11 @@ void CheckNativeProfileSearch(const std::filesystem::path& root) {
   Check(custom_provider && project(provider_bar.get(), home.profile_id, "Docs",
                                    {{"Docs", "https://native.test/docs"}}),
         "Native default projection must coexist with actual custom providers");
-  Check(rows(provider_bar.get())[0].kind == AVEN_COMMAND_PROVIDER &&
-            rows(provider_bar.get())[0].id != AVEN_COMMAND_NATIVE_SEARCH_ID,
+  const auto provider_rows = rows(provider_bar.get());
+  Check(provider_rows.size() >= 2 &&
+            provider_rows[0].kind == AVEN_COMMAND_NAVIGATION &&
+            provider_rows[1].kind == AVEN_COMMAND_PROVIDER &&
+            provider_rows[1].id != AVEN_COMMAND_NATIVE_SEARCH_ID,
         "Custom provider rows retain their UUID identity");
   String provider_entered(
       aven_core_command_submit(provider_bar.get(), 0, 1, &provider_status),
@@ -948,17 +951,11 @@ void CheckCommandProvider(const std::filesystem::path& root) {
   const auto provider_pending = command.BeginHistory();
   const auto results = command.rows();
   Check(results.size() == 2 &&
-            results[0].kind == CommandBarRowKind::kProvider &&
+            results[0].kind == CommandBarRowKind::kNavigation &&
             results[0].selected && results[0].enabled &&
-            results[0].title == "Aven docs" &&
-            results[1].kind == CommandBarRowKind::kNavigation,
-        "Matching provider must precede the ordinary navigation result");
-  command.MoveSelection(1);
-  Check(command.Submit(std::nullopt, true).kind ==
-                CommandBarSubmissionKind::kNone &&
-            command.provider_name().empty(),
-        "Provider-only Tab must skip the ordinary navigation result");
-  command.MoveSelection(-1);
+            results[1].kind == CommandBarRowKind::kProvider &&
+            results[1].title == "Aven docs" && results[1].enabled,
+        "Search stays selected with a matching provider available via Tab");
   const auto activate = command.Submit(std::nullopt, true);
   Check(activate.kind == CommandBarSubmissionKind::kProvider &&
             activate.value == "Aven docs" &&
@@ -3892,9 +3889,9 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
         });
     return results;
   };
-  const auto submit = [&](int32_t expected) {
+  const auto submit = [&](int32_t expected, int64_t index = 0) {
     int32_t kind = -1;
-    String result(aven_core_command_submit(command.get(), 0, 0, &kind),
+    String result(aven_core_command_submit(command.get(), index, 0, &kind),
                   aven_core_dispose_string);
     Check(result && kind == expected, "Private command submission unavailable");
     return std::string(result.get());
@@ -3906,8 +3903,9 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
               .starts_with("https://search.brave.com/search?"),
       "Private search should inherit the active source default");
   aven_core_command_set_query(command.get(), "DOCS");
-  Check(visible(command.get()).front() == AVEN_COMMAND_PROVIDER &&
-            submit(AVEN_COMMAND_USE_PROVIDER) == "Aven docs",
+  Check(visible(command.get()) == std::vector<int32_t>{AVEN_COMMAND_NAVIGATION,
+                                                       AVEN_COMMAND_PROVIDER} &&
+            submit(AVEN_COMMAND_USE_PROVIDER, 1) == "Aven docs",
         "Private command can use local search provider definitions");
   aven_core_command_set_query(command.get(), "swift core");
   visible(command.get());
@@ -5763,12 +5761,11 @@ int main(int argc, char** argv) {
         "Invalid address must not submit");
   command.SetQuery("Second");
   results = command.rows();
-  Check(results.size() == 2 &&
-            results[0].kind == CommandBarRowKind::kNavigation &&
-            results[1].kind == CommandBarRowKind::kOpenTab,
-        "Direct result should precede matching live tabs");
+  Check(results.size() == 2 && results[0].kind == CommandBarRowKind::kOpenTab &&
+            results[1].kind == CommandBarRowKind::kNavigation,
+        "Exact tab title should precede the search result");
   Change(*workspace, WorkspaceAction::kRenameTab, b, "New name");
-  Check(command.Submit(1).kind == CommandBarSubmissionKind::kNone,
+  Check(command.Submit(0).kind == CommandBarSubmissionKind::kNone,
         "A stale result index must not activate a different tab");
   auto editing = workspace->NewCommandBar(true);
   results = editing.rows();

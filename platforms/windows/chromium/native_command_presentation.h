@@ -151,6 +151,17 @@ class NativeCommandPresentation {
     return true;
   }
 
+  // A click acts on its displayed row, even if the keyboard selection
+  // differs. The caller first validates the ticket against the current rows.
+  static bool HasEnabledTarget(const std::vector<CommandRow>& rows,
+                               size_t index,
+                               bool use_index) {
+    if (use_index)
+      return index < rows.size() && rows[index].enabled;
+    const auto selected = std::ranges::find(rows, true, &CommandRow::selected);
+    return selected != rows.end() && selected->enabled;
+  }
+
   bool Matches(
       uint64_t ticket,
       const std::vector<CommandRow>& fresh_rows,

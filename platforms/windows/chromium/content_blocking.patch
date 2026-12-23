@@ -13,7 +13,7 @@
 @@ -6,6 +6,9 @@
  
  #if defined(AVEN_DESKTOP)
- #include "aven_desktop/desktop.h"
+ #include "aven_desktop/desktop_navigation.h"
 +#if BUILDFLAG(IS_WIN)
 +#include "aven_desktop/content_blocking.h"
 +#endif

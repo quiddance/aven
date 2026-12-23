@@ -59,6 +59,104 @@ class GlanceLinksTests(unittest.TestCase):
     def compile_run(self, source):
         BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_saved_ordinary_close_requires_an_unchanged_row_and_no_document(self):
+        desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
+        close = method(desktop, "void Desktop::CloseSavedRegularTab(")
+        peers = r"""
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+namespace base {
+struct Uuid {
+  static Uuid GenerateRandomV4() { return {}; }
+  std::string AsLowercaseString() const { return "operation"; }
+};
+}
+struct Workspace {
+  bool refused = false, changed = false, approved = false;
+  int begun = 0, finished = 0;
+  bool SupportsTabClose() const { return true; }
+  std::pair<std::string, std::u16string> BeginTabClose(int*, std::string id, std::string op) {
+    assert(id == "tab" && op == "operation");
+    ++begun;
+    return {"token", {}};
+  }
+  std::u16string FinishTabClose(int*, std::string id, std::string op, std::string token, bool allow) {
+    assert(id == "tab" && op == "operation" && token == "token");
+    ++finished;
+    approved = allow;
+    return refused ? u"could not save" : u"";
+  }
+  int Space(std::string, int*) { return 42; }
+};
+struct Desktop {
+  struct SavedRegularTab {
+    std::string space = "space", id = "tab", profile = "profile", raw_url = "https://owned.test";
+    bool operator==(const SavedRegularTab&) const = default;
+  };
+  SavedRegularTab row;
+  std::string active_space_id_ = "space";
+  Workspace store;
+  Workspace* swift_workspace_ = &store;
+  std::unique_ptr<int> regular_window_;
+  struct Weak { bool GetWeakPtr() { return true; } } weak_;
+  bool active_ = false, eligible = true, absent = true, foreground = true;
+  int updates = 0, restored = 0, notified = 0, errors = 0;
+  bool CanSwitchSpace() { return true; }
+  bool RegularWindowHasForeground() { return foreground; }
+  bool CanTraversePageFocus() { return true; }
+  bool RegularBrowsingContainerAvailable() { return true; }
+  bool CanSelectSavedRegularTab(std::string, bool*, bool pinned, std::optional<SavedRegularTab>* result) {
+    assert(!pinned);
+    if (eligible) *result = row;
+    return true;
+  }
+  bool SavedTabPageAbsent(std::string id, bool restoring, void* page) {
+    assert(id == "tab" && !restoring && !page);
+    return absent && !(store.begun && store.changed);
+  }
+  void ShowRegularTabCloseError(std::u16string error) { assert(!error.empty()); ++errors; }
+  void NotifyOtherWindowOfWorkspaceChange() { ++notified; }
+  void RestoreSpace(int state, bool focus) { assert(state == 42 && !focus); ++restored; }
+  void Update() { ++updates; }
+  void CloseSavedRegularTab(const SavedRegularTab&);
+};
+"""
+        cases = r"""
+int main() {
+  const Desktop::SavedRegularTab original;
+  for (int i = 0; i != 6; ++i) {
+    Desktop d;
+    if (i == 0) d.row.raw_url += "/";
+    if (i == 1) d.row.profile = "new profile";
+    if (i == 2) d.row.space = "different";
+    if (i == 3) d.absent = false;
+    if (i == 4) d.eligible = false;
+    if (i == 5) d.foreground = false;
+    d.CloseSavedRegularTab(original);
+    assert(!d.store.begun && !d.updates);
+  }
+  Desktop racing;
+  racing.store.changed = true;
+  racing.CloseSavedRegularTab(original);
+  assert(racing.store.finished == 1 && !racing.store.approved && !racing.notified);
+  Desktop failed;
+  failed.store.refused = true;
+  failed.CloseSavedRegularTab(original);
+  assert(failed.errors == 1 && !failed.updates && !failed.restored);
+  for (bool active : {false, true}) {
+    Desktop d;
+    d.active_ = active;
+    d.CloseSavedRegularTab(original);
+    assert(d.store.approved && d.store.finished == 1 && d.notified == 1);
+    assert(d.updates == 1 && d.restored == !active);
+  }
+}
+"""
+        self.compile_run(peers + close + cases)
+
     def test_actual_restore_custody_blocks_other_owner_until_retirement_and_prepares_mapped_profile(self):
         desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
         pending = method(desktop, "bool Desktop::HasPendingTabRestore(")
@@ -108,10 +206,26 @@ namespace content{struct WebContents;}
 struct TabState{std::string id,space_id;static TabState* Get(content::WebContents*);};
 namespace content{struct WebContents{TabState state;};}
 TabState*TabState::Get(content::WebContents*page){return &page->state;}
-struct WorkspaceSpace{struct Tab{std::string id,profile_id,url;std::u16string title;bool selected=false,pending_web_navigation=true;};std::string space_id="space",profile_id="base";std::vector<Tab>tabs;};
+struct WorkspaceSpace{struct Tab{std::string id,profile_id,url;std::u16string title;bool selected=false,pending_web_navigation=true;std::string raw_url;};std::string space_id="space",profile_id="base";std::vector<Tab>tabs;};
 struct Profile{bool ShutdownStarted()const{return false;}bool IsRegularProfile()const{return true;}bool IsOffTheRecord()const{return false;}};
 struct RegularWindow{std::shared_ptr<int>handle=std::make_shared<int>(1);};
-struct Desktop;struct Parts{std::vector<std::shared_ptr<Desktop>>owners;auto ObservedRegularWindows(){return owners;}auto Windows(){return owners;}std::shared_ptr<Desktop>RetainRegisteredWindow(Desktop*);};
+struct Desktop;
+struct Parts {
+  struct WindowRef {
+    std::weak_ptr<Desktop> owner;
+    explicit operator bool() const { return !owner.expired(); }
+    Desktop* get() const { return owner.lock().get(); }
+  };
+  std::vector<std::shared_ptr<Desktop>> owners;
+  auto ObservedRegularWindows() { return owners; }
+  auto Windows() {
+    std::vector<WindowRef> refs{{}};  // Skip a retired window before the live ones.
+    for (const auto& owner : owners)
+      refs.push_back({owner});
+    return refs;
+  }
+  std::shared_ptr<Desktop> RetainRegisteredWindow(Desktop*);
+};
 struct Workspace{WorkspaceSpace space;WorkspaceSpace Space(const std::string&,RegularWindow*){return space;}bool Select(int,const std::string& id,RegularWindow*){for(auto&tab:space.tabs)tab.selected=tab.id==id;return true;}};
 constexpr int AVEN_WORKSPACE_SELECT_TAB=3;
 inline unsigned loads=0,ready_calls=0;inline bool valid=true,write_refused=false;inline std::function<void()>on_save;
@@ -132,10 +246,11 @@ struct Desktop:std::enable_shared_from_this<Desktop>{
  bool TabInOtherWindow(const std::string& id)const{for(auto&owner:parts_->owners)if(owner.get()!=this&&owner->OwnsTab(id))return true;return false;}
  bool HasPendingTabRestore(std::string_view)const;base::ScopedClosureRunner AcquirePinnedGlanceAdoption(const std::string&);
  void RestoreSpace(const WorkspaceSpace&,bool);
- void RestoreTab(const std::string& id,const std::string&space,const std::string&,const std::string&,const std::u16string&,bool selected,bool){
+ void RestoreTab(const std::string& id,const std::string&space,const std::string&,const std::string&raw_url,const std::u16string&,bool selected,bool){
 """
             + guard
             + r"""
+  assert(raw_url=="https://owned.test");
   ++loads;auto page=std::make_unique<content::WebContents>();page->state={id,space};if(selected)active_=page.get();tabs_.push_back(std::move(page));
  }
  void SpaceChanged(){}void Update(){}void FocusActive(bool){}void ActivateRegularWindow(){}
@@ -172,7 +287,7 @@ bool Publish(std::shared_ptr<State>state,std::shared_ptr<void>plan,LinksSettings
 int main(){
  auto parts=std::make_shared<Parts>();auto workspace=std::make_shared<Workspace>();auto first=std::make_shared<Desktop>(parts.get(),workspace),other=std::make_shared<Desktop>(parts.get(),workspace);parts->owners={first,other};
  auto state=std::make_shared<State>();state->parts=parts;state->workspace=workspace;auto plan=std::static_pointer_cast<void>(workspace);auto saved=std::make_shared<std::string>();auto custody=std::make_shared<base::ScopedClosureRunner>();
- LinksSettingsCore core{workspace.get(),+[](void*,void*,Visitor){return valid?1:0;},+[](void* value,void*,char**)->char*{if(write_refused)return nullptr;auto&space=static_cast<Workspace*>(value)->space;space.tabs.push_back({"row","mapped","https://owned.test/",u"Owned",false,true});if(on_save)on_save();auto*id=new char[4];std::memcpy(id,"row",4);return id;},+[](void*){return 1;},+[](void*){++ready_calls;return valid?1:0;},+[](char*value){delete[]value;}};
+ LinksSettingsCore core{workspace.get(),+[](void*,void*,Visitor){return valid?1:0;},+[](void* value,void*,char**)->char*{if(write_refused)return nullptr;auto&space=static_cast<Workspace*>(value)->space;space.tabs.push_back({"row","mapped","https://owned.test/",u"Owned",false,true,"https://owned.test"});if(on_save)on_save();auto*id=new char[4];std::memcpy(id,"row",4);return id;},+[](void*){return 1;},+[](void*){++ready_calls;return valid?1:0;},+[](char*value){delete[]value;}};
  // Acquiring custody precedes restoration. A disabled window still cannot
  // be used and an existing adoption cannot be reserved a second time.
  first->minimized=true;
@@ -268,7 +383,7 @@ struct WindowsWindow:Desktop{
  HWND host_=20;bool command_open_=false,pinned_library_=false,available=true,registered=true;content::WebContents*active_page=nullptr;unsigned adopted=0,finished=0,warnings=0,leases=0;bool adoption_fails=false,finish_fails=false;
  bool RegularBrowsingContainerAvailable()const{return available&&!minimized;}
  bool CanRestoreGlanceDestination()const{return available&&minimized&&enabled;}
- bool IsPinnedRegularOwner()const{return registered;}bool private_Window()const{return false;}void ShowRegularWindowWarning(const char16_t*,const char16_t*){++warnings;}void PreparePinnedGlanceDestination(std::string,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
+ bool IsPinnedRegularOwner()const{return registered;}struct { HWND window{}; } private_key_;void ShowRegularWindowWarning(const char16_t*,const char16_t*){++warnings;}void PreparePinnedGlanceDestination(std::string,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
  base::ScopedClosureRunner AcquirePinnedGlanceAdoption(std::string){++leases;return base::ScopedClosureRunner([this]{--leases;if(switch_away)foreground=30;});}
  bool AdoptPinnedGlancePage(PinnedGlancePromotion,std::string,std::unique_ptr<content::WebContents>&page){if(adoption_fails)return false;++adopted;active_page=page.release();return true;}
  bool FinishPinnedGlancePage(PinnedGlancePromotion,std::string,content::WebContents*){++finished;return !finish_fails;}content::WebContents*active()const{return active_page;}void ActivateRegularWindow(){}
@@ -307,9 +422,9 @@ int main(){
  auto commit_refused=make();commit_refused->links_ui_=&ui;commit_refused->session_->create_destination=source->session_->create_destination;commit_refused->commit_admit=false;commit_refused->BeginReload(plan,{});commit_refused->ReloadConfirmed(true);assert(saves==2&&publications==1&&undos==1&&commit_refused->page_&&!commit_refused->reload_plan_);
  // Exercise the actual Stage/Rollback/Commit/Finish sequence. Closing
  // foreground Glance returns focus to the external app in this fixture.
- enum class Handoff { Normal, SwitchedAway, Disabled, Denied, Minimized, RestoreFailed };
+ enum class Handoff { Normal, SwitchedAway, Disabled, Denied, Minimized, RestoreFailed, Private };
  for (const auto mode : {Handoff::Normal, Handoff::SwitchedAway, Handoff::Disabled,
-                         Handoff::Denied, Handoff::Minimized, Handoff::RestoreFailed}) {
+                         Handoff::Denied, Handoff::Minimized, Handoff::RestoreFailed, Handoff::Private}) {
    auto transfer = make();
    auto target = std::make_shared<WindowsWindow>();
    unsigned commits = 0;
@@ -321,6 +436,7 @@ int main(){
    const bool needs_restore = mode == Handoff::Minimized || !restore;
    minimized = needs_restore;
    target->switch_away = mode == Handoff::SwitchedAway;
+   if (mode == Handoff::Private) target->private_key_.window = 40;
    transfer->session_->create_destination = [](auto, auto done) { std::move(done).Run(true); };
    transfer->session_->prepare = [&](auto) {
      return std::optional<PinnedGlancePromotion>{{target,"https://owned.test/"}};
@@ -333,7 +449,7 @@ int main(){
    auto* live = transfer->page_.get();
    transfer->Promote("space");
    assert(restores == unsigned(needs_restore) && target->leases == 0);
-   if (!restore) {
+   if (!restore || mode == Handoff::Private) {
      assert(!commits && !transfer->retires && transfer->page_.get() == live);
      assert(!requests && foreground == 10);
      continue;

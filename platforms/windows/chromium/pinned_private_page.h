@@ -490,7 +490,26 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   CommandResult SubmitCommand(uint64_t ticket,
                               size_t index,
                               bool use_index,
-                              bool provider_only);
+                              bool provider_only,
+                              bool split);
+  CommandSplitState CommandSplitStatus() const {
+    if (split_command_)
+      return CommandSplitState::kAdding;
+    if (!split_ui_ || !tabs_)
+      return CommandSplitState::kUnavailable;
+    const auto selected = tabs_->selected_id();
+    if (!selected)
+      return CommandSplitState::kNoPage;
+    const auto groups = tabs_->splits();
+    if (!groups)
+      return CommandSplitState::kUnavailable;
+    for (const auto& group : *groups) {
+      if (group.panes.size() >= 4 &&
+          std::ranges::find(group.panes, *selected) != group.panes.end())
+        return CommandSplitState::kFull;
+    }
+    return CommandSplitState::kReady;
+  }
   void HandleTabAction(PrivateWindowKey key, Action action, const char* id);
 
   bool CanAcceptInput() const {
@@ -2272,7 +2291,11 @@ inline bool PinnedPrivatePage::HoverCommand(uint64_t ticket, size_t index) {
 inline CommandResult PinnedPrivatePage::SubmitCommand(uint64_t ticket,
                                                       size_t index,
                                                       bool use_index,
-                                                      bool provider_only) {
+                                                      bool provider_only,
+                                                      bool split) {
+  if (split && (provider_only || !CommandOriginIsCurrent() ||
+                CommandSplitStatus() != CommandSplitState::kReady))
+    return CommandResult::kNone;
   if (command_presentation_.delivering() ||
       command_presentation_.query() != command_query_)
     return CommandResult::kNone;
@@ -2281,8 +2304,9 @@ inline CommandResult PinnedPrivatePage::SubmitCommand(uint64_t ticket,
   if (!weak || !snapshot ||
       !command_presentation_.Matches(ticket, snapshot->rows, snapshot->provider,
                                      snapshot->decoration) ||
-      (use_index &&
-       (index >= snapshot->rows.size() || !snapshot->rows[index].enabled)))
+      ((use_index || split) &&
+       !NativeCommandPresentation::HasEnabledTarget(snapshot->rows, index,
+                                                     use_index)))
     return CommandResult::kNone;
   auto* const command = private_command_.get();
   const auto submit = command->submit;
@@ -2301,7 +2325,7 @@ inline CommandResult PinnedPrivatePage::SubmitCommand(uint64_t ticket,
       result.first == AVEN_PROFILE_COMMAND_NEW_DOCUMENT) {
     const GURL url(result.second);
     if (result.first == AVEN_PROFILE_COMMAND_NEW_DOCUMENT &&
-        (split_command_ || !url.SchemeIs("https")))
+        (split || split_command_ || !url.SchemeIs("https")))
       return CommandResult::kNone;
     const GURL permitted =
         tabs_->Resolve(*tab_command_, base::UTF8ToUTF16(result.second));
@@ -2316,6 +2340,23 @@ inline CommandResult PinnedPrivatePage::SubmitCommand(uint64_t ticket,
       return CommandResult::kNone;
   } else {
     return CommandResult::kNone;
+  }
+  if (split || split_command_) {
+    if (!CommandOriginIsCurrent())
+      return CommandResult::kNone;
+    // Keep the original document and revision until the command bar retires.
+    PrivateSplitRequest request;
+    request.target = tabs_->selected_id().value_or(base::Uuid());
+    if (result.first == AVEN_COMMAND_NAVIGATE) {
+      request.operation = 12;
+      request.value = result.second;
+    } else {
+      request.operation = 0;
+      request.target = base::Uuid::ParseCaseInsensitive(result.second);
+    }
+    if (!tabs_->PrepareCommandSplit(std::move(request)) || !weak)
+      return CommandResult::kNone;
+    split_command_ = true;
   }
   // Commit only when WinUI has hidden its command input and released browsing.
   accepted_command_ = std::move(result);
@@ -2362,29 +2403,18 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
   const bool restore_focus =
       !command_return_cancelled_ && same_site && CanAcceptTabInput();
   const bool restore_origin = restore_focus && CommandOriginIsCurrent();
-  const bool commit = CommandSessionIsCurrent();
+  const bool commit = CanAcceptTabInput() && CommandSessionIsCurrent() &&
+                      (!split_command_ || CommandOriginIsCurrent());
   auto accepted = std::exchange(accepted_command_, std::nullopt);
   command_origin_.reset();
   const auto weak = weak_.GetWeakPtr();
   if (std::exchange(split_command_, false)) {
     tab_command_.reset();
-    tabs_->CancelCommand();
-    bool saved = false;
-    if (accepted && commit) {
-      PrivateSplitRequest request;
-      request.target = tabs_->selected_id().value_or(base::Uuid());
-      if (accepted->first == AVEN_COMMAND_NAVIGATE) {
-        request.operation = 12;
-        request.value = accepted->second;
-      } else {
-        request.operation = 0;
-        request.target = base::Uuid::ParseCaseInsensitive(accepted->second);
-      }
-      const auto token = tabs_->PrepareSplit(std::move(request));
-      saved = token && tabs_->CommitSplit(token);
-      if (weak && saved && restore_focus)
-        Focus();
-    }
+    const bool saved = accepted && commit && tabs_->CommitCommandSplit();
+    if (weak && !saved)
+      tabs_->CancelCommand();
+    if (weak && saved && restore_focus)
+      Focus();
     if (weak && !saved)
       tabs_->RestoreSplit();
     if (weak && !accepted && restore_origin)
@@ -2550,6 +2580,14 @@ inline void PinnedPrivatePage::HandleTabbedWindowAction(Action action,
       RequestTabbedClose(std::nullopt);
     return;
   }
+  // Dismissal is a one-shot callback. Always retire pending state, even
+  // when the window lost foreground during the popup fade. ReturnFromCommand
+  // independently checks input eligibility before committing or focusing.
+  if (!command_open_ && command_return_pending_ &&
+      (action == Action::kSelect || action == Action::kDismiss)) {
+    ReturnFromCommand();
+    return;
+  }
   if (!CanAcceptTabInput())
     return;
   auto* page = CurrentPage();
@@ -2604,9 +2642,7 @@ inline void PinnedPrivatePage::HandleTabbedWindowAction(Action action,
       return;
     case Action::kSelect:
     case Action::kDismiss:
-      if (!command_open_ && command_return_pending_)
-        ReturnFromCommand();
-      else if (!command_open_ && tab_command_)
+      if (!command_open_ && tab_command_)
         tab_focus_after_command_ = true;
       else
         Focus();

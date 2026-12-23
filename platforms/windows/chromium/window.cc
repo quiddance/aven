@@ -220,6 +220,61 @@ std::mutex& PrivateMediaExportRecordsMutex() {
 
 namespace aven {
 
+WEB_CONTENTS_USER_DATA_KEY_IMPL(SiteStylePage);
+
+PrivateSplitBoard::PrivateSplitBoard(
+    Profile& profile,
+    base::RepeatingCallback<void(content::WebContents*)> focused,
+    base::RepeatingClosure geometry_changed)
+    : profile_(profile),
+      focused_(std::move(focused)),
+      geometry_changed_(std::move(geometry_changed)) {
+  for (auto& slot : slots_) {
+    slot.frame = AddChildView(std::make_unique<views::View>());
+    slot.frame->SetPaintToLayer();
+    slot.frame->layer()->SetFillsBoundsOpaquely(false);
+    slot.web =
+        slot.frame->AddChildView(std::make_unique<views::WebView>(&profile));
+    slot.web->SetPaintToLayer();
+    slot.web->layer()->SetFillsBoundsOpaquely(false);
+    slot.web->layer()->SetRoundedCornerRadius(
+        gfx::RoundedCornersF(desktop::appearance::kPageCornerRadius));
+    slot.selection =
+        slot.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
+    slot.focus = slot.web->AddWebContentsFocusedCallback(base::BindRepeating(
+        [](base::WeakPtr<PrivateSplitBoard> board, views::WebView* view) {
+          if (board && view->web_contents() && board->focused_)
+            board->focused_.Run(view->web_contents());
+        },
+        weak_.GetWeakPtr()));
+    slot.frame->SetVisible(false);
+  }
+  placeholder_ = AddChildView(std::make_unique<views::Label>(u"Drop Tab Here"));
+  placeholder_->SetCanProcessEventsWithinSubtree(false);
+  placeholder_->GetViewAccessibility().SetIsIgnored(true);
+  placeholder_->SetBackground(views::CreateRoundedRectBackground(
+      ui::kColorSysSurface, desktop::appearance::kPageCornerRadius, 1));
+  placeholder_->SetBorder(views::CreateRoundedRectBorder(
+      1, desktop::appearance::kPageCornerRadius, ui::kColorSysPrimary));
+  placeholder_->SetVisible(false);
+  order_ = {0};  // The legacy/first-tab path gets its own empty initial slot.
+  slots_[0].frame->SetVisible(true);
+}
+
+PrivateSplitBoard::~PrivateSplitBoard() = default;
+
+void PrivateSplitBoard::Layout(PassKey) {
+  if (bounds_ != GetLocalBounds()) {
+    if (adding_)
+      PreviewAdd(false);
+    else
+      Arrange(false);  // User resize tracks actual client bounds immediately.
+  }
+  LayoutSuperclass<views::View>(this);
+  if (geometry_changed_)
+    geometry_changed_.Run();
+}
+
 WindowsBrowserUpdates::WindowsBrowserUpdates(base::FilePath support,
                                              bool automatic,
                                              Parse parse,
@@ -766,8 +821,6 @@ SpaceStyleDisplay WinUISpaceBackdrop(const SpaceBackdropStyle& backdrop,
   }
   return display;
 }
-
-WEB_CONTENTS_USER_DATA_KEY_IMPL(SiteStylePage);
 
 class SmartPageDelegate final : public content::WebContentsDelegate {
  public:
@@ -3228,11 +3281,16 @@ class WindowsWindow final : public Desktop,
              return window && window->HoverCommandPresentation(ticket, index);
            },
            [](void* context, uint64_t ticket, size_t index, bool use_index,
-              bool provider_only) {
+              bool provider_only, bool split) {
              auto* window = CallbackWindow<Context>(context);
              return window ? window->SubmitCommandPresentation(
-                                 ticket, index, use_index, provider_only)
+                                 ticket, index, use_index, provider_only, split)
                            : CommandResult::kNone;
+           },
+           [](void* context) {
+             auto* window = CallbackWindow<Context>(context);
+             return window ? window->CommandSplitStatus()
+                           : CommandSplitState::kUnavailable;
            }});
     }
     if (pinned_glance_ui_ && pinned_glance_factory_ && SupportsPinnedGlance()) {
@@ -4195,6 +4253,7 @@ class WindowsWindow final : public Desktop,
     uint64_t pin_close_ticket = 0;
     base::WeakPtr<content::WebContents> pin_page;
     std::optional<SidebarSavedPinRemoval> saved_pin_removal = std::nullopt;
+    std::optional<SavedRegularTab> saved_tab = std::nullopt;
     bool local = true;
     bool pin_away = false;
 
@@ -4228,6 +4287,7 @@ class WindowsWindow final : public Desktop,
              collapsed == other.collapsed && pin_action == other.pin_action &&
              pin_page.get() == other.pin_page.get() &&
              saved_pin_removal == other.saved_pin_removal &&
+             saved_tab == other.saved_tab &&
              std::ranges::equal(group, other.group, {},
                                 &base::WeakPtr<content::WebContents>::get,
                                 &base::WeakPtr<content::WebContents>::get);
@@ -4419,6 +4479,7 @@ class WindowsWindow final : public Desktop,
                     kind == SidebarRowKind::kFolderTab ? Kind::kFolderTab
                                                        : Kind::kPin);
           }
+          std::optional<SavedRegularTab> saved_tab;
           if (page || (elsewhere && SupportsMultipleRegularWindows()) ||
               saved_return ||
               ((kind == SidebarRowKind::kRegular ||
@@ -4426,7 +4487,8 @@ class WindowsWindow final : public Desktop,
                 kind == SidebarRowKind::kFolderTab ||
                 kind == SidebarRowKind::kEssential) &&
                CanSelectSavedRegularTab(id, nullptr,
-                                        kind != SidebarRowKind::kRegular))) {
+                                        kind != SidebarRowKind::kRegular,
+                                        &saved_tab))) {
             auto [target, inserted] =
                 targets.emplace(id, PinnedTarget{PinnedSidebarAction::kSelect,
                                                  kind,
@@ -4435,6 +4497,7 @@ class WindowsWindow final : public Desktop,
                                                  {}});
             unique &= inserted && !id.empty();
             target->second.local = !elsewhere;
+            target->second.saved_tab = std::move(saved_tab);
             target->second.pin_away = pin_away;
             target->second.pin_return = pin_return;
             target->second.saved_pin_return = std::move(saved_return);
@@ -7554,7 +7617,7 @@ class WindowsWindow final : public Desktop,
         !SupportsPinnedGlance())
       return false;
     const auto selected = Sidebar();
-    const auto profile = space_profile_id_;
+    const auto profile = ActiveSpaceProfileID();
     const auto source = active() ? active()->GetWeakPtr()
                                  : base::WeakPtr<content::WebContents>();
     const auto document =
@@ -7573,7 +7636,7 @@ class WindowsWindow final : public Desktop,
     const bool opened =
         fresh.space_id == selected.space_id &&
         fresh.selected_tab_id == selected.selected_tab_id &&
-        space_profile_id_ == profile && active() == source.get() &&
+        ActiveSpaceProfileID() == profile && active() == source.get() &&
         (!source || (source->GetLastCommittedURL() == address &&
                      document.AsRenderFrameHostIfValid() ==
                          source->GetPrimaryMainFrame())) &&
@@ -7597,7 +7660,8 @@ class WindowsWindow final : public Desktop,
     if (!core || !profiles || !visit ||
         !AdmitLinksSettings(settings, LinksSettingsAction::kWebsite))
       return false;
-    const auto model = ReadCoreProfileSettings(*profiles, space_profile_id_);
+    const auto model =
+        ReadCoreProfileSettings(*profiles, ActiveSpaceProfileID());
     if (!model)
       return false;
     struct Rules {
@@ -7621,7 +7685,7 @@ class WindowsWindow final : public Desktop,
     for (const auto& [host, profile] : rules.rows)
       rows.push_back({host.c_str(), profile.c_str()});
     visit(sink, options.data(), options.size(), rows.data(), rows.size(),
-          space_profile_id_.c_str());
+          ActiveSpaceProfileID().c_str());
     return true;
   }
   bool CanAssignPinnedLinkWebsite(HWND settings,
@@ -7941,7 +8005,7 @@ class WindowsWindow final : public Desktop,
     if (!visit || !AdmitProfileSettings(settings, area, requested, false))
       return false;
     const auto core = GetProfileSettingsCore();
-    const std::string id = requested ? requested : space_profile_id_;
+    const std::string id = requested ? requested : ActiveSpaceProfileID();
     const auto model = core ? ReadCoreProfileSettings(*core, id) : std::nullopt;
     if (!model)
       return false;
@@ -8201,7 +8265,7 @@ class WindowsWindow final : public Desktop,
       return false;
     const auto window = weak_factory_.GetWeakPtr();
     SelectSpace(space.get(), false);
-    if (!window || active_space_id_ != space.get())
+    if (!window || !IsActiveSpace(space.get()))
       return false;
     // Normal Space selection displays its existing locked surface; this action
     // performs no authentication/provider operation of its own.
@@ -8217,7 +8281,7 @@ class WindowsWindow final : public Desktop,
   }
   struct PinnedProfileDraft {
     ProfileSettingsCore core;
-    void* value;
+    raw_ptr<void> value;
     base::WeakPtr<WindowsWindow> owner;
     HWND settings;
     std::string profile;
@@ -8839,7 +8903,7 @@ class WindowsWindow final : public Desktop,
     const auto core = GetWebsiteProfilesCore();
     const auto profiles = GetProfileSettingsCore();
     const auto model =
-        profiles ? ReadCoreProfileSettings(*profiles, space_profile_id_)
+        profiles ? ReadCoreProfileSettings(*profiles, ActiveSpaceProfileID())
                  : std::nullopt;
     if (!core || !model)
       return false;
@@ -8864,7 +8928,7 @@ class WindowsWindow final : public Desktop,
     for (const auto& [host, profile] : rules)
       rows.push_back({host.c_str(), profile.c_str()});
     visit(sink, options.data(), options.size(), rows.data(), rows.size(),
-          space_profile_id_.c_str());
+          ActiveSpaceProfileID().c_str());
     return true;
   }
   bool CanAssignWebsiteSettings(HWND settings,
@@ -10084,11 +10148,16 @@ class WindowsWindow final : public Desktop,
       }
     } else if (action == PinnedSidebarAction::kClose &&
                old->second.ticket == ticket &&
-               row.action == PinnedSidebarAction::kSelect && row.page &&
+               row.action == PinnedSidebarAction::kSelect &&
                (row.kind == SidebarRowKind::kRegular ||
                 row.kind == SidebarRowKind::kSplit)) {
-      if (FinishPinnedSpaceEdit())
-        CloseSidebarPage(row.page);
+      if (row.page) {
+        if (FinishPinnedSpaceEdit())
+          CloseSidebarPage(row.page);
+      } else if (row.kind == SidebarRowKind::kRegular && row.local &&
+                 row.saved_tab && FinishPinnedSpaceEdit()) {
+        CloseSavedRegularTab(*row.saved_tab);
+      }
     } else if (action == row.action) {
       if (action == PinnedSidebarAction::kSelect && row.page) {
         if (row.kind != SidebarRowKind::kSplit) {
@@ -19485,12 +19554,20 @@ class WindowsWindow final : public Desktop,
                  },
              .submit =
                  [](void* context, uint64_t ticket, size_t index,
-                    bool use_index, bool provider_only) {
+                    bool use_index, bool provider_only, bool split) {
                    auto* owner = BoundPrivateTabOwner(
                        static_cast<PrivateTabContext*>(context));
                    return owner ? owner->private_page_->SubmitCommand(
-                                      ticket, index, use_index, provider_only)
+                                      ticket, index, use_index, provider_only,
+                                      split)
                                 : CommandResult::kNone;
+                 },
+             .split_state =
+                 [](void* context) {
+                   auto* owner = BoundPrivateTabOwner(
+                       static_cast<PrivateTabContext*>(context));
+                   return owner ? owner->private_page_->CommandSplitStatus()
+                                : CommandSplitState::kUnavailable;
                  }});
       }
     }
@@ -20649,7 +20726,7 @@ class WindowsWindow final : public Desktop,
     struct Result {
       base::WeakPtr<WindowsWindow> window;
       HWND owner;
-      void* presentation;
+      raw_ptr<void> presentation;
       bool quick_view;
       base::WeakPtr<content::WebContents> selected;
       content::WeakDocumentPtr document;
@@ -21717,16 +21794,34 @@ class WindowsWindow final : public Desktop,
     return true;
   }
 
+  CommandSplitState CommandSplitStatus() const {
+    if (adding_split_command_)
+      return CommandSplitState::kAdding;
+    if (!IsPinnedRegularOwner() || !full_regular_ui_ || !pinned_split_api_ ||
+        !SupportsRegularSplitActions())
+      return CommandSplitState::kUnavailable;
+    if (!active())
+      return CommandSplitState::kNoPage;
+    const auto group = GetActiveSplit();
+    return group && group->pages.size() >= 4 ? CommandSplitState::kFull
+                                             : CommandSplitState::kReady;
+  }
+
   CommandResult SubmitCommandPresentation(uint64_t ticket,
                                           size_t index,
                                           bool use_index,
-                                          bool provider_only) {
+                                          bool provider_only,
+                                          bool split) {
     std::vector<CommandRow> rows;
     if (!MatchesCommandPresentation(ticket, rows) ||
-        (use_index && (index >= rows.size() || !rows[index].enabled)))
+        ((use_index || split) &&
+         !NativeCommandPresentation::HasEnabledTarget(rows, index, use_index)))
+      return CommandResult::kNone;
+    if (split && (provider_only ||
+                  CommandSplitStatus() != CommandSplitState::kReady))
       return CommandResult::kNone;
     return SubmitRankedCommand(use_index ? std::optional(index) : std::nullopt,
-                               provider_only);
+                               provider_only, split);
   }
 
   void GetCommandRows(const wchar_t* query,
@@ -21769,7 +21864,8 @@ class WindowsWindow final : public Desktop,
   }
 
   CommandResult SubmitRankedCommand(std::optional<size_t> index,
-                                    bool provider_only) {
+                                    bool provider_only,
+                                    bool split = false) {
     const auto window = weak_factory_.GetWeakPtr();
     const HWND owner = host_;
     const auto input = pinned_split_input_;
@@ -21777,7 +21873,6 @@ class WindowsWindow final : public Desktop,
         [](base::WeakPtr<WindowsWindow> window, HWND owner, uint64_t input) {
           return window && window->host_ == owner &&
                  window->pinned_split_input_ == input &&
-                 window->adding_split_command_ &&
                  window->ranked_command_open_ && window->command_open_ &&
                  window->IsPinnedRegularOwner() &&
                  window->CanTraversePageFocus() &&
@@ -21793,7 +21888,7 @@ class WindowsWindow final : public Desktop,
         },
         window, owner, input);
     const auto submitted =
-        adding_split_command_
+        (adding_split_command_ || split)
             ? SubmitSplitCommand(
                   index, provider_only, may_commit, SplitFocusGuard(),
                   base::BindOnce(
@@ -21802,7 +21897,6 @@ class WindowsWindow final : public Desktop,
                         if (!window || window->host_ != owner ||
                             (result == CommandSubmission::kDismiss &&
                              window->pinned_split_input_ != input) ||
-                            !window->adding_split_command_ ||
                             !window->ranked_command_open_ ||
                             !window->command_open_)
                           return;
@@ -23274,7 +23368,7 @@ bool WindowsWindow::PinnedGlanceController::OpenFromGlance(
 
 bool WindowsWindow::PinnedGlanceController::Initialize(
     const GURL& initial,
-    PinnedGlanceController* source,
+    PinnedGlanceController* opener,
     std::unique_ptr<content::WebContents> created,
     bool load_initial) {
   if (!AccessAllowed())
@@ -23419,8 +23513,8 @@ bool WindowsWindow::PinnedGlanceController::Initialize(
                ? external_ui_->open_glance(Callbacks(ContextToken()), &display,
                                            !initial.is_valid(), ContextToken(),
                                            admit_external, activate_external)
-           : source
-               ? factory_->open_glance(source->ContextToken(), source->key_,
+           : opener
+               ? factory_->open_glance(opener->ContextToken(), opener->key_,
                                        Callbacks(ContextToken()), &display,
                                        !initial.is_valid(), true)
                : ui_->open(owner_, reinterpret_cast<void*>(owner_context_),
@@ -23453,7 +23547,6 @@ bool WindowsWindow::PinnedGlanceController::Initialize(
     EnableWindow(viewport, FALSE);
     widget_->SetVisibilityAnimationTransition(views::Widget::ANIMATE_NONE);
     preview_opacity_ = widget_->GetNativeWindow()->layer()->opacity();
-    const auto weak = weak_from_this();
     preview_motion_ =
         std::make_shared<PinnedQuickViewMotion>(base::BindRepeating(
             [](std::weak_ptr<PinnedGlanceController> weak, double progress,
@@ -25428,7 +25521,7 @@ bool WindowsWindow::PinnedGlanceController::StageDestination() {
            (destination->RegularBrowsingContainerAvailable() ||
             (allow_restore && destination->CanRestoreGlanceDestination())) &&
            destination->IsPinnedRegularOwner() && !destination->command_open_ &&
-           !destination->private_Window() && !destination->pinned_library_ &&
+           !destination->private_key_.window && !destination->pinned_library_ &&
            (!destination->pinned_quick_view_surface_ ||
             destination->pinned_quick_view_surface_->access_parked) &&
            destination->renderer_ && !destination->renderer_->IsClosed() &&

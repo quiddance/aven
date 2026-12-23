@@ -53,6 +53,8 @@ struct CommandPresentation {
 };
 
 using CommandPresentationResults = void (*)(void*, const CommandPresentation&);
+enum class CommandSplitState { kUnavailable, kNoPage, kReady, kFull, kAdding };
+
 struct CommandPresentationCallbacks {
   AVEN_COMMAND_PRESENTATION_BORROWED void* context = nullptr;
   void (*query)(void*,
@@ -67,10 +69,12 @@ struct CommandPresentationCallbacks {
                           uint64_t ticket,
                           size_t index,
                           bool use_index,
-                          bool provider_only) = nullptr;
+                          bool provider_only,
+                          bool split) = nullptr;
+  CommandSplitState (*split_state)(void*) = nullptr;
 };
 
-inline constexpr uint32_t kCommandPresentationVersion = 1;
+inline constexpr uint32_t kCommandPresentationVersion = 2;
 struct CommandPresentationApi {
   uint32_t version;
   size_t size;

@@ -37,6 +37,21 @@ final class MobileCommandResultsKeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstDownSelectsStrongPrefixAheadOfSearch() throws {
+        let app = try launch()
+        let field = openCommandBar(in: app)
+        field.typeText("Worksh")
+        let target = switchResult("Workshop Pin", in: app)
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        XCTAssertFalse(target.isSelected)
+        field.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertTrue(target.isSelected)
+        field.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 8))
+        XCTAssertFalse(field.exists)
+    }
+
+    @MainActor
     func testTypingAfterSelectingResultClearsKeyboardHighlightAndReturnOpensAddress() throws {
         continueAfterFailure = false
         let app = try launch()

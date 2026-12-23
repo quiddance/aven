@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <winrt/Microsoft.UI.Input.h>
@@ -167,7 +168,10 @@ class CommandBar {
                                  L"TextControlPlaceholderForegroundFocused"}) {
       input_.Resources().Insert(box_value(resource), style.secondary());
     }
-    input_.TextChanged([this](auto&&, auto&&) { Resolve(); });
+    input_.TextChanged([this](auto&&, auto&&) {
+      split_warning_.Text(L"");
+      Resolve();
+    });
     input_.Loaded([field = make_weak(input_)](auto&&, auto&&) {
       if (const auto input = field.get())
         HideInputClearButton(input);
@@ -175,7 +179,18 @@ class CommandBar {
     input_.TextCompositionStarted(
         [this](auto&&, auto&&) { composing_ = true; });
     input_.TextCompositionEnded([this](auto&&, auto&&) { composing_ = false; });
+    input_.PreviewKeyUp([this](auto&&, const KeyRoutedEventArgs& args) {
+      // XAML may route Alt-up before an already queued pointer press.
+      // Remember the release, not a delay during which Alt stays active.
+      const bool alt = std::exchange(alt_down_, false);
+      released_alt_.reset();
+      if (alt && !composing_ && args.OriginalKey() == VirtualKey::Menu)
+        released_alt_ = AltRelease{GetMessageTime(), CounterMicros()};
+    });
     input_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      released_alt_.reset();
+      alt_down_ = !composing_ && args.OriginalKey() == VirtualKey::Menu &&
+                  SplitModifier();
       if (composing_)
         return;
       if (covers_page() && (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
@@ -210,7 +225,9 @@ class CommandBar {
           Dismiss();
           break;
         case VirtualKey::Enter:
-          Submit();
+          if (args.KeyStatus().WasKeyDown)
+            break;
+          Submit({}, false, {}, {}, SplitModifier());
           break;
         case VirtualKey::Up:
           Resolve(-1);
@@ -219,7 +236,7 @@ class CommandBar {
           Resolve(1);
           break;
         case VirtualKey::Tab:
-          if (!Submit({}, true))
+          if ((GetKeyState(VK_SHIFT) & 0x8000) || !Submit({}, true))
             return;
           break;
         case VirtualKey::Back:
@@ -289,6 +306,31 @@ class CommandBar {
     leading_.Children().Append(provider_badge_);
     Grid::SetColumn(input_, 1);
     entry.Children().Append(input_);
+    ColumnDefinition shortcut_column;
+    shortcut_column.Width({0, GridUnitType::Auto});
+    entry.ColumnDefinitions().Append(shortcut_column);
+    split_hint_.Text(L"Alt+Enter  Add to Split");
+    Name(split_hint_, L"Alt Enter: Add to Split View");
+    split_hint_.FontSize(12);
+    split_hint_.Margin({0, 0, 6, 0});
+    split_hint_.VerticalAlignment(VerticalAlignment::Center);
+    split_hint_.Foreground(style.secondary());
+    split_hint_.Visibility(Visibility::Collapsed);
+    Grid::SetColumn(split_hint_, 2);
+    entry.Children().Append(split_hint_);
+    split_warning_.FontSize(12);
+    split_warning_.Foreground(style.secondary());
+    split_warning_.VerticalAlignment(VerticalAlignment::Center);
+    Automation::AutomationProperties::SetLiveSetting(
+        split_warning_, Automation::Peers::AutomationLiveSetting::Polite);
+    split_notice_.Height(appearance::kCommandBarRowHeight);
+    split_notice_.Orientation(Orientation::Horizontal);
+    split_notice_.Spacing(8);
+    split_notice_.Margin({12, 0, 12, 0});
+    const auto warning = NamedGlyph(L"exclamationmark.triangle", 15);
+    warning.Foreground(style.secondary());
+    split_notice_.Children().Append(warning);
+    split_notice_.Children().Append(split_warning_);
     fields.Children().Append(entry);
 
     Border divider;
@@ -326,7 +368,9 @@ class CommandBar {
     result_.CornerRadius(Radius(8));
     ToolTipService::SetToolTip(result_, nullptr);
     result_.Background(style.result());
-    result_.Click([this](auto&&, auto&&) { Submit(); });
+    result_.Click([this](auto&&, auto&&) {
+      Submit({}, false, {}, {}, SplitModifier());
+    });
     Grid row;
     ColumnDefinition mark;
     mark.Width({32, GridUnitType::Pixel});
@@ -481,6 +525,8 @@ class CommandBar {
     if (adding_split_ == adding)
       return;
     adding_split_ = adding;
+    if (adding)
+      split_hint_.Visibility(Visibility::Collapsed);
     if (!adding)
       split_preview_.Visibility(Visibility::Collapsed);
     UpdateInputPlaceholder();
@@ -528,6 +574,8 @@ class CommandBar {
       return !lifetime.expired() && generation == presentation_generation_ &&
              presented_;
     };
+    released_alt_.reset();
+    alt_down_ = false;
     mouse_position_.reset();
     opening_mouse_position_ = ReadMousePosition();
     CancelPendingInlineFocus();
@@ -544,6 +592,8 @@ class CommandBar {
     if (inline_overlay && popup_ && popup_.Child())
       UseInlineOverlay(true);
     presented_ = true;
+    rendered_query_.reset();
+    split_warning_.Text(L"");
     input_.ApplyTemplate();
     HideInputClearButton(input_);
     input_.Text(text);
@@ -713,12 +763,35 @@ class CommandBar {
     bool has_image = false;
   };
 
+  struct AltRelease {
+    LONG message_time;
+    uint64_t counter_micros;
+  };
+
+  // PointerPoint timestamps in the Windows island are in microseconds.
+  static uint64_t CounterMicros() {
+    LARGE_INTEGER now{}, frequency{};
+    if (!QueryPerformanceFrequency(&frequency) ||
+        !QueryPerformanceCounter(&now))
+      return 0;
+    const auto hz = frequency.QuadPart;
+    return now.QuadPart / hz * 1000000 + now.QuadPart % hz * 1000000 / hz;
+  }
+
+  struct RowPress {
+    uint64_t generation, binding, ticket;
+    size_t index;
+    bool split;
+  };
+
   struct RowControl {
+    std::shared_ptr<RowPress> press;
     std::string id;
     size_t index = 0;
     uint64_t generation = 0, binding = 0, ticket = 0;
     hstring query;
     bool selected = false;
+    bool provider = false;
     Button button{nullptr};
     Grid row, icon_slot;
     TextBlock title, detail, action;
@@ -857,54 +930,44 @@ class CommandBar {
       return;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto generation = presentation_generation_;
-    if (presentation_callbacks_.query) {
-      if (presented_) {
-        const auto text = input_.Text();
-        struct Projection {
-          CommandBar* bar;
-          std::weak_ptr<int> lifetime;
-          uint64_t generation, binding;
-          hstring text;
-        } projection{this, lifetime, generation, binding_generation_, text};
+    if (presentation_callbacks_.query || callbacks_.command_results) {
+      if (!presented_)
+        return;
+      struct Projection {
+        CommandBar* bar;
+        std::weak_ptr<int> lifetime;
+        uint64_t generation, binding;
+        hstring text;
+        bool reveal_selection;
+
+        bool Current() const {
+          return !lifetime.expired() &&
+                 bar->presentation_generation_ == generation &&
+                 bar->binding_generation_ == binding && bar->presented_ &&
+                 bar->input_.Text() == text;
+        }
+      } projection{this,          lifetime, generation, binding_generation_,
+                   input_.Text(), move != 0};
+      if (presentation_callbacks_.query) {
         presentation_callbacks_.query(
-            presentation_callbacks_.context, text.c_str(), move, clear_provider,
-            &projection,
+            presentation_callbacks_.context, projection.text.c_str(), move,
+            clear_provider, &projection,
             [](void* context, const CommandPresentation& presentation) {
-              auto& current = *static_cast<Projection*>(context);
-              if (current.lifetime.expired())
-                return;
-              auto* bar = current.bar;
-              if (bar->presentation_generation_ == current.generation &&
-                  bar->binding_generation_ == current.binding &&
-                  bar->presented_ && bar->input_.Text() == current.text)
-                bar->ShowPresentation(presentation, current.text);
+              const auto& current = *static_cast<Projection*>(context);
+              if (current.Current())
+                current.bar->ShowPresentation(presentation, current.text,
+                                              current.reveal_selection);
             });
-      }
-      return;
-    }
-    if (callbacks_.command_results) {
-      if (presented_) {
-        const auto text = input_.Text();
-        struct Projection {
-          CommandBar* bar;
-          std::weak_ptr<int> lifetime;
-          uint64_t generation, binding;
-          hstring text;
-        } projection{this, lifetime, presentation_generation_,
-                     binding_generation_, text};
+      } else {
         callbacks_.command_results(
-            callbacks_.context, text.c_str(), move, clear_provider, &projection,
+            callbacks_.context, projection.text.c_str(), move, clear_provider,
+            &projection,
             [](void* context, const CommandRowDisplay* rows, size_t count,
                const wchar_t* provider) {
-              auto& current = *static_cast<Projection*>(context);
-              if (current.lifetime.expired())
-                return;
-              auto* bar = current.bar;
-              if (bar->presentation_generation_ == current.generation &&
-                  bar->binding_generation_ == current.binding &&
-                  bar->presented_ && bar->input_.Text() == current.text) {
-                bar->ShowRanked(rows, count, provider, current.text);
-              }
+              const auto& current = *static_cast<Projection*>(context);
+              if (current.Current())
+                current.bar->ShowRanked(rows, count, provider, current.text,
+                                        current.reveal_selection);
             });
       }
       return;
@@ -933,11 +996,22 @@ class CommandBar {
     Name(result_, action);
   }
 
+  bool SplitModifier() const {
+    // Read the queue state for this event, not a later physical key state.
+    return (GetKeyState(VK_MENU) & 0x8000) &&
+           !(GetKeyState(VK_CONTROL) & 0x8000) &&
+           !(GetKeyState(VK_SHIFT) & 0x8000) &&
+           !(GetKeyState(VK_LWIN) & 0x8000) && !(GetKeyState(VK_RWIN) & 0x8000);
+  }
+
   bool Submit(std::optional<size_t> index = {},
               bool provider_only = false,
               std::optional<hstring> shown_query = {},
-              std::optional<uint64_t> shown_ticket = {}) {
-    if (!presented_ || composing_ || !lifetime_)
+              std::optional<uint64_t> shown_ticket = {},
+              bool split = false) {
+    if (!presented_ || composing_ || !lifetime_ ||
+        (split && (!presentation_callbacks_.submit ||
+                   !presentation_callbacks_.split_state)))
       return false;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto generation = presentation_generation_;
@@ -960,11 +1034,43 @@ class CommandBar {
           (!presentation_ticket_ ||
            (index && (!shown_ticket || *shown_ticket != presentation_ticket_))))
         return false;
+      if (split) {
+        // Choosing a provider scopes the next query without adding a pane.
+        for (const auto& [id, row] : controls_) {
+          if ((index ? row->index == *index : row->selected) && row->provider &&
+              CurrentRow(row)) {
+            split = false;
+            break;
+          }
+        }
+      }
+      if (split) {
+        const auto state = SplitStatus();
+        if (!current(text))
+          return false;
+        if (state == CommandSplitState::kNoPage ||
+            state == CommandSplitState::kFull) {
+          split_warning_.Text(state == CommandSplitState::kFull
+                                  ? L"Split View is full (4 pages). Remove a "
+                                    L"pane to add another."
+                                  : L"Open a page before creating a split.");
+          Resolve();
+          if (current(text)) {
+            BringIntoViewOptions options;
+            options.AnimationDesired(false);
+            split_notice_.StartBringIntoView(options);
+          }
+          return true;
+        }
+        if (state == CommandSplitState::kUnavailable)
+          return false;
+        split = state != CommandSplitState::kAdding;
+      }
       const auto result =
           presentation_callbacks_.submit
               ? presentation_callbacks_.submit(
                     presentation_callbacks_.context, presentation_ticket_,
-                    index.value_or(0), index.has_value(), provider_only)
+                    index.value_or(0), index.has_value(), provider_only, split)
               : callbacks_.command_submit(callbacks_.context, index.value_or(0),
                                           index.has_value(), provider_only);
       if (!current(text))
@@ -1054,6 +1160,8 @@ class CommandBar {
     auto control = std::make_shared<RowControl>();
     control->id = id;
     control->button = style_.MakeButton(L"");
+    // Keep the query focused while a split is pending or refused.
+    control->button.AllowFocusOnInteraction(false);
     control->button.Height(appearance::kCommandBarRowHeight);
     control->button.Padding({12, 0, 12, 0});
     control->button.CornerRadius(Radius(8));
@@ -1116,11 +1224,65 @@ class CommandBar {
     control->button.Content(control->row);
     const auto weak = std::weak_ptr<RowControl>(control);
     const auto lifetime = std::weak_ptr<int>(lifetime_);
+    // Button consumes pointer events and can raise Click after Alt is up.
+    // Keep its release/cancel semantics, but bind the gesture at press time.
+    using namespace Microsoft::UI::Xaml::Input;
+    control->button.AddHandler(
+        UIElement::PointerPressedEvent(),
+        box_value(PointerEventHandler([this, weak, lifetime](
+                                          auto&&,
+                                          const PointerRoutedEventArgs& args) {
+          const auto row = weak.lock();
+          if (lifetime.expired() || !row || !CurrentRow(row) ||
+              !args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed())
+            return;
+          using Windows::System::VirtualKeyModifiers;
+          const auto modifiers = args.KeyModifiers();
+          const auto release = std::exchange(released_alt_, std::nullopt);
+          alt_down_ = false;
+          const auto stamp = args.GetCurrentPoint(nullptr).Timestamp();
+          const bool same_batch =
+              release && (release->message_time == GetMessageTime() ||
+                          (stamp && stamp <= release->counter_micros));
+          const bool split = modifiers == VirtualKeyModifiers::Menu ||
+                             (modifiers == VirtualKeyModifiers::None &&
+                              (SplitModifier() || same_batch));
+          row->press = std::make_shared<RowPress>(RowPress{
+              row->generation, row->binding, row->ticket, row->index, split});
+        })),
+        true);
+    // Capture can end before Click within the same release dispatch.
+    const auto clear_press =
+        box_value(PointerEventHandler([weak](auto&&, auto&&) {
+          if (const auto row = weak.lock(); row && row->press) {
+            if (!row->button.DispatcherQueue().TryEnqueue(
+                    [weak, press = row->press] {
+                      if (const auto current = weak.lock();
+                          current && current->press == press)
+                        current->press.reset();
+                    }))
+              row->press.reset();
+          }
+        }));
+    control->button.AddHandler(UIElement::PointerCaptureLostEvent(),
+                               clear_press, true);
+    control->button.AddHandler(UIElement::PointerCanceledEvent(), clear_press,
+                               true);
     control->button.Click([this, weak, lifetime](auto&&, auto&&) {
       if (lifetime.expired())
         return;
-      if (const auto current = weak.lock(); current && CurrentRow(current))
-        Submit(current->index, false, current->query, current->ticket);
+      const auto current = weak.lock();
+      if (!current)
+        return;
+      const auto press = std::exchange(current->press, nullptr);
+      if (!CurrentRow(current) ||
+          (press && (press->generation != current->generation ||
+                     press->binding != current->binding ||
+                     press->ticket != current->ticket ||
+                     press->index != current->index)))
+        return;
+      Submit(current->index, false, current->query, current->ticket,
+             press ? press->split : SplitModifier());
     });
     const auto hover = [this, weak, lifetime](auto&&, auto&&) {
       if (lifetime.expired())
@@ -1159,27 +1321,47 @@ class CommandBar {
     return control;
   }
 
+  CommandSplitState SplitStatus() const {
+    return presentation_callbacks_.split_state
+               ? presentation_callbacks_.split_state(
+                     presentation_callbacks_.context)
+               : CommandSplitState::kUnavailable;
+  }
+
   void RenderRows(const std::vector<RowData>& rows,
                   const hstring& query,
-                  bool history_unavailable) {
+                  bool history_unavailable,
+                  bool reveal_selection) {
     rendering_ = true;
     struct Rendering {
       bool& value;
       ~Rendering() { value = false; }
     } rendering{rendering_};
-    hint_.Visibility(rows.empty() && !history_unavailable
+    const auto state = SplitStatus();
+    if (state != split_state_)
+      split_warning_.Text(L"");
+    split_state_ = state;
+    split_hint_.Visibility(!adding_split_ &&
+                                   (state == CommandSplitState::kReady ||
+                                    state == CommandSplitState::kFull)
+                               ? Visibility::Visible
+                               : Visibility::Collapsed);
+    const bool warning = !split_warning_.Text().empty();
+    hint_.Visibility(rows.empty() && !history_unavailable && !warning
                          ? Visibility::Visible
                          : Visibility::Collapsed);
     result_.Visibility(Visibility::Collapsed);
-    ranked_scroll_.Visibility(rows.empty() && !history_unavailable
+    ranked_scroll_.Visibility(rows.empty() && !history_unavailable && !warning
                                   ? Visibility::Collapsed
                                   : Visibility::Visible);
-    row_count_ = std::max<size_t>(1, rows.size()) + history_unavailable;
+    row_count_ =
+        std::max<size_t>(1, rows.size() + warning) + history_unavailable;
     ResizeResults();
     std::map<std::string, std::shared_ptr<RowControl>> next;
     std::vector<UIElement> children;
+    if (warning)
+      children.push_back(split_notice_);
     std::shared_ptr<RowControl> selected;
-    std::optional<size_t> selected_index;
     for (size_t index = 0; index < rows.size(); ++index) {
       const auto& row = rows[index];
       const auto found = controls_.find(row.id);
@@ -1190,6 +1372,7 @@ class CommandBar {
       control->ticket = presentation_ticket_;
       control->query = query;
       control->selected = row.selected;
+      control->provider = row.kind == CommandPresentationKind::kProvider;
       const bool details = row.kind == CommandPresentationKind::kHistory ||
                            row.kind == CommandPresentationKind::kClosedTab;
       const auto detail = details ? row.detail : hstring();
@@ -1243,10 +1426,8 @@ class CommandBar {
       }
       next.emplace(row.id, control);
       children.push_back(control->button);
-      if (row.selected) {
+      if (row.selected)
         selected = control;
-        selected_index = index;
-      }
     }
     if (rows.empty() && history_unavailable) {
       empty_ranked_hint_.Text(hint_.Text());
@@ -1256,18 +1437,20 @@ class CommandBar {
       children.push_back(history_hint_);
     ReconcileSidebarChildren(ranked_, children);
     controls_ = std::move(next);
-    if (selected &&
-        (selected_index != selected_index_ || rendered_query_ != query)) {
+    // Keep partial rows in place on hover and late updates.
+    if (rendered_query_ != query) {
+      ranked_scroll_.ChangeView(nullptr, 0.0, nullptr, true);
+    } else if (selected && reveal_selection) {
       BringIntoViewOptions options;
       options.AnimationDesired(false);
       selected->button.StartBringIntoView(options);
     }
-    selected_index_ = selected_index;
     rendered_query_ = query;
   }
 
   void ShowPresentation(const CommandPresentation& presentation,
-                        const hstring& query) {
+                        const hstring& query,
+                        bool reveal_selection) {
     if (!presentation.ticket || (presentation.count && !presentation.rows))
       return;
     std::vector<RowData> rows;
@@ -1325,7 +1508,7 @@ class CommandBar {
     }
     ApplyProviderColors();
     UpdateProviderHeader();
-    RenderRows(rows, query, presentation.history_unavailable);
+    RenderRows(rows, query, presentation.history_unavailable, reveal_selection);
   }
 
   void UpdateProviderHeader() {
@@ -1350,7 +1533,8 @@ class CommandBar {
   void ShowRanked(const CommandRowDisplay* rows,
                   size_t count,
                   const wchar_t* provider,
-                  const hstring& query) {
+                  const hstring& query,
+                  bool reveal_selection) {
     if (rendered_query_ != query)
       controls_.clear();
     std::vector<RowData> copied;
@@ -1372,7 +1556,7 @@ class CommandBar {
     provider_.Margin({0, 0, 0, 0});
     ApplyProviderColors();
     UpdateProviderHeader();
-    RenderRows(copied, query, false);
+    RenderRows(copied, query, false, reveal_selection);
   }
 
   void ResizeResults() {
@@ -1475,15 +1659,17 @@ class CommandBar {
   uint64_t binding_generation_ = 0;
   uint64_t presentation_ticket_ = 0;
   std::map<std::string, std::shared_ptr<RowControl>> controls_;
-  std::optional<size_t> selected_index_;
   std::optional<Windows::Foundation::Point> mouse_position_;
   std::optional<POINT> opening_mouse_position_;
-  hstring rendered_query_;
+  std::optional<hstring> rendered_query_;
   TextBox input_;
   FrameworkElement::Loaded_revoker inline_loaded_;
   std::shared_ptr<int> inline_focus_ticket_;
   TextBlock hint_, query_, action_, provider_;
   TextBlock empty_ranked_hint_, history_hint_;
+  TextBlock split_hint_, split_warning_;
+  StackPanel split_notice_;
+  CommandSplitState split_state_ = CommandSplitState::kUnavailable;
   StackPanel ranked_;
   ScrollViewer ranked_scroll_;
   Button result_{nullptr};
@@ -1496,6 +1682,8 @@ class CommandBar {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   uint64_t presentation_generation_ = 0;
   bool presented_ = false;
+  std::optional<AltRelease> released_alt_;
+  bool alt_down_ = false;
   bool composing_ = false;
   bool rendering_ = false;
   Canvas split_preview_layer_;

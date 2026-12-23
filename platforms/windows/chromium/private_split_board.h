@@ -38,42 +38,8 @@ class PrivateSplitBoard final : public views::View {
   PrivateSplitBoard(
       Profile& profile,
       base::RepeatingCallback<void(content::WebContents*)> focused,
-      base::RepeatingClosure geometry_changed = {})
-      : profile_(profile),
-        focused_(std::move(focused)),
-        geometry_changed_(std::move(geometry_changed)) {
-    for (auto& slot : slots_) {
-      slot.frame = AddChildView(std::make_unique<views::View>());
-      slot.frame->SetPaintToLayer();
-      slot.frame->layer()->SetFillsBoundsOpaquely(false);
-      slot.web =
-          slot.frame->AddChildView(std::make_unique<views::WebView>(&profile));
-      slot.web->SetPaintToLayer();
-      slot.web->layer()->SetFillsBoundsOpaquely(false);
-      slot.web->layer()->SetRoundedCornerRadius(
-          gfx::RoundedCornersF(desktop::appearance::kPageCornerRadius));
-      slot.selection =
-          slot.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
-      slot.focus = slot.web->AddWebContentsFocusedCallback(base::BindRepeating(
-          [](base::WeakPtr<PrivateSplitBoard> board, views::WebView* view) {
-            if (board && view->web_contents() && board->focused_)
-              board->focused_.Run(view->web_contents());
-          },
-          weak_.GetWeakPtr()));
-      slot.frame->SetVisible(false);
-    }
-    placeholder_ =
-        AddChildView(std::make_unique<views::Label>(u"Drop Tab Here"));
-    placeholder_->SetCanProcessEventsWithinSubtree(false);
-    placeholder_->GetViewAccessibility().SetIsIgnored(true);
-    placeholder_->SetBackground(views::CreateRoundedRectBackground(
-        ui::kColorSysSurface, desktop::appearance::kPageCornerRadius, 1));
-    placeholder_->SetBorder(views::CreateRoundedRectBorder(
-        1, desktop::appearance::kPageCornerRadius, ui::kColorSysPrimary));
-    placeholder_->SetVisible(false);
-    order_ = {0};  // The legacy/first-tab path gets its own empty initial slot.
-    slots_[0].frame->SetVisible(true);
-  }
+      base::RepeatingClosure geometry_changed = {});
+  ~PrivateSplitBoard() override;
 
   views::WebView* selected_view() const {
     if (has_selection_) {
@@ -309,17 +275,7 @@ class PrivateSplitBoard final : public views::View {
     return {};
   }
 
-  void Layout(PassKey) override {
-    if (bounds_ != GetLocalBounds()) {
-      if (adding_)
-        PreviewAdd(false);
-      else
-        Arrange(false);  // User resize tracks actual client bounds immediately.
-    }
-    LayoutSuperclass<views::View>(this);
-    if (geometry_changed_)
-      geometry_changed_.Run();
-  }
+  void Layout(PassKey) override;
 
  private:
   struct Slot {

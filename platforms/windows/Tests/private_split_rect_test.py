@@ -31,6 +31,8 @@ def main() -> None:
 #include <algorithm>
 #include <cassert>
 #include <optional>
+#include "link_hover_policy.h"
+using aven::HoverEdgeMatches;
 using HWND=int; using UINT=unsigned;
 struct PreparedCloseKey {int issuer=0,serial=0;auto operator<=>(const PreparedCloseKey&)const=default;explicit operator bool()const{return issuer&&serial;}};
 struct POINT { int x,y; };
@@ -71,6 +73,7 @@ struct Owner {
  bool owns=true;
  content::WebContents* expected=nullptr;
  Ptr<Board> split_board_;Ptr<View> web_;Ptr<Widget> widget_;Key key_;PreparedCloseKey prepared_key;
+ RECT page_layout_{20,30,1620,1230};
  bool OwnsHoverSource(content::WebContents* page,content::WeakDocumentPtr document)const{return owns&&page==expected&&document.id==1;}
  bool OwnsPreparedHoverSource(content::WebContents* page,content::WeakDocumentPtr doc,PreparedCloseKey key)const{return key&&key==prepared_key&&page==expected&&doc.id==1;}
  Key HoverOwner()const{return key_;}
@@ -97,6 +100,11 @@ int main(){
  Owner owner{true,&page,{&board},{&view},{&widget},{},{}};
  auto rect=owner.HoverSourceBounds(&page,{});
  assert(rect&&*rect==RECT(820,34,1608,1226));
+ owner.page_layout_.right=1607;
+ assert(owner.HoverSourceBounds(&page,{})==RECT(820,34,1607,1226));
+ owner.page_layout_.right=1606;
+ assert(!owner.HoverSourceBounds(&page,{}));
+ owner.page_layout_.right=1620;
  assert(!owner.HoverSourceBounds(&other,{}));
  assert(!owner.HoverSourceBounds(&page,{2}));
  board.selected=&sibling;assert(!owner.HoverSourceBounds(&page,{}));
@@ -137,6 +145,8 @@ int main(){
                 "-Wextra",
                 "-Werror",
                 "-fsanitize=address,undefined",
+                "-I",
+                str(ROOT / "platforms/windows/chromium"),
                 str(cpp),
                 "-o",
                 str(binary),

@@ -3,10 +3,12 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parent
@@ -60,6 +62,29 @@ def retire_windows_sources(overlay: Path) -> None:
         path.unlink()
 
 
+def apply_patch_series(chromium: Path, patches: list[Path]) -> None:
+    """Compose dependent patches against the pin without touching the checkout's index."""
+    # Later patches edit lines added by earlier ones. Checking each patch in
+    # isolation cannot recognize either a fresh checkout or the finished series.
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        subprocess.run(["git", "read-tree", "HEAD"], cwd=chromium, env=env, check=True)
+        subprocess.run(["git", "apply", "--cached", *patches], cwd=chromium, env=env, check=True)
+        combined = subprocess.check_output(
+            ["git", "diff", "--cached", "--binary", "--no-ext-diff", "--no-renames", "HEAD"],
+            cwd=chromium,
+            env=env,
+        )
+    if not combined:
+        return
+    applied = subprocess.run(
+        ["git", "apply", "--reverse", "--check"], input=combined, cwd=chromium, capture_output=True, check=False
+    )
+    if applied.returncode:
+        subprocess.run(["git", "apply", "--check"], input=combined, cwd=chromium, check=True)
+        subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
+
+
 def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False) -> Path:
     os_name = "win" if platform == "windows" else platform
     output = Path("out") / f"aven-{os_name}-{arch}"
@@ -106,19 +131,13 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/private_profile_gcm_close.patch")
         patches.append(client / "chromium/custos_sdk.patch")
         patches.append(client / "chromium/custos_hardware.patch")
-    pending = []
-    for patch in patches:
-        applied = subprocess.run(
-            ["git", "apply", "--reverse", "--check", patch], cwd=chromium, capture_output=True, check=False
-        )
-        if applied.returncode:
-            pending.append(patch)
-    if pending:
-        run("git", "apply", "--check", *pending, cwd=chromium)
-        run("git", "apply", *pending, cwd=chromium)
+        if sys.platform == "darwin":
+            patches.append(client / "chromium/mac_host_gperf.patch")
+    apply_patch_series(chromium, patches)
 
     overlay.mkdir(exist_ok=True)
-    marker.write_text(f"{platform}\n", encoding="utf-8")
+    if not marker.exists():
+        marker.write_text(f"{platform}\n", encoding="utf-8")
     if platform == "windows":
         retire_windows_sources(overlay)
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
@@ -237,7 +256,10 @@ def main() -> None:
     if bridge:
         destination = chromium / output / bridge.name
         if bridge != destination.resolve():
-            shutil.copy2(bridge, destination)
+            if args.platform == "windows":
+                windows_custos.independent_copy(bridge, destination)
+            else:
+                shutil.copy2(bridge, destination)
     if args.gn_args:
         with (chromium / output / "args.gn").open("a", encoding="utf-8") as build_args:
             build_args.write(f"\n{args.gn_args}\n")

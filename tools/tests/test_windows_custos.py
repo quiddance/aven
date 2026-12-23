@@ -71,6 +71,12 @@ class WindowsCustosTests(unittest.TestCase):
             package.mkdir()
             self.package(package)
             custos.stage(package, "arm64", root / "overlay", root / "out")
+            unchanged = [root / "overlay/custos_windows_client.cc", root / "out/custos.dll"]
+            for path in unchanged:
+                os.utime(path, (1_600_000_000, 1_600_000_000))
+            stamps = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in unchanged]
+            custos.stage(package, "arm64", root / "overlay", root / "out")
+            self.assertEqual(stamps, [(path.stat().st_ino, path.stat().st_mtime_ns) for path in unchanged])
             self.assertEqual((root / "out/custos.dll").read_bytes(), dll())
             self.assertFalse((root / "out/custos.dll").samefile(package / "bin/custos.dll"))
             self.assertTrue((root / "overlay/custos_windows_client.cc").is_file())

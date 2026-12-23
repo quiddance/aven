@@ -12,15 +12,16 @@ $FreshOutputLeaf=$binding.output_leaf+'-'+$Appearance
 $CaptureHelperSha256='765A0478AEB84D572B9AE1DFA27C7C969EB34E5517C4C71826EF60F0B216EE3E'
 if(!$ProductsSha256 -or !$ExpectedUiSha256 -or !$ExpectedNativeSha256 -or !$ExpectedUserPid -or !$ExpectedUserBirth -or
  $FreshOutputLeaf -cnotmatch '^[a-z][a-z0-9-]{0,110}$'){throw 'Passed installed UI/native/product/process pins remain unbound.'}
-$repo='\\Mac\AvenSource'
+# Use the helper snapshot staged beside this test from the same worktree.
+$repo=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
 $exe='C:\Users\nick\Aven Dev\chrome.exe'
 $CaptureHelper='C:\Users\nick\aven-build\aven-window-motion-delivered\window-motion.exe'
 $Python='C:\Users\nick\AppData\Local\vpython-root.0\store\cpython-mi7dcjml3vvcqgcfj26qe857pk\contents\bin\python.exe'
 $main=Join-Path $repo 'platforms\windows\Tests\pinned_smoke.ps1'
 $inputSource=Join-Path $repo 'platforms\windows\Tests\pinned_input.cs'
 $fixtureModule=Join-Path $repo 'platforms\linux\Tests\pinned_smoke.py'
-foreach($pair in @(@($main,'F2F1ADCF28E10EBCF2BE1E7F7711FAB238BFB56728FBDDC4218EE8C3352EE62B'),
- @($inputSource,'D4099D94973A1AE44639A1D8775D2A22FC3EF723BC44FE5ECA8230F5B07A9669'),
+foreach($pair in @(@($main,'DF0DEA6FAE63BA3E234C1FF011815A1407DBC6ACD9B5F96B628E110AC2988EDC'),
+ @($inputSource,'4CAF47387ED9974D81CCDE33D18868FFE0E95045B1C07C018A6BB7BAADD801D3'),
  @($fixtureModule,'7C70B08A67E23DF04C9F0A663A4F4608D4452C833CE926EBEB367C6E83FCA13F'),
  @($Python,'5F7B89A612C9B8AF1D6456CDFCD1DBE5CA630849E79AEBCED9BEE9A6694952EC'),
  @($CaptureHelper,$CaptureHelperSha256))){if((Get-FileHash -LiteralPath $pair[0]).Hash -cne $pair[1]){throw 'Existing owned helper/source changed.'}}
@@ -54,13 +55,13 @@ if(([regex]::Matches($inputText,[regex]::Escape($downAnchor))).Count -ne 1){thro
 $inputText=$inputText.Replace($downAnchor,$downAnchor+$upWrapper)
 $sha=[Security.Cryptography.SHA256]::Create()
 try{$extendedHash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputText))).Replace('-','')}finally{$sha.Dispose()}
-if($extendedHash -cne '182C869D4D9F6963CE66938ECDB6496CF6033CFF7186A1F2782AA4D001A2BBB4'){throw 'The in-memory Up-only helper differs from the reviewed runtime helper.'}
+if($extendedHash -cne '144B308FA5F996766C902EC6B7E340A13AF7AF4BD9405149B62BA4A0B08A549B'){throw 'The in-memory Up-only helper differs from the reviewed runtime helper.'}
 Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll') -TypeDefinition $inputText
 $privateNative=Join-Path $repo 'platforms\windows\Tests\pinned_private_native.cs'
 if((Get-FileHash -LiteralPath $privateNative).Hash -cne 'E461E540982E14CDE6FEE95A49BDF0E43100233BDEF4B93319A5CECD6D13A162'){throw 'Existing physical-client/caption helper changed.'}
 Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll') -TypeDefinition ([IO.File]::ReadAllText($privateNative))
 $featureSource=Join-Path $repo 'platforms\windows\Tests\pinned_features.ps1'
-if((Get-FileHash -LiteralPath $featureSource).Hash -cne '71A6BD429FBBA013E1751F59F7163B932D7EA6AE27B6744D1A41580DB2360C6F'){throw 'Exact canonical feature helpers changed.'}
+if((Get-FileHash -LiteralPath $featureSource).Hash -cne 'ED9B1D6D311352B5BAABD771F639FDFBFC402D6D32CCC034E9403F297E937019'){throw 'Exact canonical feature helpers changed.'}
 foreach($sourceSet in @(@($main,@('Wait-For','Stop-OwnedFixtureProcesses','Property','Find-Named','Field-Value','Fixture-State','Saved-Workspace','Pin-PixelDigest')), @($featureSource,@('Feature-Require','Feature-Roots','Feature-Controls','Feature-One','Feature-Focus','Feature-OwnedFailureCapture','Feature-Key','Feature-Click','Feature-Button','Feature-Page','Feature-Retained','Feature-Command','Feature-Type','Feature-Navigate')))){
  $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($sourceSet[0],[ref]$tokens,[ref]$errors)
  if($errors.Count){throw ($errors.Message -join '; ')}
@@ -439,7 +440,13 @@ function Command-Up([string]$CommandId) {
 function Command-ReturnTab($Page,[ValidateSet('keyboard','click')][string]$Route) {
  Feature-Key ControlT
  $edit=Feature-Command;$id=$edit.GetRuntimeId()-join ','
- Feature-Type $edit ($seed.origin+'/feature-page')
+ Feature-Require ((Field-Value $edit) -ceq '') 'Ctrl+T must start with an empty command field.'
+ Feature-Type $edit 'Command'
+ $strong=Command-Row ('Command retained '+$Page.token+', Switch to Tab')
+ Feature-Require ($strong.Current.ItemStatus -ceq 'Selected') 'A strong title prefix did not select the retained page.'
+ Feature-Type $edit ($seed.origin+'/feature-page') -Replace
+ $literal=Command-Row 'Open URL'
+ Feature-Require ($literal.Current.ItemStatus -ceq 'Selected') 'A matching retained tab displaced the typed URL.'
  $row=Command-Row ('Command retained '+$Page.token+', Switch to Tab')
  if(!$privateMode -and $Route -ceq 'keyboard' -and !$report.Contains('cached_row_captured')){
   Capture-CachedCommandArtwork $id row;$report.cached_row_captured=$true
@@ -474,8 +481,8 @@ function Command-Provider([ValidateSet('regular','private')][string]$Kind) {
  $edit=Feature-Command;$id=$edit.GetRuntimeId()-join ','
  Feature-Type $edit 'Command Loopback'
  $provider=Command-Row 'Command Loopback, Press Tab to search'
- # A matching provider is ranked ahead of navigation; Tab selects it in Core.
- Feature-Require ($provider.Current.ItemStatus -ceq 'Selected') 'The matching provider was not selected for Tab.'
+ $search=Command-Row 'Search the Web'
+ Feature-Require ($search.Current.ItemStatus -ceq 'Selected' -and $provider.Current.ItemStatus -cne 'Selected') 'A matching provider displaced the default web search.'
  Feature-Key Tab $id
  $edit=Command-EditById $id
  $remove=Wait-For 'native removable provider badge' {Feature-One 'Stop searching with Command Loopback' $featureButton}
@@ -519,6 +526,13 @@ function Test-CommandFunctional([ValidateSet('regular','private')][string]$Kind)
  $next=Wait-For 'Enter opens the next actual loopback document' {$p=Feature-Page;if($p -and $p.token -cne $before.token){$p}}
  Feature-Click $next.field $next.viewport;Feature-Type $next.field ($Kind+' second command draft');$next=Feature-Page
  Feature-Require (@((Fixture-State).loads.'/feature-page').Count -eq $loads+1) 'The direct Enter route did not create exactly one loopback document.'
+ Feature-Key ControlL
+ $location=Feature-Command
+ $selection=Command-Caret $location
+ Feature-Require ($selection.text -ceq $url -and $selection.start -eq 0 -and $selection.length -eq $url.Length) 'Ctrl+L did not select the complete current URL.'
+ Feature-Key Escape $selection.id
+ $null=Wait-For 'Escape closes the location field' {!(Feature-One 'Search or Enter URL' $featureEdit)}
+ $null=Feature-Retained $next
  Command-ReturnTab $before keyboard
  Feature-Require (([PrivateNative]::PhysicalFrame($before.viewport)).Equals($bounds)) 'Result selection resized the original web viewport.'
  Command-ReturnTab $next click;Command-ReturnTab $before keyboard
@@ -627,7 +641,7 @@ try{
  $data=Join-Path $temp 'browser';$null=New-Item -ItemType Directory -Path $data;$workspace=Join-Path $data 'Default\Workspace.json'
  $caseServer=Join-Path $repo 'platforms\windows\Tests\pinned_library_fixture.py'
  $childFixture=Join-Path $repo 'platforms\windows\Tests\pinned_child_fixture.py'
- foreach($pin in @(@($caseServer,'D2C1215CFE1BB4BE06C31FEABE64D90F1F34489E8F2303B097618CCF111A634C'),@($childFixture,'19D3B563EC75DD12A1E7FEE41BFF849A444287B889D1F1E22C7E5F6E5F43F06D'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
+ foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'AB1D19F97A8A38080DBFEEF4FA2A0080487AF82DB4B50DFDC5C0345EAC30E1AB'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
  $seedCode=@'
 import importlib.util,json,sys
 from pathlib import Path

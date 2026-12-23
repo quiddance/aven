@@ -146,9 +146,125 @@ struct Board {
   gfx::Rect GetLocalBounds()const{return {900,600};}
 """
     harness += methods + "\n};\n}\n"
+    winui = ROOT / "platforms/windows/WinUI"
+    surface = method((winui / "PrivateSplitSurface.h").read_text(), "  bool Update(")
+    window = (winui / "PrivateWindow.h").read_text()
+    activation = method(window, "    window_.Activated(")
+    guard = activation[activation.index("        if (!self->window_") : activation.index("        if (args.")]
+    harness += (
+        r"""
+struct PrivateStartup {
+  bool window_ = true, close_queued_ = false, application_quit_key_ = false;
+  int themes = 0;
+  void Activated() {
+    auto* self = this;
+"""
+        + guard
+        + r"""
+    ++themes;
+  }
+  struct Root { bool attached = false; bool XamlRoot() { return attached; } } root_;
+  struct Controls {
+    bool cleared = false;
+    void ClearControls() { cleared = true; }
+    bool UpdateControls(bool attached, int owner, const std::vector<int>& panes) {
+      return attached && owner && panes.size() == 2;
+    }
+  } board_;
+  int owner_ = 1;
+  bool Publish(const std::vector<int>& panes) {
+"""
+        + surface[surface.index("    const auto xaml =") :]
+        + r"""
+};
+"""
+    )
+    native = ROOT / "platforms/windows/chromium"
+    page = (native / "pinned_private_page.h").read_text()
+    dispatch = method(page, "inline void PinnedPrivatePage::HandleTabbedWindowAction(")
+    dismissal = dispatch[dispatch.index("  // Dismissal is") : dispatch.index("  auto* page = CurrentPage();")]
+    finish = method(page, "inline void PinnedPrivatePage::ReturnFromCommand()")
     harness += r"""
+#include <cstdint>
+using LONG = int;
+using UINT = unsigned;
+struct POINT { LONG x, y; };
+struct RECT { LONG left, top, right, bottom; };
+int MulDiv(int extent, int numerator, int denominator) {
+  return (extent * numerator + denominator / 2) / denominator;
+}
+"""
+    harness += method((native / "pinned_private_split.h").read_text(), "inline bool FitPrivatePane(")
+    harness += r"""
+struct Fade {
+  enum class Action { kSelect, kDismiss, kNewTab };
+  bool command_open_ = false, command_return_pending_ = true;
+  bool foreground = false, split_command_ = true, committed = false;
+  bool CanAcceptTabInput() { return foreground; }
+  bool CommandSessionIsCurrent() { return true; }
+  bool CommandOriginIsCurrent() { return true; }
+  void ReturnFromCommand() {
+"""
+    harness += finish[finish.index("  command_return_pending_") : finish.index("  const HWND input_site")]
+    harness += finish[finish.index("  const bool commit =") : finish.index("  auto accepted =")]
+    harness += r"""
+    committed = commit;
+  }
+  void Dispatch(Action action) {
+"""
+    harness += dismissal
+    harness += r"""
+  }
+};
 int main(){
+  for (auto action : {Fade::Action::kSelect, Fade::Action::kDismiss}) {
+    Fade lost;
+    lost.Dispatch(action);
+    assert(!lost.command_return_pending_ && !lost.committed);
+    lost.foreground = true;
+    lost.Dispatch(action);
+    assert(!lost.committed);
+    Fade active;
+    active.foreground = true;
+    active.Dispatch(action);
+    assert(!active.command_return_pending_ && active.committed);
+  }
+  const RECT client{0, 0, 2501, 1627};
+  POINT rounded{2502, 1628};
+  assert(FitPrivatePane({652, 64}, rounded, client, 192));
+  assert(rounded.x == client.right && rounded.y == client.bottom);
+  POINT fractional{1002, 954};
+  assert(FitPrivatePane({0, 0}, fractional, {0, 0, 1001, 953}, 144));
+  assert(fractional.x == 1001 && fractional.y == 953);
+  POINT valid{2501, 1627};
+  assert(FitPrivatePane({0, 0}, valid, client, 96));
+  POINT oversize{2503, 1629};
+  assert(!FitPrivatePane({0, 0}, oversize, client, 192));
+  assert(!FitPrivatePane({-1, 0}, valid, client, 192));
+  assert(!FitPrivatePane({2501, 64}, valid, client, 192));
+  assert(!FitPrivatePane({652, 1627}, valid, client, 192));
+  POINT overflow{2502, 1627};
+  assert(!FitPrivatePane({0, 0}, overflow, client, 96));
+  PrivateStartup startup;
+  startup.Activated();
+  startup.window_ = false;
+  startup.Activated();
+  startup.window_ = true;
+  startup.close_queued_ = true;
+  startup.Activated();
+  assert(startup.themes == 1);
+  assert(startup.Publish({}) && startup.board_.cleared);
+  assert(!startup.Publish({1, 2}));
+  startup.root_.attached = true;
+  assert(startup.Publish({1, 2}));
   using namespace aven;
+  for (size_t i = 0; i < kSplitLayoutNames.size(); ++i) {
+    const auto layout = static_cast<SplitLayout>(i);
+    assert(SplitLayoutFromName(SplitLayoutName(layout)) == layout);
+  }
+  assert(SplitLayoutName(SplitLayout::kGrid) == "grid");
+  assert(SplitLayoutName(static_cast<SplitLayout>(-1)).empty());
+  assert(!SplitLayoutFromName("invalid"));
   Profile profile,other;
   content::WebContents a{&profile},b{&profile},c{&profile},d{&profile},foreign{&other};
   Board board(profile);

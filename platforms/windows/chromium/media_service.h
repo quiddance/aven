@@ -652,15 +652,16 @@ class MediaClipboardHistory {
   std::string active_profile;
   bool private_active = false, reading = false;
   uint64_t capture_generation = 0;
-  std::set<HWND> private_barriers;
+  // Use the full opaque window handle as the identity.
+  std::set<UINT_PTR> private_barriers;
 
   bool HasPrivateBarrier() const { return !private_barriers.empty(); }
   void AddPrivateBarrier(HWND owner, DWORD sequence) {
-    private_barriers.insert(owner);
+    private_barriers.insert(reinterpret_cast<UINT_PTR>(owner));
     EnterPrivate(sequence);
   }
   void RemovePrivateBarrier(HWND owner, DWORD sequence) {
-    if (private_barriers.erase(owner)) {
+    if (private_barriers.erase(reinterpret_cast<UINT_PTR>(owner))) {
       seen = sequence;
       ++capture_generation;
     }
