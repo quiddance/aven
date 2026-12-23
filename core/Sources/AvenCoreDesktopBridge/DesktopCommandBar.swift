@@ -375,7 +375,7 @@ private final class DesktopCommandBar {
             tabs: CommandBarResult.openTabs(
                 matching: workflow.query, in: space, excluding: space.selectedTabID, splitTabIDs: excludedTabs),
             providers: CommandBarResult.providers(matching: workflow.query, from: preferences.searchProviders),
-            closed: CommandBarResult.closedTabs(
+            closed: CommandBarResult.closedTabCandidates(
                 matching: workflow.query, in: workspace.archivedTabs ?? [], profileID: profileID),
             excluding: excluded,
             suggestions: (nativeSearchEnabled ? nativeSuggestionsEnabled : preferences.suggestions)

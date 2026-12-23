@@ -43,6 +43,7 @@ public final class LiveFolders: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshDue() }
         }
+        timer?.tolerance = 3
         refreshDue()
     }
 

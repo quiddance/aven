@@ -1,4 +1,5 @@
 import AppKit
+import AvenBridge
 import AvenCore
 import Combine
 
@@ -79,14 +80,33 @@ extension AvenStore {
         objectWillChange.send()
     }
 
-    func observeAccessibleProfiles() {
+    func observeProfileIfNeeded(_ id: UUID) {
+        guard !observedDownloadProfiles.contains(id) || deferredProfileSettings.contains(id),
+            !isPrivate, !isShutDown, let engine, engine.bridgeVersion == AVBridgeVersion,
+            isProfileAccessible(id), workspace.profiles.contains(where: { $0.id == id })
+        else { return }
+        if observedDownloadProfiles.insert(id).inserted {
+            engine.observeDownloads(forProfiles: [id.uuidString])
+        }
+        deferredProfileSettings.remove(id)
+        if engineProfileSettings[id] == nil { refreshProfileSettings(id) }
+    }
+
+    func observeAccessibleProfiles(deferInactiveSettings: Bool = false) {
+        guard !isPrivate, !isShutDown, let engine, engine.bridgeVersion == AVBridgeVersion else { return }
         let allowed = Set(workspace.profiles.filter { isProfileAccessible($0.id) }.map(\.id))
         let added = allowed.subtracting(observedDownloadProfiles)
         if !added.isEmpty {
             observedDownloadProfiles.formUnion(added)
-            engine?.observeDownloads(forProfiles: added.map(\.uuidString))
+            engine.observeDownloads(forProfiles: added.map(\.uuidString))
         }
-        for profile in allowed where engineProfileSettings[profile] == nil { refreshProfileSettings(profile) }
+        for id in allowed where engineProfileSettings[id] == nil {
+            if deferInactiveSettings && id != workspace.spaces[spaceIndex].profileID {
+                deferredProfileSettings.insert(id)
+            } else {
+                refreshProfileSettings(id)
+            }
+        }
     }
 
     func installProtectionObservers() -> Set<AnyCancellable> {

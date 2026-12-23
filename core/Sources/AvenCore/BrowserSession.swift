@@ -71,6 +71,11 @@ public final class BrowserSession<PageID: Equatable> {
         return sessions
     }
 
+    /// A background archive must not tear down a child preview in another window.
+    package func hasQuickView(for source: UUID) -> Bool {
+        auxiliary.values.contains { $0.hasQuickView(for: source) }
+    }
+
     public func closeWindow(_ window: UUID) {
         observers.removeValue(forKey: window)
         selections.removeValue(forKey: window)

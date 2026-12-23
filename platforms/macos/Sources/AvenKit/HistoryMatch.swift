@@ -4,8 +4,14 @@ import Foundation
 public typealias HistoryMatch = AvenCore.HistoryMatch
 
 extension AvenStore {
+    package func commandBarClosedCandidates(matching query: String) -> some Sequence<AvenTab> {
+        CommandBarResult.closedTabCandidates(
+            matching: query, in: presentationWorkspace.archivedTabs ?? [], profileID: commandProfileID)
+    }
+
     public func commandBarClosedTabs(matching query: String) -> [AvenTab] {
-        CommandBarResult.closedTabs(matching: query, in: presentationWorkspace.archivedTabs ?? [], profileID: commandProfileID)
+        CommandBarResult.closedTabs(
+            matching: query, in: presentationWorkspace.archivedTabs ?? [], profileID: commandProfileID)
     }
 
     public func commandBarHistory(matching query: String) async throws -> [HistoryMatch] {

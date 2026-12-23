@@ -83,6 +83,17 @@ private struct SpacePaneBridge<Content: View>: NSViewRepresentable {
     }
 }
 
+/// Only cache owners subscribe. No timer or workspace update while idle.
+@MainActor
+final class ImageCachePressure {
+    private let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+
+    init(trim: @escaping @MainActor () -> Void) {
+        source.setEventHandler { MainActor.assumeIsolated { trim() } }
+        source.resume()
+    }
+}
+
 /// The window keeps only the most recently displayed ordinary panes. No
 /// live views, page content, disk cache or second store subscription.
 @MainActor
@@ -97,7 +108,17 @@ final class SpacePaneCache {
         let image: CGImage
         var cost: Int { image.bytesPerRow * image.height }
     }
+    private var pressure: ImageCachePressure?
     private var pictures: [Picture] = []
+
+    init() {
+        pressure = ImageCachePressure { [weak self] in self?.trim() }
+    }
+
+    func trim() {
+        if pictures.count > 1 { pictures.removeSubrange(1...) }
+    }
+
     private var appearance: ColorScheme?
 
     func updateAppearance(_ scheme: ColorScheme) {
@@ -124,7 +145,7 @@ final class SpacePaneCache {
 
     func prune(_ spaces: [AvenSpace]) {
         pictures.removeAll { picture in
-            !spaces.contains { $0.id == picture.space.id && $0.protection == nil }
+            !spaces.contains { $0.id == picture.space.id && $0 == picture.space }
         }
     }
 }

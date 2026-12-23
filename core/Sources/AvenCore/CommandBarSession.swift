@@ -164,7 +164,7 @@ package struct CommandBarSession {
 
     package func results(
         tabs: @autoclosure () -> [AvenTab], providers: @autoclosure () -> [SearchProvider],
-        closed: @autoclosure () -> [AvenTab], excluding urls: @autoclosure () -> [URL],
+        closed: @autoclosure () -> some Sequence<AvenTab>, excluding urls: @autoclosure () -> [URL],
         suggestions request: SuggestionRequest?, history lookup: Lookup? = nil, ordering: Ordering = .automatic
     ) -> [CommandBarResult] {
         if provider != nil { return hasQuery ? [.navigation] : [] }

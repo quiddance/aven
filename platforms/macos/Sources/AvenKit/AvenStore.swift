@@ -190,6 +190,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     var storageSealingTasks = [UUID: Task<Void, Never>]()
     var protectedSleep: ProtectedSleepObserver?
     var observedDownloadProfiles = Set<UUID>()
+    var deferredProfileSettings = Set<UUID>()
     var protectionChanges = Set<UUID>()
     @Published package var privateWindowProfileID: UUID?
     var pendingProtectedNavigation = [(space: UUID, protection: SpaceProtectionSettings, input: String, addingSplit: Bool)]()
@@ -223,7 +224,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private let pasteboard: NSPasteboard
     @Published private var pageCreation = PageCreationRequests()
     private var closeRequests = [UUID: PendingClose]()
-    private var isShutDown = false
+    private(set) var isShutDown = false
     weak var regularWindows: RegularWindows?
     private let shared: AvenStore?
     var engineOwner: AvenStore { shared ?? self }
@@ -344,7 +345,16 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         guard !isPrivate else { return }
         refreshContentBlocking()
         refreshTransparency()
-        observeAccessibleProfiles()
+        // Downloads are actionable across profiles immediately. Delay only
+        // the optional settings snapshots of profiles outside the selection.
+        observeAccessibleProfiles(deferInactiveSettings: true)
+        if !deferredProfileSettings.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !self.isShutDown else { return }
+                for id in self.deferredProfileSettings { self.observeProfileIfNeeded(id) }
+                self.deferredProfileSettings.removeAll()
+            }
+        }
         for si in workspace.spaces.indices {
             for ti in workspace.spaces[si].tabs.indices where workspace.spaces[si].tabs[ti].lastVisitedAt == nil {
                 workspace.spaces[si].tabs[ti].lastVisitedAt = Date()
@@ -353,11 +363,17 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         archiveTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.archiveInactiveTabs() }
         }
-        if engine != nil {
-            liveFolders.start()
-            dynamicEssentials.start()
-        }
+        archiveTimer?.tolerance = 3
         ensureSelectedPage()
+        if engine != nil {
+            // Give the selected page first access to the engine. Background
+            // previews recheck current permissions when the main queue yields.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isShutDown else { return }
+                self.liveFolders.start()
+                self.dynamicEssentials.start()
+            }
+        }
     }
 
     public var spaceIndex: Int { workspace.spaces.firstIndex { $0.id == workspace.selectedSpaceID }! }
@@ -1080,8 +1096,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 $0.addProfile(name: name, icon: icon, isPrivate: isPrivate, spaceID: spaceID)
             })
         else { return }
-        engine?.observeDownloads(forProfiles: [profile.id.uuidString])
-        refreshProfileSettings(profile.id)
+        engineOwner.observeProfileIfNeeded(profile.id)
         if let spaceID {
             assignProfile(profile.id, toSpace: spaceID)
             persist()
@@ -1604,7 +1619,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if refresh {
             ensureSelectedPage()
             if wasSelected && result.remainingSplit != nil && librarySection == nil { selectedPage?.focus() }
-            persist()
+            persist(deferWrite: true)
         }
     }
 
@@ -1971,6 +1986,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     private func ensureSelectedPage() {
+        engineOwner.observeProfileIfNeeded(workspace.spaces[spaceIndex].profileID)
         defer { refreshReaderAvailability() }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -1979,9 +1995,19 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
             let visibility = pages.map { (page: $0.value, visible: pageShouldBeVisible($0.key)) }
-            // Reveal the destination before retiring the outgoing compositor surface.
+            // Show every destination first, including splits and other windows.
+            // Retire on-screen renderers before reconciling the hidden backlog
+            // so outgoing WebGL attachments can be released on the first draw.
             for (page, visible) in visibility where visible { page.setVisible(true) }
-            for (page, visible) in visibility where !visible { page.setVisible(false) }
+            var hidden = [AVPage]()
+            for (page, visible) in visibility where !visible {
+                if page.nativeView.isHidden {
+                    hidden.append(page)
+                } else {
+                    page.setVisible(false)
+                }
+            }
+            for page in hidden { page.setVisible(false) }
             guard browsingContentVisible else { return }
             for id in visibleTabIDs {
                 if let tab = space.tabs.first(where: { $0.id == id }) { ensurePage(tab) }
@@ -2000,6 +2026,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             let wanted = workspace.createdPage(for: tab.id, isPrivate: isPrivate), isProfileAccessible(wanted.profile),
             let request = pageCreation.begin(tab: tab.id, profile: wanted.profile)
         else { return }
+        observeProfileIfNeeded(request.profile)
         createNetworkPage(request.tab.uuidString, profile: request.profile, space: workspace.spaces.first(where: { $0.tabs.contains(where: { $0.id == request.tab }) })?.id) { [weak self] page, failure in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -2045,6 +2072,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             completion?(false)
             return
         }
+        engineOwner.deferredProfileSettings.remove(id)
         engine.profileSettings(id.uuidString, changes: changes) { [weak self] snapshot, failure in
             MainActor.assumeIsolated {
                 guard let self, self.isProfileAccessible(id), self.workspace.profiles.contains(where: { $0.id == id }) else {
@@ -2270,7 +2298,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     func persist() { persist(deferWrite: false) }
 
-    private func persist(deferWrite: Bool) {
+    func persist(deferWrite: Bool) {
         if let regularWindows { regularWindows.save(from: self, deferWrite: deferWrite); return }
         writeWorkspace(deferWrite: deferWrite)
     }

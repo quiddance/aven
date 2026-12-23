@@ -29,6 +29,10 @@ public final class AuxiliarySessions<PageID: Equatable> {
         return kind.owner(of: id)
     }
 
+    func hasQuickView(for source: UUID) -> Bool {
+        kinds.values.contains { $0.isQuickView && $0.sourceID == source }
+    }
+
     public func suspendQuickView(_ id: UUID) {
         if quickViewID == id { quickViewID = nil }
     }
