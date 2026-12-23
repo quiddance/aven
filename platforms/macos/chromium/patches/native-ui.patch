@@ -5551,6 +5551,15 @@ diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
 
    state_restorer_->SetClearStateDirty();
    gl_->Disable(GL_SCISSOR_TEST);
+@@ -1739,7 +1751,7 @@
+   }
+
+   ClearNewlyAllocatedFramebuffers(kClearAllFBOs);
+-  return true;
++  return !context_loss_pending_;
+ }
+
+ void DrawingBuffer::SetColorSpace(PredefinedColorSpace predefined_color_space) {
 @@ -2329,11 +2341,16 @@
  }
 
@@ -5619,7 +5628,7 @@ diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
 +  ASSERT_FALSE(drawing_buffer_->HasDepthStencilBufferForTesting());
 +  drawing_buffer_->ContextGLForTests()->SetFramebufferStatus(
 +      GL_FRAMEBUFFER_UNSUPPORTED);
-+  drawing_buffer_->Resize(drawing_buffer_->Size());
++  EXPECT_FALSE(drawing_buffer_->Resize(drawing_buffer_->Size()));
 +  EXPECT_EQ(1, drawing_buffer_->ContextGLForTests()->ForceLostContextCount());
 +}
 +#endif
