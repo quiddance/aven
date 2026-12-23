@@ -25,6 +25,20 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
     }
     $focus=Feature-Focus
     Feature-Require ($focus -and $focus.id -ceq $Original.id) 'The exact page focus changed after the entry baseline.'
+    $draftNative=$focus.native
+    Feature-Require ($focus.front -eq $featureOwner -and [AvenPinnedInput]::GetParent($draftNative) -eq $Original.viewport -and
+        [AvenPinnedInput]::ClassName($draftNative) -ceq 'Chrome_RenderWidgetHostHWND') 'The draft must own the native renderer before entry.'
+    function Media-VerifyDraft([string]$Suffix) {
+        $null=Feature-Retained $Original
+        $null=Wait-For 'the original draft and its native renderer both own keyboard focus' {
+            $current=Feature-Focus
+            if($current -and $current.front -eq $featureOwner -and $current.id -ceq $Original.id -and
+                $current.native -eq $draftNative -and [AvenPinnedInput]::GetParent($current.native) -eq $Original.viewport){$true}
+        }
+        Feature-Type $Original.field ($Original.value+$Suffix) -Replace
+        Feature-Type $Original.field $Original.value -Replace
+        $null=Feature-Retained $Original
+    }
     $media.pre_entry.accepted_bounds=@($before.X,$before.Y,$before.Width,$before.Height)
     $media.pre_entry.focus_id=$focus.id
     # The thin runner adds only this fixed chord to the existing guarded input class.
@@ -395,9 +409,28 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
         Feature-Require (($field.GetRuntimeId()-join ',') -ceq $searchId -and (Field-Value $field) -ceq 'media-image') 'Section handoff replaced the search editor or its query.'
         $selection=$field.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).GetSelection()
         Feature-Require ($selection.Count -eq 1 -and $selection[0].GetText(-1) -ceq 'media-image') 'Section handoff changed the native text selection.'
+        if($section -cne 'Media') {
+            $null=Wait-For 'takeover withdraws the original page editor from accessibility and hit testing' {
+                $viewportRoot=[Windows.Automation.AutomationElement]::FromHandle($Original.viewport)
+                if(!(Find-Named $viewportRoot 'Feature draft' $featureEdit) -and !(Feature-Page)){$true}
+            }
+        } else {
+            $null=Feature-Retained $Original
+        }
     }
     Feature-Type $field '' -Replace
     $media.checks.Add('shared-query-editor-selection-handoff-including-private-Media-Downloads')
+    if($PrivateWindow) {
+        Feature-Click $Original.field $Original.viewport
+        Media-VerifyDraft 'media-live'
+        Feature-Require ((Field-Value $field) -ceq '') 'Typing in the live page changed the private Media query.'
+        $media.checks.Add('one-click-from-private-Media-search-to-the-live-draft')
+        Feature-Click $field
+        $null=Wait-For 'private Media search focused before Back' {
+            $current=Feature-Focus
+            if($current -and $current.id -ceq $searchId){$true}
+        }
+    }
     Feature-Button 'Back to Browser'
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
@@ -408,7 +441,38 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
     $null=Wait-For 'Media closes and original viewport dimensions return' {
         if(!(Feature-One 'Search Media & Clipboard' $featureEdit) -and ([AvenPinnedInput]::ViewportBounds($featureOwner,$featurePid,$Original.viewport)).Equals($before)){$true}
     }
-    $null=Feature-Retained $Original
+    Media-VerifyDraft 'media-return'
+    $media.checks.Add('trusted-typing-in-original-draft-without-click-after-Back')
+    $focus=Feature-Focus
+    Feature-Require ($focus -and $focus.id -ceq $Original.id) 'Back did not leave the original draft focused.'
+    [AvenPinnedInput]::PressControlShiftM($focus.front,$featurePid,$focus.native)
+    $field=Wait-For 'focused Media editor on shortcut reentry' {
+        $candidate=Feature-One 'Search Media & Clipboard' $featureEdit
+        $current=Feature-Focus
+        if($candidate -and $current -and $current.id -ceq ($candidate.GetRuntimeId()-join ',')){$candidate}
+    }
+    Feature-Key Escape ($field.GetRuntimeId()-join ',')
+    $null=Wait-For 'Escape returns the original viewport' {
+        if(!(Feature-One 'Search Media & Clipboard' $featureEdit) -and ([AvenPinnedInput]::ViewportBounds($featureOwner,$featurePid,$Original.viewport)).Equals($before)){$true}
+    }
+    Media-VerifyDraft 'media-escape'
+    $media.checks.Add('trusted-typing-in-original-draft-without-click-after-Escape')
+    if($PrivateWindow) {
+        Feature-Button 'Downloads'
+        $downloads=Wait-For 'private Downloads owns search and shields the draft' {
+            $candidate=Feature-One 'Search Downloads' $featureEdit
+            $current=Feature-Focus
+            if($candidate -and $current -and $current.id -ceq ($candidate.GetRuntimeId()-join ',') -and
+                ![AvenPinnedInput]::IsWindowEnabled($Original.viewport) -and !(Feature-Page)){$candidate}
+        }
+        Feature-Key Escape ($downloads.GetRuntimeId()-join ',')
+        $null=Wait-For 'private Downloads closes and returns the original viewport' {
+            if(!(Feature-One 'Search Downloads' $featureEdit) -and [AvenPinnedInput]::IsWindowEnabled($Original.viewport) -and
+                ([AvenPinnedInput]::ViewportBounds($featureOwner,$featurePid,$Original.viewport)).Equals($before)){$true}
+        }
+        Media-VerifyDraft 'downloads-escape'
+        $media.checks.Add('trusted-typing-in-original-draft-without-click-after-private-Downloads-Escape')
+    }
     $state=Fixture-State
     Feature-Require (@($state.loads.'/feature-page'|Where-Object {$_ -ceq $Original.token}).Count -eq 1) 'Media reloaded the retained page.'
     $media.passed=$true
@@ -419,9 +483,15 @@ function Test-SpacesManager($Original, [switch]$PrivateWindow) {
     $manager=[ordered]@{basis='pending actual pinned Windows execution';checks=[Collections.Generic.List[string]]::new();columns=@()}
     $report.spaces_manager=$manager
     Feature-Button 'Downloads'
-    $downloads=Wait-For 'owned Downloads editor before Spaces' {Feature-One 'Search Downloads' $featureEdit}
+    $downloads=Wait-For 'Downloads owns keyboard focus before Spaces' {
+        $candidate=Feature-One 'Search Downloads' $featureEdit
+        $current=Feature-Focus
+        if($candidate -and $current -and $current.id -ceq ($candidate.GetRuntimeId()-join ',')){$candidate}
+    }
     if($PrivateWindow) {
         Feature-Require (!(Feature-One 'Spaces' $featureButton)) 'Private browsing exposes the Spaces manager.'
+        Feature-Type $downloads 'private-search' -Replace
+        Feature-Type $downloads '' -Replace
         Feature-Button 'Back to Browser'
         $null=Feature-Retained $Original
         $manager.checks.Add('private-window-has-no-Spaces-rail')
@@ -434,12 +504,16 @@ function Test-SpacesManager($Original, [switch]$PrivateWindow) {
     Feature-Require ($personal.Count -eq 1 -and $personal[0].name -ceq 'Personal') 'Spaces witness requires its owned Personal selection.'
     $work=@($initialWorkspace.spaces|Where-Object {$_.name -ceq 'Work'})
     Feature-Require ($work.Count -eq 1) 'Spaces witness requires its owned inactive Work Space.'
-    Feature-Click $downloads
     Feature-Type $downloads 'spaces-query-retained' -Replace
     $queryId=$downloads.GetRuntimeId()-join ','
     Feature-Button 'Spaces'
     $root=Wait-For 'owned horizontal Spaces manager' {Feature-One 'Spaces Manager' ([Windows.Automation.ControlType]::Group)}
     Feature-Require (!(Feature-One 'Search Downloads' $featureEdit) -and !(Feature-One 'Search Media & Clipboard' $featureEdit) -and !(Feature-One 'Search Archived Tabs' $featureEdit)) 'Spaces exposes a search editor.'
+    $null=Wait-For 'Spaces focuses Edit for the selected Personal column' {
+        $edit=Feature-One 'Edit Personal' $featureButton
+        $current=Feature-Focus
+        if($edit -and $current -and $current.id -ceq ($edit.GetRuntimeId()-join ',')){$true}
+    }
     $scale=[AvenPinnedInput]::GetDpiForWindow($featureOwner)/96.0
     foreach($name in @('Personal','Work')) {
         $column=Wait-For ('owned manager column '+$name) {Feature-One ('Space '+$name) ([Windows.Automation.ControlType]::Group)}
@@ -2096,9 +2170,16 @@ function Invoke-PinnedLibraryWitness($Original) {
     Wait-For 'actual search length error' {Feature-One 'Search Downloads is too long.' $textType} | Out-Null
     Library-Query (Library-Search Downloads) $completed[-1].name
     $null=Wait-For 'real filtered completed filename' {Library-DownloadRow $completed[-1].name}
-    $null=Library-Section 'Archived Tabs'; Library-Query (Library-Search Archive) 'Library Archived Personal'
-    $null=Library-Section Downloads
-    Feature-Require ((Field-Value (Library-Search Downloads)) -ceq $completed[-1].name) 'Rail switching lost the Downloads query.'
+    $searchId=$field.GetRuntimeId()-join ','
+    $archiveField=Library-Section 'Archived Tabs'
+    Feature-Require (($archiveField.GetRuntimeId()-join ',') -ceq $searchId -and (Field-Value $archiveField) -ceq $completed[-1].name) 'Archive lost the mounted Downloads editor or query.'
+    Library-Query $archiveField 'Library Archived Personal'
+    Feature-Key ControlA $searchId
+    $field=Library-Section Downloads
+    $null=Wait-For 'Downloads refocused the same editor' {if((Feature-Focus).id -ceq $searchId){$true}}
+    $selection=$field.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).GetSelection()
+    Feature-Require (($field.GetRuntimeId()-join ',') -ceq $searchId -and (Field-Value $field) -ceq 'Library Archived Personal' -and
+        $selection.Count -eq 1 -and $selection[0].GetText(-1) -ceq 'Library Archived Personal') 'Returning to Downloads lost the Archive edit or selection.'
     Library-Return $Original ControlW
     $feature.phase='library_profile_isolation'
     Feature-Space 'Work Draft'
@@ -2113,6 +2194,10 @@ function Invoke-PinnedLibraryWitness($Original) {
     Wait-For 'explicit Work filter excludes Personal completions' {Feature-One 'No Matches' $textType} | Out-Null
     Library-Query $field $workDownload.name
     Wait-For 'Work Library includes its actual completion' {Library-DownloadRow $workDownload.name} | Out-Null
+    $null=Library-Section 'Archived Tabs'
+    $field=Library-Section Downloads
+    Library-Query $field $completed[-1].name
+    Wait-For 'Work filter still excludes Personal downloads after Archive' {Feature-One 'No Matches' $textType} | Out-Null
     Library-Return $workPage Escape
     Feature-Space 'Personal Draft';$null=Feature-Retained $Original
     Library-RevealRefusals $Original $completed[-2]

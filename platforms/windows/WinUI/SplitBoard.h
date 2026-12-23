@@ -503,6 +503,12 @@ class SplitBoard {
   bool OwnsPopup(const UIElement& child) const {
     return popup_ && popup_.IsOpen() && child == strip_;
   }
+  bool OwnsIdlePopup(HWND owner,
+                     const Controls::Primitives::Popup& popup) const {
+    return owner && owner == owner_ && root_ && popup && popup == popup_ &&
+           popup.XamlRoot() == root_ && OwnsPopup(popup.Child()) &&
+           !GestureActive() && !MenuOpen() && !HasFocus() && !GetCapture();
+  }
 
   static void AppendActions(const MenuFlyout& menu,
                             const std::string& id,

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <ctime>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -94,11 +95,10 @@ class LibraryView {
     KeyboardAccelerator escape;
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
-      if (!open())
+      if (!open() || composing())
         return;
       args.Handled(true);
-      if (!spaces_manager_.DismissModal() && !DismissMediaPreview())
-        Dismiss();
+      Dismiss();
     });
     root_.KeyboardAccelerators().Append(escape);
     while (root_.ColumnDefinitions().Size()) {
@@ -225,6 +225,10 @@ class LibraryView {
 
   bool open() const { return open_; }
   LibrarySection section() const { return section_; }
+  void FocusAfterOwnerLayout(LibrarySection section) {
+    if (open() && section_ == section && !composing())
+      FocusSearchWhenReady();
+  }
   bool RequestShortcutSection(LibrarySection section) {
     if (!open() || !rail_action_)
       return false;
@@ -262,12 +266,16 @@ class LibraryView {
     return {fraction * (80 + panel_.Width() + 6) + (1 - fraction) * left,
             (1 - fraction) * right};
   }
+  using IdleSplitPopup =
+      std::function<bool(HWND, const Controls::Primitives::Popup&)>;
   void BindMediaPanel(HWND owner,
                       void* context,
                       MediaPanelCallback action,
-                      std::function<void()> layout) {
+                      std::function<void()> layout,
+                      IdleSplitPopup idle_split = {}) {
     media_panel_.Bind(owner, context, action);
     media_layout_ = std::move(layout);
+    idle_split_popup_ = std::move(idle_split);
     UpdateRail();
   }
   bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
@@ -435,6 +443,13 @@ class LibraryView {
     for (const auto& visual : visuals)
       browser_visuals_.push_back({make_weak(visual), visual.Visibility()});
   }
+
+  void UpdateBrowsingVisibility(const UIElement& element) {
+    for (auto& visual : browser_visuals_) {
+      if (visual.element.get() == element)
+        visual.visibility = element.Visibility();
+    }
+  }
   bool downloads_open() const { return open() && downloads_; }
 
   void Bind(void* context, ArchiveActionCallback action) {
@@ -546,6 +561,23 @@ class LibraryView {
     }
   }
 
+  bool UpdateDownloadsQuery(const wchar_t* query) {
+    if (!open() || section_ != LibrarySection::kDownloads || composing() ||
+        !search_.IsLoaded() || !query)
+      return false;
+    if (search_.Text() != query) {
+      // This is a filter publication, not a user edit or rail selection.
+      // Do not request focus or replay the change into the native adapter.
+      last_search_text_ = query;
+      search_.Text(query);
+      ++media_revision_;
+      rows_.Children().Clear();
+      ClearPreview();
+      SetStatus(L"Loading downloads…");
+    }
+    return true;
+  }
+
   void SelectSection(LibrarySection section, const wchar_t* query) {
     const auto life = std::weak_ptr<int>(lifetime_);
     const hstring requested_query(query);
@@ -569,6 +601,8 @@ class LibraryView {
   }
 
   void Dismiss() {
+    if (!open() || composing() || DismissSpacesModal() || DismissMediaPreview())
+      return;
     if (open() && section_ == LibrarySection::kSpaces) {
       if (download_action_)
         download_action_(download_context_, DownloadLibraryAction::kClose, L"");
@@ -1244,7 +1278,7 @@ class LibraryView {
         media_panel_.Query(text);
       else if (downloads_open())
         SendDownload(DownloadLibraryAction::kSearch, text.c_str());
-      else if (open())
+      else if (open() && section_ == LibrarySection::kArchive)
         Send(ArchiveAction::kSearch, text.c_str());
     });
     search_header_.ColumnSpacing(0);
@@ -2127,18 +2161,21 @@ class LibraryView {
   }
 
   void FocusSearchWhenReady() {
-    if (section_ == LibrarySection::kSpaces && spaces_manager_.bound()) {
-      spaces_manager_.Focus();
-      return;
-    }
     CancelSearchFocus();
     const auto root = root_.XamlRoot();
     if (!open_ || !root)
       return;
+    const bool spaces =
+        section_ == LibrarySection::kSpaces && spaces_manager_.bound();
     if (!focus_owner_) {
-      search_.Focus(FocusState::Programmatic);
+      if (spaces)
+        spaces_manager_.Focus();
+      else
+        search_.Focus(FocusState::Programmatic);
       return;
     }
+    const auto target = spaces ? spaces_manager_.Root().as<FrameworkElement>()
+                               : search_.as<FrameworkElement>();
     using Input::FocusManager;
     const auto focused = FocusManager::GetFocusedElement(root);
     const auto previous = focused
@@ -2146,30 +2183,49 @@ class LibraryView {
                               : weak_ref<Windows::Foundation::IInspectable>{};
     const auto selected = section_;
     const auto trigger =
-        make_weak(selected == LibrarySection::kMedia       ? media_section_
+        make_weak(spaces                                   ? spaces_section_
+                  : selected == LibrarySection::kMedia     ? media_section_
                   : selected == LibrarySection::kDownloads ? downloads_section_
                                                            : archive_section_);
     search_focus_ticket_ = std::make_shared<int>(0);
     const auto ticket = std::weak_ptr<int>(search_focus_ticket_);
     const auto focus = [this, ticket, life = std::weak_ptr<int>(lifetime_),
-                        field = make_weak(search_), root, previous, trigger,
-                        selected, had_focus = static_cast<bool>(focused),
+                        field = make_weak(target), root, previous, trigger,
+                        spaces, native_focus = GetFocus(), selected,
+                        had_focus = static_cast<bool>(focused),
                         owner = focus_owner_] {
       if (life.expired() || ticket.expired())
         return;
       try {
-        const auto search = field.get();
-        if (!open_ || section_ != selected || !search || search != search_ ||
-            !search.IsLoaded() || search.XamlRoot() != root ||
-            focus_owner_ != owner ||
-            (owner && (GetForegroundWindow() != owner ||
-                       !IsWindowVisible(owner) || !IsWindowEnabled(owner))))
+        const auto target = field.get();
+        const auto eligible = [&] {
+          return !life.expired() && !ticket.expired() && open_ &&
+                 section_ == selected && !composing() && target &&
+                 target.IsLoaded() && target.XamlRoot() == root &&
+                 focus_owner_ == owner && GetForegroundWindow() == owner &&
+                 IsWindowVisible(owner) && IsWindowEnabled(owner) &&
+                 !IsIconic(owner) && !GetCapture();
+        };
+        if (!eligible())
+          return;
+        target.UpdateLayout();
+        if (!eligible())
           return;
         const auto popups =
             Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root);
         if (life.expired() || ticket.expired())
           return;
+        // Live split pages keep their divider popups mounted. Only the
+        // presenting window can identify its own idle controls.
+        const auto idle_split = media_open() && !blocks_page()
+                                    ? idle_split_popup_
+                                    : IdleSplitPopup{};
         for (const auto& popup : popups) {
+          const bool idle = idle_split && idle_split(owner, popup);
+          if (!eligible())
+            return;
+          if (idle)
+            continue;
           const auto tooltip = popup.Child().try_as<ToolTip>();
           if (life.expired() || ticket.expired() || !tooltip)
             return;
@@ -2181,17 +2237,46 @@ class LibraryView {
             return;
         }
         const auto current = FocusManager::GetFocusedElement(root);
-        if (life.expired() || ticket.expired())
+        if (!eligible() ||
+            (media_open() && GetFocus() != native_focus &&
+             current != trigger.get()) ||
+            (current != target && current != trigger.get() &&
+             (static_cast<bool>(current) != had_focus ||
+              current != previous.get()) &&
+             (current || !takeover())))
           return;
-        if (current != search && current != trigger.get() &&
-            (static_cast<bool>(current) != had_focus ||
-             current != previous.get()))
-          return;
-        if (life.expired() || ticket.expired() || section_ != selected)
-          return;
+        // Disabling the invoking control can leave keyboard focus on the
+        // Island's input site with no focused XAML control.
+        if (takeover()) {
+          if (const auto island = root.ContentIsland()) {
+            const auto controller =
+                Microsoft::UI::Input::InputFocusController::GetForIsland(
+                    island);
+            if (!controller || !eligible() || !controller.TrySetFocus() ||
+                !eligible())
+              return;
+          }
+        }
         CancelSearchFocus();
-        if (current != search)
-          search.Focus(FocusState::Programmatic);
+        if (spaces) {
+          spaces_manager_.Focus();
+          return;
+        }
+        const auto search = search_;
+        if (current != search || search.FocusState() == FocusState::Unfocused) {
+          const auto text = search.Text();
+          const auto start = search.SelectionStart();
+          const auto length = search.SelectionLength();
+          const auto revision = content_generation_;
+          if (search.Focus(FocusState::Programmatic) && !life.expired() &&
+              open_ && section_ == selected &&
+              content_generation_ == revision && !composing() &&
+              search.Text() == text &&
+              FocusManager::GetFocusedElement(root) == search &&
+              (search.SelectionStart() != start ||
+               search.SelectionLength() != length))
+            search.Select(start, length);
+        }
       } catch (const hresult_error& error) {
         OutputDebugStringW(error.message().c_str());
       }
@@ -2208,11 +2293,11 @@ class LibraryView {
       if (!queued)
         CancelSearchFocus();
     };
-    if (search_.IsLoaded())
+    if (target.IsLoaded())
       queue();
     else
       search_loaded_ =
-          search_.Loaded(auto_revoke, [queue](auto&&, auto&&) { queue(); });
+          target.Loaded(auto_revoke, [queue](auto&&, auto&&) { queue(); });
   }
 
   void SetInput(bool enabled) {
@@ -2725,6 +2810,7 @@ class LibraryView {
          media_last_opacity_ = -1;
   std::optional<double> media_resize_start_;
   std::function<void()> media_layout_;
+  IdleSplitPopup idle_split_popup_;
   uint64_t media_close_serial_ = 0, media_close_ = 0;
   bool media_close_accepted_ = false;
   unsigned media_preparing_ = 0;

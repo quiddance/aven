@@ -264,6 +264,14 @@ class PrivateSplitSurface {
   }
   bool InvalidateResize(uint64_t serial) { return resize_.Invalidate(serial); }
 
+  bool OwnsIdlePopup(HWND owner,
+                     const Controls::Primitives::Popup& popup) const {
+    return owner == owner_ && Available() && !sidebar_.DragActive() &&
+           !board_.GestureActive() && !board_.MenuOpen() && !resize_.Active() &&
+           (resize_.OwnsIdlePopup(owner, popup) ||
+            board_.OwnsIdlePopup(owner, popup));
+  }
+
   bool Favicons(std::span<const SidebarFaviconDisplay> rows) {
     std::vector<SidebarFaviconDisplay> copied(rows.begin(), rows.end());
     for (auto& row : copied) {

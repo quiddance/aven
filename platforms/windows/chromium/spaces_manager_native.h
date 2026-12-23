@@ -12,7 +12,7 @@ struct NativeSpacesState {
   std::map<uint64_t, Folder> folders;
   PinnedFolderCallbacks folder_callbacks{};
   std::optional<PinnedLibrarySource> query_source;
-  std::wstring query;
+  DesktopDownloadIndex::LibrarySelection filter;
   std::optional<SpacesManagerSnapshot> snapshot;
   std::map<std::pair<std::string, std::string>, uint64_t> tickets;
   std::vector<content::WebContents::ScopedIgnoreInputEvents> input;
@@ -167,7 +167,7 @@ void UpdateNativeSpaceAccess() {
   }
   if (native_spaces_.query_source && !NativeSpacesQueryCurrent()) {
     native_spaces_.query_source.reset();
-    native_spaces_.query.clear();
+    native_spaces_.filter = {};
   }
   PinnedGlanceController::UpdateAccessAll();
   if (!lifetime)
@@ -880,20 +880,20 @@ bool OpenNativeSpaces() {
   const auto lifetime = weak_factory_.GetWeakPtr();
   const bool handoff = pinned_library_.has_value();
   native_spaces_.query_source.reset();
-  native_spaces_.query.clear();
+  native_spaces_.filter = {};
   const bool same_source =
       handoff && SamePinnedLibrarySource(pinned_library_->source) &&
       IsWorkspaceProfileAccessible(pinned_library_->source.profile) &&
       IsWorkspaceSpaceAccessible(pinned_library_->source.space);
   if (same_source) {
     native_spaces_.query_source = pinned_library_->source;
-    native_spaces_.query =
-        NativeMediaOpen()
-            ? native_media_.query
-            : base::UTF8ToWide(pinned_library_->section ==
-                                       LibrarySection::kArchive
-                                   ? pinned_library_->archive_query
-                                   : pinned_library_->download_query);
+    auto& filter = native_spaces_.filter;
+    filter.profile = pinned_library_->filter.profile;
+    filter.kind = pinned_library_->filter.kind;
+    filter.media_kind = pinned_library_->filter.media_kind;
+    filter.state = pinned_library_->filter.state;
+    filter.query = NativeMediaOpen() ? base::WideToUTF8(native_media_.query)
+                                     : pinned_library_->query;
   } else if (!handoff) {
     auto source = CapturePinnedLibrarySource();
     if (source && SamePinnedLibrarySource(*source) &&
@@ -1030,7 +1030,7 @@ void CloseNativeSpaces(bool restore_focus, bool keep_shell = false) {
   native_spaces_.ax.clear();
   native_spaces_.folders.clear();
   native_spaces_.query_source.reset();
-  native_spaces_.query.clear();
+  native_spaces_.filter = {};
   if (!lifetime)
     return;
   ++pinned_library_serial_;
@@ -1872,7 +1872,7 @@ void RetireNativeSpaces() {
   native_spaces_.opening = 0;
   native_spaces_.folders.clear();
   native_spaces_.query_source.reset();
-  native_spaces_.query.clear();
+  native_spaces_.filter = {};
   native_spaces_.input.clear();
   native_spaces_.ax.clear();
 }

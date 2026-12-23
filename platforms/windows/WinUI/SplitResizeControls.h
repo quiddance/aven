@@ -242,6 +242,19 @@ class SplitResizeControls {
       return h->popup.IsOpen() && child == h->input;
     });
   }
+  bool OwnsIdlePopup(HWND owner,
+                     const Controls::Primitives::Popup& popup) const {
+    if (!owner || owner != owner_ || !root_ || !popup || !popup.IsOpen() ||
+        popup.XamlRoot() != root_ || Active() || GetCapture())
+      return false;
+    const auto child = popup.Child();
+    const auto focused = Input::FocusManager::GetFocusedElement(root_);
+    return child && std::ranges::any_of(handles_, [&](const auto& h) {
+             return h->popup == popup && h->input == child && !h->setting &&
+                    h->input != focused &&
+                    h->input.FocusState() == FocusState::Unfocused;
+           });
+  }
   bool OwnsFocusedPopup(HWND foreground) const {
     const HWND owner = owner_;
     const auto root = root_;
