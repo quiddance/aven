@@ -157,6 +157,13 @@ class AvenView {
         Input::KeyboardAcceleratorPlacementMode::Hidden);
     spaces_.BindClearAvailability(
         [this] { return CanInvokePinnedReturn(native_); });
+    spaces_.BindWebsiteProfileMenu(
+        [this](const MenuFlyout& menu, const Button& anchor,
+               const std::string& id, std::optional<size_t> pane) {
+          library_.AppendWebsiteProfile(menu, anchor, id, pane, [this] {
+            return CanInvokeWebsiteProfile();
+          });
+        });
     using namespace Microsoft::UI::Xaml::Input;
     using Windows::System::VirtualKey;
     using Windows::System::VirtualKeyModifiers;
@@ -1231,6 +1238,17 @@ class AvenView {
   }
   void FolderObserveOutside(const MSG& message) {
     spaces_.FolderObserveOutside(message);
+  }
+
+  bool CanInvokeWebsiteProfile() const {
+    // Dismissing the menu can reveal the hovered pane's own control strip.
+    // Keep it distinct from a competing menu or a live divider gesture.
+    return native_ && GetForegroundWindow() == native_ &&
+           IsWindowEnabled(native_) && !GetCapture() && !library_.open() &&
+           !split_board_.GestureActive() && !split_board_.MenuOpen() &&
+           !split_resize_.Active() && spaces_.PinnedReturnInputAvailable() &&
+           (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+           BrowsingFocusAvailable(true);
   }
 
   bool CanInvokePinnedReturn(HWND owner) const {

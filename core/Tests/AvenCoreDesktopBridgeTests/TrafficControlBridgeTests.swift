@@ -9,6 +9,7 @@ final class TrafficControlBridgeTests: XCTestCase {
         var valid = false
         var fallback = ""
         var preview = ""
+        var testURL = ""
         var unavailable = ""
         var rules: [(id: String, pattern: String, space: String)] = []
         var spaces: [String] = []
@@ -17,11 +18,12 @@ final class TrafficControlBridgeTests: XCTestCase {
         var reentry: Int32?
     }
 
-    private static let state: DesktopTrafficStateVisitor = { context, fallback, _, preview, unavailable, valid in
+    private static let state: DesktopTrafficStateVisitor = { context, fallback, testURL, preview, unavailable, valid in
         let probe = Unmanaged<Probe>.fromOpaque(context!).takeUnretainedValue()
         probe.valid = valid != 0
         probe.fallback = String(cString: fallback)
         probe.preview = String(cString: preview)
+        probe.testURL = String(cString: testURL)
         probe.unavailable = String(cString: unavailable)
         if let draft = probe.draft { probe.reentry = editDesktopTrafficControl(draft, 0, nil, nil) }
     }
@@ -313,6 +315,106 @@ final class TrafficControlBridgeTests: XCTestCase {
             XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
             XCTAssertFalse(try read(draft).unavailable.isEmpty)
             XCTAssertEqual(try Data(contentsOf: path), before)
+        }
+    }
+
+    func testLockHidesUnsavedDestinationsAndTestInputBeforeAnySavedRuleExists() throws {
+        try withWorkspace(configure: { workspace in
+            workspace.version = 2
+            workspace.spaces[1].protection = .init(method: .password)
+        }) { owner, path in
+            let workspace = try XCTUnwrap(owner.rawSnapshot)
+            let identity = try XCTUnwrap(ProtectedSpaceIdentity(workspace.spaces[1]))
+            let handle = Unmanaged.passUnretained(owner).toOpaque()
+            let before = try Data(contentsOf: path)
+            let target = identity.space.uuidString
+            for action: Int32 in [7, 8] {
+                XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+                let draft = try XCTUnwrap(openDesktopTrafficControl(handle, nil))
+                defer { closeDesktopTrafficControl(draft) }
+                XCTAssertEqual(edit(draft, 0), 1)
+                let id = try XCTUnwrap(try read(draft).rules.first?.id)
+                XCTAssertEqual(edit(draft, 6, id, "secret"), 1)
+                XCTAssertEqual(edit(draft, action, id, target), 1)
+                XCTAssertEqual(edit(draft, 9, "", "https://secret.test/"), 1)
+                XCTAssertTrue(try read(draft).valid)
+                owner.protectedAccess.lock(identity.space)
+                let hidden = try read(draft)
+                XCTAssertFalse(hidden.unavailable.isEmpty)
+                XCTAssertTrue(hidden.rules.isEmpty)
+                XCTAssertTrue(hidden.spaces.isEmpty)
+                XCTAssertTrue(hidden.testURL.isEmpty)
+                XCTAssertTrue(hidden.preview.isEmpty)
+                XCTAssertTrue(hidden.fallback.isEmpty)
+                XCTAssertFalse(hidden.valid)
+                XCTAssertNotEqual(saveDesktopTrafficControl(draft, nil), 0)
+            }
+            let locked = try XCTUnwrap(openDesktopTrafficControl(handle, nil))
+            defer { closeDesktopTrafficControl(locked) }
+            XCTAssertFalse(try read(locked).spaces.contains(target))
+            XCTAssertEqual(edit(locked, 8, "", target), 0)
+            XCTAssertEqual(try Data(contentsOf: path), before)
+        }
+    }
+
+    func testStaleDraftCannotReplaceRulesRestoredWhileOpen() throws {
+        try withWorkspace { owner, path in
+            let draft = try XCTUnwrap(openDesktopTrafficControl(Unmanaged.passUnretained(owner).toOpaque(), nil))
+            defer { closeDesktopTrafficControl(draft) }
+            let target = try XCTUnwrap(owner.snapshot?.spaces.last?.id)
+            try owner.mutate {
+                $0.preferences = BrowserPreferences()
+                $0.preferences?.trafficRules = [TrafficRule(pattern: "restored", spaceID: target)]
+            }
+            let before = try Data(contentsOf: path)
+            XCTAssertNotEqual(saveDesktopTrafficControl(draft, nil), 0)
+            XCTAssertFalse(try read(draft).unavailable.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: path), before)
+        }
+    }
+
+    func testOverlappingRulesPreviewAndOpenTheSameSpaceWithExactHostAssignmentAfterRestart() throws {
+        try withWorkspace { owner, path in
+            let current = try XCTUnwrap(owner.snapshot?.spaces.first)
+            let other = try XCTUnwrap(owner.snapshot?.spaces.last)
+            try owner.mutate {
+                var host = TrafficRule(pattern: "example.test", spaceID: current.id)
+                host.match = .host
+                var disabled = TrafficRule(pattern: "example", spaceID: other.id)
+                disabled.enabled = false
+                $0.preferences = BrowserPreferences()
+                $0.preferences?.trafficRules = [disabled, host, TrafficRule(pattern: "example", spaceID: other.id)]
+                $0.websiteProfiles = ["example.test": other.profileID]
+            }
+            let cold = path.deletingLastPathComponent().appendingPathComponent("restart.json")
+            try FileManager.default.copyItem(at: path, to: cold)
+            for session in [owner, try DesktopWorkspace(path: cold.path, supportsProtection: true)] {
+                let handle = Unmanaged.passUnretained(session).toOpaque()
+                let draft = try XCTUnwrap(openDesktopTrafficControl(handle, nil))
+                defer { closeDesktopTrafficControl(draft) }
+                for (url, expected) in [("https://example.test/", other), ("https://sub.example.test/", current)] {
+                    XCTAssertEqual(edit(draft, 9, "", url), 1)
+                    XCTAssertEqual(try read(draft).preview, current.name)
+                    let probe = Probe()
+                    let context = Unmanaged.passUnretained(probe).toOpaque()
+                    XCTAssertEqual(desktopExternalDestination(handle, nil, url, 1, context, Self.destination), 1)
+                    let route = try XCTUnwrap(probe.destination)
+                    XCTAssertEqual(route.space, current.id.uuidString)
+                    XCTAssertEqual(route.profile, current.profileID.uuidString)
+                    XCTAssertTrue(route.available)
+                    func open(_ ready: String, commit: Int32) -> String? {
+                        let result = desktopExternalPage(
+                            handle, nil, url, route.space, route.profile, ready, commit, nil, nil)
+                        defer { disposeString(result) }
+                        return result.map { String(cString: $0) }
+                    }
+                    let ready = try XCTUnwrap(open("", commit: 0))
+                    XCTAssertEqual(ready, expected.profileID.uuidString)
+                    let tab = try XCTUnwrap(open(ready, commit: 1).flatMap(UUID.init(uuidString:)))
+                    XCTAssertEqual(session.snapshot?.spaces.first?.selectedTabID, tab)
+                    XCTAssertEqual(session.snapshot?.profile(forTab: tab), expected.profileID)
+                }
+            }
         }
     }
 

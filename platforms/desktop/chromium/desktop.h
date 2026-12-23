@@ -1318,6 +1318,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool CanOpenManagerWindow() const;
   bool RebindManagerWebsiteProfile(const std::string& space,
                                    const std::string& id,
+                                   const std::string& target,
                                    base::RepeatingCallback<bool()> current);
   bool ShowManagerTabInNewWindow(const SpacesManagerSnapshot& expected,
                                  const std::string& space,

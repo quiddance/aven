@@ -141,26 +141,69 @@ package struct TrafficRulesDraft {
     package var fallback = "glance"
     package var testURL = ""
 
+    private struct Saved: Equatable {
+        var rules: [TrafficRule]
+        var target: UUID?
+        var glance: Bool
+
+        init(_ workspace: Workspace) {
+            let preferences = workspace.preferences ?? BrowserPreferences()
+            rules = preferences.trafficRules
+            target = preferences.defaultLinkSpaceID
+            glance = preferences.externalLinksInGlance
+        }
+    }
+
+    private var original: Saved?
+    package private(set) var unavailable: String?
+
     package init() {}
 
-    package init(workspace: Workspace, preferences: BrowserPreferences) {
-        rules = preferences.trafficRules.filter { workspace.spaceIndex($0.spaceID) != nil }
+    package init(workspace: Workspace, locked: Set<UUID>) {
+        let saved = Saved(workspace)
+        original = saved
+        rules = saved.rules.filter { workspace.spaceIndex($0.spaceID) != nil }
         // Match externalDestination when older preferences contain both choices.
-        fallback =
-            preferences.externalLinksInGlance ? "glance" : preferences.defaultLinkSpaceID?.uuidString ?? "current"
+        fallback = saved.glance ? "glance" : saved.target?.uuidString ?? "current"
+        self = refreshed(in: workspace, locked: locked)
+    }
+
+    // Check the authoritative routing state, not a projection with protected rules already removed.
+    // Once withdrawn a draft cannot reappear, even if the same Space unlocks again.
+    package func refreshed(in workspace: Workspace, locked: Set<UUID>) -> Self {
+        guard unavailable == nil, let original else { return self }
+        let saved = Saved(workspace)
+        var hidden = Self()
+        if saved.rules.contains(where: { locked.contains($0.spaceID) })
+            || saved.target.map(locked.contains) == true
+            || rules.contains(where: { locked.contains($0.spaceID) })
+            || UUID(uuidString: fallback).map(locked.contains) == true
+        {
+            hidden.unavailable = "Unlock protected Spaces to edit Traffic Control."
+        } else if saved != original {
+            hidden.unavailable = "Routing settings changed. Reopen Traffic Control to see the latest rules."
+        } else {
+            return self
+        }
+        return hidden
     }
 
     package func isValid(in workspace: Workspace) -> Bool {
-        rules.allSatisfy { !BrowserEditorInput.name($0.pattern).isEmpty && workspace.spaceIndex($0.spaceID) != nil }
+        let validFallback =
+            fallback == "glance" || fallback == "current"
+            || workspace.spaces.contains { $0.id.uuidString == fallback }
+        return unavailable == nil && original != nil && validFallback
+            && rules.allSatisfy {
+                !BrowserEditorInput.name($0.pattern).isEmpty && workspace.spaceIndex($0.spaceID) != nil
+            }
     }
 
     package func preview(in workspace: Workspace) -> String? {
-        guard let url = URL(string: testURL), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        guard unavailable == nil, let url = URL(string: testURL),
+            ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
             url.host?.isEmpty == false
         else { return nil }
-        if let rule = rules.first(where: { $0.matches(url) }), let index = workspace.spaceIndex(rule.spaceID) {
-            return workspace.spaces[index].name
-        }
+        if let target = workspace.trafficSpace(for: url, rules: rules) { return target.name }
         return fallback == "glance"
             ? "Glance"
             : workspace.spaces.first { $0.id.uuidString == fallback }?.name ?? "Current Space"
@@ -172,10 +215,13 @@ package struct TrafficRulesDraft {
         }
     }
 
-    package func apply(to preferences: inout BrowserPreferences) {
+    package func applying(in workspace: Workspace, locked: Set<UUID>) -> BrowserPreferences? {
+        guard refreshed(in: workspace, locked: locked).isValid(in: workspace) else { return nil }
+        var preferences = workspace.preferences ?? BrowserPreferences()
         preferences.trafficRules = rules
         preferences.externalLinksInGlance = fallback == "glance"
         preferences.defaultLinkSpaceID = UUID(uuidString: fallback)
+        return preferences
     }
 }
 

@@ -57,7 +57,7 @@ struct TrafficControlTest {
   struct State {
     std::vector<Rule> rules{{"first", "one"}, {"second", "two"}};
     bool allowed = true, refuse_save = false, close_in_visit = false,
-         locked = false;
+         locked = false, work_available = true;
     int opens = 0, closes = 0, writes = 0;
     TrafficControl* editor = nullptr;
   };
@@ -83,6 +83,7 @@ struct TrafficControlTest {
                 value.locked ? 0 : 1);
           if (!value.locked) {
             space(sink, "space", "Personal", "profile", 1);
+            space(sink, "work", "Work", "work-profile", value.work_available);
             for (const auto& row : value.rules)
               rule(sink, row.id.c_str(), row.match, row.pattern.c_str(),
                    "space", 1);
@@ -99,6 +100,10 @@ struct TrafficControlTest {
           const auto found =
               std::ranges::find(value.rules, std::string(id), &Rule::id);
           switch (action) {
+            case AVEN_TRAFFIC_SPACE:
+              if (!value.work_available)
+                return 0;
+              break;
             case AVEN_TRAFFIC_PATTERN:
               if (found == value.rules.end())
                 return 0;
@@ -211,6 +216,14 @@ struct TrafficControlTest {
                 order.Visibility() == Visibility::Visible &&
                 field.VerticalAlignment() == VerticalAlignment::Center,
             "Rule actions must not stretch the pattern field");
+      Check(destination.Items().Size() == 2, "Missing initial Space choices");
+      state.work_available = false;
+      destination.SelectedIndex(1);
+      Check(destination.Items().Size() == 1 &&
+                TrafficControl::Choice(destination) == "space" &&
+                editor.fallback_.Items().Size() == 3 &&
+                editor.error_.Visibility() == Visibility::Visible,
+            "Refused Space stayed selected or exposed a locked destination");
       field.Text(L"edited draft");
       TrafficControl::ArrangeRule(second, true);
       Check(Grid::GetRow(destination) == 1 && Grid::GetRow(order) == 1 &&

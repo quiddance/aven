@@ -20,7 +20,7 @@ import Foundation
         }
         private var verifiedPayloads: [Foundation.UUID: ProtectedSpacePayload] = [:]
         private var withdrawnPayloads: [Foundation.UUID: WithdrawnPayload] = [:]
-        private var recoveringProfiles: Set<Foundation.UUID> = []
+        private var recoveryTargets: [Foundation.UUID: ProtectedSpacePayload] = [:]
         struct Removal {
             let request: DesktopSpaceAuthentication
             let payload: ProtectedSpacePayload
@@ -88,7 +88,7 @@ import Foundation
         }
 
         func retire(_ profile: Foundation.UUID) {
-            recoveringProfiles.remove(profile)
+            recoveryTargets[profile] = nil
             if let mount = mounts.removeValue(forKey: profile) { CloseHandle(mount.handle) }
         }
 
@@ -107,7 +107,7 @@ import Foundation
         func recoveryPending(_ profile: Foundation.UUID) -> Bool {
             guard let retained = withdrawnPayloads[profile] else { return false }
             guard let verified = verifiedPayloads[profile] else { return true }
-            return !Self.samePayload(retained.payload, verified)
+            return retained.payload != verified
         }
 
         func finishRetirement(_ profile: Foundation.UUID) -> Bool {
@@ -119,8 +119,8 @@ import Foundation
         }
 
         func completeRecovery(_ profile: Foundation.UUID) {
-            guard recoveringProfiles.contains(profile), !recoveryPending(profile) else { return }
-            recoveringProfiles.remove(profile)
+            guard recoveryTargets[profile] != nil, !recoveryPending(profile) else { return }
+            recoveryTargets[profile] = nil
             withdrawnPayloads.removeValue(forKey: profile)
         }
 
@@ -149,12 +149,6 @@ import Foundation
             else { return false }
             try retainWithdrawnPayload(ProtectedSpacePayload(workspace: workspace, space: id), identity: identity)
             return true
-        }
-
-        private static func samePayload(_ left: ProtectedSpacePayload, _ right: ProtectedSpacePayload) -> Bool {
-            left.space == right.space && left.profile == right.profile && left.archive == right.archive
-                && left.glances == right.glances && left.navigation == right.navigation
-                && left.trafficRules == right.trafficRules
         }
 
         func contains(_ profile: Foundation.UUID) -> Bool { mounts[profile] != nil }
@@ -199,12 +193,11 @@ import Foundation
                 ProtectedSpacePayload.self,
                 from: read(mount, name: "Space.json", limit: WorkspaceRestorePolicy.maximumBackupSize))
             if let retained = withdrawnPayloads[identity.profile] {
-                let expected = verifiedPayloads[identity.profile].map { Self.samePayload(payload, $0) } ?? false
-                guard retained.identity == identity, expected || Self.samePayload(payload, retained.payload)
+                guard retained.identity == identity,
+                    payload == verifiedPayloads[identity.profile] || payload == retained.payload
                 else { throw WorkspaceStatus.invalid }
                 // Only this newly admitted, identity-bound mount may receive RAM
                 // retained after withdrawal. Unexpected disk changes are refused.
-                recoveringProfiles.insert(identity.profile)
                 rememberVerifiedPayload(payload)
                 return retained.payload
             }
@@ -212,19 +205,33 @@ import Foundation
             return payload
         }
 
+        func restore(_ identity: ProtectedSpaceIdentity, in workspace: Workspace) throws -> Workspace {
+            let saved = try payload(identity)
+            let restored = try saved.restoring(in: workspace)
+            if withdrawnPayloads[identity.profile] != nil {
+                recoveryTargets[identity.profile] = try saved.rebasedForRecovery(in: restored)
+            }
+            return restored
+        }
+
         func snapshot(_ workspace: Workspace) throws -> Workspace {
             guard accepts(workspace) else { throw WorkspaceStatus.unsupported }
             for space in workspace.unsealedSpaces {
                 let payload = try ProtectedSpacePayload(workspace: workspace, space: space)
                 if let retained = withdrawnPayloads[payload.profile.id] {
-                    guard Self.samePayload(payload, retained.payload) else { throw WorkspaceStatus.invalid }
-                    if !recoveringProfiles.contains(payload.profile.id) { continue }
+                    let target = recoveryTargets[payload.profile.id]
+                    guard payload == (target ?? retained.payload) else { throw WorkspaceStatus.invalid }
+                    if target == nil { continue }
                 }
                 guard let mount = mounts[payload.profile.id] else { throw WorkspaceStatus.unsupported }
                 try validate(mount, profile: payload.profile.id)
                 let data = try JSONEncoder().encode(payload)
                 guard data.count <= WorkspaceRestorePolicy.maximumBackupSize else { throw WorkspaceStatus.invalid }
                 try write(data, mount: mount)
+                if let retained = withdrawnPayloads[payload.profile.id] {
+                    withdrawnPayloads[payload.profile.id] = WithdrawnPayload(
+                        identity: retained.identity, payload: payload)
+                }
                 rememberVerifiedPayload(payload)
             }
             return try workspace.sealingSpaces(
@@ -500,7 +507,7 @@ extension DesktopWorkspace {
                     guard request.purpose == .unlock || request.purpose == .removeProtection else {
                         throw WorkspaceStatus.invalid
                     }
-                    let restored = try storage.payload(request.identity).restoring(in: original)
+                    let restored = try storage.restore(request.identity, in: original)
                     try mutate(in: primaryWindowID, changingProtection: request.identity.space) { $0 = restored }
                 }
                 storage.completeRecovery(request.identity.profile)

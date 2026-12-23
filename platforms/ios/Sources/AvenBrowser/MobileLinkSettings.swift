@@ -54,35 +54,46 @@
         @State private var problem: String?
         let close: () -> Void
 
+        // This client has no protected Space unlock capability.
+        private var locked: Set<UUID> { Set(store.workspace.spaces.filter { $0.protection != nil }.map(\.id)) }
+        private var destinations: [AvenSpace] { store.workspace.spaces.filter { $0.protection == nil } }
+
         var body: some View {
+            let current = draft.refreshed(in: store.workspace, locked: locked)
             NavigationStack {
-                Form {
-                    Section {
-                        ForEach($draft.rules) { rule in
-                            ruleView(rule)
-                        }
-                        Button("Add Rule", systemImage: "plus") {
-                            draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
-                        }
-                    } header: {
-                        Text("Rules")
-                    } footer: {
-                        Text("Aven uses the first enabled rule that matches.")
-                    }
-                    Section {
-                        Picker("For all other links", selection: $draft.fallback) {
-                            Text("Glance").tag("glance")
-                            Text("Current Space").tag("current")
-                            ForEach(store.workspace.spaces) { space in
-                                Text(space.name).tag(space.id.uuidString)
+                Group {
+                    if let reason = current.unavailable {
+                        Text(reason)
+                    } else {
+                        Form {
+                            Section {
+                                ForEach($draft.rules) { rule in
+                                    ruleView(rule)
+                                }
+                                Button("Add Rule", systemImage: "plus") {
+                                    draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
+                                }.disabled(locked.contains(store.space.id))
+                            } header: {
+                                Text("Rules")
+                            } footer: {
+                                Text("Aven uses the first enabled rule that matches.")
                             }
-                        }
-                        TextField("Test a URL", text: $draft.testURL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if let destination = draft.preview(in: store.workspace) {
-                            LabeledContent("Opens in", value: destination)
+                            Section {
+                                Picker("For all other links", selection: $draft.fallback) {
+                                    Text("Glance").tag("glance")
+                                    Text("Current Space").tag("current")
+                                    ForEach(destinations) { space in
+                                        Text(space.name).tag(space.id.uuidString)
+                                    }
+                                }
+                                TextField("Test a URL", text: $draft.testURL)
+                                    .keyboardType(.URL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                if let destination = draft.preview(in: store.workspace) {
+                                    LabeledContent("Opens in", value: destination)
+                                }
+                            }
                         }
                     }
                 }
@@ -91,10 +102,13 @@
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save", action: save).disabled(!draft.isValid(in: store.workspace))
+                        Button("Save", action: save).disabled(!current.isValid(in: store.workspace))
                     }
                 }
-                .onAppear { draft = TrafficRulesDraft(workspace: store.workspace, preferences: store.preferences) }
+                .onAppear { draft = TrafficRulesDraft(workspace: store.workspace, locked: locked) }
+                .onChange(of: current.unavailable) { _, reason in
+                    if reason != nil { draft = current }
+                }
                 .modifier(MobileSettingsErrorAlert(problem: $problem))
             }
         }
@@ -114,7 +128,7 @@
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Picker("Space", selection: rule.spaceID) {
-                    ForEach(store.workspace.spaces) { Text($0.name).tag($0.id) }
+                    ForEach(destinations) { Text($0.name).tag($0.id) }
                 }
                 HStack {
                     Button("Move Rule Up", systemImage: "arrow.up") { move(id, by: -1) }
@@ -137,7 +151,8 @@
 
         private func save() {
             do {
-                try store.updateGeneralPreferences { draft.apply(to: &$0) }
+                guard let updated = draft.applying(in: store.workspace, locked: locked) else { return }
+                try store.updateGeneralPreferences { $0 = updated }
                 close()
             } catch {
                 problem = error.localizedDescription

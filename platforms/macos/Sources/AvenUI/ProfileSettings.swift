@@ -218,66 +218,78 @@ struct TrafficSettings: View {
     @ObservedObject var store: AvenStore
     @Environment(\.dismiss) private var dismiss
     @State private var draft = TrafficRulesDraft()
-    private var invalid: Bool { !draft.isValid(in: store.presentationWorkspace) }
+    private var locked: Set<UUID> {
+        Set(store.workspace.spaces.filter { store.isSpaceLocked($0.id) }.map(\.id))
+    }
+    private var destinations: [AvenSpace] { store.presentationWorkspace.spaces.filter { !store.isSpaceLocked($0.id) } }
+
     var body: some View {
+        let current = draft.refreshed(in: store.workspace, locked: locked)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Traffic Control").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text("Links from other apps follow the first matching rule, from top to bottom.")
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                Text("Routing rules").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button {
-                    draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
-                } label: {
-                    Label("Add Rule", avenSymbol: "plus")
-                }
-            }
-            Group {
-                if draft.rules.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(avenSymbol: "arrow.triangle.branch", size: 22).foregroundStyle(.tint)
-                            .accessibilityHidden(true)
-                        Text("No routing rules").font(.headline)
-                        Text("Links use the default destination below.").font(.callout).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).settingsSurface()
-                } else {
-                    ScrollView {
-                        ruleList
-                    }.settingsSurface()
-                }
-            }.frame(minHeight: 150)
-            SettingsGroup {
+            if let reason = current.unavailable {
+                Text(reason).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 HStack {
-                    Text("For all other links")
+                    Text("Routing rules").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Picker("Default destination", selection: $draft.fallback) {
-                        Text("Glance").tag("glance")
-                        Text("Current Space").tag("current")
-                        ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id.uuidString) }
-                    }.frame(width: 220).labelsHidden()
+                    Button {
+                        draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
+                    } label: {
+                        Label("Add Rule", avenSymbol: "plus")
+                    }.disabled(store.isSpaceLocked(store.space.id))
                 }
-                TextField("Test a URL…", text: $draft.testURL).textFieldStyle(.roundedBorder)
-                if let destination = draft.preview(in: store.presentationWorkspace) {
-                    Text("Opens in \(destination)").font(.callout).foregroundStyle(.secondary)
+                Group {
+                    if draft.rules.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(avenSymbol: "arrow.triangle.branch", size: 22).foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                            Text("No routing rules").font(.headline)
+                            Text("Links use the default destination below.").font(.callout).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity).settingsSurface()
+                    } else {
+                        ScrollView {
+                            ruleList
+                        }.settingsSurface()
+                    }
+                }.frame(minHeight: 150)
+                SettingsGroup {
+                    HStack {
+                        Text("For all other links")
+                        Spacer()
+                        Picker("Default destination", selection: $draft.fallback) {
+                            Text("Glance").tag("glance")
+                            Text("Current Space").tag("current")
+                            ForEach(destinations) { Text($0.name).tag($0.id.uuidString) }
+                        }.frame(width: 220).labelsHidden()
+                    }
+                    TextField("Test a URL…", text: $draft.testURL).textFieldStyle(.roundedBorder)
+                    if let destination = draft.preview(in: store.presentationWorkspace) {
+                        Text("Opens in \(destination)").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                 Button("Save") {
-                    guard !invalid else { return }
-                    store.updatePreferences { draft.apply(to: &$0) }
+                    guard let updated = draft.applying(in: store.workspace, locked: locked) else { return }
+                    store.updatePreferences { $0 = updated }
                     dismiss()
-                }.keyboardShortcut(.defaultAction).disabled(invalid)
+                }.keyboardShortcut(.defaultAction).disabled(!current.isValid(in: store.workspace))
             }
         }
         .padding(24)
         .frame(width: 760, height: 530)
         .background { SettingsBackdrop(themeColor: store.space.themeColor).ignoresSafeArea() }
-        .onAppear { draft = TrafficRulesDraft(workspace: store.workspace, preferences: store.preferences) }
+        .onAppear { draft = TrafficRulesDraft(workspace: store.workspace, locked: locked) }
+        .onChange(of: current.unavailable) { _, reason in
+            if reason != nil { draft = current }
+        }
     }
 
     private var ruleList: some View {
@@ -292,7 +304,7 @@ struct TrafficSettings: View {
                         .textFieldStyle(.roundedBorder)
                     Image(avenSymbol: "arrow.right").foregroundStyle(.secondary)
                     Picker("Space", selection: $rule.spaceID) {
-                        ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id) }
+                        ForEach(destinations) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(width: 145)
                     VStack(spacing: 0) {
                         Button {

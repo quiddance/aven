@@ -315,6 +315,8 @@ class SettingsWindow {
     if (IsShortcutEditing(command))
       return PerformShortcutEditing(window_.Content().as<FrameworkElement>(),
                                     command);
+    if (DismissTraffic())
+      return true;
     if (command == "dismissFeature" && settings_header_ &&
         settings_header_->DismissSearch())
       return true;
@@ -1515,6 +1517,15 @@ class SettingsWindow {
     }
     traffic_ = std::move(next);
     traffic_launcher_.IsEnabled(false);
+  }
+
+  bool DismissTraffic() {
+    if (!traffic_)
+      return false;
+    // Keep the shortcut in the dialog during composition and while its
+    // Closed handler is waiting to restore focus to the launcher.
+    traffic_->Dismiss();
+    return true;
   }
 
   void CloseTraffic() {
@@ -2976,6 +2987,8 @@ class SettingsWindow {
     shortcut.Invoked(
         [this, request = CloseFromControl()](auto&&, const auto& args) {
           args.Handled(true);
+          if (DismissTraffic())
+            return;
           if (args.KeyboardAccelerator().Key() == Windows::System::VirtualKey::Escape &&
               settings_header_ && settings_header_->DismissSearch())
             return;
@@ -2985,10 +2998,6 @@ class SettingsWindow {
             return;
           if (search_remove_dialog_) {
             search_remove_dialog_.Hide();
-            return;
-          }
-          if (traffic_) {
-            traffic_->Dismiss();
             return;
           }
           if (website_dialog_) {

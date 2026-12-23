@@ -248,6 +248,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var glances: [GlanceRecord]?
     package var tabNavigation: [UUID: TabNavigation]?
     package var unsealedSpaces = Set<UUID>()
+    // Preserve gaps between visible rules while other Spaces remain sealed. Never encoded.
+    var partialTrafficOrder: [UUID: ProtectedSpacePayload.RulePosition] = [:]
     package var webKitNavigation: [UUID: WebKitNavigationTrail]?
     package var mobileExtensionInstallations: [MobileExtensionInstallation]?
     public var regularWindowStates: [RegularWindowState]?

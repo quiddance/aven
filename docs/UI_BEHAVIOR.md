@@ -5155,8 +5155,10 @@ refreshes the external Glance switch in Links. A blank pattern, even on
 a disabled rule, an unavailable destination or unfinished text composition
 prevents saving. A write failure leaves the draft open. If protected rules
 become unavailable, the editor hides the rules and asks the user to
-unlock and reopen. **Cancel** and Escape discard the draft. Closing the
-dialog restores focus to the launcher.
+unlock and reopen. **Cancel**, Escape and Ctrl+W discard the draft and
+leave Settings open on Links. Closing the dialog returns keyboard focus
+to **Manage Traffic Control**. During text composition, a dismissal
+shortcut stays in the editor.
 
 The Windows dialog places **Add Rule** beside the matching instructions.
 The list grows with its contents up to 240 DIPs, then scrolls above the
@@ -5224,6 +5226,176 @@ The separate mounted fixture in
 reflow and move controls but was not run independently. Live protected
 Spaces, Narrator, IME composition, light and high-contrast rendering and
 the x64 client remain unverified.
+
+#### Windows routing after lock and unlock — 23 December 2026 source candidate
+
+In **Settings → Links → Traffic Control → Manage**, locked Spaces are absent
+from the rule and fallback pickers. If a Space locks or disappears while a
+picker is open, the rejected choice returns to the accepted selection and
+the existing polite inline error explains what happened. The same rows,
+scroll container and keyboard order stay in use. When a saved or draft
+destination locks, the editor withdraws the rules, test data and Save
+action and asks for unlock. If saved routing changes elsewhere, including
+rules restored by unlocking, the dialog asks to reopen instead of writing
+an obsolete draft over the new rules. The Settings shortcut handler and
+the dialog both dismiss only Traffic Control on Escape or Ctrl+W.
+Reorder focus, layout and native motion and reduced-motion behavior
+remain unchanged.
+
+Traffic Control chooses a Space before Website Profiles applies the
+exact-host assignment to an ordinary page. A Host rule for example.test
+also matches sub.example.test, while the website assignment for example.test
+leaves that subdomain in the destination Space's profile. A known locked
+target still requires access. On a cold start rules inside sealed storage
+cannot participate in matching until unlocked. Newly saved encrypted
+payloads keep each Space's rule positions, so unlocking restores precedence
+across overlapping rules independently of unlock order. The first new
+rule appended while another Space is sealed follows the existing rules
+both at unlock and after restart. Removing an ordinary rule preserves
+the relative order of the surviving rules, including protected ones
+before another ordinary rule. The encrypted payload records ordinary
+rule identifiers and the order among private rules. The public workspace
+contains no positions, counts or identifiers for sealed rules.
+If separate edits put rules in the same position between ordinary rules,
+Aven breaks the tie by stable rule identity. Simply unlocking a Space
+with rules before that ordinary rule cannot change the tie. When the
+user adds or reorders visible rules, the saved order survives removing
+an intervening ordinary rule later, even if another Space stayed sealed
+during the edit. Older payloads without positions retain the previous
+append behavior until saved again.
+
+Windows retains the 14 December decision to omit the URL tester.
+The shared preview used by macOS and iOS now skips removed rule targets
+just like actual routing. All clients reject Save for a deleted named
+fallback, even when the rules themselves are valid.
+
+The macOS and iOS Traffic Control sheets now replace a stale or locked
+draft, including the Test URL and preview, with an explanation and
+disable Save. Cancel remains available. Reopening starts from current
+settings. The destination pickers exclude locked Spaces and Add Rule
+is disabled for a locked current Space. iOS has no protected Space unlock
+capability. Existing keyboard, focus and motion behavior otherwise remains
+unchanged. The shared draft checks the latest saved rules, fallback and
+access again at Save.
+
+If Windows loses a protected volume before saving, recovery still requires
+an exact match to the last verified or retained payload on disk. When
+ordinary rules changed during the interruption, Aven recalculates placement
+against the surviving ordinary rules while preserving private rule order.
+It checks all other retained contents before writing the recovered payload.
+
+Behavior and implementation sources reviewed on 23 December 2026 were
+[QUI-66](https://linear.app/quiddance/issue/QUI-66), the Windows decision
+above, Aven revision `4f347138` and its macOS `ProfileSettings.swift`
+and `WebsiteProfileSettings.swift`. Shared code lives in
+`Preferences.swift`, `SettingsPresentation.swift`, `ProtectedSpacePayload.swift`,
+`Workspace.swift`, `DesktopEncryptedStorage.swift` and
+`DesktopTrafficControl.swift`. Windows uses `WinUI/TrafficControl.h` and
+`WinUI/SettingsWindow.h`. In the 23 December Windows guest checks
+`wave-route6` and `wave-route8`, Escape closed Settings after saving
+reordered rules, canceling a second edit and editing again. The host
+regression `Tests/traffic_control_escape_test.py` covers both shortcut
+paths, composition and the deferred return to the launcher.
+Apple clients use `AvenUI/ProfileSettings.swift` and
+`AvenBrowser/MobileLinkSettings.swift`. No third-party research or new
+assets were used.
+
+For the earlier routing draft, 55 focused Core and desktop bridge checks
+passed on macOS, including `TrafficControlTests.swift` and
+`TrafficControlBridgeTests.swift`.
+They compare preview, Space, selected tab and profile in memory and
+after reopening a fixture. They also cover stale drafts, protected
+payload round trips, partial edits with one Space sealed, all six unlock
+orders for three tied rules, locked destinations, legacy data and recovery
+after an ordinary rule is removed. The macOS sheet type-checked with
+SwiftUI and Core against test doubles for its app dependencies. Neither
+Apple app ran. Twelve Windows activation, Links and Glance host checks
+passed with controlled peers.
+The updated mounted fixture in `platforms/windows/Tests/traffic_control_test.cpp`,
+a fresh Windows build, cold and warm OS activation, actual encrypted
+mounts, final window and page identity, pointer and keyboard focus,
+Narrator and reduced motion still need Windows verification.
+
+#### Windows sidebar Website Profile — 23 December 2026 source candidate
+
+In a regular window, right-click a tab, pin, Essential, ordinary folder
+tab or individual split pane, or open its context menu from the keyboard.
+Choose **Website Profile**. Spaces Manager offers the same submenu on
+eligible items. Each opening refreshes the available profiles and marks
+the rule for the current address’s exact host. A pin can be away from its
+saved home, and the loaded page can still use a different profile from the
+checked rule. **No Website Rule** indicates that the host has no override.
+The named, checked items use WinUI’s menu layout, keyboard navigation,
+Escape dismissal, focus return and system motion settings. No global
+shortcut, extra animation or reduced-motion transition is added.
+
+Choosing an item closes its sidebar menu, including when using the
+UI Automation Toggle action. After dismissal the sidebar checks that the
+same tab and window still accept the choice. A split pane’s own hover
+controls can reappear as the menu closes. They leave the choice intact.
+A competing menu, drag or resize cancels the pending choice. Aven saves the host rule
+and applies it to the addressed tab. A live page that needs a different
+profile reopens at its current address after any required leave-page
+confirmation. The split keeps its other pages, layout, proportions and
+selected pane. A pin keeps its home
+and position. Pages saved without a live document can load in the chosen
+profile when next selected. Canceling the leave-page prompt keeps the
+original page and the saved rule. If another window reassigns the host
+while the prompt is open, accepting the earlier prompt leaves the original
+page in place. The later rule remains saved. When two windows display the
+same split, a replacement pane follows the current eligible window as
+focus moves during loading. It leaves a selected sibling active.
+If a profile cannot load immediately, the saved rule can also outlive
+that failed switch. **No Website Rule** removes the override while leaving
+the loaded page in its current profile.
+
+Only eligible HTTP and HTTPS pages in unprotected Spaces offer this
+command. Private tabs, local files, managed Live Folder items, Folios,
+source-profile links, pending web links, addresses with credentials and
+the Chrome Web Store are excluded. The action rechecks the menu owner,
+tab and saved revision. A stale choice cannot retarget a changed pane.
+Protected destinations stay out of the profile picker.
+
+Sources reviewed on 23 December 2026 include
+[QUI-66](https://linear.app/quiddance/issue/QUI-66), Aven Windows revisions
+`2df40d1f` and `0cf922cf`, and the macOS tab menu and assignment in
+`TabSidebar.swift` and `AvenStore.swift` at `49e2c018`. The shared
+`WebsiteProfile.swift` and `BrowserPresentation.swift` rules feed
+`DesktopSpacesManager.swift`. The replacement in `WorkspaceBridge.swift`
+requires the original choice to match the current rule at save time.
+Windows wires `SidebarSpaces.h` through
+`AvenView.h` and `LibraryView.h` to `SpacesManager.h`. The Windows host
+in `spaces_manager_native.h` and the desktop loader in `desktop.cc`
+recheck the request, live page and split ownership. In the 23 December
+Windows guest checks `route9` and `route12`, a UI Automation toggle
+failed to apply the pending choice. After explicit menu dismissal,
+`route15` identified the remaining popups as the pane controls, a tooltip
+and the resize slider. The sidebar now uses the browser’s existing popup
+ownership checks and rejects active gestures. No third-party research or new assets were used.
+
+On this candidate, 136 focused Core and desktop bridge tests passed on
+macOS. They cover Links, Traffic Control, protected Spaces, Glance, saved
+profiles, restored pages, Live Folder websites, splits and Spaces Manager.
+`TrafficControlTests.swift` exercises deletion with a surviving ordinary
+rule and the first private append in a partially sealed workspace, both
+live and after restart in either unlock order. It also checks all six
+unlock orders for three independently edited Spaces with one or two
+private rules before an ordinary rule and two tied rules after it.
+Further cases cover a reordered draft after deletion and restart,
+and recovery of a retained payload whose earlier positions now overlap.
+`SpacesManagerTests.swift` exercises stale requests, current-host
+eligibility and replacement of a selected or background split pin away
+from home. It also checks competing profile choices during consent and
+the shared decision about which window should display a pending pane
+as focus changes. On macOS the isolated `profile_split_owner_test.py`
+peer passed 16 checks of the desktop loader under AddressSanitizer and
+UndefinedBehaviorSanitizer. The simulated windows change focus, pane
+selection or access during page creation. The mounted `WebsiteProfileMenu`
+fixture in
+`platforms/windows/Tests/sidebar_spaces_test.cpp` checks pane selection,
+checkmark refresh and stale or unavailable choices. The mounted fixture,
+Windows navigation and unload prompts, keyboard and pointer interaction,
+Narrator and reduced motion still need live verification on this revision.
 
 ### Windows session debugging — 14 December 2026
 

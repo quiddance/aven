@@ -5,36 +5,29 @@ private enum DesktopTrafficEdit: Int32 {
     case add, remove, up, down, enabled, match, pattern, space, fallback, testURL
 }
 
+extension DesktopWorkspace {
+    fileprivate func lockedTrafficSpaces(in workspace: Workspace) -> Set<UUID> {
+        Set(workspace.spaces.filter { !protectedAccess.isAccessible($0) }.map(\.id))
+    }
+}
+
 private final class DesktopTrafficControl {
     weak var owner: DesktopWorkspace?
     let child: UUID?
-    private(set) var needsUnlock = false
     var draft: TrafficRulesDraft
     var visiting = false
 
     init?(owner: DesktopWorkspace, child: UUID?) {
-        guard !owner.visiting, let workspace = owner.commandSnapshot(in: child) else { return nil }
+        guard !owner.visiting, let workspace = owner.rawCommandSnapshot(in: child) else { return nil }
         self.owner = owner
         self.child = child
-        let raw = owner.rawCommandSnapshot(in: child)?.preferences ?? BrowserPreferences()
-        let visible = workspace.preferences ?? BrowserPreferences()
-        needsUnlock = raw.trafficRules != visible.trafficRules || raw.defaultLinkSpaceID != visible.defaultLinkSpaceID
-        draft = TrafficRulesDraft(workspace: workspace, preferences: workspace.preferences ?? BrowserPreferences())
+        draft = TrafficRulesDraft(workspace: workspace, locked: owner.lockedTrafficSpaces(in: workspace))
     }
 
-    func isValid(in workspace: Workspace) -> Bool {
-        refreshProtection(in: workspace)
-        return !needsUnlock && draft.isValid(in: workspace)
-            && (draft.fallback == "glance" || draft.fallback == "current"
-                || workspace.spaces.contains { $0.id.uuidString == draft.fallback })
-    }
-
-    private func refreshProtection(in workspace: Workspace) {
-        let raw = owner?.rawCommandSnapshot(in: child)?.preferences ?? BrowserPreferences()
-        let visible = workspace.preferences ?? BrowserPreferences()
-        if raw.trafficRules != visible.trafficRules || raw.defaultLinkSpaceID != visible.defaultLinkSpaceID {
-            needsUnlock = true
-        }
+    func refresh(_ owner: DesktopWorkspace) -> Bool {
+        guard let workspace = owner.rawCommandSnapshot(in: child) else { return false }
+        draft = draft.refreshed(in: workspace, locked: owner.lockedTrafficSpaces(in: workspace))
+        return true
     }
 
     func edit(_ action: DesktopTrafficEdit, id: String, value: String) -> Bool {
@@ -42,16 +35,17 @@ private final class DesktopTrafficControl {
         else {
             return false
         }
-        refreshProtection(in: workspace)
-        guard !needsUnlock else { return false }
+        guard refresh(owner), draft.unavailable == nil else { return false }
         switch action {
         case .add:
-            guard workspace.spaceIndex(workspace.selectedSpaceID) != nil else { return false }
+            guard owner.spaceIsAccessible(workspace.selectedSpaceID) else { return false }
             draft.rules.append(TrafficRule(pattern: "", spaceID: workspace.selectedSpaceID))
         case .fallback:
             guard
                 value == "glance" || value == "current"
-                    || workspace.spaces.contains(where: { $0.id.uuidString == value })
+                    || workspace.spaces.contains(where: {
+                        $0.id.uuidString == value && owner.protectedAccess.isAccessible($0)
+                    })
             else { return false }
             draft.fallback = value
         case .testURL:
@@ -71,7 +65,7 @@ private final class DesktopTrafficControl {
                 draft.rules[index].match = TrafficMatch.allCases[ordinal]
             case .pattern: draft.rules[index].pattern = value
             case .space:
-                guard let space = UUID(uuidString: value), workspace.spaceIndex(space) != nil else { return false }
+                guard let space = UUID(uuidString: value), owner.spaceIsAccessible(space) else { return false }
                 draft.rules[index].spaceID = space
             default: return false
             }
@@ -140,23 +134,26 @@ public func visitDesktopTrafficControl(
     defer { session.visiting = false }
     var visited = false
     owner.visitSnapshot(in: session.child) { workspace in
+        guard session.refresh(owner) else { return }
+        if let unavailable = session.draft.unavailable {
+            unavailable.withCString { state(context, "", "", "", $0, 0) }
+            visited = true
+            return
+        }
         let draft = session.draft
-        let valid = session.isValid(in: workspace)
+        let valid = draft.isValid(in: workspace)
         draft.fallback.withCString { fallback in
             draft.testURL.withCString { test in
-                (session.needsUnlock ? "" : draft.preview(in: workspace) ?? "").withCString { preview in
-                    (session.needsUnlock ? "Unlock protected Spaces to edit Traffic Control." : "").withCString {
-                        state(context, fallback, test, preview, $0, valid ? 1 : 0)
-                    }
+                (draft.preview(in: workspace) ?? "").withCString { preview in
+                    state(context, fallback, test, preview, "", valid ? 1 : 0)
                 }
             }
         }
-        if session.needsUnlock { visited = true; return }
-        for item in workspace.spaces {
+        for item in workspace.spaces where owner.protectedAccess.isAccessible(item) {
             item.id.uuidString.withCString { id in
                 item.name.withCString { title in
                     item.profileID.uuidString.withCString {
-                        space(context, id, title, $0, owner.spaceIsAccessible(item.id) ? 1 : 0)
+                        space(context, id, title, $0, 1)
                     }
                 }
             }
@@ -187,9 +184,10 @@ public func saveDesktopTrafficControl(
         let session = Unmanaged<DesktopTrafficControl>.fromOpaque(handle).takeUnretainedValue()
         guard !session.visiting, let owner = session.owner else { throw WorkspaceStatus.invalid }
         try owner.mutate(in: session.child ?? owner.primaryWindowID) { workspace in
-            guard session.isValid(in: workspace) else { throw WorkspaceStatus.invalid }
-            var preferences = workspace.preferences ?? BrowserPreferences()
-            session.draft.apply(to: &preferences)
+            guard session.refresh(owner),
+                let preferences = session.draft.applying(
+                    in: workspace, locked: owner.lockedTrafficSpaces(in: workspace))
+            else { throw WorkspaceStatus.invalid }
             workspace.preferences = preferences
         }
         result = .ok

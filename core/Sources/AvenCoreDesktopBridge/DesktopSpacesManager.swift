@@ -24,6 +24,14 @@ enum DesktopSpacesManagerOperation: Int32 {
     case moveLeft, moveRight, createFolder, toggleFolder, renameFolder, folderIcon, removeFolder
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
+    case replaceWebsiteProfile
+}
+
+extension AvenTab {
+    var canSetDesktopWebsiteProfile: Bool {
+        liveItem == nil && folioID == nil && keepsSourceProfile != true && pendingWebNavigation != true
+            && isDesktopPage(url) && assignableWebsiteHost != nil
+    }
 }
 
 extension DesktopWorkspace {
@@ -33,6 +41,19 @@ extension DesktopWorkspace {
     ) throws -> UUID? {
         guard !visiting, revision == expected, commandRevisions(in: window)?.rows == expectedRows else {
             throw WorkspaceStatus.invalid
+        }
+        // A leave-page prompt can outlive a Website Profile choice. This second
+        // operation replaces the tab only if the chosen binding is still current.
+        if operation == .replaceWebsiteProfile {
+            guard let row, let target, let workspace = commandSnapshot(in: window),
+                let index = workspace.spaceIndex(id), workspace.spaces[index].protection == nil,
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == row }),
+                tab.canSetDesktopWebsiteProfile, let source = workspace.profile(forTab: row),
+                profileIsAccessible(target), spaceIsAccessible(id)
+            else { throw WorkspaceStatus.invalid }
+            return try replaceRendererTabForProfile(
+                in: window, tab: row, owningSpace: id, sourceProfile: source,
+                sourceAddress: tab.url.absoluteString, destination: tab.url.absoluteString, expectedTarget: target)
         }
         return try mutate(in: window ?? primaryWindowID) { workspace in
             guard self.revision == expected, self.commandRevisions(in: window)?.rows == expectedRows,
@@ -105,10 +126,12 @@ extension DesktopWorkspace {
                     workspace.selectTab(copied, visitedAt: Date())
                 else { throw WorkspaceStatus.invalid }
                 return copied
+            case .replaceWebsiteProfile:
+                throw WorkspaceStatus.invalid
             case .websiteProfile:
                 let tab = try tab()
-                guard let source = space.tabs.first(where: { $0.id == tab }),
-                    target == nil || self.profileIsAccessible(target!),
+                guard space.protection == nil, let source = space.tabs.first(where: { $0.id == tab }),
+                    source.canSetDesktopWebsiteProfile, target.map(self.profileIsAccessible) ?? true,
                     workspace.setWebsiteProfile(target, for: source.url.absoluteString, isPrivate: false)
                 else { throw WorkspaceStatus.invalid }
                 if let target, workspace.profile(forTab: tab) == target,
@@ -307,7 +330,8 @@ extension Workspace {
             pinnedURL: tab.pinnedDestination?.absoluteString ?? "",
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
-                | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0),
+                | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
+                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

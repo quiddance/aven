@@ -952,7 +952,7 @@ final class DesktopWorkspace {
 
     func replaceRendererTabForProfile(
         in window: UUID?, tab: UUID, owningSpace: UUID, sourceProfile: UUID,
-        sourceAddress: String, destination: String
+        sourceAddress: String, destination: String, expectedTarget: UUID? = nil
     ) throws -> UUID {
         let targetURL = try browserURL(destination)
         return try mutate(
@@ -966,6 +966,7 @@ final class DesktopWorkspace {
             guard
                 case .replace(let target) = workspace.navigationAction(
                     tab: tab, to: targetURL, originatingProfile: sourceProfile, isPrivate: false),
+                expectedTarget == nil || expectedTarget == target,
                 workspace.profiles.contains(where: { $0.id == target }),
                 let replacement = workspace.replaceNavigationTab(
                     tab, url: targetURL, profile: target, webLink: true, visitedAt: Date())

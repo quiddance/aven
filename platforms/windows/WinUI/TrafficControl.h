@@ -181,7 +181,10 @@ class TrafficControl {
           value.unavailable = to_hstring(unavailable);
           value.valid = valid != 0;
         },
-        [](void* sink, const char* id, const char* name, const char*, int32_t) {
+        [](void* sink, const char* id, const char* name, const char*,
+           int32_t available) {
+          if (!available)
+            return;
           static_cast<Snapshot*>(sink)->spaces.push_back(
               {id, to_hstring(name)});
         },
@@ -234,12 +237,17 @@ class TrafficControl {
       Resume();
       return false;
     }
-    if (!edited)
+    if (!edited) {
+      // A destination can lock or disappear between opening the picker and
+      // choosing it. Restore the accepted selection before enabling Save.
+      reset_controls_ = true;
+      Render(id);
       ShowError(
           L"That destination is no longer available. Choose a current Space.");
-    else
-      ShowError(L"");
-    if (rebuild) {
+      return false;
+    }
+    ShowError(L"");
+    if (rebuild || rendered_spaces_ != snapshot_.spaces) {
       Render(id);
       if (action == AVEN_TRAFFIC_ADD && !snapshot_.rules.empty())
         FocusPattern(snapshot_.rules.back().id);
@@ -254,7 +262,7 @@ class TrafficControl {
     } else {
       Validate();
     }
-    return edited;
+    return true;
   }
 
   ComboBox Destination(const hstring& name,

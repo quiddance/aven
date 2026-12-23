@@ -656,6 +656,14 @@ class SidebarSpaces {
     return source && HasDragPointerCapture(source, drag_->pointer);
   }
 
+  using WebsiteProfileMenu = std::function<void(const MenuFlyout&,
+                                                const Button&,
+                                                const std::string&,
+                                                std::optional<size_t>)>;
+  void BindWebsiteProfileMenu(WebsiteProfileMenu menu) {
+    website_profile_menu_ = std::move(menu);
+  }
+
   void BindSpaceSettings(SpaceSettings menu) {
     space_settings_binding_ = std::make_shared<int>(0);
     space_settings_menu_ = std::move(menu);
@@ -7669,6 +7677,8 @@ class SidebarSpaces {
             AddPinnedDuplicateItem(menu, pane.id, button);
           if (split_actions_.query)
             AddPinnedSplitItems(menu, pane.id, button, true);
+          if (website_profile_menu_ && !private_mode_ && !tabs_only_)
+            website_profile_menu_(menu, button, row.id, index);
           if (resolve_selection_)
             AppendSelectionToggle(menu, pane.id, false);
           button.ContextFlyout(menu.Items().Size() ? menu : nullptr);
@@ -9478,6 +9488,8 @@ class SidebarSpaces {
       AddPinnedWindowItem(menu, row.id, control.button);
     if (split)
       AddPinnedSplitItems(menu, row.id, control.button, false);
+    if (website_profile_menu_ && !tabs_only_)
+      website_profile_menu_(menu, control.button, row.id, std::nullopt);
     if (pin)
       AddPinnedPinItem(menu, row, control.button);
     if (rename)
@@ -9639,6 +9651,7 @@ class SidebarSpaces {
   std::function<bool(const std::string&)> can_edit_pinned_space_;
   std::string manager_space_;
   ManagerMenu manager_menu_;
+  WebsiteProfileMenu website_profile_menu_;
   std::function<bool(std::string_view)> manager_blocked_;
   std::function<bool(const std::string&, uint64_t, const wchar_t*)> manager_rename_;
   std::function<void(PinnedSidebarAction, std::string_view, uint64_t)> manager_action_;
