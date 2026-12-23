@@ -119,6 +119,7 @@
 #include "base/native_library.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/strings/string_util.h"
@@ -168,6 +169,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
@@ -3619,6 +3621,11 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
+        message.message == WM_CANCELMODE ||
+        (message.message == WM_ACTIVATE && message.hwnd == host_ &&
+         LOWORD(message.wParam) == WA_INACTIVE))
+      opener_mouse_.Reset();
     if (hover_preview_)
       hover_preview_->ObserveInput(message);
     if (private_hover_preview_)
@@ -4094,6 +4101,7 @@ class WindowsWindow final : public Desktop,
     RefreshApplicationIcon();
     RefreshPinnedGeneralSettings();
     if (previous_selection_.get() != selected) {
+      opener_mouse_.Reset();
       previous_selection_ = selected ? selected->GetWeakPtr() : nullptr;
       RefreshRankedCommand();
     }
@@ -14625,12 +14633,146 @@ class WindowsWindow final : public Desktop,
     hover_preview_->LinkChanged(page, url);
   }
 
+  // Let Chromium deliver both mouse events to the page and own all real
+  // history navigation. Only an unconsumed Back release at the first entry
+  // can start Aven's normal close-consent flow.
+  class OpenerMouseBack final
+      : public content::RenderWidgetHostObserver,
+        public content::RenderWidgetHost::InputEventObserver {
+   public:
+    void Reset() {
+      input_.RemoveAllObservations();
+      widgets_.RemoveAllObservations();
+      page_.reset();
+      release_.reset();
+      back_.Reset();
+    }
+
+    void Press(content::WebContents& page) {
+      page_ = page.GetWeakPtr();
+      document_ = page.GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    }
+
+    void Release(content::WebContents& page, base::TimeTicks timestamp,
+                 base::OnceClosure back) {
+      if (release_ || page_.get() != &page ||
+          document_.AsRenderFrameHostIfValid() != page.GetPrimaryMainFrame()) {
+        Reset();
+        return;
+      }
+      release_ = timestamp;
+      back_ = std::move(back);
+      // A subframe in another process can receive the release.
+      page.GetPrimaryMainFrame()->ForEachRenderFrameHost(
+          [this](content::RenderFrameHost* frame) {
+            auto* widget = frame->GetRenderWidgetHost();
+            if (widget && !widgets_.IsObservingSource(widget)) {
+              widgets_.AddObservation(widget);
+              input_.AddObservation(widget);
+            }
+          });
+    }
+
+   private:
+    void RenderWidgetHostDestroyed(content::RenderWidgetHost* widget) override {
+      input_.RemoveObservation(widget);
+      widgets_.RemoveObservation(widget);
+    }
+
+    void OnInputEventAck(const content::RenderWidgetHost&,
+                         blink::mojom::InputEventResultSource,
+                         blink::mojom::InputEventResultState state,
+                         const blink::WebInputEvent& event) override {
+      if (event.GetType() != blink::WebInputEvent::Type::kMouseUp ||
+          static_cast<const blink::WebMouseEvent&>(event).button !=
+              blink::WebPointerProperties::Button::kBack ||
+          event.TimeStamp() != release_)
+        return;
+      auto back = std::move(back_);
+      Reset();
+      if (state == blink::mojom::InputEventResultState::kNotConsumed && back)
+        std::move(back).Run();
+    }
+
+    base::WeakPtr<content::WebContents> page_;
+    content::WeakDocumentPtr document_;
+    std::optional<base::TimeTicks> release_;
+    base::OnceClosure back_;
+    base::ScopedMultiSourceObservation<content::RenderWidgetHost,
+                                       content::RenderWidgetHostObserver>
+        widgets_{this};
+    base::ScopedMultiSourceObservation<content::RenderWidgetHost,
+                                       content::RenderWidgetHost::InputEventObserver>
+        input_{this};
+  };
+
+  bool CanReturnByMouse(content::WebContents* page) {
+    if (!MouseOpenerAvailable(page))
+      return false;
+    const auto owner = weak_factory_.GetWeakPtr();
+    const auto source = page->GetWeakPtr();
+    const auto document = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    return can_use_page_history_(host_) && owner && source &&
+           document.AsRenderFrameHostIfValid() == source->GetPrimaryMainFrame() &&
+           MouseOpenerAvailable(source.get());
+  }
+
+  bool MouseOpenerAvailable(content::WebContents* page) const {
+    if (!page || page != active() || !RegularWindowHasForeground() ||
+        !RegularPageMounted(page) || !IsWindowEnabled(host_) ||
+        command_open_ || pinned_library_ || pinned_quick_view_surface_ ||
+        page->IsShowingContextMenu() || !can_use_page_history_ ||
+        javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog())
+      return false;
+    auto* view = page->GetRenderWidgetHostView();
+    return view && !view->IsPointerLocked() &&
+           !page->GetController().CanGoBack() && CanGoBack(page);
+  }
+
+  void ObserveOpenerBack(content::WebContents* page,
+                         const blink::WebMouseEvent& event) {
+    using Type = blink::WebInputEvent::Type;
+    if (event.GetType() == Type::kMouseDown)
+      opener_mouse_.Reset();
+    if (event.button != blink::WebPointerProperties::Button::kBack ||
+        (event.GetType() != Type::kMouseDown && event.GetType() != Type::kMouseUp))
+      return;
+    const auto owner = weak_factory_.GetWeakPtr();
+    const bool eligible = CanReturnByMouse(page);
+    if (!owner)
+      return;
+    if (!eligible) {
+      opener_mouse_.Reset();
+      return;
+    }
+    if (event.GetType() == Type::kMouseDown) {
+      opener_mouse_.Press(*page);
+      return;
+    }
+    opener_mouse_.Release(
+        *page, event.TimeStamp(),
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window,
+               base::WeakPtr<content::WebContents> source,
+               content::WeakDocumentPtr document) {
+              if (window && source &&
+                  document.AsRenderFrameHostIfValid() == source->GetPrimaryMainFrame() &&
+                  window->CanReturnByMouse(source.get()))
+                window->Run(Command::kBack);
+            },
+            weak_factory_.GetWeakPtr(), page->GetWeakPtr(),
+            page->GetPrimaryMainFrame()->GetWeakDocumentPtr()));
+  }
+
   bool PreHandleMouseEvent(content::WebContents* page,
                            const blink::WebMouseEvent& event) override {
     ObserveModifierGlanceMouse(page, event);
     if (hover_preview_ && hover_preview_->Mouse(page, event))
       return true;
-    return Desktop::PreHandleMouseEvent(page, event);
+    if (Desktop::PreHandleMouseEvent(page, event))
+      return true;
+    ObserveOpenerBack(page, event);
+    return false;
   }
 
   bool IsMountedQuickViewSource(const QuickViewSource& source) const override {
@@ -23137,6 +23279,7 @@ class WindowsWindow final : public Desktop,
   base::CancelableOnceClosure page_focus_handoff_;
   base::CancelableOnceClosure library_focus_handoff_;
   base::WeakPtr<aura::Window> pinned_new_tab_root_;
+  OpenerMouseBack opener_mouse_;
   base::WeakPtrFactory<WindowsWindow> weak_factory_{this};
 };
 

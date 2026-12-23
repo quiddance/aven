@@ -1873,6 +1873,8 @@ class Desktop::SwiftWorkspace {
                                                 "aven_core_workspace_close");
     pinned_return_url_ = Symbol<&aven_core_workspace_pinned_return_url>(
         library, "aven_core_workspace_pinned_return_url");
+    matches_opener_ = Symbol<&aven_core_workspace_matches_opener>(
+        library, "aven_core_workspace_matches_opener");
     selected_close_action_ = Symbol<&aven_core_workspace_selected_close_action>(
         library, "aven_core_workspace_selected_close_action");
     has_open_tabs_ = Symbol<&aven_core_workspace_has_open_tabs>(
@@ -3416,6 +3418,14 @@ class Desktop::SwiftWorkspace {
 
   bool SupportsSelectedClosePolicy() const {
     return selected_close_action_ && has_open_tabs_;
+  }
+
+  bool MatchesOpener(const RegularWindow* window,
+                     const std::string& tab,
+                     const std::string& opener) const {
+    return matches_opener_ &&
+           matches_opener_(workspace_, window ? window->handle.get() : nullptr,
+                           tab.c_str(), opener.c_str()) == 1;
   }
 
   int32_t SelectedCloseAction(const RegularWindow* window,
@@ -5380,6 +5390,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_prepare_split_submission)
       prepare_split_submission_ = nullptr;
   decltype(&aven_core_workspace_close) close_ = nullptr;
+  decltype(&aven_core_workspace_matches_opener) matches_opener_ = nullptr;
   decltype(&aven_core_workspace_selected_close_action) selected_close_action_ =
       nullptr;
   decltype(&aven_core_workspace_has_open_tabs) has_open_tabs_ = nullptr;
@@ -20881,6 +20892,9 @@ content::WebContents* Desktop::BackOpener(content::WebContents* page) const {
   if (!state || state->close_committed || state->pending_web_navigation ||
       !state->back_opener || state->back_opener.get() == page ||
       !IsBackOpenerAvailable(state->back_opener.get(), state->space_id) ||
+      state->back_opener->GetBrowserContext() != page->GetBrowserContext() ||
+      !swift_workspace_->MatchesOpener(regular_window_.get(), state->id,
+                                       TabState::Get(state->back_opener.get())->id) ||
       swift_workspace_->SelectedCloseAction(regular_window_.get(), state->id,
                                             false,
                                             false) != AVEN_SELECTED_CLOSE_TAB)

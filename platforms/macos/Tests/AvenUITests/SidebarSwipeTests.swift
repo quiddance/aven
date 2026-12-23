@@ -516,6 +516,37 @@ final class SidebarSwipeTests: XCTestCase {
     }
 
     @MainActor
+    func testSpacesFillsWindowAfterSwitchingFromDownloadsAndResizing() async throws {
+        for (pinned, side) in [(false, SidebarPosition.left), (false, .right), (true, .left), (true, .right)] {
+            let (store, directory) = fixture()
+            defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+            try store.completeOnboarding()
+            store.setSidebarPosition(side)
+            if !pinned { store.toggleSidebar() }
+            store.librarySection = .downloads
+            let host = NSHostingView(
+                rootView: AvenView(store: store, promptWindow: { nil })
+                    .transaction { $0.disablesAnimations = true })
+            host.frame = NSRect(x: 0, y: 0, width: 1000, height: 640)
+            host.layoutSubtreeIfNeeded()
+            store.librarySection = .spaces
+            for width: CGFloat in [1000, 720] {
+                host.setFrameSize(NSSize(width: width, height: 640))
+                host.layoutSubtreeIfNeeded()
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+                let region = try XCTUnwrap(descendants(host).compactMap { $0 as? SidebarSwipeRegion.SwipeView }.first)
+                let panel = region.convert(region.bounds, to: host)
+                XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
+                XCTAssertEqual(panel.minX, host.bounds.minX, accuracy: 0.5)
+                XCTAssertEqual(panel.maxX, host.bounds.maxX, accuracy: 0.5)
+            }
+            LibraryView.dismiss(store, reduceMotion: true)
+            XCTAssertEqual(store.sidebarVisible, pinned)
+        }
+    }
+
+    @MainActor
     func testDrawerGesturesInTheBrowserShellKeepSelectionAndLivePageIdentity() async throws {
         for (name, position, scheme) in [
             ("left-light", SidebarPosition.left, ColorScheme.light),
