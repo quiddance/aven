@@ -935,22 +935,28 @@ final class DesktopWorkspace {
 
     func adoptRendererTab(
         in window: UUID?, expectedSpace: UUID, opener: UUID, sourceProfile: UUID,
-        page: UUID, address: String, title: String, foreground: Bool
+        page: UUID, address: String, title: String, presentation: RendererTabPresentation
     ) throws -> UUID {
         let owner = window ?? session.primaryWindowID
         let child = try mutate(in: owner) { workspace in
-            guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
-                workspace.spaces[index].visibleTabIDs.contains(opener),
+            guard spaceIsAccessible(expectedSpace), profileIsAccessible(sourceProfile),
+                let index = workspace.spaceIndex(expectedSpace),
+                presentation == .pictureInPicture
+                    || (workspace.selectedSpaceID == expectedSpace
+                        && workspace.spaces[index].visibleTabIDs.contains(opener)),
                 let route = closeRoute(for: opener, in: workspace), route.space == expectedSpace,
                 route.profile == sourceProfile, workspace.profiles.contains(where: { $0.id == sourceProfile })
             else { throw WorkspaceStatus.invalid }
-            guard !hasCloseConflict(opener, route: route) else { throw WorkspaceStatus.busy }
+            let retaining = presentation == .pictureInPicture ? owner : nil
+            guard !hasCloseConflict(opener, route: route, retainingPreviewIn: retaining) else {
+                throw WorkspaceStatus.busy
+            }
             guard
                 case .adopted(let space) = workspace.adoptRendererTab(
                     page, opener: opener, profile: sourceProfile, url: URL(string: address), title: title),
                 space == expectedSpace
             else { throw WorkspaceStatus.unsupported }
-            if foreground {
+            if presentation.selectsTab {
                 guard workspace.selectTab(page, visitedAt: Date()) else { throw WorkspaceStatus.invalid }
             }
             return page
@@ -996,8 +1002,11 @@ final class DesktopWorkspace {
             split: space.split(containing: id))
     }
 
-    private func hasCloseConflict(_ id: UUID, route: CloseRoute) -> Bool {
-        ownsQuickView(id) || tabCloses[id] != nil
+    private func hasCloseConflict(_ id: UUID, route: CloseRoute, retainingPreviewIn window: UUID? = nil) -> Bool {
+        let previewConflict = quickViews.values.contains {
+            $0.source == id && ($0.window != window || $0.closeRequest != nil || !profileIsAccessible($0.profile))
+        }
+        return previewConflict || tabCloses[id] != nil
             || route.split?.tabIDs.contains(where: { tabCloses[$0] != nil }) == true
     }
 
@@ -1006,10 +1015,6 @@ final class DesktopWorkspace {
             !hasCloseConflict(tab, route: route), profileIsAccessible(route.profile)
         else { return false }
         return true
-    }
-
-    private func ownsQuickView(_ tab: UUID) -> Bool {
-        quickViews.values.contains { $0.source == tab }
     }
 
     func validateSplitMembers(_ ids: [UUID], in workspace: Workspace, space: Int) throws {

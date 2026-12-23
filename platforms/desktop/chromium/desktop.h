@@ -1644,6 +1644,10 @@ class Desktop : public content::WebContentsDelegate {
                           const std::string& frame_name,
                           const GURL& target_url,
                           content::WebContents* created) override;
+  content::WebContents* MeetingLinkOpener(content::WebContents* child) const;
+  bool CanParkPreviewForMeetingLink() const;
+  virtual bool PrepareMeetingLinkHost();
+  virtual void ActivateMeetingLink(content::WebContents* page);
   bool SupportsRendererTabAdoption() const;
   bool IsOwnedRendererTab(content::WebContents* page,
                           bool completing_close = false) const;

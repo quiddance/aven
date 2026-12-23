@@ -2334,6 +2334,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool CanReceiveExternalLinks() const override {
+    return CanReceiveLinkWithPopup(nullptr);
+  }
+
+  bool CanReceiveLinkWithPopup(HWND allowed_popup) const {
     if (!host_ || !IsPinnedRegularOwner() || !CanTraversePageFocus() ||
         primary_ready_ || regular_child_ready_ || pinned_close_queued_ ||
         pinned_retire_failed_ || command_open_ || pinned_library_ ||
@@ -2341,7 +2345,8 @@ class WindowsWindow final : public Desktop,
         !IsWindowEnabled(host_))
       return false;
     const HWND popup = GetLastActivePopup(host_);
-    return !popup || popup == host_ || !IsWindowVisible(popup);
+    return !popup || popup == host_ || popup == allowed_popup ||
+           !IsWindowVisible(popup);
   }
 
   bool ShowWindowlessExternalGlance(const GURL& url,
@@ -2527,6 +2532,91 @@ class WindowsWindow final : public Desktop,
         host_, context,
         L"Open this site in its assigned profile before submitting.",
         PinnedToastSymbol::kProfileWarning);
+  }
+
+  bool PrepareMeetingLinkHost() override {
+    const auto window = weak_factory_.GetWeakPtr();
+    const HWND owner = host_;
+    const auto current = [&] {
+      return window && host_ == owner && CanActivateExternalWindow() &&
+             !web_prompt_opening_ && !web_prompt_.id() &&
+             CanTraversePageFocus() && IsWindowEnabled(owner) &&
+             !GetCapture() && renderer_ && !renderer_->IsClosed() &&
+             !pending_catalog_action_ && !pinned_library_closing_ &&
+             !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                  ->HasActiveDialog();
+    };
+    if (!current())
+      return false;
+    if (command_open_ &&
+        (!full_regular_ui_ ||
+         !full_regular_ui_->command(owner, PinnedSettingsContext(), false,
+                                    false, L"") ||
+         !current() || command_open_))
+      return false;
+    if (native_spaces_.open) {
+      if (!NativeSpacesCurrent() || pinned_library_)
+        return false;
+      CloseNativeSpaces(false);
+      if (!current() || native_spaces_.open)
+        return false;
+    }
+    if (pinned_library_) {
+      if (!SamePinnedLibrarySource(pinned_library_->source))
+        return false;
+      ClosePinnedLibrary(false);
+      if (!current() || pinned_library_)
+        return false;
+    }
+    // A minimized host stays minimized until its new selection is published.
+    if (!FinishPinnedSpaceEdit() || !current())
+      return false;
+    if (!pinned_quick_view_surface_)
+      return CanReceiveExternalLinks();
+    const auto& preview = *pinned_quick_view_surface_;
+    return !preview.prompt && !preview.promotion_staged &&
+           !preview.access_parked && !preview.motion_closing &&
+           OwnsPinnedQuickViewSurface(preview.key) &&
+           CanReceiveLinkWithPopup(preview.key.window);
+  }
+
+  void ActivateMeetingLink(content::WebContents* page) override {
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto destination = page->GetWeakPtr();
+    const HWND owner = host_;
+    const auto current = [&] {
+      return window && host_ == owner && destination &&
+             destination.get() == active() && CanActivateExternalWindow() &&
+             !web_prompt_opening_ && !web_prompt_.id() &&
+             CanReceiveExternalLinks() && IsWindowEnabled(owner) &&
+             !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                  ->HasActiveDialog() &&
+             CanRetainRegularPage(destination.get());
+    };
+    if (!current())
+      return;
+    if (IsIconic(owner))
+      ShowWindow(owner, SW_SHOWNOACTIVATE);
+    if (current() && !IsIconic(owner) && GetForegroundWindow() != owner)
+      SetForegroundWindow(owner);
+    if (current() && GetForegroundWindow() != owner) {
+      FLASHWINFO attention{sizeof(FLASHWINFO), owner, FLASHW_TRAY, 3, 0};
+      FlashWindowEx(&attention);
+      return;
+    }
+    // A new renderer may not exist yet. The mounted WebView forwards focus
+    // when its main frame arrives, including for a deferred noopener link.
+    if (!current() || !RegularPageMounted(destination.get()) ||
+        !IsWindowEnabled(owner) || GetCapture() ||
+        GetForegroundWindow() != owner)
+      return;
+    ArmMeetingLinkFocus(destination.get());
+    for (const auto& pane : panes_) {
+      if (pane.web && pane.web->web_contents() == destination.get()) {
+        pane.web->RequestFocus();
+        return;
+      }
+    }
   }
 
   bool PrepareRegularTabHost() override {
@@ -19981,6 +20071,7 @@ class WindowsWindow final : public Desktop,
       InvalidatePinnedPageActions();
       if (!window)
         return;
+      meeting_focus_.reset();
       Observe(active());
       // Mounting a retained tab completes after the selection update.
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -20392,17 +20483,115 @@ class WindowsWindow final : public Desktop,
       UpdatePinnedPageActions();
   }
 
+  // Chromium resumes a new meeting link after adoption. The original blank
+  // document need not have a renderer HWND yet. Follow only the first load.
+  struct MeetingFocus {
+    base::WeakPtr<content::WebContents> page;
+    base::WeakPtr<views::Widget> widget;
+    HWND owner;
+    uint64_t input;
+    int64_t navigation = 0;
+    std::optional<content::WeakDocumentPtr> document;
+  };
+  std::optional<MeetingFocus> meeting_focus_;
+
+  void ArmMeetingLinkFocus(content::WebContents* page) {
+    if (page == web_contents() && renderer_ && GetFocus() == host_) {
+      meeting_focus_ = MeetingFocus{page->GetWeakPtr(),
+                                    renderer_->GetWeakPtr(),
+                                    host_,
+                                    pinned_split_input_,
+                                    0,
+                                    std::nullopt};
+    }
+  }
+
+  bool MeetingFocusCurrent(const MeetingFocus& saved) const {
+    return saved.page && saved.page.get() == active() && saved.document &&
+           saved.document->AsRenderFrameHostIfValid() ==
+               saved.page->GetPrimaryMainFrame() &&
+           saved.page.get() == web_contents() && saved.owner == host_ &&
+           saved.widget && saved.widget.get() == renderer_.get() &&
+           !saved.widget->IsClosed() && saved.input == pinned_split_input_ &&
+           GetForegroundWindow() == host_ && !IsIconic(host_) &&
+           !web_prompt_opening_ && !web_prompt_.id() &&
+           !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                ->HasActiveDialog() &&
+           CanReceiveExternalLinks() && CanRetainRegularPage(saved.page.get());
+  }
+
+  void FinishMeetingLinkFocus() {
+    if (!meeting_focus_ || !meeting_focus_->document)
+      return;
+    const auto saved = *meeting_focus_;
+    if (!MeetingFocusCurrent(saved) || GetFocus() != host_ ||
+        !can_use_page_history_) {
+      meeting_focus_.reset();
+      return;
+    }
+    const HWND viewport = PinnedFocusableViewport(saved.page.get());
+    if (!viewport)
+      return;
+    const HWND child = UniquePinnedRendererFocusChild(*saved.page, viewport);
+    auto target =
+        CapturePinnedRendererFocusTarget(*saved.page, viewport, child);
+    if (!target)
+      return;
+    meeting_focus_.reset();
+    auto current = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> window, const MeetingFocus& saved,
+           HWND child) {
+          if (!window || !window->MeetingFocusCurrent(saved))
+            return false;
+          const HWND focus = GetFocus();
+          const HWND viewport =
+              window->PinnedFocusableViewport(saved.page.get());
+          return (focus == saved.owner || focus == child) && viewport &&
+                 window->UniquePinnedRendererFocusChild(*saved.page,
+                                                        viewport) == child;
+        },
+        weak_factory_.GetWeakPtr(), saved, child);
+    QueuePinnedPageFocus(*saved.page, std::move(target), std::nullopt,
+                         std::nullopt, false, IsRegularChild(),
+                         std::move(current));
+  }
+
+  void RenderViewReady() override { FinishMeetingLinkFocus(); }
+
   void DidStartNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame())
-      InvalidatePinnedPageActions();
+    if (!navigation->IsInPrimaryMainFrame())
+      return;
+    if (meeting_focus_) {
+      if (meeting_focus_->navigation || navigation->IsSameDocument())
+        meeting_focus_.reset();
+      else
+        meeting_focus_->navigation = navigation->GetNavigationId();
+    }
+    InvalidatePinnedPageActions();
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame())
+    if (navigation->IsInPrimaryMainFrame()) {
+      const auto window = weak_factory_.GetWeakPtr();
+      if (meeting_focus_) {
+        if (meeting_focus_->navigation &&
+            meeting_focus_->navigation == navigation->GetNavigationId() &&
+            navigation->HasCommitted() && !navigation->IsErrorPage() &&
+            !navigation->IsSameDocument()) {
+          meeting_focus_->document =
+              navigation->GetRenderFrameHost()->GetWeakDocumentPtr();
+        } else {
+          meeting_focus_.reset();
+        }
+      }
       Update();
-    else if (pinned_permission_ && navigation->HasCommitted() &&
-             !navigation->IsSameDocument() && !pinned_permission_->Current())
+      if (window)
+        FinishMeetingLinkFocus();
+    } else if (pinned_permission_ && navigation->HasCommitted() &&
+               !navigation->IsSameDocument() &&
+               !pinned_permission_->Current()) {
       ClosePinnedPageActions(false);
+    }
   }
 
   void DocumentOnLoadCompletedInPrimaryMainFrame() override {
@@ -20423,10 +20612,12 @@ class WindowsWindow final : public Desktop,
   void DidChangeVisibleSecurityState() override { Update(); }
 
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    meeting_focus_.reset();
     InvalidatePinnedPageActions();
   }
 
   void WebContentsDestroyed() override {
+    meeting_focus_.reset();
     Observe(nullptr);
     InvalidatePinnedPageActions();
   }
