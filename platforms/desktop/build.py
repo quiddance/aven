@@ -131,6 +131,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/private_profile_gcm_close.patch")
         patches.append(client / "chromium/custos_sdk.patch")
         patches.append(client / "chromium/custos_hardware.patch")
+        patches.append(client / "chromium/installed_browser.patch")
         if sys.platform == "darwin":
             patches.append(client / "chromium/mac_host_gperf.patch")
     apply_patch_series(chromium, patches)

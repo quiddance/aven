@@ -6,6 +6,7 @@
 
 #include "base/files/file_path.h"
 #include "base/win/registry.h"
+#include "installed_browser.h"
 
 namespace aven {
 
@@ -22,7 +23,7 @@ inline bool RegisterAvenBrowser(const base::FilePath& executable,
   const std::wstring command = L"\"" + executable.value() +
                                L"\" --aven-desktop --aven-desktop-swift "
                                L"--aven-winui-island --user-data-dir=\"" +
-                               user_data.value() + L"\" \"%1\"";
+                               user_data.value() + L"\" -- \"%1\"";
   const std::wstring icon =
       L"\"" + executable.DirName().Append(L"Aven.ico").value() + L"\",0";
   struct Entry {
@@ -34,6 +35,8 @@ inline bool RegisterAvenBrowser(const base::FilePath& executable,
       {L"Software\\Classes\\AvenURL", L"", L"Aven web link"},
       {L"Software\\Classes\\AvenURL", L"URL Protocol", L""},
       {L"Software\\Classes\\AvenURL\\Application", L"ApplicationName", L"Aven"},
+      {L"Software\\Classes\\AvenURL", L"AppUserModelID",
+       IsInstalledAvenPath(executable.value()) ? kInstalledAppId : L""},
       {L"Software\\Classes\\AvenURL\\DefaultIcon", L"", icon},
       {L"Software\\Classes\\AvenURL\\shell\\open\\command", L"", command},
       {L"Software\\Aven\\BrowserCapabilities", L"ApplicationName", L"Aven"},
