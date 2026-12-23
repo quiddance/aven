@@ -880,6 +880,7 @@ class WindowsWindow final : public Desktop,
     native_private_media_.page_close.reset();
     RetireNativeSpaces();
     native_media_timer_.Stop();
+    native_clipboard_expiry_.Stop();
     RetireNativeMedia(false);
     RetireNativeMedia(true);
     ReleaseNativePrivateClipboardBarrier();
@@ -16384,6 +16385,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void PinnedLibraryActivationChanged(bool active) {
+    if (active && native_media_.bound)
+      UpdateNativeClipboardOwner(NativeClipboardSequence());
     if (!active && NativeMediaOpen() && !OwnsPinnedLibraryForeground())
       native_media_.focus_return.reset();
     if (!active && pinned_library_ && !NativeMediaOpen()) {

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Windows.System.h>
@@ -205,14 +206,14 @@ class MediaPanel {
               bool has_clipboard_entries,
               bool private_window,
               const wchar_t* notice) {
-    paused_ = paused;
+    paused_ = paused && !private_window;
     const auto clipboard_help =
         private_window ? L"Clipboard history is unavailable in private windows."
                        : kClipboardHelp;
     ToolTipService::SetToolTip(options_, box_value(hstring(clipboard_help)));
     Automation::AutomationProperties::SetHelpText(options_, clipboard_help);
-    paused_notice_.Visibility(paused ? Visibility::Visible
-                                     : Visibility::Collapsed);
+    paused_notice_.Visibility(paused_ ? Visibility::Visible
+                                      : Visibility::Collapsed);
     options_.IsEnabled(!private_window);
     loading_.IsActive(loading);
     loading_.Visibility(loading ? Visibility::Visible : Visibility::Collapsed);
@@ -232,11 +233,29 @@ class MediaPanel {
       item.title.Text(row.title);
       item.caption.Text((row.expires > 0 ? L"Temporary · " : L"") +
                         Relative(row.created));
+      Automation::AutomationProperties::SetItemStatus(
+          item.button, row.expires > 0 ? L"Temporary" : L"");
       Name(
           item.button,
           hstring(std::wstring(item.kind == L"text" ? L"Paste " : L"Preview ") +
                   row.title));
       (row.clipboard ? clips : files).push_back(item.button);
+    }
+    // Keep focus on a surviving control. A row's context menu owns focus
+    // during Remove, so remember its source until the synchronous update.
+    const auto removed = std::exchange(removing_clip_, 0);
+    const auto preview = std::exchange(retired_clip_, 0);
+    std::optional<uint32_t> replacement;
+    for (const auto& [token, item] : entries_) {
+      if (!item.clipboard || std::ranges::find(live, token) != live.end())
+        continue;
+      uint32_t index = 0;
+      if ((token == removed || token == preview ||
+           item.button.FocusState() != FocusState::Unfocused) &&
+          clips_.Children().IndexOf(item.button, index))
+        replacement = index;
+      item.title.Text(L"");
+      Name(item.button, L"");
     }
     ReconcileSidebarChildren(clips_, clips);
     ReconcileSidebarChildren(files_, files);
@@ -265,6 +284,7 @@ class MediaPanel {
                                           : Visibility::Collapsed);
     LayoutFiles();
     QueueDragContinuation();
+    FinishClipboardUpdate(clips, replacement, private_window, removed != 0);
   }
 
   bool Contains(uint64_t token) const { return entries_.contains(token); }
@@ -274,8 +294,11 @@ class MediaPanel {
            row->second.kind != L"text";
   }
   void Clear() {
+    last_clipboard_status_.clear();
+    removing_clip_ = 0;
     CancelDragGesture();
     InvalidatePreview();
+    retired_clip_ = 0;
     for (auto& [token, row] : entries_)
       row.SetThumbnail(nullptr);
     clips_.Children().Clear();
@@ -345,6 +368,10 @@ class MediaPanel {
   }
 
   void ClosePreview(bool immediate) {
+    if (immediate && preview_open_ &&
+        (close_.FocusState() != FocusState::Unfocused ||
+         open_.FocusState() != FocusState::Unfocused))
+      retired_clip_ = preview_token_;
     if (immediate)
       preview_retired_token_ = 0;
     else if (preview_open_)
@@ -501,6 +528,50 @@ class MediaPanel {
       L"Clipboard history lasts for this Aven session. Temporary items and "
       L"copied images expire after 2 minutes. Image text recognition is "
       L"unavailable in this Windows build.";
+
+  void FinishClipboardUpdate(const std::vector<UIElement>& clips,
+                             std::optional<uint32_t> replacement,
+                             bool private_window,
+                             bool from_menu) {
+    if (private_window)
+      return;
+    const auto foreground = GetForegroundWindow();
+    if (!root_.IsLoaded() || !owner_ || preview_open_ ||
+        (foreground != owner_ &&
+         (!from_menu || GetAncestor(foreground, GA_ROOTOWNER) != owner_)))
+      return;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    if (replacement) {
+      const auto button =
+          clips.empty()
+              ? options_
+              : clips[std::min<size_t>(*replacement, clips.size() - 1)]
+                    .as<Button>();
+      button.Focus(FocusState::Programmatic);
+    }
+    if (!life.expired())
+      AnnounceClipboardCount(clips.size());
+  }
+
+  void AnnounceClipboardCount(size_t count) {
+    auto message = std::to_wstring(count) +
+                   (count == 1 ? L" clipboard item" : L" clipboard items");
+    if (!query_.empty())
+      message += L" matching the search";
+    if (paused_)
+      message += L". Clipboard history is paused";
+    if (message == last_clipboard_status_)
+      return;
+    last_clipboard_status_ = message;
+    using namespace Automation::Peers;
+    auto peer = FrameworkElementAutomationPeer::FromElement(options_);
+    if (!peer)
+      peer = FrameworkElementAutomationPeer::CreatePeerForElement(options_);
+    if (peer)
+      peer.RaiseNotificationEvent(AutomationNotificationKind::Other,
+                                  AutomationNotificationProcessing::MostRecent,
+                                  message, L"Aven.ClipboardCount");
+  }
 
   Border EmptyBox(TextBlock& label, const wchar_t* text) const {
     label = Label(text, 14);
@@ -854,8 +925,12 @@ class MediaPanel {
       MenuFlyoutItem remove;
       remove.Text(L"Remove from History");
       remove.Click([this, life, token](auto&&, auto&&) {
+        if (life.expired() || !entries_.contains(token))
+          return;
+        removing_clip_ = token;
+        Send(MediaPanelAction::kRemoveClipboard, token);
         if (!life.expired())
-          Send(MediaPanelAction::kRemoveClipboard, token);
+          removing_clip_ = 0;
       });
       menu.Items().Append(remove);
     }
@@ -1033,6 +1108,8 @@ class MediaPanel {
   std::map<uint64_t, Entry> entries_;
   std::optional<DragGesture> drag_;
   uint64_t drag_ticket_ = 0;
+  uint64_t removing_clip_ = 0, retired_clip_ = 0;
+  std::wstring last_clipboard_status_;
   std::wstring query_;
   bool paused_ = false, has_clips_ = false;
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
