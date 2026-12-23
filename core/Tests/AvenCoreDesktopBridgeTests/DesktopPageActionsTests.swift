@@ -4,6 +4,20 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopPageActionsTests: XCTestCase {
+    func testMediaDismissalWaitsForPauseAndResetsOnReplayOrEnd() {
+        let waiting = desktopMediaDismissal(0, 1, 1, 1)
+        XCTAssertNotEqual(waiting, 0)
+        XCTAssertEqual(desktopMediaDismissal(waiting, 1, 1, 0), waiting)
+        let paused = desktopMediaDismissal(waiting, 1, 0, 0)
+        XCTAssertNotEqual(paused, 0)
+        XCTAssertEqual(desktopMediaDismissal(0, 1, 0, 1), paused)
+        XCTAssertEqual(desktopMediaDismissal(paused, 1, 0, 0), paused)
+        XCTAssertEqual(desktopMediaDismissal(paused, 1, 1, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(waiting, 0, 1, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(paused, 0, 0, 0), 0)
+        XCTAssertEqual(desktopMediaDismissal(0, 0, 0, 1), 0)
+    }
+
     private final class Presentation {
         var title = ""
         var detail = ""

@@ -1,6 +1,12 @@
 import AvenCore
 import Foundation
 
+@c(aven_core_media_dismissal)
+public func desktopMediaDismissal(_ state: Int32, _ available: Int32, _ playing: Int32, _ dismiss: Int32) -> Int32 {
+    guard let current = MediaDismissal(rawValue: state) else { return MediaDismissal.visible.rawValue }
+    return current.updated(available: available != 0, playing: playing != 0, dismiss: dismiss != 0).rawValue
+}
+
 private func desktopPage(
     _ committedURL: UnsafePointer<CChar>?, _ security: Int32, _ zoomFactor: Double, allowInternal: Bool
 ) -> PageActionPresentation? {

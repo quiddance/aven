@@ -22,7 +22,8 @@ def main() -> None:
     assert "AvenGetPinnedDeviceCaptureApi1" in shell and "AvenGetPinnedDeviceCaptureApi1" in abi
     assert "StopDeviceCapture(page)" in body(desktop, "bool Desktop::SetProtectedPageSurfacesLocked(")
     assert "StopDeviceCapture(page)" in body(desktop, "void Desktop::BeforeUnloadFired(")
-    assert "Grid::SetRow(captures_.Root(), 2)" in view and "Grid::SetRow(footer_, 3)" in view
+    assert "Grid::SetRow(captures_.Root(), 2)" in view and "Grid::SetRow(playback_.Root(), 3)" in view
+    assert "Grid::SetRow(footer_, 4)" in view
     assert "DeviceCaptureAction::kStop" in rows and "DeviceCaptureAction::kSelect" in rows
     assert "std::min(2u, children.Size())" in rows and ".Focus(" not in rows
     harness = r"""

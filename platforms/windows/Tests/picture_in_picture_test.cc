@@ -7,6 +7,16 @@
 
 #define FROM_HERE 0
 namespace base {
+struct TimeTicks {
+  static inline int now = 0;
+  int tick;
+  static TimeTicks Now() { return {now}; }
+  TimeTicks operator+(int seconds) const { return {tick + seconds}; }
+  auto operator<=>(const TimeTicks&) const = default;
+};
+int Seconds(int n) {
+  return n;
+}
 template <class T>
 using WeakPtr = std::shared_ptr<T>;
 template <class... Args>
@@ -31,6 +41,7 @@ using GlobalRenderFrameHostId = int;
 enum class PictureInPictureResult { kSuccess, kNotSupported };
 struct MediaPlayerId {
   int frame_routing_id;
+  int player_id = 1;
   bool operator==(const MediaPlayerId&) const = default;
 };
 struct RenderFrameHost;
@@ -50,6 +61,10 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   RenderFrameHost* frame = RenderFrameHost::FromID(0);
   bool active = false;
   int fallback = 0;
+  base::TimeTicks input{0};
+  bool recent = false;
+  bool HasRecentInteraction() const { return recent; }
+  auto GetLastInteractionTimeTicks() const { return input; }
   auto GetWeakPtr() { return shared_from_this(); }
   auto* GetPrimaryMainFrame() { return frame; }
   auto* media_web_contents_observer() { return this; }
@@ -60,6 +75,15 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   void RequestEnterPictureInPicture(std::nullopt_t) { ++fallback; }
 };
 using WebContentsImpl = WebContents;
+struct VideoPictureInPictureWindowControllerImpl {
+  std::optional<MediaPlayerId> entering;
+  static inline bool present = true;
+  static auto* FromWebContents(WebContents*) {
+    static VideoPictureInPictureWindowControllerImpl controller;
+    return present ? &controller : nullptr;
+  }
+  auto GetEnteringPlayer() const { return entering; }
+};
 struct MediaSession {
   static MediaSession* GetIfExists(WebContents*);
   auto GetMediaSessionActionsSync() {
@@ -112,27 +136,20 @@ struct PictureInPictureWindowManager {
   }
 };
 #include "shared.h"
-namespace aven {
-struct Delegate {
-  virtual content::PictureInPictureResult EnterPictureInPicture(
-      content::WebContents*) = 0;
-};
-struct Window : Delegate {
-  content::WebContents* selected = nullptr;
-  bool locked = false;
-  auto* active() { return selected; }
-  bool IsWorkspacePageAccessible(content::WebContents* page) {
-    return page == selected && !locked;
-  }
-#include "admission.h"
-};
-}  // namespace aven
 struct PageToolState {
   bool picture = false, meeting = false, can_picture = false;
   int ads = 0, trackers = 0;
 };
 namespace aven::tools {
+#include "request.h"
 struct Players {
+  struct Playback {
+    std::optional<content::MediaPlayerId> video;
+    auto Video(content::WebContents*) const { return video; }
+  } playback;
+  int dismissal = 0;
+  std::optional<VideoRequest> request;
+  std::optional<PictureSession> automatic;
   static Players* FromWebContents(content::WebContents*) {
     static Players players;
     return &players;
@@ -144,6 +161,34 @@ struct Players {
 };
 #include "target.h"
 }  // namespace aven::tools
+namespace aven {
+struct Delegate {
+  virtual content::PictureInPictureResult EnterPictureInPicture(
+      content::WebContents*) = 0;
+};
+struct Window : Delegate {
+  content::WebContents* selected = nullptr;
+  bool locked = false, away = false, eligible = true, allowed = true;
+  int updates = 0;
+  bool PlaybackSource(content::WebContents*) const { return eligible; }
+  bool AutomaticPictureAllowed(content::WebContents*) const { return allowed; }
+  bool PlaybackBackground() const { return away; }
+  bool RegularWindowHasForeground() const { return !away; }
+  bool PlaybackMounted(content::WebContents* page) const {
+    return page == selected;
+  }
+  void QueuePlayback() { ++updates; }
+  struct Factory {
+    bool GetWeakPtr() const { return true; }
+  } weak_factory_;
+  auto* active() { return selected; }
+  bool IsWorkspacePageAccessible(content::WebContents* page) {
+    return page && !locked;
+  }
+#include "playback.h"
+#include "admission.h"
+};
+}  // namespace aven
 enum class PageTool { kCounts };
 struct Panel {
   struct Timer {
@@ -189,6 +234,130 @@ int main() {
   window.locked = false;
   assert(window.EnterPictureInPicture(b.get()) ==
          PictureInPictureResult::kNotSupported);
+  // The active owner can explicitly request video. Background renderers
+  // must match a pending, eligible and unexpired sidebar request.
+  auto& source = *tools::Players::FromWebContents(b.get());
+  const MediaPlayerId player{1};
+  source.playback.video = player;
+  auto attempt = [&] {
+    return window.RequestPlaybackPicture(b.get(), source, player, true);
+  };
+  auto admitted = [&] {
+    return window.EnterPictureInPicture(b.get()) ==
+           PictureInPictureResult::kSuccess;
+  };
+  window.allowed = false;
+  assert(!attempt());
+  window.allowed = true;
+  assert(attempt() && !attempt());
+  using Controller = VideoPictureInPictureWindowControllerImpl;
+  auto* controller = Controller::FromWebContents(b.get());
+  Controller::present = false;
+  assert(!admitted());
+  Controller::present = true;
+  assert(!admitted());  // No synchronous player.
+  controller->entering = MediaPlayerId{1, 2};
+  assert(!admitted() && !manager->opener);  // Site chose another video.
+  controller->entering = MediaPlayerId{2, 1};
+  assert(!admitted() && !manager->opener);  // Same number, different frame.
+  controller->entering = player;
+  window.allowed = false;
+  assert(!admitted());
+  window.allowed = true;
+  assert(attempt());
+  source.playback.video = MediaPlayerId{2};
+  assert(!admitted());
+  source.playback.video = player;
+  assert(attempt());
+  source.call = true;
+  assert(!admitted());
+  source.call = false;
+  assert(attempt());
+  source.dismissal = 1;
+  assert(!admitted());
+  source.dismissal = 0;
+  assert(attempt());
+  base::TimeTicks::now += 3;
+  assert(!admitted());
+  assert(attempt());
+  window.selected = b.get();
+  assert(!admitted());  // Already returned.
+  // Declined entry must not mistake an old interaction or a delayed
+  // response for a new manual click on the now visible page.
+  window.selected = a.get();
+  b->input = base::TimeTicks::Now();
+  b->recent = true;
+  assert(attempt());
+  window.selected = b.get();
+  base::TimeTicks::now += 3;
+  assert(!admitted() && source.request && !source.request->Live());
+  window.selected = a.get();
+  assert(attempt());
+  window.selected = b.get();
+  base::TimeTicks::now += 4;
+  controller->entering = MediaPlayerId{1, 2};
+  assert(!admitted() && source.request &&
+         !source.request->Live());  // Expire even a mismatch.
+  for (int elapsed : {1, 5}) {
+    window.selected = a.get();
+    assert(attempt());
+    window.selected = b.get();
+    base::TimeTicks::now += elapsed;
+    b->input = base::TimeTicks::Now();
+    assert(admitted() && !source.automatic && !source.request);
+    manager->ExitPictureInPicture();
+  }
+  controller->entering = player;
+  b->recent = false;
+  window.selected = a.get();
+  assert(attempt());
+  window.eligible = false;
+  assert(!admitted());
+  window.eligible = true;
+  window.selected = b.get();
+  assert(source.request && source.request->cancelled);
+  assert(!admitted() && !admitted());  // Pending entry was cancelled.
+  assert(!attempt());  // No automatic grant without fresh interaction.
+  ++base::TimeTicks::now;
+  b->input = base::TimeTicks::Now();
+  b->recent = true;
+  assert(admitted() && !source.automatic && !source.request);
+  manager->ExitPictureInPicture();
+
+  window.selected = a.get();
+  assert(attempt());
+  // WatchPlayback revokes the request before the transferred page becomes
+  // selected in its new owner. The old interaction cannot acknowledge it.
+  ++base::TimeTicks::now;
+  b->input = base::TimeTicks::Now();
+  source.request->Cancel();
+  Window receiving;
+  receiving.selected = b.get();
+  auto transferred = [&] {
+    return receiving.EnterPictureInPicture(b.get()) ==
+           PictureInPictureResult::kSuccess;
+  };
+  assert(!transferred());
+  receiving.away = true;
+  ++base::TimeTicks::now;
+  b->input = base::TimeTicks::Now();
+  assert(!transferred());  // Minimized or otherwise backgrounded.
+  receiving.away = false;
+  assert(transferred() && !source.automatic && !source.request);
+  manager->ExitPictureInPicture();
+  b->recent = false;
+  assert(attempt() && admitted());
+  assert(source.automatic && source.automatic->Current(b.get()));
+  assert(!attempt());
+  EnterVideoPicture(b.get());  // User replaces this exact session.
+  assert(!source.automatic->Exit());
+  source.automatic.reset();
+  manager->ExitPictureInPicture();
+  assert(window.RequestPlaybackPicture(b.get(), source, player, false));
+  assert(admitted() && !source.automatic);
+  manager->ExitPictureInPicture();
+  session.invoked = 0;
+  b->fallback = 0;
   assert(!manager->opener);
   assert(window.EnterPictureInPicture(a.get()) ==
          PictureInPictureResult::kSuccess);

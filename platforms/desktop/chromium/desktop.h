@@ -666,6 +666,11 @@ class Desktop : public content::WebContentsDelegate {
     std::u16string title, host, devices;
     int32_t bits;
   };
+  using MediaDismissal = int32_t (*)(int32_t, int32_t, int32_t, int32_t);
+  MediaDismissal PlaybackDismissal() const;
+  bool CanRetainRegularPage(content::WebContents* page) const;
+  bool ReturnToPlayback(content::WebContents* page);
+  virtual bool ActivatePlayback(content::WebContents*);
   bool SupportsDeviceCaptures() const;
   bool CanRetainDeviceCapture(content::WebContents* page) const;
   std::optional<std::vector<DeviceCapture>> DeviceCaptures();

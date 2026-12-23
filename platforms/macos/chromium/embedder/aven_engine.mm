@@ -1,6 +1,7 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
+#include "aven_embedder/sidebar_playback.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
 #include "aven_embedder/aven_network_browser.h"
@@ -718,15 +719,11 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
   bool HasAction(media_session::mojom::MediaSessionAction action) const {
-    auto* session = content::MediaSession::GetIfExists(web_contents());
-    if (!session)
-      return false;
-    auto actions = session->GetMediaSessionActionsSync();
-    return std::ranges::find(actions, action) != actions.end();
+    return aven::HasMediaAction(web_contents(), action);
   }
   void CancelDialogsForLock() { dialogs_.CancelDialogs(web_contents(), true); }
   bool IsMeeting() const {
-    return aven::IsMediaMeeting(web_contents(), !players_.empty(),
+    return aven::IsMediaMeeting(web_contents(), playback_.playing(),
                                 connections_);
   }
   void OnPeerConnectionUpdated(content::GlobalRenderFrameHostId frame,
@@ -753,59 +750,28 @@ class PageDelegate : public content::WebContentsObserver,
     std::erase_if(connections_, [host](const auto& item) {
       return item.first == host->GetGlobalId();
     });
-    std::erase_if(media_players_, [host](const auto& item) {
-      return item.first.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(players_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(unmuted_players_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
-    std::erase_if(sidebar_videos_, [host](const auto& id) {
-      return id.frame_routing_id == host->GetGlobalId();
-    });
+    playback_.FrameDeleted(host->GetGlobalId());
     [page_ notifyChange];
   }
   void MediaStartedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id) override {
-    const bool first_playback = !media_players_.contains(id);
-    media_players_.insert_or_assign(id, info);
-    players_.insert(id);
-    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-    // Resuming an existing autoplay video can happen during an unrelated click.
-    if (first_playback && info.has_video && frame &&
-        frame->HasTransientUserActivation()) {
-      sidebar_videos_.insert(id);
-    }
-    RememberUnmutedVideo(id);
+    playback_.Start(info, id);
     [page_ notifyChange];
   }
   void MediaStoppedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id,
                            MediaStoppedReason reason) override {
-    players_.erase(id);
-    if (reason == MediaStoppedReason::kReachedEndOfStream) {
-      sidebar_videos_.erase(id);
-      media_players_.erase(id);
-    }
+    playback_.Stop(id, reason);
     [page_ notifyChange];
   }
   void MediaMetadataChanged(const MediaPlayerInfo& info,
                             const content::MediaPlayerId& id) override {
-    if (media_players_.contains(id))
-      media_players_.insert_or_assign(id, info);
-    RememberUnmutedVideo(id);
+    playback_.Metadata(info, id);
     [page_ notifyChange];
   }
   void MediaMutedStatusChanged(const content::MediaPlayerId& id,
                                bool muted) override {
-    if (muted) {
-      unmuted_players_.erase(id);
-    } else {
-      unmuted_players_.insert(id);
-      RememberUnmutedVideo(id);
-    }
+    playback_.Mute(id, muted);
     [page_ notifyChange];
   }
   void MediaEffectivelyFullscreenChanged(bool) override {
@@ -848,38 +814,22 @@ class PageDelegate : public content::WebContentsObserver,
     exit.toolTip = exit.title;
   }
   void MediaDestroyed(const content::MediaPlayerId& id) override {
-    players_.erase(id);
-    media_players_.erase(id);
-    unmuted_players_.erase(id);
-    sidebar_videos_.erase(id);
+    playback_.Destroy(id);
     [page_ notifyChange];
   }
   AVMediaKind MediaKind() const {
-    if (web_contents()->IsCrashed() || IsMeeting())
-      return AVMediaKindNone;
-    if (HasPresentedVideo())
-      return AVMediaKindVideo;
-    bool audio = false;
-    for (const auto& [id, info] : media_players_) {
-      const AVMediaKind kind = SidebarPlayerKind(id, info);
-      if (kind == AVMediaKindVideo)
+    using Kind = aven::SidebarPlayers::Kind;
+    switch (playback_.MediaKind(web_contents(), IsMeeting())) {
+      case Kind::kNone:
+        return AVMediaKindNone;
+      case Kind::kAudio:
+        return AVMediaKindAudio;
+      case Kind::kVideo:
         return AVMediaKindVideo;
-      audio |= kind == AVMediaKindAudio;
     }
-    return audio ? AVMediaKindAudio : AVMediaKindNone;
   }
   std::optional<bool> SidebarMediaPlaying() const {
-    if (HasPresentedVideo())
-      return HasPlayingMedia();
-    std::optional<bool> playing;
-    for (const auto& [id, info] : media_players_) {
-      if (SidebarPlayerKind(id, info) == AVMediaKindNone)
-        continue;
-      if (players_.contains(id))
-        return true;
-      playing = false;
-    }
-    return playing;
+    return playback_.Playing(web_contents());
   }
   void OnAudioStateChanged(bool) override { [page_ notifyChange]; }
   void DidUpdateAudioMutingState(bool) override { [page_ notifyChange]; }
@@ -898,53 +848,15 @@ class PageDelegate : public content::WebContentsObserver,
                            std::vector<media_session::MediaImage>>&) override {}
   void MediaSessionPositionChanged(
       const std::optional<media_session::MediaPosition>&) override {}
-  bool HasPlayingMedia() const { return !players_.empty(); }
   bool EnterPlayingVideoPictureInPicture() {
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    std::optional<content::MediaPlayerId> candidate;
-    for (const auto& [id, info] : media_players_) {
-      if (!players_.contains(id) || !info.has_video)
-        continue;
-      if (SidebarPlayerKind(id, info) != AVMediaKindVideo &&
-          !(web_contents()->HasActiveEffectivelyFullscreenVideo() &&
-            media->GetFullscreenVideoMediaPlayerId() == id))
-        continue;
-      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (!frame || !frame->IsActive() ||
-          !media->IsMediaPlayerRemoteAvailable(id))
-        continue;
-      if (candidate)
-        return false;
-      candidate = id;
-    }
-    if (!candidate)
-      return false;
-    return aven::EnterPlayingVideo(web_contents(), *candidate);
+    const auto candidate = playback_.Video(web_contents());
+    return candidate && aven::EnterPlayingVideo(web_contents(), *candidate);
   }
-  std::vector<content::MediaPlayerId> ControllableAudioPlayers() const {
-    std::vector<content::MediaPlayerId> result;
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    for (const auto& [id, info] : media_players_) {
-      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (SidebarPlayerKind(id, info) == AVMediaKindAudio && frame &&
-          frame->IsActive() && media->IsMediaPlayerRemoteAvailable(id))
-        result.push_back(id);
-    }
-    return result;
+  bool CanTogglePlayback(bool playing) const {
+    return playback_.CanToggle(web_contents(), playing);
   }
-  void SetAudioPlaying(bool playing) {
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    for (const auto& id : ControllableAudioPlayers()) {
-      if (players_.contains(id) == playing)
-        continue;
-      if (playing)
-        media->GetMediaPlayerRemote(id)->RequestPlay(true);
-      else
-        media->GetMediaPlayerRemote(id)->RequestPause(true);
-    }
+  void TogglePlayback(bool playing) {
+    playback_.Toggle(web_contents(), playing);
   }
   bool IsPictureInPictureEnabled() const override {
     return !page_->_linkPreview && !page_->_accessLocked;
@@ -1423,46 +1335,14 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
  private:
-  void RememberUnmutedVideo(const content::MediaPlayerId& id) {
-    auto it = media_players_.find(id);
-    if (it != media_players_.end() && it->second.has_video &&
-        it->second.has_audio && players_.contains(id) &&
-        unmuted_players_.contains(id)) {
-      sidebar_videos_.insert(id);
-    }
-  }
-  bool HasPresentedVideo() const {
-    return web_contents()->HasPictureInPictureVideo() ||
-           web_contents()->HasActiveEffectivelyFullscreenVideo();
-  }
-  AVMediaKind SidebarPlayerKind(const content::MediaPlayerId& id,
-                                const MediaPlayerInfo& info) const {
-    if (info.has_video)
-      return sidebar_videos_.contains(id) ? AVMediaKindVideo : AVMediaKindNone;
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    return info.has_audio && media->GetMediaPlayerContentType(id) ==
-                                 media::MediaContentType::kPersistent
-               ? AVMediaKindAudio
-               : AVMediaKindNone;
-  }
-  void ClearMediaPlayers() {
-    players_.clear();
-    media_players_.clear();
-    unmuted_players_.clear();
-    sidebar_videos_.clear();
-  }
+  void ClearMediaPlayers() { playback_ = {}; }
 
   __weak AVPageImpl* page_;
   GURL history_url_;
   PageDialogs dialogs_;
   bool escape_handled_ = false;
   aven::MeetingPeers connections_;
-  std::set<content::MediaPlayerId> players_;
-  // Retain started players while paused so their controls remain available.
-  std::map<content::MediaPlayerId, MediaPlayerInfo> media_players_;
-  std::set<content::MediaPlayerId> unmuted_players_;
-  std::set<content::MediaPlayerId> sidebar_videos_;
+  aven::SidebarPlayers playback_;
   mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{
       this};
 };
@@ -2012,16 +1892,7 @@ class PageDelegate : public content::WebContentsObserver,
               media_session::mojom::MediaPlaybackState::kPlaying);
 }
 - (BOOL)canTogglePlayback {
-  auto* session =
-      _contents ? content::MediaSession::GetIfExists(_contents.get()) : nullptr;
-  return _contents &&
-         (!_delegate->ControllableAudioPlayers().empty() ||
-          (session &&
-           (session->GetMediaSessionInfoSync()->is_controllable ||
-            _delegate->HasAction(
-                self.mediaPlaying
-                    ? media_session::mojom::MediaSessionAction::kPause
-                    : media_session::mojom::MediaSessionAction::kPlay))));
+  return _contents && _delegate->CanTogglePlayback(self.mediaPlaying);
 }
 - (BOOL)canGoToPreviousTrack {
   return _contents &&
@@ -2374,26 +2245,8 @@ class PageDelegate : public content::WebContentsObserver,
       [self stopDeviceCapture];
       break;
     case AVPageActionTogglePlayback:
-      if (self.canTogglePlayback) {
-        auto* session = content::MediaSession::GetIfExists(_contents.get());
-        BOOL playing = self.mediaPlaying;
-        if (session && session->GetMediaSessionInfoSync()->is_controllable) {
-          if (playing)
-            session->Suspend(content::MediaSession::SuspendType::kUI);
-          else
-            session->Resume(content::MediaSession::SuspendType::kUI);
-        } else {
-          auto command = playing
-                             ? media_session::mojom::MediaSessionAction::kPause
-                             : media_session::mojom::MediaSessionAction::kPlay;
-          // Muted tabs lose session players; honor page handlers or control the
-          // live audio players directly.
-          if (session && _delegate->HasAction(command))
-            session->DidReceiveAction(command);
-          else
-            _delegate->SetAudioPlaying(!playing);
-        }
-      }
+      if (self.canTogglePlayback)
+        _delegate->TogglePlayback(self.mediaPlaying);
       break;
     case AVPageActionPreviousTrack:
       if (self.canGoToPreviousTrack)
@@ -2581,14 +2434,15 @@ class PageDelegate : public content::WebContentsObserver,
   NSWindow* source = self.nativeView.window;
   BOOL background = !_visible || !NSApp.active || source.miniaturized ||
                     (self.pictureInPicture && !source.keyWindow);
-  BOOL wasBackground = _pipBackground;
+  const auto change =
+      aven::PictureChange(_pipBackground, background, self.pictureInPicture,
+                          _pipAutomatic, _pipDismissed);
   _pipBackground = background;
-  if (!background) {
+  if (!background)
     _pipDismissed = NO;
-    if (_pipAutomatic && self.pictureInPicture)
-      [self exitPictureInPicture];
-  }
-  if (background && !wasBackground && !_pipDismissed && !self.pictureInPicture)
+  if (change == aven::PictureTransition::kExit)
+    [self exitPictureInPicture];
+  if (change == aven::PictureTransition::kEnter)
     [self enterPictureInPictureAutomatically:YES];
 }
 - (void)enterPictureInPictureAutomatically:(BOOL)automatic {

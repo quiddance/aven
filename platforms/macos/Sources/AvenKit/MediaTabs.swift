@@ -44,7 +44,10 @@ extension AvenStore {
         guard let tab = tab(id), let page = pages[id], mediaPresentation(for: tab).available else { return }
         let owner = engineOwner
         owner.objectWillChange.send()
-        owner.dismissedMedia[id] = (ObjectIdentifier(page), page.mediaPlaying)
+        owner.dismissedMedia[id] = (
+            ObjectIdentifier(page),
+            MediaDismissal.visible.updated(available: true, playing: page.mediaPlaying, dismiss: true)
+        )
         regularWindows?.notifyPageChange(id, page: page)
         if page.mediaPlaying && page.canTogglePlayback { page.perform(.togglePlayback) }
     }
@@ -52,12 +55,12 @@ extension AvenStore {
     func updateMediaDismissal(_ id: UUID, page: AVPage) {
         let owner = engineOwner
         guard let dismissal = owner.dismissedMedia[id] else { return }
-        if dismissal.page != ObjectIdentifier(page) || page.mediaKind == .none
-            || (!dismissal.waitingForPause && page.mediaPlaying)
-        {
+        let state = dismissal.state.updated(
+            available: dismissal.page == ObjectIdentifier(page) && page.mediaKind != .none, playing: page.mediaPlaying)
+        if state == .visible {
             owner.dismissedMedia.removeValue(forKey: id)
-        } else if !page.mediaPlaying {
-            owner.dismissedMedia[id]?.waitingForPause = false
+        } else {
+            owner.dismissedMedia[id]?.state = state
         }
     }
 }

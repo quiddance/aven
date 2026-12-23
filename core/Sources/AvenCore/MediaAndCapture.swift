@@ -136,6 +136,24 @@ extension LibrarySection {
     package static func visible(isPrivate: Bool) -> [Self] { allCases.filter { !isPrivate || $0 != .spaces } }
 }
 
+/// A dismissal belongs to the current live page. A queued playing update
+/// before the pause is acknowledged must not restore its strip.
+package enum MediaDismissal: Int32 {
+    case visible = 0
+    case waitingForPause = 1
+    case paused = 2
+
+    package func updated(available: Bool, playing: Bool, dismiss: Bool = false) -> Self {
+        guard available else { return .visible }
+        if dismiss { return playing ? .waitingForPause : .paused }
+        switch self {
+        case .visible: return .visible
+        case .waitingForPause: return playing ? .waitingForPause : .paused
+        case .paused: return playing ? .visible : .paused
+        }
+    }
+}
+
 package enum TabMediaCommand {
     case previous, togglePlayback, next
 }

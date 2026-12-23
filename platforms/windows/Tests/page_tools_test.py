@@ -9,6 +9,60 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PageToolTests(unittest.TestCase):
+    def test_minimize_keeps_last_usable_playback_geometry(self):
+        window = (ROOT / "WinUI/window.cpp").read_text()
+        resize = window[window.index("  void Resize() {") : window.index("  void InitializeTitleBarRegions()")]
+        fixture = r"""
+#include <cassert>
+struct RECT { int left,top,right,bottom; };
+struct Shell {
+  int hwnd_=1;
+  bool iconic=false;
+  bool IsIconic(int) { return iconic; }
+  RECT client{0,0,900,640};
+  bool GetClientRect(int,RECT* rect) { *rect=client; return true; }
+  struct Site {
+    explicit operator bool() const { return true; }
+    void MoveAndResize(RECT) {}
+    void MoveInZOrderAtBottom() {}
+  } site_;
+  struct Backdrop { void Resize() {} } backdrop_;
+  double Scale() { return 1; }
+  bool custom_title_bar_=true;
+  struct Title {
+    int LeftInset() const { return 0; }
+    int RightInset() const { return 90; }
+    int Height() const { return 36; }
+  };
+  Title Caption() const { return {}; }
+  struct View {
+    int calls=0;
+    void SetCaptionMetrics(double,double) {}
+    void Resize(double width,double height,double) {
+      assert(width>0 && height>0);
+      ++calls;
+    }
+  } view;
+  View* view_=&view;
+  RESIZE
+};
+int main() {
+  Shell window;
+  window.Resize();
+  window.iconic=true;
+  window.Resize();
+  window.client={};
+  window.Resize();
+  window.iconic=false;
+  window.Resize();
+  assert(window.view.calls==1);
+  window.client={0,0,920,680};
+  window.Resize();
+  assert(window.view.calls==2);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("RESIZE", resize))
+
     def test_snapshot_owns_its_data(self):
         bridge = (ROOT / "chromium/page_actions_bridge.h").read_text()
         native = (ROOT / "chromium/page_tools.h").read_text()
@@ -72,13 +126,18 @@ int main() {
                 " private:", native.index("class Players final")
             )
         ]
+        shared = (ROOT.parent / "desktop/chromium/sidebar_playback.h").read_text()
+        selection = shared[shared.index("  enum class VideoScope") : shared.index("  bool CanToggle(")]
+        reachable = shared[shared.index("  static bool Reachable(") : shared.index("  void Remember(")]
         fixture = r"""
 #include <cassert>
+#include <compare>
 #include <optional>
+#include <set>
 #include <vector>
 #include <utility>
 namespace content {
-struct MediaPlayerId { int frame_routing_id; };
+struct MediaPlayerId { int frame_routing_id; auto operator<=>(const MediaPlayerId&) const = default; };
 struct RenderFrameHost {
   int id;
   bool IsActive() { return id > 0; }
@@ -88,31 +147,48 @@ struct RenderFrameHost {
     return id ? &frame : nullptr;
   }
 };
-struct WebContentsImpl {
-  WebContentsImpl* media_web_contents_observer() { return this; }
+struct WebContents {
   bool IsMediaPlayerRemoteAvailable(MediaPlayerId id) { return id.frame_routing_id != 4; }
+  bool HasActiveEffectivelyFullscreenVideo() {return false;}
+  std::optional<MediaPlayerId> GetFullscreenVideoMediaPlayerId() {return std::nullopt;}
 };
 }
+struct SidebarPlayers {
+  using Id = content::MediaPlayerId;
+  struct Info {bool has_video;};
+  std::vector<std::pair<Id,Info>> known_;
+  std::set<Id> playing_, videos_;
+  static auto* Observer(content::WebContents* page){return page;}
+  REACHABLE
+  SELECTION
+};
 struct Observer {
-  content::WebContentsImpl contents;
+  content::WebContents contents;
   auto* web_contents() { return &contents; }
-  std::vector<std::pair<content::MediaPlayerId,bool>> playing_;
+  SidebarPlayers playback;
   SELECTOR
 };
 int main() {
   Observer page;
+  auto& state = page.playback;
   assert(!page.Video());
-  page.playing_ = {{{1},false},{{-1},true},{{0},true},{{4},true}};
+  state.known_ = {{{1},{false}},{{-1},{true}},{{0},{true}},{{4},{true}}};
+  state.playing_ = {{1},{-1},{0},{4}};
   assert(!page.Video());
-  page.playing_.push_back({{2},true});
+  state.known_.push_back({{2},{true}});
+  assert(!page.Video());
+  state.playing_.insert({2});
   assert(page.Video()->frame_routing_id == 2);
-  page.playing_.push_back({{3},true});
+  assert(!state.Video(&page.contents)); // Silent autoplay needs an explicit Page Action.
+  state.known_.push_back({{3},{true}});
+  state.playing_.insert({3});
   assert(!page.Video());
-  page.playing_.pop_back();
+  state.known_.pop_back();
   assert(page.Video()->frame_routing_id == 2);
 }
 """
-        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("SELECTOR", selector))
+        program = fixture.replace("SELECTOR", selector).replace("SELECTION", selection).replace("REACHABLE", reachable)
+        links_settings_test.LinksSettingsTests.compile_run(self, program)
 
     def test_session_rechecks_after_ui_callbacks(self):
         native = (ROOT / "chromium/page_tools_native.h").read_text()

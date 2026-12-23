@@ -437,6 +437,10 @@ bool PerformPageTool(uint64_t token,
         return false;
       switch (command) {
         case PageTool::kPicture:
+          if (!priv) {
+            if (auto* players = tools::Players::FromWebContents(page))
+              players->request.reset();
+          }
           return requested.Apply(page);
         case PageTool::kAdd: {
           // A typed new tab uses the Space default. An opener-bound link

@@ -14,8 +14,13 @@ class PictureInPictureTests(unittest.TestCase):
         windows = (WINDOWS / "chromium/page_tools.h").read_text()
         panel = (WINDOWS / "WinUI/PageTools.h").read_text()
         window = (WINDOWS / "chromium/window.cc").read_text()
+        playback = (WINDOWS / "chromium/playback_native.h").read_text()
         start = window.index("  content::PictureInPictureResult EnterPictureInPicture(")
         headers = {
+            "request.h": windows[windows.index("struct VideoRequest {") : windows.index("class Players final")],
+            "playback.h": playback[
+                playback.index("bool RequestPlaybackPicture(") : playback.index("bool CanActOnPlayback(")
+            ],
             "admission.h": window[start : window.index("  void ExitPictureInPicture()", start)],
             "shared.h": "".join(line for line in shared.splitlines(True) if not line.startswith('#include "')),
             "target.h": windows[windows.index("struct PictureTarget {") : windows.index("}  // namespace aven::tools")],
