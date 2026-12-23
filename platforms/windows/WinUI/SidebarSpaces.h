@@ -921,8 +921,7 @@ class SidebarSpaces {
           if (!drag_ || drag_->finishing || drag_->released ||
               drag_->pointer != args.Pointer().PointerId())
             return;
-          // Button can release its own capture during the routed release event.
-          QueueUnreleasedDragCancellation();
+          OnDragCaptureLost(args);
         })),
         true);
   }
@@ -996,13 +995,27 @@ class SidebarSpaces {
             window_drag_decision_.mode == TabWindowDragMode::kRefused);
   }
 
-  bool InvalidateTabWindowDrag(uint64_t serial) {
-    if (!drag_ || drag_->serial != serial || drag_->released ||
-        drag_->committing || !window_drag_callbacks_.preview)
+  bool InvalidateTabWindowDrag(uint64_t serial, bool capture_lost = false) {
+    if (!serial) {
+      // Escape can arrive through the page even when a pin or a selection
+      // owns the pointer. These gestures have no native transfer ticket.
+      return !private_mode_ && DragActive() && !drag_->released &&
+             !drag_->committing &&
+             HasDragPointerCapture(CurrentDragSourceControl(),
+                                   drag_->pointer) &&
+             CancelDrag();
+    }
+    if (!drag_ || drag_->serial != serial || drag_->committing ||
+        !window_drag_callbacks_.preview)
       return false;
+    // Escape hides the preview immediately, but the button may still own
+    // this press. Keep its canceled drag through the routed click/release.
+    const bool captured =
+        !capture_lost && !drag_->released &&
+        HasDragPointerCapture(CurrentDragSourceControl(), drag_->pointer);
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     CancelDrag();
-    if (!lifetime.expired() && drag_ && drag_->serial == serial)
+    if (!captured && !lifetime.expired() && drag_ && drag_->serial == serial)
       EndDrag();
     return true;
   }
@@ -1060,9 +1073,10 @@ class SidebarSpaces {
       return false;
     for (size_t index = 0; index < last_.size(); ++index) {
       const auto& row = last_[index];
-      if ((row.kind != SidebarRowKind::kRegular &&
-           row.kind != SidebarRowKind::kSplit) ||
-          row.pinned || (row.kind == SidebarRowKind::kRegular && !row.ticket))
+      // A row owned by another window has a selection ticket but no
+      // reorder profile. Keep looking for a local insertion point.
+      if (row.kind == SidebarRowKind::kSplit ? row.pinned
+                                             : !row.ticket || !Ordinary(row))
         continue;
       const auto frame = DragListBounds(controls_[index].root);
       if (frame.Width <= 0 || frame.Height <= 0)
@@ -1072,11 +1086,18 @@ class SidebarSpaces {
         before = row.id;
         ticket = row.ticket;
         cue.Y = frame.Y;
-        return true;
+        break;
       }
     }
-    cue.Y = std::clamp(cue.Y, 0.0f,
-                       std::max(0.0f, float(viewport_.ActualHeight() - 2)));
+    // A partly scrolled first or last row can extend beyond the list.
+    // Clamp both insertion and append cues to the actual scrolling region.
+    const auto clip = DragListBounds(scroll_);
+    const auto top = std::max(0.0f, clip.Y);
+    const auto bottom =
+        std::min(float(viewport_.ActualHeight()), clip.Y + clip.Height);
+    if (bottom - top < cue.Height)
+      return false;
+    cue.Y = std::clamp(cue.Y, top, bottom - cue.Height);
     return true;
   }
 
@@ -6020,8 +6041,10 @@ class SidebarSpaces {
         !window_drag_callbacks_.preview || !window_drag_screen_)
       return false;
     const auto screen = window_drag_screen_(viewport_, drag_->location);
-    if (!screen)
-      return false;
+    if (!screen) {
+      CancelDrag();
+      return true;
+    }
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto serial = drag_->serial;
     const bool was_outside = TabWindowDragOutside();
@@ -6054,7 +6077,14 @@ class SidebarSpaces {
       }
       return false;
     }
+    if (!was_outside && drag_->split_ticket && split_drop_.cancel) {
+      drag_->split_ticket = 0;
+      split_drop_.cancel(serial);
+      if (lifetime.expired() || !DragActive() || drag_->serial != serial)
+        return true;
+    }
     HideSplitJoin();
+    insertion_.Visibility(Visibility::Collapsed);
     essential_slot_.Visibility(Visibility::Collapsed);
     PresentWindowPreview(!was_outside);
     return true;
@@ -6751,9 +6781,13 @@ class SidebarSpaces {
         TraceSidebarPublish(stage, kind);
     };
     const bool outside = TabWindowDragOutside();
-    const Windows::Foundation::Point origin{
-        point.X - (outside ? 160 : drag_->origin.X - drag_->bounds.X),
-        point.Y - (outside ? 20 : drag_->origin.Y - drag_->bounds.Y)};
+    // The floating card needs the pointer itself. Its title offset belongs
+    // to the popup monitor, which can have a different scale from the row.
+    auto origin = point;
+    if (!outside) {
+      origin.X -= drag_->origin.X - drag_->bounds.X;
+      origin.Y -= drag_->origin.Y - drag_->bounds.Y;
+    }
     // A stable finite host envelope includes the largest tile and spring
     // overshoot.
     preview_.MaxWidth(std::max({outside ? 320.0 : 220.0,
@@ -6905,6 +6939,20 @@ class SidebarSpaces {
     }
     if (!lifetime.expired())
       FinishDragProcessing(serial);
+  }
+
+  void OnDragCaptureLost(const Input::PointerRoutedEventArgs& args) {
+    // A real loss while still held must disarm the transfer before a later
+    // up event, even if the dispatcher has not drained its queue.
+    if (drag_->started && !private_mode_ && !drag_->split_source &&
+        !drag_->batch_epoch && drag_->source_kind == SidebarRowKind::kRegular &&
+        window_drag_callbacks_.preview &&
+        args.GetCurrentPoint(viewport_).Properties().IsLeftButtonPressed()) {
+      InvalidateTabWindowDrag(drag_->serial, /*capture_lost=*/true);
+      return;
+    }
+    // Button can release its own capture during the routed release event.
+    QueueUnreleasedDragCancellation();
   }
 
   void QueueUnreleasedDragCancellation() {
@@ -7233,6 +7281,10 @@ class SidebarSpaces {
         control.ReleasePointerCaptures();
       if (lifetime.expired() || !drag_ || drag_->serial != serial)
         return;
+      if (drag_->canceled || GetCapture() || !CurrentDragSourceControl()) {
+        EndDrag();
+        return;
+      }
       drag_->committing = true;
       if (ticket && window_drag_callbacks_.commit)
         window_drag_callbacks_.commit(window_drag_callbacks_.context,

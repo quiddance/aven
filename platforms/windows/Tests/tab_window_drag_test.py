@@ -161,9 +161,385 @@ int main(){
         )
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_cross_monitor_pointer_anchor_and_receiver_insertion(self):
+        popup = (ROOT / "platforms/windows/WinUI/window.cpp").read_text()
+        view = (ROOT / "platforms/windows/WinUI/AvenView.h").read_text()
+        actual = "\n".join(
+            (
+                popup[popup.index("  static constexpr double kTitleX") : popup.index("  void PositionWindowPreview(")],
+                PEER.method(view, "void BindTabWindowDrag("),
+                PEER.BASE.method(view, "bool PickTabWindowDrop("),
+            )
+        )
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
+using LONG=int32_t;using UINT=unsigned;using HWND=int;
+struct POINT{LONG x,y;};struct RECT{LONG left,top,right,bottom;};
+namespace aven{struct TabWindowDropTarget{char before_tab[37];uint64_t row_ticket;RECT screen_cue;};}
+struct TabWindowDragCallbacks{};
+namespace Windows::Foundation{struct Point{float X,Y;};struct Rect{float X,Y,Width,Height;};}
+using Windows::Foundation::Point;using Windows::Foundation::Rect;
+struct Transform{
+ float dx,dy;
+ Point TransformPoint(Point p)const{return {p.X+dx,p.Y+dy};}
+ Rect TransformBounds(Rect r)const{return {r.X+dx,r.Y+dy,r.Width,r.Height};}
+};
+struct UIElement{
+ float x=0,y=0;
+ int XamlRoot()const{return 1;}
+ explicit operator bool()const{return true;}
+ Transform TransformToVisual(UIElement other)const{return {x-other.x,y-other.y};}
+ double ActualWidth()const{return 240;}double ActualHeight()const{return 350;}
+};
+UINT source=96,destination=144;
+bool IsWindow(HWND h){return h==1||h==2;}
+UINT GetDpiForWindow(HWND h){return h==1?source:destination;}
+bool ClientToScreen(HWND h,POINT*p){p->x+=h==1?400:-1200;p->y+=h==1?150:-80;return true;}
+bool ScreenToClient(HWND h,POINT*p){assert(h==2);p->x+=1200;p->y+=80;return true;}
+bool IsRectEmpty(RECT*r){return r->left>=r->right||r->top>=r->bottom;}
+struct View{
+ HWND native_=2;
+ double width_=800,height_=500,title_height_=32;
+ static constexpr double kInset=16;
+ bool HasCompetingCommandSurface()const{return false;}
+ UIElement root_;
+ struct Surfaces{
+   bool visible=true;
+   bool presented()const{return false;}bool blocks_page()const{return false;}
+   bool sidebar_visible()const{return visible;}bool sidebar_revealed()const{return false;}
+ }command_bar_,library_,store_;
+ struct Spaces{
+  float x=540;bool rescale=false;
+  std::function<std::optional<POINT>(const UIElement&,Point)>screen;
+  void BindTabWindowDrag(HWND,TabWindowDragCallbacks,decltype(screen)f){screen=std::move(f);}
+  bool InlineTabRenameActive()const{return false;}bool DragActive()const{return false;}
+  UIElement Root()const{return {x,48};}
+  bool PickTabWindowDrop(Point local,std::string&before,uint64_t&ticket,Rect&cue)const{
+   if(rescale)destination=192;
+   bool first=local.Y<60;
+   before=first?"first":"";ticket=first?4:0;cue={4,first?40.f:80.f,224,2};return true;
+  }
+ }spaces_;
+"""
+            + actual
+            + r"""
+};
+int main(){
+ View v;v.BindTabWindowDrag(1,{});
+ for(UINT a:{96,120,144,192})for(UINT b:{96,120,144,192})for(float side:{12.f,540.f}){
+  source=a;destination=b;v.spaces_.x=side;
+  for(float row:{55.f,65.f}){
+   const LONG x=-1200+std::lround((side+30)*b/96.);
+   const LONG y=-80+std::lround((48+row)*b/96.);
+   Point p{float((x-400)*96./a)-12,float((y-150)*96./a)-48};
+   auto screen=v.spaces_.screen({12,48},p);assert(screen&&screen->x==x&&screen->y==y);
+   auto popup=v.PreviewFrame({400,150},{p.X+12,p.Y+48},a,b,328,224);
+   assert(popup&&popup->left+popup->right==2*x&&popup->top+popup->bottom==2*y);
+   assert(popup->right-popup->left==2*std::ceil(184*b/96.)&&popup->bottom-popup->top==2*std::ceil(220*b/96.));
+   aven::TabWindowDropTarget t{};
+   assert(v.PickTabWindowDrop(*screen,&t));
+   assert(std::string(t.before_tab)==(row<60?"first":"")&&t.row_ticket==(row<60?4:0));
+   assert(t.screen_cue.left==-1200+std::lround((side+4)*b/96.));
+   assert(t.screen_cue.top==-80+std::lround((row<60?88:128)*b/96.));
+  }
+ }
+ aven::TabWindowDropTarget t{};
+ assert(!v.PickTabWindowDrop({-1190,-75},&t));
+ v.store_.visible=false;
+ assert(v.PickTabWindowDrop({-1100,140},&t)&&!t.before_tab[0]&&!t.row_ticket&&t.screen_cue.top==-22);
+ v.store_.visible=true;destination=120;v.spaces_.rescale=true;
+ assert(!v.PickTabWindowDrop({-1100,140},&t));
+ v.spaces_.x=std::numeric_limits<float>::quiet_NaN();assert(!v.PickTabWindowDrop({-1100,140},&t));
+ assert(!v.PreviewFrame({0,0},{0,0},96,0,328,224));
+ assert(!v.PreviewFrame({0,0},{0,0},0,96,328,224));
+ assert(!v.PreviewFrame({0,0},{1e30f,0},96,96,328,224));
+ assert(!v.PreviewFrame({INT32_MIN,0},{0,0},96,96,328,224));
+ assert(!v.PreviewFrame({INT32_MAX,0},{0,0},96,96,328,224));
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_popup_remains_anchored_during_dpi_changes_at_the_monitor_seam(self):
+        popup = (ROOT / "platforms/windows/WinUI/window.cpp").read_text()
+        actual = popup[popup.index("  static constexpr double kTitleX") : popup.index("  static bool SourceCaptured(")]
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <optional>
+using LONG=int32_t;using UINT=unsigned;
+struct POINT{LONG x,y;};struct RECT{LONG left,top,right,bottom;};
+namespace Windows::Foundation{struct Point{float X,Y;};}
+constexpr int HWND_TOP=0,SWP_NOACTIVATE=1,SWP_NOOWNERZORDER=2,SWP_SHOWWINDOW=4;
+enum Error{E_CHANGED_STATE,E_INVALIDARG};
+[[noreturn]] void throw_hresult(Error error){throw error;}
+struct Card{
+ double x=0,y=0;
+ double MaxWidth()const{return 328;}double MaxHeight()const{return 224;}
+};
+struct Canvas{
+ double w=0,h=0;
+ void Width(double v){w=v;}void Height(double v){h=v;}
+ static void SetLeft(Card&c,double x){c.x=x;}static void SetTop(Card&c,double y){c.y=y;}
+};
+struct Site{
+ struct Layout{LONG x,y,w,h;} layout{};
+ void MoveAndResize(Layout r){layout=r;}
+};
+struct Host{
+ static constexpr double kInset=16;
+ Card ghost_;Canvas canvas_;Site site_;
+ int window_=1,moves=0;
+ UINT dpi=96,upper=192,lower=96;
+ bool alternate=false,valid=true,lose_owner=false;
+ LONG left=0,top=0,width=0,height=0;
+ UINT GetDpiForWindow(int window)const{assert(window==1);return dpi;}
+ bool SetWindowPos(int window,int z,LONG x,LONG y,LONG w,LONG h,int flags){
+  assert(window==1&&z==HWND_TOP&&flags==7);
+  ++moves;assert(moves<=2);
+  left=x;top=y;width=w;height=h;
+  // Windows assigns DPI to the monitor with the larger intersection.
+  const LONG above=std::clamp(-y,0,h);
+  dpi=alternate?(dpi==96?192:96):(above>h-above?upper:lower);
+  if(lose_owner)valid=false;
+  return true;
+ }
+"""
+            + actual
+            + r"""
+ void Move(int y){
+  moves=0;
+  PositionWindowPreview({-900,100},{-80,float((y-100)/1.5)},144,[this]{return valid;});
+  const double scale=dpi/96.;
+  assert(std::abs(left+(ghost_.x+160)*scale+1020)<0.001);
+  assert(std::abs(top+(ghost_.y+20)*scale-y)<0.001);
+  assert(ghost_.x>=16&&ghost_.y>=16);
+  assert(ghost_.x+328+16<=canvas_.w&&ghost_.y+224+16<=canvas_.h);
+  assert(site_.layout.w==width&&site_.layout.h==height);
+ }
+};
+int main(){
+ // At -130px the uncentered card would move its center between -38px
+ // and +54px as the host switched between 100% and 200%.
+ for(UINT upper:{96,120,144,192})for(UINT lower:{96,120,144,192}){
+  Host h;h.upper=upper;h.lower=lower;h.dpi=lower;
+  for(int y:{-130,-130,-1,1,130,1,-1,-130}){
+   h.Move(y);assert(h.dpi==(y<0?upper:lower));
+  }
+ }
+ // Even if the OS assigns a lower DPI after the first resize, the
+ // larger host has enough room and layout uses the final scale.
+ Host alternating;alternating.alternate=true;alternating.Move(-130);
+ assert(alternating.moves==2&&alternating.dpi==96);
+ Host lost;lost.lose_owner=true;
+ try {lost.Move(-130);assert(false);}catch(Error e){assert(e==E_CHANGED_STATE);}
+ assert(!lost.site_.layout.w);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_escape_keeps_an_inactive_button_blocked_through_delayed_release(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        actual = "\n".join(
+            PEER.method(sidebar, name)
+            for name in (
+                "bool CancelDrag(",
+                "bool DragActive(",
+                "bool TabClickBlocked(",
+                "bool InvalidateTabWindowDrag(",
+                "void ReleaseDrag(",
+                "void EndDrag(",
+            )
+        )
+        source = (
+            r"""
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+struct Viewport{
+ std::vector<std::function<void()>> pending;
+ Viewport& DispatcherQueue(){return *this;}
+ bool TryEnqueue(std::function<void()> task){pending.push_back(std::move(task));return true;}
+ void Drain(){for(auto&task:std::exchange(pending,{}))task();}
+};
+namespace Input{
+struct PointerRoutedEventArgs{
+ uint32_t id=9;bool down=false;mutable bool handled=false;
+ const auto& Pointer()const{return *this;}uint32_t PointerId()const{return id;}
+ const auto& GetCurrentPoint(const Viewport&)const{return *this;}
+ const auto& Properties()const{return *this;}
+ bool IsLeftButtonPressed()const{return down;}
+ int Position()const{return 1;}
+ void Handled(bool v)const{handled=v;}
+};}
+struct Sidebar{
+ struct Button{
+  explicit operator bool()const{return true;}
+  Button get(){return {};}
+  void ReleasePointerCaptures()const{assert(false);}
+ };
+ struct Drag{
+  uint64_t serial=7;uint32_t pointer=9;std::string id="inactive",split_tab;
+  bool finishing=false,released=false,committing=false,canceled=false;
+  bool started=true,threshold_crossed=true,geometry_refreshing=false;
+  std::optional<bool>preview_tile,split_source;
+  Button source_control;
+ };
+ std::optional<Drag>drag_{std::in_place};
+ struct {bool preview=true;}window_drag_callbacks_;
+ struct {void (*finished)(uint64_t,bool)=nullptr;}split_drop_;
+ std::function<bool(std::string_view)>manager_blocked_;
+ std::shared_ptr<int> lifetime_=std::make_shared<int>(0);
+ Viewport viewport_;
+ bool private_mode_=false,committed_preview_=false,captured=true,visible=true;
+ std::string suppressed_click_,active="original";
+ bool CurrentDragSourceControl()const{return drag_&&!drag_->canceled;}
+ bool HasDragPointerCapture(bool source,uint32_t pointer)const{return source&&captured&&pointer==9;}
+ bool Renaming(std::string_view)const{return false;}
+ void HideGhost(){visible=false;}
+ void HideDrag(bool=true,bool=false){HideGhost();}
+ void TraceSidebarPublish(int,unsigned,double){}
+ void StopReturningMotion(){}void RefreshClear(bool){}void QueueScrollRefresh(){}
+ struct InputState{int point;bool release;};
+ void ProcessDragInput(InputState input){
+  assert(input.release&&drag_->released&&drag_->canceled);EndDrag();
+ }
+ void Click(){if(!TabClickBlocked("inactive"))active="inactive";}
+"""
+            + actual
+            + r"""
+};
+int main(){
+ for(bool click_first:{false,true}){
+  Sidebar s;
+  assert(!s.InvalidateTabWindowDrag(6)&&s.visible);
+  assert(s.InvalidateTabWindowDrag(7)&&!s.visible&&!s.DragActive());
+  // Move back to the inactive source and wait several dispatcher turns.
+  for(int i=0;i<3;++i)s.viewport_.Drain();
+  s.ReleaseDrag({8});s.ReleaseDrag({9,true});
+  assert(s.drag_&&s.drag_->canceled&&s.TabClickBlocked("inactive"));
+  assert(!s.TabClickBlocked("different"));
+  s.captured=false;
+  if(click_first)s.Click();
+  Input::PointerRoutedEventArgs up;s.ReleaseDrag(up);
+  if(!click_first)s.Click();
+  assert(up.handled&&!s.drag_&&s.active=="original");
+  s.viewport_.Drain();s.Click();assert(s.active=="inactive");
+ }
+ Sidebar uncaptured;uncaptured.captured=false;
+ assert(uncaptured.InvalidateTabWindowDrag(7)&&!uncaptured.drag_&&!uncaptured.visible);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_held_capture_loss_disarms_drop_before_late_release(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        actual = "\n".join(
+            PEER.method(sidebar, name)
+            for name in (
+                "void OnDragCaptureLost(",
+                "bool InvalidateTabWindowDrag(",
+                "void QueueUnreleasedDragCancellation(",
+            )
+        )
+        source = (
+            r"""
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+struct Viewport{
+ std::function<void()> pending;
+ Viewport& DispatcherQueue(){return *this;}
+ bool TryEnqueue(std::function<void()> task){pending=std::move(task);return true;}
+};
+namespace Input{
+struct PointerRoutedEventArgs{
+ bool down;
+ PointerRoutedEventArgs GetCurrentPoint(const Viewport&)const{return *this;}
+ PointerRoutedEventArgs Properties()const{return *this;}
+ bool IsLeftButtonPressed()const{return down;}
+};}
+enum class SidebarRowKind{kRegular,kPin};
+struct Sidebar{
+ struct Drag{uint64_t serial=7;bool finishing=false,released=false,committing=false;
+  bool started=true,split_source=false;uint64_t batch_epoch=0;uint32_t pointer=9;
+  SidebarRowKind source_kind=SidebarRowKind::kRegular;};
+ std::optional<Drag>drag_{std::in_place};
+ struct {bool preview=true;}window_drag_callbacks_;
+ Viewport viewport_;
+ std::shared_ptr<int> lifetime_=std::make_shared<int>(0);
+ int canceled=0,ended=0;
+ bool private_mode_=false,captured=true;
+ bool DragActive()const{return drag_ && drag_->started && !drag_->finishing && !canceled;}
+ bool CurrentDragSourceControl()const{return captured;}
+ bool HasDragPointerCapture(bool source,uint32_t pointer)const{return source && pointer==9;}
+ bool CancelDrag(){++canceled;return true;}
+ void EndDrag(){++ended;drag_.reset();}
+"""
+            + actual
+            + r"""
+};
+int main(){
+ Sidebar held;held.OnDragCaptureLost({true});
+ assert(!held.drag_&&held.canceled==1&&held.ended==1&&!held.viewport_.pending);
+ Sidebar release;release.OnDragCaptureLost({false});release.drag_->released=true;
+ release.viewport_.pending();assert(release.drag_&&!release.canceled);
+ Sidebar early;early.OnDragCaptureLost({false});early.viewport_.pending();
+ assert(!early.drag_&&early.canceled==1&&early.ended==1);
+ Sidebar replaced;replaced.OnDragCaptureLost({false});replaced.drag_->serial=8;
+ replaced.viewport_.pending();assert(replaced.drag_&&!replaced.canceled);
+ replaced.drag_->committing=true;assert(!replaced.InvalidateTabWindowDrag(8));
+ // A genuine release may still be invalidated by owner retirement before commit.
+ assert(release.InvalidateTabWindowDrag(7)&&!release.drag_&&release.ended==1);
+ for(int scenario=0;scenario<8;++scenario){
+  Sidebar s;s.drag_->source_kind=SidebarRowKind::kPin;
+  if(scenario==0)s.captured=false;
+  if(scenario==1)s.drag_->pointer=10;
+  if(scenario==2)s.drag_->started=false;
+  if(scenario==3)s.drag_->released=true;
+  if(scenario==4)s.drag_->committing=true;
+  if(scenario==5)s.private_mode_=true;
+  if(scenario==6)s.drag_.reset();
+  if(scenario==7)s.drag_->finishing=true;
+  assert(!s.InvalidateTabWindowDrag(0)&&!s.canceled&&!s.ended);
+ }
+ Sidebar pin;pin.drag_->source_kind=SidebarRowKind::kPin;
+ assert(pin.InvalidateTabWindowDrag(0)&&pin.canceled==1&&!pin.ended);
+ assert(!pin.InvalidateTabWindowDrag(0)&&pin.canceled==1);
+ Sidebar batch;batch.drag_->batch_epoch=2;
+ assert(batch.InvalidateTabWindowDrag(0)&&batch.canceled==1&&!batch.ended);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_plain_target_ordinary_split_root_zero_and_pin_refusal(self):
         sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
-        actual = PEER.method(sidebar, "bool PickTabWindowDrop(")
+        actual = "\n".join(PEER.method(sidebar, name) for name in ("static bool Ordinary(", "bool PickTabWindowDrop("))
         source = (
             r"""
 #include <algorithm>
@@ -174,13 +550,15 @@ int main(){
 namespace Windows::Foundation{struct Point{float X,Y;};struct Rect{float X,Y,Width,Height;};}
 enum class SidebarRowKind{kRegular,kSplit,kPin,kEssential,kNewTab};
 struct Sidebar{
- struct Row{SidebarRowKind kind;std::string id;uint64_t ticket;bool pinned=false;};
+ struct Row{SidebarRowKind kind;std::string id;uint64_t ticket;bool pinned=false;std::string profile_id="local",split_id="";};
  struct Control{size_t root;size_t drop_target=0;};
  struct Viewport{double ActualWidth()const{return 250;}double ActualHeight()const{return 100;}}viewport_;
  bool private_mode_=false,busy=false,rename=false,available=true;
  std::vector<Row>last_;std::vector<Control>controls_{{0},{1},{2}};size_t rows_=3;
+ size_t scroll_=4;
+ Windows::Foundation::Rect clip{0,0,250,100};
  bool pinned()const{return available;}bool DragActive()const{return busy;}bool InlineTabRenameActive()const{return rename;}
- Windows::Foundation::Rect DragListBounds(size_t i)const{return i==3?Windows::Foundation::Rect{12,24,226,0}:Windows::Foundation::Rect{12,float(i*37),226,37};}
+ Windows::Foundation::Rect DragListBounds(size_t i)const{if(i==scroll_)return clip;return i==3?Windows::Foundation::Rect{12,24,226,0}:Windows::Foundation::Rect{12,float(i*37),226,37};}
 """
             + actual
             + r"""
@@ -195,6 +573,22 @@ int main(){
  assert(pick(37)&&before==s.last_[1].id&&ticket==0);
  assert(pick(70)&&before==s.last_[2].id&&ticket==13);
  assert(pick(200)&&before.empty()&&ticket==0&&cue.Y==98);
+ // A remote selection-only row never anchors or shifts the insertion line.
+ s.last_[2].profile_id.clear();
+ assert(pick(70)&&before.empty()&&!ticket&&cue.Y==74);
+ s.last_[2].profile_id="local";
+ s.last_[0].profile_id.clear();
+ assert(pick(0)&&before==s.last_[1].id&&!ticket&&cue.Y==37);
+ s.last_[0].profile_id="local";
+ s.last_[0].split_id="group";
+ assert(pick(0)&&before==s.last_[1].id&&!ticket&&cue.Y==37);
+ s.last_[0].split_id.clear();
+ s.clip={0,8,250,79};
+ assert(pick(9)&&before==s.last_[0].id&&cue.Y==8);
+ assert(pick(80)&&before==s.last_[2].id&&cue.Y==74);
+ assert(pick(200)&&before.empty()&&cue.Y==85);
+ s.clip.Height=1;assert(!pick(80));
+ s.clip={0,0,250,100};
  s.last_[0].ticket=0;assert(pick(0)&&before==s.last_[1].id&&ticket==0);
  s.last_[1].pinned=true;assert(pick(37)&&before==s.last_[2].id&&ticket==13);
  s.last_[0].kind=SidebarRowKind::kEssential;s.last_[1].kind=SidebarRowKind::kPin;

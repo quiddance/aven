@@ -175,10 +175,18 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
                 $image.Width -ge [Math]::Ceiling(320*$dpi/96) -and $image.Height -ge [Math]::Ceiling(224*$dpi/96)) 'The outside envelope clipped its card or remained at first-exit size.'
             $ghost=[Drawing.Rectangle]::new([int]$before[4],[int]$before[5],[int]$before[6],[int]$before[7])
             Feature-Require (!$Proof.Frame.Contains($ghost)) 'The preview did not extend outside its source window.'
+            # The transparent host is symmetric around the physical title anchor.
+            $pointer=$Proof.Destination.Point
+            Feature-Require ([Math]::Abs($ghost.Left+$ghost.Width/2-$pointer.X) -le 2 -and
+                [Math]::Abs($ghost.Top+$ghost.Height/2-$pointer.Y) -le 2) 'The held preview center drifted away from the pointer.'
+            $sourceDpi=[AvenPinnedInput]::GetDpiForWindow($Proof.Source)
+            $targetDpi=[AvenPinnedInput]::GetDpiForWindow($Proof.Destination.Window)
+            Feature-Require ($sourceDpi -gt 0 -and $targetDpi -gt 0) 'The registered drag endpoints lost their scale.'
             $stream=[IO.File]::Open($png,[IO.FileMode]::CreateNew)
             try{$image.Save($stream,[Drawing.Imaging.ImageFormat]::Png)}finally{$stream.Dispose()}
             $case.captures.Add(@{artifact=[IO.Path]::GetFileName($png);sha256=(Get-FileHash $png).Hash;
-                ghost=$before[0];generation=$before[1];focus=$before[2];capture=$before[3];frame=$ghost.ToString();source_frame=$Proof.Frame.ToString()})
+                ghost=$before[0];generation=$before[1];focus=$before[2];capture=$before[3];frame=$ghost.ToString();source_frame=$Proof.Frame.ToString();
+                source_dpi=$sourceDpi;preview_dpi=$dpi;target_dpi=$targetDpi;pointer=$pointer.ToString()})
             Feature-Require (Feature-JsonEqual $before @([AvenPinnedInput]::ObserveHeldTabWindowDrag($Proof))) 'The held scene changed while the PNG was recorded.'
         } finally {$image.Dispose()}
     }
@@ -202,8 +210,20 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
             Feature-Require ((Saved-Workspace -Digest) -ceq $digest -and [IO.File]::GetLastWriteTimeUtc($workspace).ToString('o') -ceq $write -and
                 (Feature-JsonEqual @((TWD-State).sources) $issued)) 'Hover saved state or requested another document.'
             TWD-CaptureGhost $proof $Label
-            if($Cancel){[AvenPinnedInput]::PressEscape($featureOwner,$featurePid,[IntPtr]$held[2])}
+            if($Cancel) {
+                [AvenPinnedInput]::PressEscape($featureOwner,$featurePid,[IntPtr]$held[2])
+                $hidden=$false
+                for($sample=0;$sample -lt 20;$sample++) {
+                    Feature-Require (TWD-Owner $featureOwner) 'Escape retired the source before pointer release.'
+                    if(@([AvenPinnedInput]::TabWindowDragGhost($featureOwner,$featurePid)).Count -eq 0){$hidden=$true;break}
+                    Start-Sleep -Milliseconds 25
+                }
+                Feature-Require $hidden 'Escape did not dismiss the preview before pointer release.'
+            }
         } finally {if($proof){$proof.Dispose()}}
+        Wait-For 'the drag preview retires on release' {
+            (TWD-Identity) -and @([AvenPinnedInput]::TabWindowDragGhost($featureOwner,$featurePid)).Count -eq 0
+        }|Out-Null
         $case.gestures.Add(@{label=$Label;source=$featureOwner.ToInt64();from=$from;destination=$Destination.Point.ToString();
             desktop=$Destination.Desktop;ghost=if($held.Count){$held[0]}else{$null};cancel=$Cancel})
         if($Cancel) {
@@ -221,6 +241,7 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
     $root=[Windows.Automation.AutomationElement]::FromHandle($source.viewport)
     $history=Find-Named $root 'Advance multiwindow history' $featureButton
     Feature-Require ([bool]$history) 'The synthetic source lost its history action.'
+    $initialDocument=(TWD-Read $source 'Multiwindow document state')|ConvertFrom-Json
     Feature-Click $history $source.viewport
     Feature-Click $source.field $source.viewport;Feature-Type $source.field 'featuredraft' -Replace
     Wait-For 'the source trusted draft and history settle' {
@@ -328,8 +349,28 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
         @($saved.regularWindowStates|Where-Object {$_.id -ceq $targetRecord.id}).Count -eq 1 -and
         (TWD-Owner $target) -and (TWD-Owner $featurePrimary)) 'Return retired the destination/primary or retained the empty source record.'
     $order=@(@($saved.spaces|Where-Object {$_.id -ceq $personal.id})[0].tabs.id)
-    Feature-Require ([Array]::IndexOf($order,$targetTab) -lt [Array]::IndexOf($order,$sourceTab)) 'The lower receiving-row band did not append after its exact tab.'
+    Feature-Require (@($order|Where-Object {$_ -ceq $targetTab}).Count -eq 1 -and
+        @($order|Where-Object {$_ -ceq $sourceTab}).Count -eq 1 -and
+        [Array]::IndexOf($order,$targetTab) -lt [Array]::IndexOf($order,$sourceTab)) 'The lower receiving-row band did not append once after its exact tab.'
     $case.checks.Add('physical-owned-return-destination-native-AX-focus-trusted-input-empty-source-only-retirement')
+
+    $case.phase='retained-history';$feature.phase='tab-window-retained-history'
+    $returned=TWD-Remember $source
+    Feature-Button 'Back'
+    Wait-For 'Back visits the retained first entry with its draft' {
+        $page=TWD-Page primary $sourceBefore.token
+        if(!$page){return}
+        $document=(TWD-Read $page 'Multiwindow document state')|ConvertFrom-Json
+        $document.href -ceq $initialDocument.href -and $document.history_length -eq $sourceBefore.document.history_length -and
+            $document.draft -ceq $sourceBefore.value -and $page.renderer -eq $sourceBefore.renderer
+    }|Out-Null
+    Feature-Button 'Forward'
+    $source=Wait-For 'Forward visits the retained second entry' {
+        $page=TWD-Page primary $sourceBefore.token
+        if($page -and (Feature-JsonEqual ((TWD-Read $page 'Multiwindow document state')|ConvertFrom-Json) $sourceBefore.document)){$page}
+    }
+    TWD-Retained $source $returned -SameEndpoint
+    $case.checks.Add('Back-and-Forward-retain-one-document-renderer-and-draft')
 
     $case.phase='normal-cleanup';$feature.phase='tab-window-normal-cleanup'
     $knownTokens=@($sourceBefore.token,$targetBefore.token);$cleanup=@{decisions=0;seen=@()}
