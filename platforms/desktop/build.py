@@ -146,8 +146,23 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
-        # Reuse the same per-player content type hook as macOS. Keep the
-        # allowlist exact so no platform UI patches enter the Windows build.
+        # Keep shared component patches independently upgradable on an
+        # existing Windows checkout with the media hook already applied.
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch"],
+            include=("components/content_settings/core/browser/content_settings_default_provider.cc",),
+        )
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch"],
+            include=(
+                "chrome/browser/resources/settings/site_settings/automatic_downloads_page.html",
+                "chrome/browser/resources/settings/site_settings/site_settings_page.ts",
+            ),
+        )
+        # Reuse the same per-player content type hook as macOS. The exact
+        # allowlists above and below exclude Mac-specific implementation.
         apply_patch_series(
             chromium,
             [PLATFORMS / "macos/chromium/patches/native-ui.patch"],

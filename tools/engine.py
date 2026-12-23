@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
 MAC_CHROMIUM = Path("platforms/macos/chromium")
 SHARED_EMBEDDER_FILES = (
+    Path("platforms/desktop/chromium/automatic_downloads.h"),
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
     Path("platforms/desktop/chromium/picture_in_picture.h"),
     Path("platforms/desktop/chromium/reader_article.h"),

@@ -1,4 +1,5 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/automatic_downloads.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
 #include "aven_embedder/sidebar_playback.h"
@@ -2541,6 +2542,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
       : engine_(engine),
         profile_id_(identifier),
         notifier_(profile->GetDownloadManager(), this) {
+    aven::ApplyAutomaticDownloadDefault(profile, manager());
     PublishAll();
     if (!profile->IsOffTheRecord()) {
       DownloadCoreServiceFactory::GetForBrowserContext(profile)
@@ -3057,9 +3059,6 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   if (![self canLoadProfile:identifier])
     return;
   identifier = [[[NSUUID alloc] initWithUUIDString:identifier] UUIDString];
-  HostContentSettingsMapFactory::GetForProfile(profile)
-      ->SetDefaultContentSetting(ContentSettingsType::AUTOMATIC_DOWNLOADS,
-                                 CONTENT_SETTING_ALLOW);
   const std::string key = ProfileStorageKey(identifier);
   if (_encryptedProfiles.contains(key)) {
     SessionStartupPref::SetStartupPref(
