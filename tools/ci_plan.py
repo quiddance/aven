@@ -76,6 +76,21 @@ def classify(paths):
     return dict(
         core=core,
         mac=mac,
+        folio=all_jobs
+        or touches(
+            paths,
+            (
+                "Package.swift",
+                "tools/folio-eidos",
+                "tools/folio_build.py",
+                "tools/engine.py",
+                "platforms/macos/Sources/CAvenFolio",
+                "platforms/macos/Sources/AvenKit/AvenStore.swift",
+                "platforms/macos/Sources/AvenUI/AvenWindow.swift",
+                "platforms/macos/Sources/AvenUI/EngineSmoke.swift",
+            ),
+        )
+        or any("Folio" in Path(path).name and path.startswith(("core/", "platforms/macos/")) for path in paths),
         vpn=vpn,
         updater=updater,
         native=all_jobs or native,

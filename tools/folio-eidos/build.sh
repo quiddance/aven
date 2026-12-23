@@ -1,14 +1,24 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-eidos="$(cd ../eidos && pwd -P)"
-out="$PWD/.local/folio-eidos"
+eidos="$(cd "${AVEN_FOLIO_SDK:-..}/eidos" && pwd -P)"
+out="${AVEN_FOLIO_SDK:-$PWD/.local}/folio-eidos"
 export CARGO_TARGET_DIR="$out/target"
 mkdir -p "$out"
-project=$(mktemp -d "$out/macos.XXXXXXXX")
-trap 'rm -rf "$project"' EXIT
-cargo run --locked --manifest-path "$eidos/Cargo.toml" -p eidos-cli -- build "$PWD/tools/folio-eidos" --target macos --out "$project"
+work=$(mktemp -d "${AVEN_FOLIO_SDK:-$out}/macos.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+project="$work/project"
+toolbar="$PWD/tools/folio-eidos"
+if [ -n "${AVEN_FOLIO_SDK:-}" ]; then
+    # Keep the checked-in Cargo path to ../../../eidos without touching sibling checkouts.
+    toolbar="$work/tools/folio-eidos"
+    mkdir -p "$toolbar"
+    cp -R tools/folio-eidos/Cargo.toml tools/folio-eidos/Cargo.lock tools/folio-eidos/src "$toolbar/"
+fi
+mkdir -p "$project"
+cargo run --locked --manifest-path "$eidos/Cargo.toml" -p eidos-cli -- build "$toolbar" --target macos --out "$project"
 python3 "$eidos/scripts/build.py" macos "$project"
+cmp tools/folio-eidos/Cargo.lock "$toolbar/Cargo.lock"
 mkdir -p "$out/host"
 for file in EidosHost.swiftmodule eidos_ui.h module.modulemap libEidosHost.a; do
     cp "$project/build/$file" "$out/host/$file.next"

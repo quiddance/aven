@@ -4127,12 +4127,15 @@ final class EngineSmoke {
             error
             ?? (Self.isHeadless && (NSApp.isActive || NSApp.windows.contains(where: \.isVisible))
                 ? "A local headless fixture activated or showed a window" : nil)
-        let result: [String: Any] = [
+        var result: [String: Any] = [
             "headless": Self.isHeadless, "headlessProtocol": Self.headlessProtocol,
             "pdfProtocol": "aven-local-headless-pdf-v1",
             "vpnProtocol": Self.headlessVPNProtocol, "colorProtocol": "aven-local-headless-glance-colors-v1",
             "passed": error == nil, "checks": checks, "error": error ?? "", "chromiumVersion": engine.chromiumVersion,
         ]
+        #if AVEN_FOLIO
+            result["folioProtocol"] = "aven-local-headless-folio-v1"
+        #endif
         do {
             try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted]).write(
                 to: resultURL, options: .atomic)

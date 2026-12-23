@@ -1562,6 +1562,8 @@ Media, Downloads and Archived Tabs share 12-DIP horizontal/top search insets and
 
 ### Local Folios on macOS (development candidate)
 
+The [standalone developer build](../tools/folio-eidos/README.md#standalone-macos-build) includes Library → Folios and the Eidos editor with local storage only. It omits Orbit and sharing. The default build and release settings are unchanged. `tools/folio_build.py --test` checks library placement, editor mounting, Eidos palettes, editing, import and recovery without presenting windows.
+
 **Local recovery, 23 December 2026.** Before replacing a saved Folio, Aven keeps one previous revision and the local images, cached pages, audio and video it references. A new document has no earlier revision until its first replacement. A failed write leaves the in-memory edit marked **Not saved** and eligible for Retry and the quit check. Aven refuses to replace an original that changed on disk since opening.
 
 Open Library → Folios after a relaunch. If an original is missing, unreadable or from an unsupported version and a usable backup exists, a row above the documents shows the backup title, date and **Open Recovered Copy**. Search matches its title. A document with missing media remains accessible alongside the recovery offer. A missing or unusable backup leaves the original alone and shows a warning. An inaccessible Library can be retried by reopening it.

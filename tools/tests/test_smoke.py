@@ -90,6 +90,24 @@ class SmokeRoutingTests(unittest.TestCase):
 
 
 class LocalHeadlessTests(unittest.TestCase):
+    def test_folio_is_hidden_and_runs_alone_even_with_a_guest_override(self):
+        with (
+            patch.dict(os.environ, {"AVEN_SMOKE_VM": "test-guest"}),
+            patch.object(smoke, "run_in_vm", return_value=0) as vm,
+            patch.object(smoke.subprocess, "Popen") as launch,
+        ):
+            args = ["Aven.app", "version", "--folio-only"]
+            for other in ("--headed", "--history-only", "--private-storage-interactive"):
+                with self.assertRaisesRegex(ValueError, "hidden mode"):
+                    smoke.run_cli([*args, other])
+            with self.assertRaisesRegex(RuntimeError, "hidden mode"):
+                smoke.main("Aven.app", "version", folio_only=True)
+            smoke.run_cli([*args, "--headless"])
+            vm.assert_called_once_with("test-guest", "Aven.app", args[1:])
+            self.assertEqual(smoke.guest_mode(vm.call_args.args[2]), "--headless")
+            self.assertEqual(smoke.guest_mode(["version", "--pip-only"]), "--headed")
+            launch.assert_not_called()
+
     def test_only_hidden_history_enables_fake_media_permission_and_loopback(self):
         device = "--use-fake-device-for-media-stream"
         self.assertEqual(
@@ -147,3 +165,8 @@ class LocalHeadlessTests(unittest.TestCase):
                 smoke.require_headless_app(app)
             library.write_bytes(b"supported aven-local-headless-v1 build")
             smoke.require_headless_app(app)
+            with self.assertRaisesRegex(RuntimeError, "no app was launched"):
+                smoke.require_headless_app(app, folio_only=True)
+            for marker in (b"aven-local-headless-folio-v1", b"folio-rich-text"):
+                library.write_bytes(b"aven-local-headless-v1 " + marker)
+                smoke.require_headless_app(app, folio_only=True)

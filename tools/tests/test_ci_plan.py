@@ -78,10 +78,18 @@ class CheckPlanTests(unittest.TestCase):
             ("platforms/macos/Sources/AvenUI/UI.swift", {"mac"}),
             ("updater/main.go", {"updater", "mac"}),
             ("network/vpn/main.go", {"vpn", "mac"}),
-            ("Package.swift", {"core", "mac"}),
+            ("Package.swift", {"core", "mac", "folio"}),
+            ("tools/folio-eidos/pins.json", {"folio", "tooling"}),
+            ("tools/folio_build.py", {"folio", "tooling"}),
+            ("core/Sources/AvenCore/FolioFiles.swift", {"core", "mac", "folio"}),
+            ("core/Sources/AvenCore/LocalFolios.swift", {"core", "mac", "folio"}),
+            ("platforms/macos/Sources/AvenUI/FolioPane.swift", {"mac", "folio"}),
+            ("platforms/macos/Sources/AvenKit/AvenStore.swift", {"mac", "folio"}),
+            ("platforms/macos/Sources/AvenUI/AvenWindow.swift", {"mac", "folio"}),
+            ("platforms/macos/Sources/AvenUI/EngineSmoke.swift", {"mac", "folio"}),
             ("chromium/adblock/src/lib.rs", {"native", "mac", "adblock"}),
             ("platforms/macos/chromium/lock.json", {"native", "mac"}),
-            ("tools/engine.py", {"native", "mac", "tooling"}),
+            ("tools/engine.py", {"native", "mac", "tooling", "folio"}),
         ]:
             self.assertEqual({k for k, v in ci.classify([path]).items() if v}, names)
         for root in ci.rp.MAC.native:
