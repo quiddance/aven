@@ -148,6 +148,8 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
         # Independently stage the renderer hook on existing desktop checkouts.
         apply_patch_series(chromium, [client / "chromium/network_error_page.patch"])
+        # This integration also upgrades trees with password_prompts already applied.
+        apply_patch_series(chromium, [client / "chromium/local_form_offers.patch"])
         # Keep shared component patches independently upgradable on an
         # existing Windows checkout with the media hook already applied.
         apply_patch_series(

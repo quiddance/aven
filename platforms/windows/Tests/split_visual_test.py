@@ -292,6 +292,10 @@ struct View {
   bool FolderOwnsPopup(UIElement)const{return false;}
  } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_;
  bool blocked=false,find_open_=true;
+ int native_=7;
+ bool (*owns_form_popup_)(int,int,UIElement)=[](int owner,int root,UIElement child){
+  return owner==7 && root==1 && child.id==12;
+ };
  bool HasCompetingCommandSurface(bool)const{return blocked;}
  Find find_bar_;
 """
@@ -311,6 +315,7 @@ int main(){
  view.blocked=true;assert(!view.BatchSurfaceAvailable());view.blocked=false;
  popups.push_back({{2}});assert(view.BatchSurfaceAvailable());
  popups.push_back({{12}});assert(!view.BatchSurfaceAvailable());
+ popups={{{12}}};assert(!view.BatchSurfaceAvailable());
 }
 """
         )

@@ -55,6 +55,9 @@
 #include "aven_desktop/device_capture_bridge.h"
 #include "aven_desktop/device_capture_request.h"
 #include "aven_desktop/password_prompt.h"
+#include "aven_desktop/local_form_offers.h"
+#include "aven_desktop/local_form_policy.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "aven_desktop/web_prompt.h"
 #include "aven_desktop/web_prompt_text.h"
 #include "aven_desktop/web_prompt_bridge.h"
@@ -2866,6 +2869,9 @@ class WindowsWindow final : public Desktop,
           show_prompt_ = reinterpret_cast<ShowAvenPrompt>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenShowPrompt1"));
+          end_prompt_ = reinterpret_cast<EndAvenPrompt>(
+              base::GetFunctionPointerFromNativeLibrary(library,
+                                                        "AvenEndPrompt1"));
           prompt_key_ = reinterpret_cast<AvenPromptKey>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenPromptKey1"));
@@ -4124,17 +4130,19 @@ class WindowsWindow final : public Desktop,
         (message.hwnd == host_ || IsChild(host_, message.hwnd)) &&
         prompt_key_ && prompt_key_(host_, message.wParam))
       return true;
-    if (!web_prompt_.id() && CancelTabWindowDragForEscape(message))
+    const bool prompt_visible =
+        web_prompt_.id() || LocalFormSession::IsPresenting(*this);
+    if (!prompt_visible && CancelTabWindowDragForEscape(message))
       return true;
     if (reader_ && reader_->showing && !pinned_page_action_target_ &&
-        !command_open_ && !web_prompt_.id() && message.message == WM_KEYDOWN &&
+        !command_open_ && !prompt_visible && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
         GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == host_ &&
         GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
       ExitReader();
       return true;
     }
-    if (web_prompt_.id() && host_ && renderer_ && pinned_pretranslate_ &&
+    if (prompt_visible && host_ && renderer_ && pinned_pretranslate_ &&
         (message.hwnd == host_ || IsChild(host_, message.hwnd) ||
          GetAncestor(message.hwnd, GA_ROOTOWNER) == host_)) {
       const HWND viewport = views::HWNDForWidget(renderer_.get());
@@ -8600,6 +8608,27 @@ class WindowsWindow final : public Desktop,
             window->host_, window->PinnedSettingsContext());
     }
   }
+  void AutofillPreferencesChanged(const std::string& id) {
+    const auto alive = weak_factory_.GetWeakPtr();
+    auto* profile = SettingsProfileContext(id);
+    if (profile &&
+        !profile->GetPrefs()->GetBoolean(kPasswordSuggestionsEnabled)) {
+      std::vector<base::WeakPtr<content::WebContents>> pages;
+      for (const auto& [key, owner] : LegacyCallbacks()) {
+        if (owner) {
+          for (const auto& page : owner->RetainedWorkspacePages())
+            pages.push_back(page->GetWeakPtr());
+        }
+      }
+      for (const auto& page : pages) {
+        if (!alive || SettingsProfileContext(id) != profile)
+          break;
+        DismissPasswordSuggestions(page.get(), profile);
+      }
+    }
+    if (alive)
+      PublishProfileSettings();
+  }
   WindowsProfilePreferences* ProfilePreferences(const std::string& id) {
     auto* primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
     auto* context = SettingsProfileContext(id);
@@ -8610,8 +8639,8 @@ class WindowsWindow final : public Desktop,
       const auto revision = preferences ? preferences->Read().revision + 1 : 1;
       preferences = std::make_unique<WindowsProfilePreferences>(
           context,
-          base::BindRepeating(&WindowsWindow::PublishProfileSettings,
-                              base::Unretained(primary)),
+          base::BindRepeating(&WindowsWindow::AutofillPreferencesChanged,
+                              primary->weak_factory_.GetWeakPtr(), id),
           revision);
     }
     return preferences.get();
@@ -18802,8 +18831,8 @@ class WindowsWindow final : public Desktop,
     return presentation ? presentation->insecure : url.SchemeIs("http");
   }
 
-  // Permission, device access and credential callers require a single pane.
-  // Only the panel and its own actions opt into the selected split document.
+  // Permission and device access callers still require a single pane.
+  // Page Actions and local form offers use the selected split document.
   std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget() const {
     if (split_layout_)
       return std::nullopt;
@@ -19449,6 +19478,7 @@ class WindowsWindow final : public Desktop,
   }
 
 #include "aven_desktop/web_prompt_native.h"
+#include "aven_desktop/local_form_native.h"
 
   void ConfigureCredentialPage(content::WebContents* page) override {
     auto* profile =
@@ -19482,13 +19512,20 @@ class WindowsWindow final : public Desktop,
     if (!set_pinned_password_prompt_)
       return;
     auto* state = PasswordPage::Get(target.page.get());
-    const auto prompt = !split_layout_ && state && state->Current() &&
-                                !CurrentSitePermission(target.page.get())
-                            ? state->GetWeakPtr()
-                            : nullptr;
+    auto prompt =
+        state && state->Current() && !CurrentSitePermission(target.page.get())
+            ? state->GetWeakPtr()
+            : nullptr;
+    const auto* profile = prompt ? ProfileID(target.page.get()) : nullptr;
+    const auto name = profile ? FormProfileName(*profile) : std::wstring();
+    if (name.empty())
+      prompt.reset();
     const uint64_t token = prompt ? prompt->token() : 0;
     if (token != pinned_password_token_) {
+      const auto alive = weak_factory_.GetWeakPtr();
       ClosePinnedPageActions(false);
+      if (!alive)
+        return;
       pinned_password_token_ = token;
     }
     pinned_password_ = prompt;
@@ -19497,7 +19534,8 @@ class WindowsWindow final : public Desktop,
                                   nullptr);
       return;
     }
-    const auto origin = base::UTF8ToWide(prompt->origin().Serialize());
+    const auto origin = base::UTF8ToWide(prompt->origin().Serialize()) +
+                        L"\nAven profile — " + name;
     const PasswordPromptDisplay display{token, origin.c_str(), prompt->update(),
                                         prompt->CanSave()};
     set_pinned_password_prompt_(
@@ -19509,11 +19547,11 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunPasswordPrompt(uint64_t token, bool save) {
-    const auto target = CurrentPinnedPageActionTarget();
+    const auto target = CurrentPinnedPanelTarget();
     auto* prompt = target ? PasswordPage::Get(target->page.get()) : nullptr;
-    if (split_layout_ || !prompt || !prompt->Current() ||
-        prompt != pinned_password_.get() || token != prompt->token() ||
-        token != pinned_password_token_ || !pinned_page_action_target_ ||
+    if (!prompt || !prompt->Current() || prompt != pinned_password_.get() ||
+        token != prompt->token() || token != pinned_password_token_ ||
+        !pinned_page_action_target_ ||
         !SamePinnedPageActionTarget(*target, *pinned_page_action_target_) ||
         !pinned_page_actions_->can_act(host_, PresentationContext()) ||
         (save && !prompt->CanSave()))
@@ -19521,8 +19559,16 @@ class WindowsWindow final : public Desktop,
     const auto window = weak_factory_.GetWeakPtr();
     const auto retained = prompt->GetWeakPtr();
     ClosePinnedPageActions(true);
-    if (window && retained)
-      retained->Respond(save);
+    if (window &&
+        (!save || (can_use_page_history_ && can_use_page_history_(host_))) &&
+        window && retained && retained->token() == token &&
+        retained.get() == pinned_password_.get() &&
+        !pinned_page_action_target_ &&
+        (!save || GetForegroundWindow() == host_)) {
+      const auto current = CurrentPinnedPanelTarget();
+      if (current && SamePinnedPageActionTarget(*target, *current))
+        retained->Respond(save);
+    }
     if (window)
       UpdatePinnedPageActions();
   }
@@ -20964,6 +21010,8 @@ class WindowsWindow final : public Desktop,
       const input::NativeWebKeyboardEvent& event) override {
     using Result = content::KeyboardEventProcessingResult;
     using Key = blink::WebInputEvent;
+    if (LocalFormSession::IsPresenting(*this))
+      return Result::HANDLED;
     if (page && page == active() && page->GetDelegate() == this &&
         !(event.GetModifiers() & Key::kIsComposing) && event.os_event &&
         event.os_event->HasNativeEvent()) {
@@ -25312,6 +25360,65 @@ class WindowsWindow final : public Desktop,
   base::WeakPtrFactory<WindowsWindow> weak_factory_{this};
 };
 
+WindowsWindow::LocalFormSession::LocalFormSession(
+    WindowsWindow& owner,
+    content::WebContents* page,
+    content::RenderFrameHost* source,
+    LocalFormType type,
+    const std::string& profile,
+    std::u16string summary,
+    LocalFormReply reply,
+    LocalFormPending pending)
+    : WebContentsObserver(page),
+      owner_(owner.weak_factory_.GetWeakPtr()),
+      key_(owner.RegularApplicationQuitSource()),
+      widget_(owner.renderer_->GetWeakPtr()),
+      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      source_(source->GetWeakDocumentPtr()),
+      initiator_(source->GetFrameToken()),
+      top_level_(source == page->GetPrimaryMainFrame()),
+      origin_(source->GetLastCommittedOrigin()),
+      type_(type),
+      profile_(profile),
+      space_(owner.Sidebar().space_id),
+      summary_(std::move(summary)),
+      reply_(std::move(reply)),
+      pending_(std::move(pending)),
+      end_(owner.end_prompt_),
+      started_(base::TimeTicks::Now()) {}
+
+WindowsWindow::LocalFormSession::~LocalFormSession() = default;
+
+void WindowsWindow::LocalFormSession::OnVisibilityChanged(
+    content::Visibility visibility) {
+  if (visibility == content::Visibility::HIDDEN)
+    invalid_ = true;
+}
+
+void WindowsWindow::LocalFormSession::DidStartNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (target_ || navigation_ || committed_ || !MatchingForm(navigation))
+    invalid_ = true;
+  navigation_ = navigation->GetNavigationId();
+}
+
+void WindowsWindow::LocalFormSession::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (target_ || committed_ || !navigation->HasCommitted() ||
+      navigation->IsErrorPage() || !MatchingForm(navigation) ||
+      (navigation_ && navigation_ != navigation->GetNavigationId())) {
+    invalid_ = true;
+    return;
+  }
+  committed_ = true;
+  document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  source_ = document_;
+}
+
 std::map<void*, std::shared_ptr<WindowsWindow::PinnedGlanceController>>&
 WindowsWindow::PinnedGlanceController::Registry() {
   static base::NoDestructor<
@@ -29062,6 +29169,15 @@ DebuggingSession::~DebuggingSession() = default;
 DebuggingSession& DebuggingSession::Get() {
   static base::NoDestructor<DebuggingSession> session;
   return *session;
+}
+
+void OfferLocalForm(content::WebContents* page,
+                    LocalFormType type,
+                    std::u16string summary,
+                    LocalFormReply reply,
+                    LocalFormPending pending) {
+  WindowsWindow::BeginLocalForm(page, type, std::move(summary),
+                                std::move(reply), std::move(pending));
 }
 
 bool IsRegularDebuggingPage(content::WebContents* page) {

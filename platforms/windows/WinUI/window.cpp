@@ -98,6 +98,7 @@ using Launch = void (*)(void*);
 Launch launch;
 void* launch_context;
 thread_local bool regular_window_application_active;
+bool OwnsLocalFormPopup(HWND, const XamlRoot&, const UIElement&);
 thread_local bool regular_window_application_quitting;
 thread_local bool pinned_browser_application;
 
@@ -4325,6 +4326,7 @@ class AvenWindow {
             (!IsRegularSecondary() || full_regular_window_),
         pinned_browser_owner_ && IsPrimaryIsland() && IsRegularSecondary() &&
             !full_regular_window_);
+    view_->BindFormPopupOwner(OwnsLocalFormPopup);
     if (detached_window_) {
       view_->ConfigureDetachedWindow(regular_right_, regular_sidebar_visible_);
     } else if (full_regular_window_) {

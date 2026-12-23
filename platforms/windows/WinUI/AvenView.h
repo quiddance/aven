@@ -1075,6 +1075,9 @@ class AvenView {
                                     /*allow_current_library=*/true);
   }
 
+  using FormPopupOwner = bool (*)(HWND, const XamlRoot&, const UIElement&);
+  void BindFormPopupOwner(FormPopupOwner owns) { owns_form_popup_ = owns; }
+
   bool CanPresentRegularPages() const {
     return (!command_bar_.composing() || command_bar_.covers_page()) &&
            BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
@@ -1082,7 +1085,11 @@ class AvenView {
                                     /*allow_current_folder=*/true,
                                     /*allow_current_command=*/true,
                                     /*allow_current_media_preview=*/true,
-                                    /*allow_current_page_actions=*/true);
+                                    /*allow_current_page_actions=*/true,
+                                    /*allow_reader=*/false,
+                                    /*allow_current_find=*/false,
+                                    /*allow_current_library=*/false,
+                                    /*allow_current_form=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -4158,7 +4165,8 @@ class AvenView {
                                 bool allow_current_page_actions = false,
                                 bool allow_reader = false,
                                 bool allow_current_find = false,
-                                bool allow_current_library = false) const {
+                                bool allow_current_library = false,
+                                bool allow_current_form = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -4179,6 +4187,8 @@ class AvenView {
           (allow_current_find && find_open_ && find_bar_.OwnsPopup(child)) ||
           (allow_reader && page_actions_.OwnsReader(child)) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
+          (allow_current_form && owns_form_popup_ &&
+           owns_form_popup_(native_, root, child)) ||
           (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||
           (command_popup && command_bar_.OwnsPopup(child)) ||
           (allow_current_media_preview &&
@@ -4429,6 +4439,7 @@ class AvenView {
 
   const UiCallbacks& callbacks_;
   const HWND native_;
+  FormPopupOwner owns_form_popup_ = nullptr;
   const bool pinned_sidebar_pointer_;
   bool regular_child_ = false;
   bool detached_window_ = false;
