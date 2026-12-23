@@ -307,13 +307,13 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
     if (!$gates.viewport_bounds) { return }
     $insideTitle = { param($b) $b.Left -ge $frame.Left -and $b.Top -ge $frame.Top -and $b.Bottom -le $box.Top }
     $logo = TitleFooter-Button $Target 'Aven Menu' $insideTitle
-    $toggle = TitleFooter-Button $Target 'Toggle Sidebar (Ctrl+S)' $insideTitle
+    $toggle = TitleFooter-Button $Target 'Toggle Sidebar' $insideTitle
     $back = TitleFooter-Button $Target 'Back' $insideTitle
     $forward = TitleFooter-Button $Target 'Forward' $insideTitle
     $reload = TitleFooter-Button $Target 'Reload' $insideTitle
-    $privateUrl = "http://127.0.0.1:$($fixture.Port)/private-a"
-    $address = TitleFooter-Button $Target ("Not secure, $privateUrl") $insideTitle
-    if (!$address) { $address = TitleFooter-Button $Target $privateUrl $insideTitle }
+    $copy = TitleFooter-Button $Target 'Copy Link' $insideTitle
+    $address = TitleFooter-Button $Target 'Not secure, 127.0.0.1' $insideTitle
+    $actions = TitleFooter-Button $Target 'Page Actions' $insideTitle
     $root = [Windows.Automation.AutomationElement]::FromHandle($Target)
     $named = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty,'Private Browsing')
@@ -323,10 +323,11 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
             (& $insideTitle $_.Current.BoundingRectangle)
     })
     if (!$logo -or !$toggle -or !$toggle.enabled -or !$toggle.id -or !$back -or !$forward -or !$reload -or
-        !$address -or $identity.Count -ne 1 -or
+        !$copy -or !$address -or !$actions -or $identity.Count -ne 0 -or
         $logo.bounds.Right -gt $toggle.bounds.Left -or $back.bounds.Left -lt $toggle.bounds.Right -or
         $forward.bounds.Left -lt $back.bounds.Right -or $reload.bounds.Left -lt $forward.bounds.Right -or
-        $address.bounds.Left -lt $reload.bounds.Right) { return }
+        $copy.bounds.Left -lt $reload.bounds.Right -or $address.bounds.Left -lt $copy.bounds.Right -or
+        $actions.bounds.Left -lt $address.bounds.Right) { return }
     $dpi = [PrivateNative]::GetDpiForWindow($Target)
     if (!$dpi -or $logo.bounds.Left -gt $frame.Left + [Math]::Ceiling(48 * $dpi / 96)) { return }
     $gates.title_controls = $true
@@ -389,7 +390,7 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
         viewport_bounds=$box; caption=$caption; caption_gap=$gap; client_hits=$client_hits
         logo=$logo.bounds; toggle=$toggle.bounds; toggle_id=$toggle.id; toggle_name=$toggle.item.Current.Name
         address=$address.bounds; address_name=$address.item.Current.Name
-        identity=$identity[0].Current.BoundingRectangle; identity_id=($identity[0].GetRuntimeId() -join ',')
+        copy_link=$copy.bounds; page_actions=$actions.bounds; identity_count=$identity.Count
         footer_visible=$SidebarShown
         footer_bounds=$(if ($peekFooter) { $peekFooter.bounds })
         footer_downloads_bounds=$(if ($peekDownloads) { $peekDownloads.bounds })

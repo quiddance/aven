@@ -46,6 +46,16 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
         case id, placement = "frame", spaceID, selections, tabIDs
     }
 
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        spaceID = try values.decode(UUID.self, forKey: .spaceID)
+        selections = try values.decode([UUID: UUID].self, forKey: .selections)
+        tabIDs = try values.decodeIfPresent([UUID].self, forKey: .tabIDs)
+        // A damaged frame should only cost this window its placement.
+        placement = try? values.decode(WindowPlacement.self, forKey: .placement)
+    }
+
     package init(id: UUID, placement: WindowPlacement?, workspace: Workspace, keepSelection: Bool = true) {
         self.init(
             id: id, placement: placement,
@@ -246,6 +256,16 @@ package enum WindowPageRouting {
 }
 
 extension Workspace {
+    /// Apply once at cold launch, before taking the primary window's selection.
+    package mutating func applyStartupSelection() {
+        guard preferences?.restoreSession == false else { return }
+        tabNavigation = nil
+        webKitNavigation = nil
+        for index in spaces.indices {
+            spaces[index].selectedTabID = nil
+        }
+    }
+
     package func isTabSelected(_ id: UUID) -> Bool { spaces.contains { $0.selectedTabID == id } }
 
     package mutating func replaceSelection(_ id: UUID, with replacement: UUID?) {

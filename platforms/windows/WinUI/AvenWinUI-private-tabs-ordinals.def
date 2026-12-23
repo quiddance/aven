@@ -116,4 +116,5 @@ EXPORTS
     AvenGetPinnedWebsiteSettingsApi1 @114
     AvenOpenExternalGlance1 @115
     AvenUpdateDownloadOpenability1 @116
+    AvenUpdatePinnedPageActions2 @117
     AvenSetWebPrompt1 @118

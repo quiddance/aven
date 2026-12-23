@@ -181,9 +181,9 @@ public final class RegularWindows {
         }
     }
 
-    func notifyPageChange(_ id: UUID, page: AVPage) {
+    func notifyPageChange(_ id: UUID, page: AVPage, refreshWindow: Bool = true) {
         for store in stores {
-            store.objectWillChange.send()
+            if refreshWindow { store.objectWillChange.send() }
             store.readerPageDidChange(id, page: page)
         }
     }
@@ -212,7 +212,7 @@ public final class RegularWindows {
         for store in stores { store.setWorkspaceRestoreScheduled(scheduled) }
     }
 
-    func save(from source: AvenStore) {
+    func save(from source: AvenStore, deferWrite: Bool = false) {
         guard !synchronizing else { return }
         synchronizing = true
         for store in stores where store.isTabWindow && !store.isSpaceLocked(store.space.id) {
@@ -245,7 +245,7 @@ public final class RegularWindows {
                 $0.primaryWindowHidden = layout.primaryHidden ? true : nil
             }
         }
-        primary.writeWorkspace()
+        primary.writeWorkspace(deferWrite: deferWrite)
         synchronizing = false
     }
 

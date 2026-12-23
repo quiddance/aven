@@ -60,6 +60,7 @@
 #include "aven_desktop/pinned_folder_bridge.h"
 #include "aven_desktop/pinned_downloads.h"
 #include "aven_desktop/pinned_private_download_origin.h"
+#include "aven_desktop/pinned_file_input.h"
 #include "aven_desktop/pinned_private_page.h"
 #include "aven_desktop/pinned_link_hover_preview.h"
 #include "aven_desktop/pinned_private_quick_view.h"
@@ -463,6 +464,9 @@ PinnedDownloads::PinnedDownloads(base::RepeatingClosure refresh, Scope scope)
     : scope_(scope), refresh_(std::move(refresh)) {}
 
 PinnedDownloads::~PinnedDownloads() = default;
+
+PinnedFileInput::PinnedFileInput() = default;
+PinnedFileInput::~PinnedFileInput() = default;
 
 PinnedLibraryPageFade::PinnedLibraryPageFade() = default;
 
@@ -1625,6 +1629,28 @@ class WindowsWindow final : public Desktop,
     BindPinnedLibrary();
   }
 
+  void RunFileChooser(content::RenderFrameHost* frame,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override {
+    file_input_.Run(
+        frame, std::move(listener), params, active(), host_, renderer_.get(),
+        base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> window, HWND owner,
+               content::WebContents* page) {
+              return window && window->host_ == owner &&
+                     !ApplicationQuitPending() &&
+                     window->RegularPageMounted(page) &&
+                     !window->command_open_ && !window->pinned_library_ &&
+                     !window->native_spaces_.open &&
+                     window->library_page_fade_.ready() &&
+                     window->active() == page &&
+                     window->IsWorkspacePageAccessible(page) &&
+                     window->can_use_page_history_ &&
+                     window->can_use_page_history_(owner);
+            },
+            weak_factory_.GetWeakPtr(), host_));
+  }
+
   bool IsPinnedRegularOwner() const {
     return IsRegularChild() ? full_regular_ui_ && RegisteredRegularSecondary()
                             : IsPrimaryOwner(host_);
@@ -1718,7 +1744,9 @@ class WindowsWindow final : public Desktop,
         backdrop ? std::optional(WinUISpaceBackdrop(*backdrop, tint))
                  : std::nullopt;
     const auto normal = frame ? NativePrimaryFrame(*frame) : std::nullopt;
-    if (frame && !normal) {
+    // A saved frame may be outside Win32's range or round to an empty
+    // rectangle. Let WinUI use its default placement and keep the selection.
+    if (frame && !normal && mode != RegularWindowOpenMode::kRestore) {
       std::move(regular_child_ready_).Run(false);
       return;
     }
@@ -1982,6 +2010,30 @@ class WindowsWindow final : public Desktop,
         return owner == host_ && IsPinnedRegularOwner();
     }
     return false;
+  }
+
+  bool CanActivateExternalWindow() const override {
+    return !WindowClosePending() && !parked_ && !primary_ready_ &&
+           !regular_child_ready_ && !pinned_close_queued_ &&
+           !pinned_retire_failed_ && host_ && IsPinnedRegularOwner() &&
+           IsWindowVisible(host_);
+  }
+
+  void ActivateExternalWindow() override {
+    if (!CanActivateExternalWindow() || ApplicationQuitPending())
+      return;
+    const HWND owner = host_;
+    const auto window = weak_factory_.GetWeakPtr();
+    if (IsIconic(owner))
+      ShowWindow(owner, SW_RESTORE);
+    if (!window || host_ != owner || !CanActivateExternalWindow() ||
+        ApplicationQuitPending() || IsIconic(owner))
+      return;
+    // Keep an owned Settings window or prompt in front of the browser.
+    const HWND popup = GetLastActivePopup(owner);
+    const HWND target = popup && IsWindowVisible(popup) ? popup : owner;
+    if (IsWindowEnabled(target) && GetForegroundWindow() != target)
+      SetForegroundWindow(target);
   }
 
   bool CanReceiveExternalLinks() const override {
@@ -2394,6 +2446,9 @@ class WindowsWindow final : public Desktop,
           actions && actions->bind && actions->update && actions->open &&
           actions->can_act && actions->close) {
         pinned_page_actions_ = actions;
+        update_page_actions_ = reinterpret_cast<UpdatePinnedPageActionsFn>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kUpdatePinnedPageActionsSymbol));
         set_pinned_page_action_devtools_ =
             reinterpret_cast<SetPinnedPageActionDevTools>(
                 base::GetFunctionPointerFromNativeLibrary(
@@ -4152,10 +4207,7 @@ class WindowsWindow final : public Desktop,
       rows.push_back({titles[index].c_str(), pages[index].get() == selected,
                       SidebarTabToken(pages[index].get())});
     const GURL url = selected ? selected->GetVisibleURL() : GURL();
-    std::wstring address = pinned_settings_
-                               ? base::UTF16ToWide(AddressLabel(url))
-                           : url.has_host() ? base::UTF8ToWide(url.host())
-                                            : L"Search or Enter URL…";
+    std::wstring address = base::UTF16ToWide(AddressLabel(url));
     if (selected && selected->GetDelegate() == this &&
         IsAddressInsecure(selected)) {
       address = L"Not secure  ·  " + address;
@@ -8729,7 +8781,19 @@ class WindowsWindow final : public Desktop,
       return false;
     if (window)
       window->Update();
+    if (window && setting == Setting::kShowFullURL)
+      window->RefreshPrivateAddresses();
     return true;
+  }
+
+  void RefreshPrivateAddresses() {
+    // The private window can belong to a different regular window from
+    // Settings. Refreshing its chrome may retire another owner.
+    for (const auto& owner : RegularWindowOwners()) {
+      auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
+      if (window && window->private_page_)
+        window->private_page_->Refresh();
+    }
   }
 
   bool ReadGlanceShortcut(void* sink, GlanceShortcutSnapshot visit) const {
@@ -17575,17 +17639,26 @@ class WindowsWindow final : public Desktop,
       return false;
     }
     const auto& url = entry->GetURL();
-    if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host() || url.has_username() ||
-        url.has_password() || url != page->GetVisibleURL()) {
+    auto* frame = page->GetPrimaryMainFrame();
+    if (!frame || !frame->IsRenderFrameLive() ||
+        url != frame->GetLastCommittedURL() || !url.SchemeIsHTTPOrHTTPS() ||
+        !url.has_host() || url.has_username() || url.has_password() ||
+        url != page->GetVisibleURL()) {
       return false;
     }
-    const auto presentation =
-        PresentPageActions(url, PageActionSecurity(page), 1.0);
+    const auto verdict = PageActionSecurity(page);
+    // Keep a live certificate interstitial's passive warning, without
+    // treating an ordinary failed navigation as a connected HTTP page.
+    if (frame->IsErrorDocument() && verdict != AVEN_PAGE_SECURITY_WARNING &&
+        verdict != AVEN_PAGE_SECURITY_DANGEROUS)
+      return false;
+    const auto presentation = PresentPageActions(url, verdict, 1.0);
     // Older Swift libraries retain the existing HTTP-only address warning.
     return presentation ? presentation->insecure : url.SchemeIs("http");
   }
 
-  std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget() const {
+  std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget(
+      bool allow_information = false) const {
     auto* page = active();
     if (!pinned_page_actions_bound_ || primary_ready_ || regular_child_ready_ ||
         pinned_close_queued_ || pinned_retire_failed_ ||
@@ -17618,8 +17691,11 @@ class WindowsWindow final : public Desktop,
       return std::nullopt;
     }
     const auto& url = entry->GetURL();
-    if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host() || url.has_username() ||
-        url.has_password() || url != frame->GetLastCommittedURL()) {
+    const bool internal =
+        allow_information && update_page_actions_ && url.SchemeIs("chrome");
+    if ((!url.SchemeIsHTTPOrHTTPS() && !internal) || !url.has_host() ||
+        url.has_username() || url.has_password() ||
+        url != page->GetVisibleURL() || url != frame->GetLastCommittedURL()) {
       return std::nullopt;
     }
     return PinnedPageActionTarget{page->GetWeakPtr(),
@@ -17728,6 +17804,44 @@ class WindowsWindow final : public Desktop,
       private_page_->FocusAfterRecentTabs(target.page, target.document);
   }
 
+  bool PublishPageConnection(HWND owner,
+                             void* context,
+                             const PinnedPageActionTarget& target,
+                             double zoom_factor) {
+    auto* page = target.page.get();
+    auto* frame = target.document.AsRenderFrameHostIfValid();
+    if (!page || !frame)
+      return false;
+    const bool internal = target.url.SchemeIs("chrome");
+    const auto verdict =
+        internal ? AVEN_PAGE_SECURITY_UNKNOWN : PageActionSecurity(page);
+    const auto presentation = PresentPageActions(
+        target.url, verdict, zoom_factor,
+        set_pinned_page_action_certificate_ && PinnedPageCertificate(target));
+    if (!presentation)
+      return false;
+    const auto origin =
+        base::UTF8ToWide(frame->GetLastCommittedOrigin().Serialize());
+    const auto security = base::UTF16ToWide(presentation->security);
+    const PageActionDisplay display{origin.c_str(),
+                                    security.c_str(),
+                                    presentation->zoom_percent,
+                                    presentation->insecure,
+                                    !internal && chrome::CanZoomOut(page),
+                                    !internal && chrome::CanZoomIn(page)};
+    if (!update_page_actions_)
+      return !internal &&
+             pinned_page_actions_->update(owner, context, &display);
+    const auto symbol = presentation->symbol.empty()
+                            ? std::wstring(L"info.circle")
+                            : base::UTF16ToWide(presentation->symbol);
+    const auto detail = base::UTF16ToWide(presentation->detail);
+    const PageConnectionDisplay connection{
+        symbol.c_str(), detail.c_str(), verdict == AVEN_PAGE_SECURITY_WARNING,
+        presentation->can_inspect, internal};
+    return update_page_actions_(owner, context, &display, &connection);
+  }
+
   void UpdatePrivatePageActions() {
     if (!private_page_actions_bound_ || !private_tab_context_)
       return;
@@ -17751,26 +17865,15 @@ class WindowsWindow final : public Desktop,
       controller = zoom::ZoomController::CreateForWebContents(page);
       controller->SetShowsNotificationBubble(false);
     }
-    const auto presentation = PresentPageActions(
-        target->url, PageActionSecurity(page),
-        blink::ZoomLevelToZoomFactor(controller->GetZoomLevel()));
-    if (!presentation) {
-      pinned_page_actions_->update(key.window, private_tab_context_.get(),
-                                   nullptr);
+    if (!PublishPageConnection(
+            key.window, private_tab_context_.get(), *target,
+            blink::ZoomLevelToZoomFactor(controller->GetZoomLevel()))) {
+      if (weak && key == private_key_)
+        pinned_page_actions_->update(key.window, private_tab_context_.get(),
+                                     nullptr);
       return;
     }
-    const auto origin =
-        base::UTF8ToWide(url::Origin::Create(target->url).Serialize());
-    const auto security = base::UTF16ToWide(presentation->security);
-    const PageActionDisplay display{origin.c_str(),
-                                    security.c_str(),
-                                    presentation->zoom_percent,
-                                    presentation->insecure,
-                                    chrome::CanZoomOut(page),
-                                    chrome::CanZoomIn(page)};
-    if (!pinned_page_actions_->update(key.window, private_tab_context_.get(),
-                                      &display) ||
-        !weak || key != private_key_)
+    if (!weak || key != private_key_)
       return;
     const auto current = CurrentPrivatePageActionTarget();
     if (!current || !SamePinnedPageActionTarget(*target, *current))
@@ -17779,7 +17882,8 @@ class WindowsWindow final : public Desktop,
       set_pinned_page_action_devtools_(
           key.window, private_tab_context_.get(),
           CanInspectPinnedPage(current->page.get()));
-    if (weak && key == private_key_ && set_pinned_page_action_certificate_)
+    if (weak && key == private_key_ && !update_page_actions_ &&
+        set_pinned_page_action_certificate_)
       set_pinned_page_action_certificate_(key.window,
                                           private_tab_context_.get(),
                                           !!PinnedPageCertificate(*target));
@@ -18054,9 +18158,17 @@ class WindowsWindow final : public Desktop,
 
   bool PublishPinnedPageActions(const PinnedPageActionTarget& target) {
     auto* page = target.page.get();
-    auto* frame = target.document.AsRenderFrameHostIfValid();
-    if (!page || !frame)
+    if (!page || !target.document.AsRenderFrameHostIfValid())
       return false;
+    const auto window = weak_factory_.GetWeakPtr();
+    if (target.url.SchemeIs("chrome")) {
+      // Internal pages only get information and dismissal. Never publish
+      // permission, credential, certificate, zoom or developer capabilities.
+      pinned_permission_.reset();
+      pinned_password_.reset();
+      pinned_password_token_ = 0;
+      return PublishPageConnection(host_, PresentationContext(), target, 1.0);
+    }
     auto* controller = zoom::ZoomController::FromWebContents(page);
     if (!controller) {
       controller = zoom::ZoomController::CreateForWebContents(page);
@@ -18066,24 +18178,9 @@ class WindowsWindow final : public Desktop,
         controller->zoom_mode() != zoom::ZoomController::ZOOM_MODE_ISOLATED) {
       return false;
     }
-
-    const auto presentation = PresentPageActions(
-        target.url, PageActionSecurity(page),
-        blink::ZoomLevelToZoomFactor(controller->GetZoomLevel()));
-    if (!presentation)
-      return false;
-
-    const auto origin =
-        base::UTF8ToWide(frame->GetLastCommittedOrigin().Serialize());
-    const auto security = base::UTF16ToWide(presentation->security);
-    const PageActionDisplay display{origin.c_str(),
-                                    security.c_str(),
-                                    presentation->zoom_percent,
-                                    presentation->insecure,
-                                    chrome::CanZoomOut(page),
-                                    chrome::CanZoomIn(page)};
-    const auto window = weak_factory_.GetWeakPtr();
-    if (!pinned_page_actions_->update(host_, PresentationContext(), &display) ||
+    if (!PublishPageConnection(
+            host_, PresentationContext(), target,
+            blink::ZoomLevelToZoomFactor(controller->GetZoomLevel())) ||
         !window)
       return false;
     if (set_pinned_page_action_devtools_ && target.page) {
@@ -18091,7 +18188,8 @@ class WindowsWindow final : public Desktop,
       if (window)
         set_pinned_page_action_devtools_(host_, PresentationContext(), allowed);
     }
-    if (window && set_pinned_page_action_certificate_) {
+    if (window && !update_page_actions_ &&
+        set_pinned_page_action_certificate_) {
       set_pinned_page_action_certificate_(host_, PresentationContext(),
                                           !!PinnedPageCertificate(target));
     }
@@ -18111,7 +18209,8 @@ class WindowsWindow final : public Desktop,
     pinned_page_actions_->close(host_, PresentationContext());
     if (!window || !restore_focus || !target)
       return;
-    const auto current = CurrentPinnedPageActionTarget();
+    const auto current =
+        CurrentPinnedPageActionTarget(/*allow_information=*/true);
     if (current && SamePinnedPageActionTarget(*target, *current))
       QueuePinnedPageFocus(*current->page, std::move(focus));
   }
@@ -18271,7 +18370,8 @@ class WindowsWindow final : public Desktop,
     }
     if (!pinned_page_actions_bound_)
       return;
-    const auto current = CurrentPinnedPageActionTarget();
+    const auto current =
+        CurrentPinnedPageActionTarget(/*allow_information=*/true);
     if (!current) {
       InvalidatePinnedPageActions();
       return;
@@ -18421,7 +18521,7 @@ class WindowsWindow final : public Desktop,
     if (!pinned_page_actions_bound_)
       return;
     const auto window = weak_factory_.GetWeakPtr();
-    auto target = CurrentPinnedPageActionTarget();
+    auto target = CurrentPinnedPageActionTarget(/*allow_information=*/true);
     if (!target) {
       InvalidatePinnedPageActions();
       return;
@@ -18430,7 +18530,8 @@ class WindowsWindow final : public Desktop,
       DismissFind(false);
       if (!window)
         return;
-      const auto ready = CurrentPinnedPageActionTarget();
+      const auto ready =
+          CurrentPinnedPageActionTarget(/*allow_information=*/true);
       if (!ready || !SamePinnedPageActionTarget(*target, *ready) ||
           !PublishPinnedPageActions(*ready) || !window || !ready->page) {
         return;
@@ -18444,7 +18545,8 @@ class WindowsWindow final : public Desktop,
           *target->page, target->viewport, renderer_focus);
       if (!pinned_page_actions_->open(host_, PresentationContext()) || !window)
         return;
-      const auto current = CurrentPinnedPageActionTarget();
+      const auto current =
+          CurrentPinnedPageActionTarget(/*allow_information=*/true);
       if (!current || !SamePinnedPageActionTarget(*target, *current)) {
         InvalidatePinnedPageActions();
         return;
@@ -18481,6 +18583,9 @@ class WindowsWindow final : public Desktop,
       ClosePinnedPageActions(true);
       return;
     }
+    if (!target->url.SchemeIsHTTPOrHTTPS() || pinned_permission_ ||
+        pinned_password_)
+      return;
     if (action == PageAction::kCertificate) {
       if (!set_pinned_page_action_certificate_ ||
           !PinnedPageCertificate(*target))
@@ -19663,7 +19768,13 @@ class WindowsWindow final : public Desktop,
                          owner->private_session_->profile.get() &&
                      owner->IsAddressInsecure(page);
             },
-            weak_factory_.GetWeakPtr(), key));
+            weak_factory_.GetWeakPtr(), key),
+        base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> owner, const GURL& visible) {
+              return owner ? base::UTF16ToWide(owner->AddressLabel(visible))
+                           : std::wstring();
+            },
+            weak_factory_.GetWeakPtr()));
     private_page_->SetFindApi(private_find_api_);
     private_page_->SetPageUpdate(update_private_page_);
     private_page_->SetPagePresentation(present_private_page_,
@@ -23052,6 +23163,7 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedPageActionsApi> pinned_page_actions_ = nullptr;
   SetPinnedPageActionDevTools set_pinned_page_action_devtools_ = nullptr;
   SetPinnedPageActionCopy set_pinned_page_action_copy_ = nullptr;
+  UpdatePinnedPageActionsFn update_page_actions_ = nullptr;
   SetPinnedPageActionCertificate set_pinned_page_action_certificate_ = nullptr;
   SetPinnedSitePermission set_pinned_site_permission_ = nullptr;
   SetPinnedPasswordPrompt set_pinned_password_prompt_ = nullptr;
@@ -23270,6 +23382,7 @@ class WindowsWindow final : public Desktop,
   uint64_t pinned_return_ticket_ = 0;
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
+  PinnedFileInput file_input_;
   CanUsePageHistory can_use_page_history_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;

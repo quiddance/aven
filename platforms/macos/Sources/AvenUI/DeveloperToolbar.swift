@@ -20,8 +20,8 @@ final class DeveloperCapture: ObservableObject {
 
     func cancel() {
         request = nil
-        pending = false
-        result = nil
+        if pending { pending = false }
+        if result != nil { result = nil }
     }
 
     func matches(store: AvenStore) -> Bool {
@@ -126,7 +126,7 @@ struct DeveloperToolbar: View {
                 if store.selectedTab?.id != tabID { store.selectTab(tabID) }
                 store.showCommandBar(editCurrent: true)
             } label: {
-                Text(store.tab(tabID)?.url.absoluteString ?? "")
+                Text(store.tabForDisplay(tabID)?.url.absoluteString ?? "")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)

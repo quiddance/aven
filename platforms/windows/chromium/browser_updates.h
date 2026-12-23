@@ -112,9 +112,14 @@ class WindowsBrowserUpdates {
     if (!restarting_)
       return;
     check_after_cancel_ = false;
-    Cancel();
     restarting_ = false;
-    status_ = L"Update cancelled. Check for updates to try again.";
+    // A quit veto withdraws restart consent. Keep a valid helper and its
+    // still-unapproved offer available for another attempt.
+    if (!Ready()) {
+      Cancel();
+      status_ = L"The prepared update is no longer available. Check for "
+                L"updates again.";
+    }
     Schedule();
     Notify();
   }

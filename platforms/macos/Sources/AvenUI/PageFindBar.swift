@@ -22,6 +22,8 @@ struct PageFindBar: View {
                         NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .findPrevious : .findNext)
                 }
             if !store.findQuery.isEmpty {
+                let _ = store.selectedPageLoad?.matches
+                let _ = store.selectedPageLoad?.activeMatch
                 let current = store.selectedPage?.findActiveMatch ?? 0
                 let total = store.selectedPage?.findMatchCount ?? 0
                 Text("\(current) of \(total)")

@@ -72,6 +72,7 @@ struct DesktopParts{bool alive=true;uint64_t regular_generation_=0;int layout_sa
  std::shared_ptr<Desktop>RetainRegisteredWindow(Desktop*p){for(auto&s:sources)if(s.get()==p&&p->alive)return s;return {};}
  std::shared_ptr<Desktop>CreateWindow(int,base::OnceCallback<void()>){created=std::make_shared<Desktop>();return created;}
  void RegularClosed(uint64_t){}
+ int wakes=0;void WakeExternal(){++wakes;}
  void SaveRegularLayout(Desktop&){++layout_saves;}
  bool DetachRegularTab(Desktop&,content::WebContents*,uint64_t,const gfx::Point&,bool,
  base::RepeatingCallback<bool(Desktop*)>,base::OnceCallback<void(bool)>);
@@ -86,13 +87,13 @@ struct Scene{DesktopParts parts;std::shared_ptr<Desktop>source=std::make_shared<
 };
 int main(){
  {Scene s;assert(s.Start());assert(s.source->owned&&s.parts.created->saves==0&&s.completions==0);
-  s.Ready();assert(s.result&&s.completions==1&&s.checks==2&&!s.source->owned);
+  s.Ready();assert(s.result&&s.completions==1&&s.checks==2&&!s.source->owned&&s.parts.wakes==1);
   assert(s.page.owner==s.parts.created.get()&&s.parts.created->saves==1&&s.parts.created->presents==1&&s.parts.layout_saves==1);}
  for(int failure=0;failure<6;++failure){Scene s;assert(s.Start());
   if(failure==0)s.current=false;if(failure==1)s.source->alive=false;
   if(failure==2)s.page.alive=false;if(failure==3)s.source->eligible=false;
   if(failure==4)s.parts.created->fail_save=true;
-  s.Ready(failure!=5);assert(!s.result&&s.completions==1&&s.source->owned);
+  s.Ready(failure!=5);assert(!s.result&&s.completions==1&&s.source->owned&&s.parts.wakes==0);
   assert(s.parts.created->saves==0&&s.parts.created->closed&&s.parts.layout_saves==0);}
  {Scene s;s.on_current=[&](Desktop*target){if(target){target->alive=false;target->closed=true;}};
   assert(s.Start());s.Ready();assert(!s.result&&s.source->owned&&s.parts.created->saves==0);}

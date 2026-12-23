@@ -147,13 +147,13 @@ function Read-TitleSnapshot([string]$Stage) {
  foreach($role in @('Aven Menu','Back','Forward','Minimize','Maximize','Close')){
   $matches=@($buttons|Where-Object {$_.Current.Name -ceq $role});Feature-Require ($matches.Count -eq 1) ('One visible title control required: '+$role);$roles[$role]=$matches[0]
  }
- $toggle=@($buttons|Where-Object {$_.Current.Name -in @('Hide Sidebar','Show Sidebar','Toggle Sidebar (Ctrl+S)')})
+ $toggle=@($buttons|Where-Object {$_.Current.Name -in @('Hide Sidebar','Show Sidebar','Toggle Sidebar')})
  $reload=@($buttons|Where-Object {$_.Current.Name -in @('Reload','Stop Loading')})
- $address=@($buttons|Where-Object {$_.Current.HelpText -in @('Open Location (Ctrl+L)','Connection is not secure')})
+ $address=@($buttons|Where-Object {$_.Current.HelpText -in @('Open Location','Connection is not secure')})
  $actions=@($buttons|Where-Object {$_.Current.Name -ceq 'Page Actions'})
  $copy=@($buttons|Where-Object {$_.Current.Name -ceq 'Copy Link'})
  Feature-Require ($toggle.Count -eq 1 -and $reload.Count -eq 1 -and $address.Count -eq 1 -and
-  $actions.Count -eq $(if($privateMode){0}else{1}) -and $copy.Count -eq $(if($privateMode){0}else{1})) 'Title navigation/address/Page Actions roles are ambiguous or missing.'
+  $actions.Count -eq 1 -and $copy.Count -eq 1) 'Title navigation/address/Page Actions roles are ambiguous or missing.'
  $roles.Sidebar=$toggle[0];$roles.Reload=$reload[0];$roles.Address=$address[0]
  if($copy.Count){$roles.CopyLink=$copy[0]}
  if($actions.Count){$roles.PageActions=$actions[0]}
@@ -300,7 +300,7 @@ function Test-TitleCommands {
  $menuId=$snapshot.roles['Aven Menu'].GetRuntimeId()-join ','
  $focus=Wait-For 'Aven menu dismissal restores its actual invoker focus' {$focus=Feature-Focus;if($focus -and $focus.id -ceq $menuId){$focus}}
  $order=[Collections.Generic.List[string]]::new();$order.Add('Aven Menu')
- foreach($role in @('Sidebar','Back','Forward','Reload','Address','PageActions')){
+ foreach($role in @('Sidebar','Back','Forward','Reload','CopyLink','Address','PageActions')){
   if(!$snapshot.roles.Contains($role) -or !$snapshot.roles[$role].Current.IsEnabled){continue}
   $expectedId=$snapshot.roles[$role].GetRuntimeId()-join ','
   [AvenPinnedInput]::PressTab($focus.front,$browserPid,$focus.native,$false)

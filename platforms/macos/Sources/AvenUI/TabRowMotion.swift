@@ -1,20 +1,7 @@
 import AvenKit
 import SwiftUI
 
-struct TabStackOrder {
-    var items: [TabStackItem] = []
-    private(set) var pins: [TabStackItem] = []
-    private(set) var regular: [TabStackItem] = []
-    let pitch: CGFloat = 40
-
-    init(space: AvenSpace, manager: Bool, openTabIDs: Set<UUID> = []) {
-        let rows = SidebarRows(space: space, manager: manager, openTabIDs: openTabIDs)
-        items = rows.items
-        pins = rows.pins
-        regular = rows.regular
-    }
-
-}
+typealias TabStackOrder = SidebarRows
 
 struct TabRowMotion: ViewModifier {
     let item: TabStackItem

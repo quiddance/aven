@@ -562,8 +562,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 "tools/macos_branding.swift",
                 "core/Sources/AvenCore/Workspace.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
-                engine.SMART_PAGE,
-                engine.WEB_PROMPT_TEXT,
+                *engine.SHARED_EMBEDDER_FILES,
                 "platforms/macos/chromium/args.gn",
                 "assets/aven-icon/fold/ivory.icns",
             ]:
@@ -574,7 +573,7 @@ class UpdateVerificationTests(unittest.TestCase):
             with (
                 patch.object(engine, "LOCAL", root),
                 patch.object(engine, "ROOT", root),
-                patch.object(engine, "custos_inputs", return_value={"Cargo.lock": "fixture"}),
+                patch.object(engine, "custos_inputs", return_value={}),
                 patch.object(engine.subprocess, "check_output", return_value="toolchain"),
             ):
                 with patch.object(engine, "signing_identity", return_value="A" * 40):
@@ -601,16 +600,12 @@ class UpdateVerificationTests(unittest.TestCase):
                         (root / name).write_bytes(b"source change")
                         self.assertNotEqual(previous, engine.inputs(self.lock))
                         self.assertEqual(native, engine.native_inputs(self.lock))
-                    previous = engine.inputs(self.lock)
-                    (root / engine.SMART_PAGE).write_text("updated preview reader")
-                    self.assertNotEqual(previous, engine.inputs(self.lock))
-                    self.assertNotEqual(native, engine.native_inputs(self.lock))
-                    native = engine.native_inputs(self.lock)
-                    previous = engine.inputs(self.lock)
-                    (root / engine.WEB_PROMPT_TEXT).write_text("updated prompt bounds")
-                    self.assertNotEqual(previous, engine.inputs(self.lock))
-                    self.assertNotEqual(native, engine.native_inputs(self.lock))
-                    native = engine.native_inputs(self.lock)
+                    for shared in engine.SHARED_EMBEDDER_FILES:
+                        previous = engine.inputs(self.lock)
+                        (root / shared).write_text("updated shared Chromium input")
+                        self.assertNotEqual(previous, engine.inputs(self.lock))
+                        self.assertNotEqual(native, engine.native_inputs(self.lock))
+                        native = engine.native_inputs(self.lock)
                     blocker = root / "chromium/adblock/Cargo.lock"
                     blocker.parent.mkdir(parents=True)
                     blocker.write_text("pinned blocker dependencies")
