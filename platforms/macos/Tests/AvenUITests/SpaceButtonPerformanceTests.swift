@@ -29,6 +29,7 @@ final class SpaceButtonPerformanceTests: XCTestCase {
                 .accessibilityHidden(true)
             }
             .contextMenu { Button("Menu") {} })
+        host.frame = frame
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         func event(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
@@ -38,13 +39,22 @@ final class SpaceButtonPerformanceTests: XCTestCase {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
-        let button = try XCTUnwrap(host.hitTest(NSPoint(x: 14, y: 14)) as? SpaceButtonPress.PressView)
+        // A preceding test can leave a non-primary event in NSApp.currentEvent.
+        // Locate the mounted overlay independently of which event AppKit is routing.
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let button = try XCTUnwrap(descendants(host).compactMap { $0 as? SpaceButtonPress.PressView }.first)
+        let center = NSPoint(x: host.bounds.midX, y: host.bounds.midY)
+        XCTAssertTrue(button.bounds.contains(button.convert(center, from: host)))
+        let shouldHit = NSApp.currentEvent.map { SpaceButtonPress.PressView.handles($0) } ?? true
+        XCTAssertEqual(host.hitTest(host.convert(center, to: host.superview)) === button, shouldHit)
+        let primary = try event(.leftMouseDown)
+        XCTAssertTrue(SpaceButtonPress.PressView.handles(primary))
         let control = try event(.leftMouseDown, flags: .control)
         XCTAssertFalse(SpaceButtonPress.PressView.handles(control))
         XCTAssertFalse(SpaceButtonPress.PressView.handles(try event(.rightMouseDown)))
         button.mouseDown(with: control)
         XCTAssertEqual(count, 0)
-        button.mouseDown(with: try event(.leftMouseDown))
+        button.mouseDown(with: primary)
         XCTAssertEqual(count, 1)
         XCTAssertNotNil(button.layer?.animation(forKey: "spacePress"))
         button.mouseUp(with: try event(.leftMouseUp))
