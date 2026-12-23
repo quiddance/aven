@@ -179,30 +179,72 @@ struct PrivateStartup {
 };
 """
     )
+    native = ROOT / "platforms/windows/chromium"
+    page = (native / "pinned_private_page.h").read_text()
+    dispatch = method(page, "inline void PinnedPrivatePage::HandleTabbedWindowAction(")
+    dismissal = dispatch[dispatch.index("  // Dismissal is") : dispatch.index("  auto* page = CurrentPage();")]
+    finish = method(page, "inline void PinnedPrivatePage::ReturnFromCommand()")
     harness += r"""
+#include <cstdint>
 using LONG = int;
 using UINT = unsigned;
+struct POINT { LONG x, y; };
 struct RECT { LONG left, top, right, bottom; };
 int MulDiv(int extent, int numerator, int denominator) {
   return (extent * numerator + denominator / 2) / denominator;
 }
 """
-    harness += method((winui / "SplitBoard.h").read_text(), "  static bool FitPaneFrame(")
+    harness += method((native / "pinned_private_split.h").read_text(), "inline bool FitPrivatePane(")
     harness += r"""
-int main(){
-  const RECT client{0, 0, 2501, 1627};
-  RECT rounded{652, 64, 2502, 1628};
-  assert(FitPaneFrame(rounded, client, 192));
-  assert(rounded.right == client.right && rounded.bottom == client.bottom);
-  RECT valid{0, 0, 2501, 1627};
-  assert(FitPaneFrame(valid, client, 96));
-  for (auto invalid : {RECT{652, 64, 2502, 1629}, RECT{0, 0, 2503, 1628},
-                       RECT{-1, 0, 10, 10}, RECT{2501, 64, 2502, 1628},
-                       RECT{652, 1627, 2502, 1628}}) {
-    assert(!FitPaneFrame(invalid, client, 192));
+struct Fade {
+  enum class Action { kSelect, kDismiss, kNewTab };
+  bool command_open_ = false, command_return_pending_ = true;
+  bool foreground = false, split_command_ = true, committed = false;
+  bool CanAcceptTabInput() { return foreground; }
+  bool CommandSessionIsCurrent() { return true; }
+  bool CommandOriginIsCurrent() { return true; }
+  void ReturnFromCommand() {
+"""
+    harness += finish[finish.index("  command_return_pending_") : finish.index("  const HWND input_site")]
+    harness += finish[finish.index("  const bool commit =") : finish.index("  auto accepted =")]
+    harness += r"""
+    committed = commit;
   }
-  RECT overflow{0, 0, 2502, 1627};
-  assert(!FitPaneFrame(overflow, client, 96));
+  void Dispatch(Action action) {
+"""
+    harness += dismissal
+    harness += r"""
+  }
+};
+int main(){
+  for (auto action : {Fade::Action::kSelect, Fade::Action::kDismiss}) {
+    Fade lost;
+    lost.Dispatch(action);
+    assert(!lost.command_return_pending_ && !lost.committed);
+    lost.foreground = true;
+    lost.Dispatch(action);
+    assert(!lost.committed);
+    Fade active;
+    active.foreground = true;
+    active.Dispatch(action);
+    assert(!active.command_return_pending_ && active.committed);
+  }
+  const RECT client{0, 0, 2501, 1627};
+  POINT rounded{2502, 1628};
+  assert(FitPrivatePane({652, 64}, rounded, client, 192));
+  assert(rounded.x == client.right && rounded.y == client.bottom);
+  POINT fractional{1002, 954};
+  assert(FitPrivatePane({0, 0}, fractional, {0, 0, 1001, 953}, 144));
+  assert(fractional.x == 1001 && fractional.y == 953);
+  POINT valid{2501, 1627};
+  assert(FitPrivatePane({0, 0}, valid, client, 96));
+  POINT oversize{2503, 1629};
+  assert(!FitPrivatePane({0, 0}, oversize, client, 192));
+  assert(!FitPrivatePane({-1, 0}, valid, client, 192));
+  assert(!FitPrivatePane({2501, 64}, valid, client, 192));
+  assert(!FitPrivatePane({652, 1627}, valid, client, 192));
+  POINT overflow{2502, 1627};
+  assert(!FitPrivatePane({0, 0}, overflow, client, 96));
   PrivateStartup startup;
   startup.Activated();
   startup.window_ = false;

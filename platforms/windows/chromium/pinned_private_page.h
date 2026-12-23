@@ -2403,7 +2403,7 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
   const bool restore_focus =
       !command_return_cancelled_ && same_site && CanAcceptTabInput();
   const bool restore_origin = restore_focus && CommandOriginIsCurrent();
-  const bool commit = CommandSessionIsCurrent() &&
+  const bool commit = CanAcceptTabInput() && CommandSessionIsCurrent() &&
                       (!split_command_ || CommandOriginIsCurrent());
   auto accepted = std::exchange(accepted_command_, std::nullopt);
   command_origin_.reset();
@@ -2580,6 +2580,14 @@ inline void PinnedPrivatePage::HandleTabbedWindowAction(Action action,
       RequestTabbedClose(std::nullopt);
     return;
   }
+  // Dismissal is a one-shot callback. Always retire pending state, even
+  // when the window lost foreground during the popup fade. ReturnFromCommand
+  // independently checks input eligibility before committing or focusing.
+  if (!command_open_ && command_return_pending_ &&
+      (action == Action::kSelect || action == Action::kDismiss)) {
+    ReturnFromCommand();
+    return;
+  }
   if (!CanAcceptTabInput())
     return;
   auto* page = CurrentPage();
@@ -2634,9 +2642,7 @@ inline void PinnedPrivatePage::HandleTabbedWindowAction(Action action,
       return;
     case Action::kSelect:
     case Action::kDismiss:
-      if (!command_open_ && command_return_pending_)
-        ReturnFromCommand();
-      else if (!command_open_ && tab_command_)
+      if (!command_open_ && tab_command_)
         tab_focus_after_command_ = true;
       else
         Focus();

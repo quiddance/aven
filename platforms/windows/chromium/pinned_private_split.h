@@ -126,6 +126,24 @@ inline bool PinnedPrivatePage::BindSplit(const PinnedSplitDropApi* api,
   return PublishSplit();
 }
 
+// Views uses enclosing whole DIPs. Clip the projected outer edges to the
+// actual child viewport before applying its offset in the owner window.
+inline bool FitPrivatePane(POINT origin,
+                           POINT& end,
+                           const RECT& viewport,
+                           UINT dpi) {
+  const auto fit = [dpi](LONG edge, LONG extent) {
+    if (edge <= extent)
+      return edge;
+    const auto dips = (static_cast<int64_t>(extent) * 96 + dpi - 1) / dpi;
+    return edge == MulDiv(static_cast<int>(dips), dpi, 96) ? extent : edge;
+  };
+  end.x = fit(end.x, viewport.right);
+  end.y = fit(end.y, viewport.bottom);
+  return origin.x >= 0 && origin.y >= 0 && end.x <= viewport.right &&
+         end.y <= viewport.bottom && end.x > origin.x && end.y > origin.y;
+}
+
 inline bool PinnedPrivatePage::PublishSplit() {
   if (!split_ui_ || !tabs_ || !IsOwnedWindow())
     return false;
@@ -206,7 +224,9 @@ inline bool PinnedPrivatePage::PublishSplit() {
     if (group != groups->end()) {
       const HWND viewport = views::HWNDForWidget(widget_.get());
       const auto dpi = GetDpiForWindow(key_.window);
-      if (!dpi || GetDpiForWindow(viewport) != dpi)
+      RECT bounds{};
+      if (!dpi || GetDpiForWindow(viewport) != dpi ||
+          !GetClientRect(viewport, &bounds))
         return false;
       for (const auto& member : group->panes) {
         const auto frame = split_board_->Frame(tabs_->Page(member));
@@ -216,6 +236,8 @@ inline bool PinnedPrivatePage::PublishSplit() {
         POINT a{MulDiv(frame.x(), dpi, 96), MulDiv(frame.y(), dpi, 96)};
         POINT b{MulDiv(frame.right(), dpi, 96),
                 MulDiv(frame.bottom(), dpi, 96)};
+        if (!FitPrivatePane(a, b, bounds, dpi))
+          continue;
         if (!ClientToScreen(viewport, &a) || !ClientToScreen(viewport, &b) ||
             !ScreenToClient(key_.window, &a) ||
             !ScreenToClient(key_.window, &b))

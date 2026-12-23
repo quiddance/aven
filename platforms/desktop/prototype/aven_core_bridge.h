@@ -2054,8 +2054,9 @@ int32_t aven_core_command_prepare_split_submission(
     void* context,
     AvenCoreSplitSubmissionVisitor visitor);
 
-// Only split sessions accept this operation. COMMITTED returns the selected
-// pane UUID after the Workspace saves. Re-read projections to mount pages;
+// Split sessions and ordinary bars with a current split anchor accept this.
+// COMMITTED returns the selected pane UUID after the Workspace saves.
+// Re-read projections to mount pages;
 // this result does not request another navigation. USE_PROVIDER returns the
 // selected provider's name. The returned string is owned. NONE changes
 // neither split nor tab selection.
