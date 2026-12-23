@@ -72,7 +72,7 @@ bool ChangeShortcut(HWND settings,
   if (saved) {
     ShortcutPolicyChanged();
     if (weak)
-      RefreshShortcutRouting();
+      RefreshAllShortcutRoutes();
   }
   if (!weak)
     return false;
@@ -141,7 +141,7 @@ static bool PreTranslateShortcutRecording(const MSG& message) {
   if (saved) {
     ShortcutPolicyChanged();
     if (owner)
-      owner->RefreshShortcutRouting();
+      owner->RefreshAllShortcutRoutes();
   }
   if (owner)
     owner->StopShortcutRecording(
@@ -170,6 +170,20 @@ void RefreshShortcutLabels(ShortcutRouteKey key, int32_t scope) {
   for (const auto& [command, label] : text)
     rows.push_back({command.c_str(), label.c_str()});
   pinned_settings_shortcut_icon_->labels(key, rows.data(), rows.size());
+}
+void RefreshAllShortcutRoutes() {
+  // Refreshing WinUI can retire another window. Walk a weak snapshot.
+  const auto source = weak_factory_.GetWeakPtr();
+  for (const auto& owner : RegularWindowOwners()) {
+    if (!owner)
+      continue;
+    auto* window = static_cast<WindowsWindow*>(owner.get());
+    window->RefreshShortcutRouting();
+    if (owner && window != source.get() &&
+        window->pinned_settings_shortcut_icon_)
+      window->pinned_settings_shortcut_icon_->refresh_shortcuts(
+          window->host_, window->PinnedSettingsContext());
+  }
 }
 void RefreshShortcutRouting() {
   if (!pinned_settings_shortcut_icon_ || !SupportsBrowserShortcuts())

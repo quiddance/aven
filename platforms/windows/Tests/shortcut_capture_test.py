@@ -78,7 +78,7 @@ class WindowsWindow {
   static inline std::function<void()> policy_hook;
   static base::WeakPtr<WindowsWindow>& ShortcutRecorderOwner(){static base::WeakPtr<WindowsWindow> owner;return owner;}
   static void ShortcutPolicyChanged(){++revision;if(policy_hook)policy_hook();}
-  void RefreshShortcutRouting() {}
+  int refreshes=0; void RefreshAllShortcutRoutes() {++refreshes;}
   bool CanUsePinnedSettings()const{return true;}bool SupportsBrowserShortcuts()const{return true;}
   void* PinnedSettingsContext(){return this;}
   std::optional<Binding> NormalizeBrowserShortcut(const std::string& key,uint64_t modifiers)const {
@@ -115,8 +115,10 @@ int main(){
   assert(owner.BeginShortcutRecording(settings_handle,"token","newDocument"));
   assert(WindowsWindow::PreTranslateShortcutRecording(key('K',WM_KEYDOWN,1L<<30)));assert(owner.writes==0&&owner.shortcut_recording_);
   assert(WindowsWindow::PreTranslateShortcutRecording(key('K')));assert(owner.writes==1&&owner.saved_command=="newDocument"&&owner.saved_key=="k"&&!owner.shortcut_recording_);
+  assert(owner.refreshes==1);
   owner.refuse=true;assert(owner.BeginShortcutRecording(settings_handle,"token","reload"));
   assert(WindowsWindow::PreTranslateShortcutRecording(key('K')));assert(owner.writes==1&&!owner.shortcut_recording_&&!owner.last_error.empty());
+  assert(owner.refreshes==1);
   owner.reject_start=true;assert(!owner.BeginShortcutRecording(settings_handle,"token","reload"));assert(!owner.shortcut_recording_);
   owner.reject_start=false;owner.editable=false;assert(!owner.BeginShortcutRecording(settings_handle,"token","reload"));owner.editable=true;
   WindowsWindow retired;assert(retired.BeginShortcutRecording(settings_handle,"token","reload"));retired.retire_on_save=true;

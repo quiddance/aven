@@ -47,6 +47,19 @@ public struct ShortcutController: Sendable {
         BrowserCommand.allCases.first { bindings[$0]?.contains(binding) == true }
     }
 
+    /// Resolve saved layout-specific keys before conflict checks and default
+    /// assignment. Keep stored keys, disabled entries and invalid data intact.
+    package static func resolvingLegacyKeys(
+        in saved: [String: ShortcutOverride]?, position: (String) -> String?
+    ) -> [String: ShortcutOverride]? {
+        saved?.mapValues { value in
+            guard let binding = value.binding, binding.isValid, binding.key.first?.isASCII == false,
+                let key = position(binding.key)
+            else { return value }
+            return ShortcutOverride(binding: ShortcutBinding(key, modifiers: binding.modifiers))
+        }
+    }
+
     public static func validate(
         _ overrides: [String: ShortcutOverride]?, platform: ShortcutPlatform,
         changing command: BrowserCommand,

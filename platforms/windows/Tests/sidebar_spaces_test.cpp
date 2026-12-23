@@ -7175,11 +7175,54 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !autofill.root().IsLoaded(); });
   }
 
+  static void ShortcutHints() {
+    using Properties = Automation::AutomationProperties;
+    SidebarStyle style;
+    BrowserTitleBar bar(style);
+    AddressBar address(style);
+    std::array<Button, 4> buttons;
+    Button copy;
+    bar.SetControls(buttons, address);
+    bar.AttachCopy(copy);
+    bar.SetShortcutLabels({{"openLocation", L"Ctrl+J"},
+                           {"reload", L"Ctrl+K"},
+                           {"stop", L"Ctrl+."},
+                           {"copyURL", L"Ctrl+E"},
+                           {"addSplit", L"Ctrl+B"}});
+    address.Update(L"https://example.test", false);
+    Check(Properties::GetAcceleratorKey(address.Control()) == L"Ctrl+J" &&
+              Properties::GetHelpText(address.Control()) == L"Open Location" &&
+              Properties::GetAcceleratorKey(copy) == L"Ctrl+E",
+          "Address or Copy Link exposed a stale shortcut");
+    bar.SetLoading(true);
+    Check(Properties::GetAcceleratorKey(buttons.back()) == L"Ctrl+.",
+          "Stop Loading exposed Reload's shortcut");
+    bar.SetLoading(false);
+    Check(Properties::GetAcceleratorKey(buttons.back()) == L"Ctrl+K",
+          "Page update dropped the customized Reload shortcut");
+    MenuFlyoutItem item;
+    bar.SetMenuHint(item, "addSplit");
+    Check(item.KeyboardAcceleratorTextOverride() == L"Ctrl+B" &&
+              Properties::GetAcceleratorKey(item) == L"Ctrl+B",
+          "Split menu and accessibility shortcuts disagree");
+    bar.SetShortcutLabels({});
+    bar.SetMenuHint(item, "addSplit", L"Ctrl+Shift+=");
+    address.Update(L"http://example.test", true);
+    Check(Properties::GetAcceleratorKey(address.Control()).empty() &&
+              Properties::GetHelpText(address.Control()) ==
+                  L"Connection is not secure" &&
+              Properties::GetAcceleratorKey(copy).empty() &&
+              Properties::GetAcceleratorKey(buttons.back()).empty() &&
+              item.KeyboardAcceleratorTextOverride().empty() &&
+              Properties::GetAcceleratorKey(item).empty(),
+          "Disabled shortcuts retained hints or masked a connection warning");
+  }
+
   static void ShortcutSettingsControls(OwnedWindow& owner,
                                        const Grid& application_host) {
     struct State {
       ShortcutSettings* component = nullptr;
-      bool allowed = true, readable = true, refuse = false;
+      bool allowed = true, readable = true, refuse = false, filtered = false;
       unsigned writes = 0, starts = 0, cancels = 0;
       int32_t action = -1;
       std::string query;
@@ -7192,6 +7235,10 @@ struct SidebarSpacesTest {
       state.query = query;
       if (!state.readable)
         return false;
+      if (state.filtered) {
+        visit(sink, R"({"token":"fixture-token","customized":true,"rows":[]})");
+        return true;
+      }
       visit(
           sink,
           R"({"token":"fixture-token","customized":true,"rows":[{"id":"reload","title":"Reload","category":"Navigation & Page","customized":true,"available":true,"explanation":"","bindings":[{"display":"Ctrl+K"}]},{"id":"hideOthers","title":"Hide Others","category":"Application","customized":false,"available":false,"explanation":"Available only on macOS.","bindings":[]}]})");
@@ -7228,8 +7275,8 @@ struct SidebarSpacesTest {
                                [&state] { return state.allowed; });
     state.component = &shortcuts;
     owner.value.Content(shortcuts.root());
-    Check(PumpUntil([&] { return shortcuts.root().IsLoaded(); }),
-          "Shortcut controls did not load");
+    PumpUntil([&] { return shortcuts.root().IsLoaded(); },
+              "Shortcut controls did not load");
     Check(shortcuts.Refresh() && shortcuts.pool_.size() == 2 &&
               !shortcuts.pool_.at("hideOthers").record.IsEnabled(),
           "Shortcut catalog or unavailable-state controls are incorrect");
@@ -7240,6 +7287,8 @@ struct SidebarSpacesTest {
     Check(state.starts == 1 && shortcuts.recording_ == "reload" &&
               state.writes == 0,
           "Starting recording changed a binding before a key was accepted");
+    Check(!shortcuts.RefreshFromPeer() && shortcuts.recording_ == "reload",
+          "Peer change replaced an active recording");
     shortcuts.search_.Text(L"Ctrl+K");
     Check(state.query == "Ctrl+K" && state.cancels == 1 &&
               shortcuts.recording_.empty(),
@@ -7247,11 +7296,24 @@ struct SidebarSpacesTest {
     state.refuse = true;
     shortcuts.Apply("reload", 2);
     Check(state.writes == 0 &&
-              shortcuts.error_.Text() == L"Fixture conflict: already assigned",
+              shortcuts.pool_.at("reload").detail.Text() ==
+                  L"Fixture conflict: already assigned" &&
+              Automation::AutomationProperties::GetHelpText(button) ==
+                  L"Fixture conflict: already assigned",
           "Refused reset lost the existing binding or its conflict message");
+    state.filtered = true;
+    shortcuts.Apply("reload", 2);
+    Check(shortcuts.error_.Text() == L"Fixture conflict: already assigned" &&
+              shortcuts.values_.empty(),
+          "A filtered-out row hid its failed save");
+    state.filtered = false;
+    Check(shortcuts.RefreshFromPeer() && shortcuts.error_.Text().empty(),
+          "Idle peer refresh retained stale feedback");
     state.refuse = false;
     shortcuts.Apply("reload", 1);
-    Check(state.writes == 1 && state.action == 1,
+    Check(state.writes == 1 && state.action == 1 &&
+              Automation::AutomationProperties::GetHelpText(button).empty() &&
+              shortcuts.pool_.at("reload").record == button,
           "Disable shortcut did not use the shared mutation callback");
     shortcuts.ConfirmReset();
     Check(shortcuts.dialog_open_ && state.writes == 1,
@@ -7268,21 +7330,23 @@ struct SidebarSpacesTest {
       return nullptr;
     };
     ContentDialog confirmation{nullptr};
-    Check(PumpUntil([&] {
-            for (const auto& popup : VisualTreeHelper::GetOpenPopupsForXamlRoot(
-                     shortcuts.root().XamlRoot()))
-              if (const auto child = popup.Child())
-                if ((confirmation = find_dialog(find_dialog, child)))
-                  return true;
-            return false;
-          }),
-          "Shortcut reset confirmation did not mount");
+    PumpUntil(
+        [&] {
+          for (const auto& popup : VisualTreeHelper::GetOpenPopupsForXamlRoot(
+                   shortcuts.root().XamlRoot()))
+            if (const auto child = popup.Child())
+              if ((confirmation = find_dialog(find_dialog, child)))
+                return true;
+          return false;
+        },
+        "Shortcut reset confirmation did not mount");
     Check(confirmation.DefaultButton() == ContentDialogButton::Close,
           "Shortcut reset confirmation did not default to Cancel");
+    Check(!shortcuts.RefreshFromPeer(),
+          "Peer change replaced an active Reset All confirmation");
     confirmation.Hide();
-    Check(
-        PumpUntil([&] { return !shortcuts.dialog_open_; }) && state.writes == 1,
-        "Cancel Reset All changed shortcuts");
+    PumpUntil([&] { return !shortcuts.dialog_open_; });
+    Check(state.writes == 1, "Cancel Reset All changed shortcuts");
     state.allowed = false;
     shortcuts.Record("reload");
     shortcuts.Apply("reload", 2);
@@ -10177,6 +10241,7 @@ struct SidebarSpacesTest {
         LibraryViewportBounds(owner, application_host);
         TitleBarLayout(owner, application_host);
         ApplicationIconControls(owner, application_host);
+        ShortcutHints();
         ShortcutSettingsControls(owner, application_host);
         GeneralSettingsControls(owner, application_host);
         ProfilesSettingsControls(owner, application_host);

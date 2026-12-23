@@ -148,6 +148,20 @@ final class PrivateSplitBridgeTests: XCTestCase {
                 window.hoverAction(
                     generation: window.generation, action: 4, source: hover,
                     page: page, token: nil, address: "", title: ""))
+            // Opening the picker validates the source without inventing a URL.
+            XCTAssertNil(
+                try window.split(
+                    phase: 0, operation: 14, selected: source, target: source,
+                    value: "", order: [], expectedRevision: &revision))
+            XCTAssertThrowsError(
+                try window.split(
+                    phase: 1, operation: 14, selected: source, target: source,
+                    value: "", order: [], expectedRevision: &revision))
+            XCTAssertThrowsError(
+                try window.split(
+                    phase: 0, operation: 12, selected: source, target: source,
+                    value: "about:blank", order: [], expectedRevision: &revision))
+            XCTAssertEqual(window.snapshot, before)
             _ = try window.split(
                 phase: 0, operation: 12, selected: source, target: source,
                 value: "https://appended.private.example.test/", order: [], expectedRevision: &revision)
@@ -184,6 +198,10 @@ final class PrivateSplitBridgeTests: XCTestCase {
             let four = try XCTUnwrap(window.snapshot)
             let standalone = ids[3]
             XCTAssertEqual(four.spaces[0].activeSplit?.tabIDs.count, 4)
+            XCTAssertThrowsError(
+                try window.split(
+                    phase: 0, operation: 14, selected: selected, target: selected,
+                    value: "", order: [], expectedRevision: &revision))
             XCTAssertThrowsError(
                 try window.split(
                     phase: 0, operation: 9, selected: selected, target: standalone,

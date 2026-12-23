@@ -528,9 +528,15 @@ class AvenView {
 
   void SetBrowserShortcutLabels(std::map<std::string, std::wstring> labels) {
     title_bar_.SetShortcutLabels(std::move(labels));
+    find_bar_.SetShortcutHints(title_bar_);
     const auto binding = title_bar_.ShortcutLabel("newTab");
     const auto title = hstring(L"Search or enter a URL") +
                        (binding.empty() ? hstring() : L" (" + binding + L")");
+    title_bar_.SetButtonHint(add_, L"New Tab", "newTab");
+    spaces_.SetNewTabShortcut(binding);
+    if (footer_new_tab_ && !pinned_create_query_)
+      title_bar_.SetButtonHint(footer_new_tab_, L"New Tab", "newTab");
+    title_bar_.SetButtonHint(empty_search_, L"Search or enter a URL", "newTab");
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
   }
@@ -561,8 +567,9 @@ class AvenView {
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
          command == "previousTab" || command == "nextSpace" ||
-         command == "previousSpace" || command.starts_with("space") ||
-         command.starts_with("tab") || command == "lastTab"))
+         command == "previousSpace" || command == "renameSpace" ||
+         command.starts_with("space") || command.starts_with("tab") ||
+         command == "lastTab"))
       return false;
     return true;
   }
@@ -655,7 +662,7 @@ class AvenView {
                              pinned_create_lifetime_);
       return true;
     }
-    if (command == "editSpace" || command == "spaceTheme" ||
+    if (command == "renameSpace" || command == "spaceTheme" ||
         command == "spaceIcon") {
       OpenSpaceEditor(spaces_.SpaceEditorAnchor());
       return true;
@@ -2188,7 +2195,7 @@ class AvenView {
     reload_.IsEnabled(has_page);
     const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
     Name(reload_, reload_label);
-    ToolTipService::SetToolTip(reload_, box_value(reload_label));
+    title_bar_.SetLoading(loading);
     reload_.Content(Glyph(loading ? L"\uE711" : L"\uE72C"));
     if (!spaces_.active()) {
       tabs_.Update(tabs, count);
@@ -2478,9 +2485,11 @@ class AvenView {
     pinned_create_can_use_ = std::move(can_use);
     const auto* label = query ? L"Create New" : L"New Tab";
     Name(footer_new_tab_, label);
-    ToolTipService::SetToolTip(footer_new_tab_, box_value(label));
-    if (!query)
+    if (!query) {
+      title_bar_.SetButtonHint(footer_new_tab_, L"New Tab", "newTab");
       return true;
+    }
+    SetButtonShortcutHint(footer_new_tab_, label, L"");
 
     MenuFlyout menu;
     menu.Placement(Controls::Primitives::FlyoutPlacementMode::Top);
@@ -3069,6 +3078,7 @@ class AvenView {
     Grid::SetColumn(spaces, 1);
     footer_new_tab_ =
         NavigationButton(L"New Tab", L"\uE710", Action::kNewTab, regular_child);
+    title_bar_.SetButtonHint(footer_new_tab_, L"New Tab", "newTab");
     footer_new_tab_.VerticalAlignment(VerticalAlignment::Center);
     Grid::SetColumn(footer_new_tab_, 2);
     if ((!regular_child || pinned_regular_child_footer2_) &&
@@ -3211,8 +3221,13 @@ class AvenView {
       MenuFlyoutItem item;
       item.Text(title);
       if (kind == PinnedCreateKind::kNewTab)
-        item.KeyboardAcceleratorTextOverride(
-            title_bar_.ShortcutLabel("newTab", L"Ctrl+T"));
+        title_bar_.SetMenuHint(item, "newTab", L"Ctrl+T");
+      else if (kind == PinnedCreateKind::kFolder)
+        title_bar_.SetMenuHint(item, "newFolder");
+      else if (kind == PinnedCreateKind::kSpace)
+        title_bar_.SetMenuHint(item, "newSpace");
+      else if (kind == PinnedCreateKind::kProfile)
+        title_bar_.SetMenuHint(item, "newProfile");
       item.Click([this, kind, serial = pinned_create_serial_,
                   lifetime = std::weak_ptr<int>(pinned_create_lifetime_)](
                      auto&&, auto&&) {
@@ -3226,6 +3241,7 @@ class AvenView {
         pinned_split_actions_.query("", 0, PinnedSplitAction::kAddPane, "")) {
       MenuFlyoutItem split;
       split.Text(L"Add a Tab to Split View…");
+      title_bar_.SetMenuHint(split, "addSplit");
       split.Click([this, serial = pinned_create_serial_,
                    lifetime = std::weak_ptr<int>(pinned_create_lifetime_)](
                       auto&&, auto&&) {

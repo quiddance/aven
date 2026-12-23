@@ -119,6 +119,70 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testWindowsScopeAndControlKeyLabels() {
+        for command in [
+            BrowserCommand.newWindow, .settings, .glance, .reopenTab, .clearTabs, .duplicateTab, .history,
+            .archive,
+        ] {
+            XCTAssertTrue(DesktopShortcutScope.regular.accepts(command))
+            XCTAssertFalse(DesktopShortcutScope.privateWindow.accepts(command))
+        }
+        for command in [BrowserCommand.newWindow, .privateWindow, .settings, .copyURL, .find, .addSplit] {
+            XCTAssertFalse(DesktopShortcutScope.glance.accepts(command))
+        }
+        for (key, name) in [("\r", "Enter"), ("\u{8}", "Backspace"), ("\u{F72E}", "Print Screen")] {
+            XCTAssertEqual(desktopShortcutDisplay(.init(key, modifiers: control)), "Ctrl+" + name)
+        }
+    }
+
+    func testFindAndSplitHintsTrackReassignmentConflictDisableAndReset() throws {
+        try withWorkspace { owner, path in
+            let other = ["find": ShortcutOverride(binding: .init("b", modifiers: control))]
+            try owner.mutate { workspace in
+                workspace.setShortcutOverrides(other, for: .macOS)
+                workspace.setShortcutOverrides(other, for: .linux)
+            }
+            func check(_ command: BrowserCommand, _ expected: String?) throws {
+                let restart = path.deletingLastPathComponent().appendingPathComponent("restart.json")
+                try Data(contentsOf: path).write(to: restart)
+                let saved = try DesktopWorkspace(path: restart.path)
+                let workspace = try XCTUnwrap(saved.snapshot)
+                let overrides = workspace.shortcutOverrides(for: .windows)
+                let row = try XCTUnwrap(catalog(saved).rows.first { $0.id == command.rawValue })
+                XCTAssertEqual(row.bindings.map(\.display), [expected].compactMap { $0 })
+                for scope in [DesktopShortcutScope.regular, .privateWindow] {
+                    let effective = desktopWindowsShortcuts(overrides, scope: scope)
+                    XCTAssertEqual(effective[command]?.map(desktopShortcutDisplay), [expected].compactMap { $0 })
+                }
+                let actions = DesktopCommandCatalog.all.actions(
+                    in: workspace, space: workspace.spaces[0], isPrivate: false)
+                let action = try XCTUnwrap(actions.first { $0.target == .command(command) })
+                XCTAssertEqual(action.shortcut, expected)
+                XCTAssertEqual(workspace.shortcutOverrides(for: .macOS), other)
+                XCTAssertEqual(workspace.shortcutOverrides(for: .linux), other)
+            }
+            func change(_ command: BrowserCommand, _ key: String = "", action: Int32 = 0) throws -> Int32 {
+                edit(
+                    owner, token: try catalog(owner).token, action: action, command: command,
+                    key: key, modifiers: action == 0 ? control : 0)
+            }
+            XCTAssertEqual(try change(.find, "k"), 0)
+            XCTAssertNotEqual(try change(.addSplit, "k"), 0)
+            try check(.find, "Ctrl+K")
+            try check(.addSplit, "Ctrl+Shift+=")
+            XCTAssertEqual(try change(.addSplit, "f"), 0)
+            try check(.addSplit, "Ctrl+F")
+            XCTAssertNotEqual(try change(.find, action: 2), 0)
+            try check(.find, "Ctrl+K")
+            XCTAssertEqual(try change(.addSplit, action: 1), 0)
+            try check(.addSplit, nil)
+            XCTAssertEqual(try change(.find, action: 2), 0)
+            try check(.find, "Ctrl+F")
+            XCTAssertEqual(try change(.addSplit, action: 3), 0)
+            try check(.addSplit, "Ctrl+Shift+=")
+        }
+    }
+
     func testPrivateCopyUsesTheSharedOverrideDisableAndReset() throws {
         try withWorkspace { owner, _ in
             let binding = ShortcutBinding("k", modifiers: control)

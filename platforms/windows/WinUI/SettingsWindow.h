@@ -295,7 +295,7 @@ class SettingsWindow {
   }
   bool RefreshShortcuts(HWND owner, void* context) {
     return AdmitShortcuts(owner, context, pinned_hwnd_, false) &&
-           shortcuts_settings_->Refresh();
+           shortcuts_settings_->RefreshFromPeer();
   }
   bool CanShortcutInput(HWND settings,
                         void* context,

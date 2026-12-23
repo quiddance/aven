@@ -86,10 +86,7 @@ package struct ShortcutLayout: Equatable {
 
     /// Resolve old non-Latin recordings in memory, leaving the user's saved settings untouched.
     package func overrides(_ saved: [String: ShortcutOverride]?) -> [String: ShortcutOverride]? {
-        saved?.mapValues { value in
-            guard let binding = value.binding, binding.isValid, let key = legacy[binding.key] else { return value }
-            return ShortcutOverride(binding: ShortcutBinding(key, binding.flags))
-        }
+        ShortcutController.resolvingLegacyKeys(in: saved) { legacy[$0] }
     }
 
     @MainActor
