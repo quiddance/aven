@@ -1,6 +1,8 @@
 #ifndef AVEN_WINDOWS_WINUI_QUIT_CONFIRMATION_H_
 #define AVEN_WINDOWS_WINUI_QUIT_CONFIRMATION_H_
 
+#include <string>
+
 #include "SidebarStyle.h"
 #include "../chromium/application_quit_bridge.h"
 
@@ -10,18 +12,26 @@ struct QuitConfirmation {
   ContentDialog dialog;
   CheckBox ask;
 
+  static std::wstring Message(bool restore_session, bool private_open) {
+    std::wstring text =
+        private_open ? L"Your regular Spaces and tabs are saved locally. "
+                       L"Quitting clears the private session."
+                     : L"Your Spaces and tabs are saved locally.";
+    if (!restore_session)
+      text += L" Browsing windows will not be restored next time.";
+    return text;
+  }
+
   QuitConfirmation(const XamlRoot& root,
                    bool restore_session,
-                   bool can_close_tab = false) {
+                   bool can_close_tab = false,
+                   bool private_open = false) {
     dialog.XamlRoot(root);
     dialog.Title(box_value(L"Quit Aven?"));
     StackPanel content;
     content.Spacing(12);
     TextBlock message;
-    message.Text(restore_session
-                     ? L"Your Spaces and tabs are saved locally."
-                     : L"Your Spaces and tabs stay saved locally. Browsing "
-                       L"windows will not be restored next time.");
+    message.Text(Message(restore_session, private_open));
     message.TextWrapping(TextWrapping::Wrap);
     content.Children().Append(message);
     ask.Content(box_value(L"Ask before quitting"));

@@ -3644,6 +3644,52 @@ Opening the auxiliary preview in a same-profile Space reuses the existing Stage/
 Implementation: `DesktopGlanceLinks.swift`, `DesktopGlanceReload.swift`, existing DesktopGlance/WorkspaceBridge/Links adapters, the paired version2 optional95 contract, actual PinnedGlanceController and `GlanceQuickView.h`. Eighteen disposable Core cases pass (6 auxiliary Links,4 Reload,8 existing Links). Two controlled-peer sanitizer cases compile actual restore-custody/profile-prepare/save/publish and complete native reload/promotion bodies: another owner refreshing during save loads zero pages; actual retirement publishes one; veto/refusal/stale recovery preserve source/state. These are host peers, not Chromium/Windows runtime proof. `GlanceQuickViewControls` is prepared in the existing real WinUI component suite, unrun. Native/WinUI compilation, real one-request/adoption/close/replacement/quit/reload/promotion, compositor and reduced-motion behavior, pointer/keyboard/IME/focus/AX, light/dark/DPI, x64/minimum Windows and all council delivery reviews remain pending. The first Links95 packet0F2CAF/0C3085 is immutable; this successor corrects its queued-Show handoff and completes additional source entrypoints without claiming full Links, Settings or shipped parity. Exact source/check limits are recorded under `.local/windows-glance-links`.
 
 
+### Windows Quit with private previews and staged updates — 23 December 2026
+
+**Source candidate for [QUI-5](https://linear.app/quiddance/issue/QUI-5).**
+Quit Aven, closing the last regular window and Restart to Update share one
+decision. Other window and tab closes retain their existing scope. A repeated
+quit or restart cannot replace an outstanding request. Only an explicit
+opt-out skips the warning. If the preference cannot be read, General shows
+the warning on with its toggle unavailable. The existing dialog defaults to
+Cancel and tells the user when quitting clears an open private session. Its
+layout, keyboard controls, accessibility, modal motion and reduced-motion
+behavior are unchanged. The workspace stays visible.
+
+Restart to Update in the main window’s General settings can include other
+regular windows, private pages, Glances and previews. Secondary Settings
+windows direct the user to the main window. Other Chromium browsers or
+unrelated process leases still prevent restart. Each preview must have a
+matching parent. A private Quick View and its parent share a callback
+context, so the desktop coordinator also checks the owner kind and
+generation. It checks the preview first. An unresolved Glance, stale owner,
+page veto or expired helper at the final check stops the request before the
+session save and window teardown. An approved request saves the regular
+session according to the restore preference. Private browsing remains
+ephemeral. Update installation still requires the matching completed
+request and final shutdown checks.
+
+After a selected regular page refuses, its primary or child window can
+return focus to that same document once the modal closes. A changed window,
+selection, document, competing quit or intervening input cancels the
+handoff. A background refusal leaves selection intact.
+
+**Sources and verification.** Reviewed the QUI-5 requirements and Aven
+`fb1b2d56` on 23 December 2026. The macOS
+[quit flow](../platforms/macos/Sources/AvenUI/AvenWindow.swift) checks page
+consent before update approval. [Core](../core/Sources/AvenCore/Feedback.swift)
+defaults the warning on. The Windows owner and Settings issues were identified
+by source inspection. Implementation and host tests cover the
+[desktop request](../platforms/desktop/chromium/application_quit_parts.h)
+and [owner ordering](../platforms/windows/Tests/application_quit_test.py),
+[Windows adapter](../platforms/windows/chromium/application_quit_native.h),
+[restart gating](../platforms/windows/Tests/application_quit_restart_test.py),
+[prompt](../platforms/windows/Tests/application_quit_ui_test.py) and
+[focus](../platforms/windows/Tests/split_page_focus_test.py).
+The controlled host tests use extracted Aven methods and inert peers.
+A combined Windows build, real multi-page veto and retry, session reopening,
+updater handoff, physical input, Narrator and reduced motion remain unverified.
+
 ### Windows application Quit and updater restart — source candidate, 1 December 2026
 
 **Installed delivery follow-up, 6 December — awaiting Nick's confirmation:** Native, WinUI and Core were cross-built on macOS with the existing Windows ARM64 SDK. **Quit Aven** appears after **Close Window** in the regular app menu, including secondary regular windows, when the complete quit UI/Core capability is available. The menu closes before consent opens. This delivery uses the separate optional `ApplicationQuitUiApi1` (ordinal98), preserving the existing94 shortcut contract; it does not deliver configurable Quit shortcuts or updater restart. Private windows, ordinary Glances and regular Quick Views participate in the existing Parts transaction, but do not gain initiating Quit shortcuts. Private and Glance Close Current Tab alternatives, and private/auxiliary preview capabilities absent from this producer, remain follow-ups. Cancel is the default and restores the same controls/pages; Close Current Tab targets only the captured still-selected regular page and follows the existing shared-workspace next-selection policy. A surviving split can consequently move to the active window with its same live documents and drafts. Existing close animations and reduced-motion behavior are unchanged.
