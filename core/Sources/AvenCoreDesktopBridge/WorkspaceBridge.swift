@@ -876,11 +876,16 @@ final class DesktopWorkspace {
         }
     }
 
+    func matchesOpener(for tab: UUID, opener: UUID, in window: UUID?) -> Bool {
+        !visiting && session.opener(forTab: tab, in: window ?? session.primaryWindowID) == opener
+    }
+
     func openBackgroundLink(
         in window: UUID?, expectedSpace: UUID, opener: UUID, sourceProfile: UUID, address: String
     ) throws -> UUID {
         let destination = try browserURL(address)
-        return try mutate(in: window ?? session.primaryWindowID) { workspace in
+        let owner = window ?? session.primaryWindowID
+        let child = try mutate(in: owner) { workspace in
             guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
                 workspace.spaces[index].visibleTabIDs.contains(opener),
                 let route = closeRoute(for: opener, in: workspace), route.space == expectedSpace,
@@ -910,13 +915,16 @@ final class DesktopWorkspace {
                 return tab
             }
         }
+        session.recordOpener(forTab: child, opener: opener, in: owner)
+        return child
     }
 
     func adoptRendererTab(
         in window: UUID?, expectedSpace: UUID, opener: UUID, sourceProfile: UUID,
         page: UUID, address: String, title: String, foreground: Bool
     ) throws -> UUID {
-        try mutate(in: window ?? session.primaryWindowID) { workspace in
+        let owner = window ?? session.primaryWindowID
+        let child = try mutate(in: owner) { workspace in
             guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
                 workspace.spaces[index].visibleTabIDs.contains(opener),
                 let route = closeRoute(for: opener, in: workspace), route.space == expectedSpace,
@@ -933,6 +941,8 @@ final class DesktopWorkspace {
             }
             return page
         }
+        session.recordOpener(forTab: child, opener: opener, in: owner)
+        return child
     }
 
     func replaceRendererTabForProfile(

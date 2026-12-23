@@ -22,6 +22,18 @@ private func visitCloseWorkspace(
     owner.visitSnapshot(in: window, visit)
 }
 
+@c(aven_core_workspace_matches_opener)
+public func desktopMatchesOpener(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?,
+    _ tab: UnsafePointer<CChar>?, _ opener: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let handle, let tab = closeUUID(tab), let opener = closeUUID(opener) else { return 0 }
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    let window = child.flatMap(owner.regularWindow(for:))
+    guard child == nil || window != nil else { return 0 }
+    return owner.matchesOpener(for: tab, opener: opener, in: window?.id) ? 1 : 0
+}
+
 @c(aven_core_workspace_selected_close_action)
 public func desktopSelectedCloseAction(
     _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ expectedTab: UnsafePointer<CChar>?,
