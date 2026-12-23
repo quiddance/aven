@@ -381,6 +381,16 @@ GlobalGlanceHotKey::~GlobalGlanceHotKey() {
     DestroyWindow(window_);
 }
 
+SitePermissionDocuments::SitePermissionDocuments(content::WebContents* page,
+                                                 Delegate* delegate)
+    : main_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      principal_(url::Origin::Create(delegate->GetRequestingOrigin())) {
+  for (const auto& request : delegate->Requests())
+    requests_.push_back(request->GetAvenWeakPtr());
+}
+
+SitePermissionDocuments::~SitePermissionDocuments() = default;
+
 uint64_t NextSitePermissionToken() {
   static uint64_t next_token = 0;
   CHECK_NE(++next_token, 0u);
@@ -17967,8 +17977,11 @@ class WindowsWindow final : public Desktop,
   base::WeakPtr<SitePermissionPrompt> CurrentSitePermission(
       content::WebContents* page) const {
     const auto* state = SitePermissionPage::Get(page);
-    return state && state->prompt && state->prompt->Current() ? state->prompt
-                                                              : nullptr;
+    if (!state || !state->prompt || !state->prompt->Current() ||
+        !InActiveSpace(page) || !RegularPageMounted(page) ||
+        !IsWorkspacePageAccessible(page))
+      return nullptr;
+    return state->prompt;
   }
 
   void PublishSitePermission(const PinnedPageActionTarget& target) {
@@ -17976,7 +17989,10 @@ class WindowsWindow final : public Desktop,
       return;
     const auto prompt = CurrentSitePermission(target.page.get());
     if (pinned_permission_.get() != prompt.get()) {
+      const auto window = weak_factory_.GetWeakPtr();
       ClosePinnedPageActions(false);
+      if (!window)
+        return;
       pinned_permission_ = prompt;
     }
     if (!prompt) {
@@ -17987,14 +18003,17 @@ class WindowsWindow final : public Desktop,
     auto* delegate = prompt->delegate();
     if (!delegate)
       return;
-    const auto origin = base::UTF8ToWide(
-        delegate->GetRequestingOrigin().GetWithEmptyPath().spec());
-    const auto embedding =
-        delegate->GetEmbeddingOrigin() == delegate->GetRequestingOrigin()
-            ? std::wstring{}
-            : L"Embedded in " +
-                  base::UTF8ToWide(
-                      delegate->GetEmbeddingOrigin().GetWithEmptyPath().spec());
+    const auto requester = prompt->RequestingOrigin();
+    const auto origin = base::UTF8ToWide(requester.spec());
+    const auto embedding_origin = delegate->GetEmbeddingOrigin();
+    std::wstring embedding;
+    if (embedding_origin != requester) {
+      const auto site =
+          base::UTF8ToWide(embedding_origin.GetWithEmptyPath().spec());
+      embedding = L"Embedded in " + site;
+      if (delegate->GetRequestingOrigin() == embedding_origin)
+        embedding += L"\nPermission applies to " + site;
+    }
     std::wstring message;
     for (const auto& request : delegate->Requests()) {
       if (!message.empty())
@@ -18019,19 +18038,31 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunSitePermission(uint64_t token, SitePermissionDecision decision) {
+    const auto window = weak_factory_.GetWeakPtr();
+    const HWND owner = host_;
     const auto target = CurrentPinnedPageActionTarget();
     const auto prompt =
         target ? CurrentSitePermission(target->page.get()) : nullptr;
-    if (!prompt || prompt.get() != pinned_permission_.get() ||
-        token != prompt->token() || !pinned_page_action_target_ ||
+    if (!prompt || token != prompt->token() ||
+        !pinned_page_actions_->can_act(owner, PresentationContext()) ||
+        !window || !prompt || host_ != owner ||
+        prompt.get() != pinned_permission_.get() ||
+        !pinned_page_action_target_ ||
         !SamePinnedPageActionTarget(*target, *pinned_page_action_target_) ||
-        !pinned_page_actions_->can_act(host_, PresentationContext()) ||
         (decision != SitePermissionDecision::kDismiss && !prompt->CanDecide()))
       return;
-    const auto window = weak_factory_.GetWeakPtr();
     ClosePinnedPageActions(true);
-    if (window && prompt)
-      prompt->Respond(static_cast<int>(decision));
+    // Closing WinUI can synchronously move focus, mount another page, or
+    // replace the pending request. Never deliver a choice to its successor.
+    if (window && can_use_page_history_ && can_use_page_history_(owner) &&
+        window && prompt && host_ == owner && GetForegroundWindow() == owner &&
+        !pinned_page_action_target_ &&
+        pinned_permission_.get() == prompt.get()) {
+      const auto current = CurrentPinnedPageActionTarget();
+      if (current && SamePinnedPageActionTarget(*target, *current) &&
+          CurrentSitePermission(current->page.get()).get() == prompt.get())
+        prompt->Respond(static_cast<int>(decision));
+    }
     if (window)
       UpdatePinnedPageActions();
   }
@@ -18535,6 +18566,9 @@ class WindowsWindow final : public Desktop,
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame())
       Update();
+    else if (pinned_permission_ && navigation->HasCommitted() &&
+             !navigation->IsSameDocument() && !pinned_permission_->Current())
+      ClosePinnedPageActions(false);
   }
 
   void DocumentOnLoadCompletedInPrimaryMainFrame() override {
