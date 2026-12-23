@@ -16,6 +16,7 @@ class FileChooserTests(unittest.TestCase):
         source = (ROOT / "platforms/macos/chromium/embedder/aven_engine.mm").read_text()
         method = re.search(r"^  void RunFileChooser\(.*?^  \}", source, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(method)
+        shared = (ROOT / "platforms/desktop/chromium/web_file_input.h").read_text()
         program = (
             r"""
 #import <Foundation/Foundation.h>
@@ -63,6 +64,9 @@ struct WebContents {
   static WebContents* FromRenderFrameHost(RenderFrameHost* frame) { return frame->owner; }
 };
 }
+"""
+            + re.sub(r"^#include .*?$", "", shared, flags=re.MULTILINE)
+            + r"""
 using Params = blink::mojom::FileChooserParams;
 struct FileSelectHelper {
   static inline content::RenderFrameHost* requester;
