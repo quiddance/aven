@@ -231,12 +231,16 @@ class PrivateSplitSurface {
                ? sidebar_.OwnsSplitDropCapture(gesture, capture, released)
                : board_.OwnsDropCapture(serial, capture, released);
   }
+  bool ResizeForeground() const {
+    const HWND foreground = GetForegroundWindow();
+    return foreground == owner_ || resize_.OwnsFocusedPopup(foreground);
+  }
   void BindResize(SplitResizeCallbacks callbacks) {
     const auto life = std::weak_ptr<int>(lifetime_);
     resize_.Bind(owner_, callbacks, [this, life] {
-      if (life.expired() || !Available() || sidebar_.DragActive() ||
-          board_.GestureActive() || board_.MenuOpen() ||
-          (GetCapture() && !resize_.Active()))
+      if (life.expired() || !Available() || !ResizeForeground() ||
+          sidebar_.DragActive() || board_.GestureActive() ||
+          board_.MenuOpen() || (GetCapture() && !resize_.Active()))
         return false;
       for (const auto& popup :
            Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(
@@ -254,7 +258,7 @@ class PrivateSplitSurface {
     return resize_.Update(root_.XamlRoot(), generation, records);
   }
   bool CaptureResize(uint64_t serial, HWND capture, bool released) const {
-    return resize_.Captured(serial, capture, released);
+    return ResizeForeground() && resize_.Captured(serial, capture, released);
   }
   bool InvalidateResize(uint64_t serial) { return resize_.Invalidate(serial); }
 

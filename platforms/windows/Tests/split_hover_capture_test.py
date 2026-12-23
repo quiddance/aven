@@ -122,6 +122,7 @@ struct Window {
   Frame frames[2]{{{0}}, {{100}}};
   Web webs[2]{{group.pages[0].get()}, {group.pages[1].get()}};
   Pane panes_[2]{{&frames[0], &webs[0]}, {&frames[1], &webs[1]}};
+  struct {bool running=false;bool IsRunning()const{return running;}} pinned_split_motion_;
   SplitAPI api;
   DropAPI drop_api;
   SplitAPI* pinned_split_api_ = &api;
@@ -221,6 +222,20 @@ int main() {
   const auto updates = window.api.updates;
   window.ObservePinnedSplitPointer(move);
   assert(window.api.updates == updates && window.selection == 1);
+
+  // A mouse move during a swap must not reopen cached Close controls at
+  // their previous positions, or publish intermediate rectangles.
+  window.pinned_split_motion_.running = true;
+  window.HidePinnedSplitControls();
+  std::swap(window.group.pages[0], window.group.pages[1]);
+  std::swap(window.webs[0].page, window.webs[1].page);
+  window.PublishPinnedSplitControls();
+  window.ObservePinnedSplitPointer(move);
+  assert(window.api.hovered.empty() && window.api.updates == updates);
+  window.pinned_split_motion_.running = false;
+  window.PublishPinnedSplitControls();
+  window.ObservePinnedSplitPointer(move);
+  assert(window.api.hovered == "first" && window.api.updates == updates + 1);
 
   window.pinned_split_drop_ = true;
   const auto hides = window.hides;

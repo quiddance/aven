@@ -60,6 +60,7 @@ class PinnedPrivateTabPages final {
     base::RepeatingCallback<void(PrivateWindowKey)> close_window;
     base::RepeatingCallback<void(PrivateWindowKey)> close_refused;
     base::RepeatingClosure page_actions_changed;
+    base::RepeatingClosure split_document_changed;
     base::RepeatingCallback<std::optional<std::vector<PinnedPrivateSplit>>()>
         read_splits;
     base::RepeatingCallback<bool(PrivateSplitRequest&, bool)> split;
@@ -67,6 +68,7 @@ class PinnedPrivateTabPages final {
         std::span<content::WebContents* const>,
         std::optional<SplitLayout>,
         content::WebContents*,
+        SplitSizing,
         bool)>
         mount;
     base::RepeatingCallback<void(content::WebContents*)> detach;
@@ -195,14 +197,15 @@ class PinnedPrivateTabPages final {
     return CommitSplit(split_intent_->serial);
   }
   bool PrepareResizeSplit(PrivateSplitRequest& request) const {
-    if (!request.sizing || !selected_ || !CanInteract() || !callbacks_.split)
+    if (!request.sizing || !selected_ || !CanInteractWithCommand() ||
+        !callbacks_.split)
       return false;
     request.selected = *selected_;
     return callbacks_.split.Run(request, false);
   }
   bool ResizeSplit(uint64_t ticket, SplitSizing sizing) {
     if (!split_intent_ || split_intent_->serial != ticket ||
-        !split_intent_->request.sizing || !CanInteract() ||
+        !split_intent_->request.sizing || !CanInteractWithCommand() ||
         split_intent_->request.selected != selected_.value_or(base::Uuid()) ||
         !std::ranges::all_of(split_intent_->pages, [&](const auto& page) {
           return CloseTargetMatches(page);
@@ -469,6 +472,12 @@ inline void PinnedPrivateTabPages::Tab::DidFinishNavigation(
     return;
   if (owner_ && navigation->HasCommitted() && !navigation->IsErrorPage())
     owner_->QueueCommit(*this);
+  // An unselected pane can reload without a row or revision change.
+  if (owner_ && navigation->HasCommitted() && !navigation->IsSameDocument() &&
+      owner_->callbacks_.split_document_changed) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, owner_->callbacks_.split_document_changed);
+  }
   DidChangeVisibleSecurityState();
 }
 
@@ -603,7 +612,9 @@ inline bool PinnedPrivateTabPages::RefreshSelection() {
     } else if (this->selected()) {
       visible.push_back(this->selected());
     }
-    view_ = callbacks_.mount.Run(visible, layout, this->selected(), true);
+    const auto sizing = group != groups->end() ? group->sizing : SplitSizing{};
+    view_ =
+        callbacks_.mount.Run(visible, layout, this->selected(), sizing, true);
     if (!weak)
       return false;
     if (this->selected() &&
@@ -792,8 +803,11 @@ inline uint64_t PinnedPrivateTabPages::PrepareSplitIntent(
     PrivateSplitRequest request,
     bool from_command,
     bool query) {
+  // The command bar and focused divider can each own a WinUI popup.
+  // Keep the main foreground requirement for other pane actions.
+  const bool resize = request.sizing.has_value();
   const auto available = [&] {
-    return from_command ? CanInteractWithCommand() : CanInteract();
+    return from_command || resize ? CanInteractWithCommand() : CanInteract();
   };
   if (!available() || !callbacks_.split || !callbacks_.mount ||
       !request.target.is_valid() || split_serial_ >= (uint64_t{1} << 62) - 1)
@@ -917,7 +931,9 @@ inline bool PinnedPrivateTabPages::MaterializeSplitRows() {
 }
 
 inline bool PinnedPrivateTabPages::CommitSplit(uint64_t ticket) {
-  if (!split_intent_ || split_intent_->serial != ticket || !CanInteract())
+  if (!split_intent_ || split_intent_->serial != ticket ||
+      !(split_intent_->request.sizing ? CanInteractWithCommand()
+                                      : CanInteract()))
     return false;
   auto intent = std::exchange(split_intent_, std::nullopt);
   split_origin_.reset();

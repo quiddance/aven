@@ -38,7 +38,7 @@ class PrivateSplitBoard final : public views::View {
   PrivateSplitBoard(
       Profile& profile,
       base::RepeatingCallback<void(content::WebContents*)> focused,
-      base::RepeatingClosure geometry_changed = {});
+      base::RepeatingCallback<void(bool)> geometry_changed = {});
   ~PrivateSplitBoard() override;
 
   views::WebView* selected_view() const {
@@ -105,6 +105,8 @@ class PrivateSplitBoard final : public views::View {
     }
   }
   bool blocked() const { return blocked_; }
+  bool split() const { return layout_.has_value() && !adding_; }
+  bool rearranging() const { return motion_.IsRunning(); }
 
   void SetSizing(SplitSizing sizing) {
     if (sizing_ == sizing)
@@ -116,7 +118,8 @@ class PrivateSplitBoard final : public views::View {
   bool Present(std::span<content::WebContents* const> pages,
                std::optional<SplitLayout> layout,
                content::WebContents* selected,
-               bool animate) {
+               bool animate,
+               SplitSizing sizing) {
     if (pages.size() > kSplitLimit ||
         (pages.empty() ? selected != nullptr : !selected) ||
         (layout
@@ -125,6 +128,7 @@ class PrivateSplitBoard final : public views::View {
       return false;
     std::vector<size_t> order;
     std::array<bool, kSplitLimit> taken{};
+    bool retained = false;
     for (auto* page : pages) {
       if (!page || page->GetBrowserContext() != &*profile_ ||
           page->IsBeingDestroyed() || std::ranges::count(pages, page) != 1)
@@ -132,6 +136,7 @@ class PrivateSplitBoard final : public views::View {
       auto slot = std::ranges::find_if(slots_, [page](const Slot& item) {
         return item.web->web_contents() == page;
       });
+      retained |= slot != slots_.end();
       if (slot == slots_.end()) {
         slot = std::ranges::find_if(slots_, [&](const Slot& item) {
           const auto index = static_cast<size_t>(&item - slots_.data());
@@ -168,10 +173,19 @@ class PrivateSplitBoard final : public views::View {
       if (!lifetime)
         return false;
     }
+    // Switching groups must not inherit motion or ratios from unrelated pages.
+    if (!retained)
+      motion_.Stop();
+    // Keep focus and grip geometry stable on keyboard and RangeValue edits.
+    const bool rearrange = animate && layout && retained &&
+                           (adding_ || layout != layout_ || order != order_);
     placeholder_->SetVisible(false);
     adding_ = false;
     order_ = std::move(order);
     layout_ = layout;
+    // Resolve the destination before animating, even when the private
+    // window cannot publish resize controls (for example while inactive).
+    sizing_ = sizing;
     selected_ = selected ? selected->GetWeakPtr() : nullptr;
     has_selection_ = selected != nullptr;
     for (size_t index = 0; index < slots_.size(); ++index) {
@@ -182,7 +196,7 @@ class PrivateSplitBoard final : public views::View {
                                  slot.web->web_contents() == selected);
     }
     Block(blocked_);
-    Arrange(animate);
+    Arrange(rearrange);
     return !!lifetime;
   }
 
@@ -356,13 +370,16 @@ class PrivateSplitBoard final : public views::View {
     }
     const auto lifetime = weak_.GetWeakPtr();
     Apply(frames);
-    if (lifetime && progress == 1)
+    if (lifetime && progress == 1) {
       motion_.Stop();
+      if (geometry_changed_)
+        geometry_changed_.Run(true);
+    }
   }
 
   const raw_ref<Profile> profile_;
   base::RepeatingCallback<void(content::WebContents*)> focused_;
-  base::RepeatingClosure geometry_changed_;
+  base::RepeatingCallback<void(bool)> geometry_changed_;
   SplitSizing sizing_;
   std::array<Slot, kSplitLimit> slots_;
   raw_ptr<views::Label> placeholder_ = nullptr;

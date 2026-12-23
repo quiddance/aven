@@ -706,6 +706,8 @@ struct WindowsWindow{
  bool CanTraversePinnedSplitClose(const PinnedSplitClose*)const{return true;}
  bool CanTraversePageFocus()const{return GetFocus()==H(3)||GetFocus()==host_;}
  bool RecentTabsForeground(HWND hwnd)const{return GetForegroundWindow()==hwnd;}
+ std::optional<int> PreviousSplitFrames(const SplitGroup*){return std::nullopt;}
+ void StartSplitRearrangement(const SplitGroup&,int){assert(false);}
  void ValidatePinnedSplitResize(){}
  std::optional<SplitGroup>GetActiveSplit()const{
   SplitGroup group{0,{model},model,{}};

@@ -89,6 +89,10 @@ class SplitResizeControls {
       kinds.push_back(item.kind);
     }
     const auto life = std::weak_ptr<int>(lifetime_);
+    const auto publication = ++publication_;
+    const auto current = [&] {
+      return !life.expired() && publication_ == publication;
+    };
     const bool committing = gesture_ && gesture_->committing;
     if (!valid || root != root_ || dpi != dpi_ ||
         (!committing &&
@@ -97,13 +101,20 @@ class SplitResizeControls {
            std::ranges::find(kinds, gesture_->handle->display.kind) ==
                kinds.end())))) {
       Cancel();
-      if (life.expired())
+      if (!current())
         return false;
     }
     if (!valid) {
       Close();
       return false;
     }
+    const bool replace =
+        generation != generation_ || root != root_ || dpi != dpi_;
+    const HWND origin = GetFocus();
+    const HWND foreground = GetForegroundWindow();
+    const auto focused = replace && root == root_ ? KeyboardHandle() : nullptr;
+    if (!current())
+      return false;
     root_ = root;
     dpi_ = dpi;
     generation_ = generation;
@@ -112,18 +123,44 @@ class SplitResizeControls {
       const auto previous = std::ranges::find_if(handles_, [&](const auto& h) {
         return h->display.kind == item.kind;
       });
-      auto handle = previous == handles_.end() ||
+      auto handle = replace || previous == handles_.end() ||
                             (*previous)->display.horizontal != item.horizontal
                         ? Make(item)
                         : *previous;
       handle->display = item;
       Sync(handle);
+      if (!current())
+        return false;
       next.push_back(handle);
     }
-    for (const auto& handle : handles_)
+    // Retire old peers before closing their popups can dispatch UIA events.
+    // Transfer keyboard focus only from the exact still-focused slider.
+    const auto previous = std::exchange(handles_, next);
+    if (focused) {
+      const auto replacement =
+          std::ranges::find_if(handles_, [&](const auto& h) {
+            return h->display.kind == focused->display.kind &&
+                   h->display.horizontal == focused->display.horizontal;
+          });
+      if (replacement != handles_.end() && GetFocus() == origin &&
+          GetForegroundWindow() == foreground) {
+        const auto h = *replacement;
+        h->popup.XamlRoot(root_);
+        if (current())
+          h->popup.IsOpen(true);
+        if (current() && GetFocus() == origin && !GetCapture() &&
+            GetForegroundWindow() == foreground &&
+            focused->input.FocusState() == FocusState::Keyboard &&
+            Input::FocusManager::GetFocusedElement(root) == focused->input)
+          h->input.Focus(FocusState::Keyboard);
+      }
+    }
+    for (const auto& handle : previous) {
       if (std::ranges::find(next, handle) == next.end())
         handle->popup.IsOpen(false);
-    handles_ = std::move(next);
+    }
+    if (!current())
+      return false;
     Refresh();
     return true;
   }
@@ -250,10 +287,34 @@ class SplitResizeControls {
   friend struct SidebarSpacesTest;
   struct Handle {
     SplitResizeDisplay display;
+    uint64_t generation = 0;
     Slider input;
     Controls::Primitives::Popup popup;
     bool setting = false, hovered = false;
   };
+  std::shared_ptr<Handle> KeyboardHandle() const {
+    const auto life = std::weak_ptr<int>(lifetime_);
+    if (!root_ || gesture_ || GetCapture() || !available_ || !available_() ||
+        life.expired())
+      return nullptr;
+    const HWND focus = GetFocus();
+    const HWND foreground = GetForegroundWindow();
+    wchar_t name[64]{};
+    if (!focus || GetAncestor(focus, GA_ROOT) != foreground ||
+        !GetClassNameW(focus, name, 64) ||
+        std::wstring_view(name) != L"InputSiteWindowClass" ||
+        (foreground != owner_ && !OwnsFocusedPopup(foreground)) ||
+        life.expired())
+      return nullptr;
+    const auto focused = Input::FocusManager::GetFocusedElement(root_);
+    if (life.expired())
+      return nullptr;
+    for (const auto& h : handles_)
+      if (h->popup.IsOpen() && h->input == focused && h->input.IsEnabled() &&
+          h->input.FocusState() == FocusState::Keyboard)
+        return h;
+    return nullptr;
+  }
   struct PointerSample {
     POINT screen;
     uint32_t frame_id;
@@ -269,6 +330,7 @@ class SplitResizeControls {
     std::optional<POINT> pending_move = std::nullopt;
     std::optional<POINT> last_dispatched_move = std::nullopt;
     bool released = false, committing = false, dispatching_move = false;
+    bool capture_dropped = false;
   };
 
   UIElement CaptureTarget() const {
@@ -280,11 +342,15 @@ class SplitResizeControls {
     }
   }
 
-  static void ReleaseCapture(const Gesture& gesture) noexcept {
+  static bool ReleaseCapture(const Gesture& gesture) noexcept {
+    if (gesture.capture_dropped)
+      return true;
     try {
       if (gesture.capture && gesture.contact)
         gesture.capture.ReleasePointerCapture(gesture.contact);
+      return true;
     } catch (const winrt::hresult_error&) {
+      return false;
     }
   }
 
@@ -361,6 +427,7 @@ class SplitResizeControls {
   std::shared_ptr<Handle> Make(const SplitResizeDisplay& display) {
     auto h = std::make_shared<Handle>();
     h->display = display;
+    h->generation = generation_;
     h->input.Orientation(display.horizontal ? Orientation::Horizontal
                                             : Orientation::Vertical);
     Name(h->input, Title(display));
@@ -406,7 +473,9 @@ class SplitResizeControls {
     };
     handler(UIElement::PointerPressedEvent(),
             [this, life, weak](auto&&, const auto& e) {
-              if (const auto h = weak.lock(); h && !life.expired())
+              if (const auto h = weak.lock();
+                  h && !life.expired() &&
+                  std::ranges::find(handles_, h) != handles_.end())
                 Begin(h, e);
             });
     h->input.PointerEntered([this, life, weak](auto&&, auto&&) {
@@ -435,7 +504,8 @@ class SplitResizeControls {
     h->input.PreviewKeyDown(
         [this, life, weak](auto&&, const KeyRoutedEventArgs& e) {
           const auto h = weak.lock();
-          if (!h || life.expired())
+          if (!h || life.expired() ||
+              std::ranges::find(handles_, h) == handles_.end())
             return;
           using Key = Windows::System::VirtualKey;
           if (e.Key() == Key::Escape) {
@@ -465,11 +535,15 @@ class SplitResizeControls {
 
   void Paint(const std::shared_ptr<Handle>& h) {
     h->input.Foreground(style_.primary());
-    h->input.Opacity(h->hovered ||
+    const bool highlighted = h->hovered ||
                              h->input.FocusState() != FocusState::Unfocused ||
-                             (gesture_ && gesture_->handle == h)
-                         ? .8
-                         : .5);
+                             (gesture_ && gesture_->handle == h);
+    const double opacity = highlighted ? .8 : .5;
+    if (!h->input.IsLoaded()) {
+      h->input.Opacity(opacity);
+    } else if (h->input.Opacity() != opacity || !SidebarAnimationsEnabled()) {
+      SidebarOpacity(h->input, opacity, 120);
+    }
   }
 
   void Sync(const std::shared_ptr<Handle>& h) {
@@ -565,8 +639,8 @@ class SplitResizeControls {
       return;
     }
     const auto ticket =
-        callbacks.begin(callbacks.context, owner, generation_, h->display.kind,
-                        serial, point->screen, GetCapture());
+        callbacks.begin(callbacks.context, owner, h->generation,
+                        h->display.kind, serial, point->screen, GetCapture());
     if (life.expired() || !gesture_ || gesture_->serial != serial) {
       if (ticket && callbacks.cancel)
         callbacks.cancel(callbacks.context, owner, ticket, serial);
@@ -720,9 +794,25 @@ class SplitResizeControls {
     RevokeCaptureHandlers();
     if (life.expired() || !gesture_ || gesture_->serial != current.serial)
       return;
-    ReleaseCapture(current);
+    // Mark before dispatch. A reentrant cancel must not release the same
+    // pointer again after another control has acquired it.
+    gesture_->capture_dropped = true;
+    const bool dropped = ReleaseCapture(current);
     if (life.expired() || !gesture_ || gesture_->serial != current.serial)
       return;
+    if (!dropped) {
+      gesture_->capture_dropped = false;
+      Cancel();
+      return;
+    }
+    // ReleasePointerCapture can synchronously activate another owned popup.
+    const bool available = available_ && available_();
+    if (life.expired() || !gesture_ || gesture_->serial != current.serial)
+      return;
+    if (!available || GetCapture() || h->generation != generation_) {
+      Cancel();
+      return;
+    }
     const auto callbacks = callbacks_;
     const bool accepted =
         callbacks.end(callbacks.context, owner_, current.ticket, current.serial,
@@ -742,11 +832,15 @@ class SplitResizeControls {
   void Adjust(const std::shared_ptr<Handle>& h,
               SplitResizeAdjustment action,
               double value) {
-    if (gesture_ || !available_ || !available_() || !callbacks_.adjust)
-      return;
     const auto life = std::weak_ptr<int>(lifetime_);
-    callbacks_.adjust(callbacks_.context, owner_, generation_, h->display.kind,
-                      action, value);
+    if (gesture_ || !available_ || !available_() || life.expired() ||
+        !callbacks_.adjust || h->generation != generation_ ||
+        std::ranges::find(handles_, h) == handles_.end() ||
+        !h->popup.IsOpen() || !h->input.IsEnabled() ||
+        GetDpiForWindow(owner_) != dpi_)
+      return;
+    callbacks_.adjust(callbacks_.context, owner_, h->generation,
+                      h->display.kind, action, value);
     if (!life.expired() && std::ranges::find(handles_, h) != handles_.end())
       Sync(h);
   }
@@ -838,16 +932,17 @@ class SplitResizeControls {
   }
 
   void Close() {
-    for (const auto& h : handles_)
+    ++publication_;
+    const auto retired = std::exchange(handles_, {});
+    for (const auto& h : retired)
       h->popup.IsOpen(false);
-    handles_.clear();
   }
 
   const SidebarStyle& style_;
   HWND owner_ = nullptr;
   UINT dpi_ = 0;
   XamlRoot root_{nullptr};
-  uint64_t generation_ = 0, serial_ = 0;
+  uint64_t generation_ = 0, serial_ = 0, publication_ = 0;
   SplitResizeCallbacks callbacks_{};
   std::function<bool()> available_;
   std::vector<std::shared_ptr<Handle>> handles_;

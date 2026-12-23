@@ -68,6 +68,7 @@ struct PrivateSplitRequest {
   int selected, revision, operation = 0;
   std::vector<int> order = {};
   int target = 0;
+  bool sizing = false;
 };
 struct PinnedPrivateTabPages {
   struct Intent { uint64_t serial; PrivateSplitRequest request; std::vector<int> pages; };
@@ -101,7 +102,9 @@ struct PinnedPrivateTabPages {
     split_intent_ = Intent{42, request, {document}};
     return true;
   }
-  bool CanInteract() { return true; }
+  bool popup = false;
+  bool CanInteract() { return !popup; }
+  bool CanInteractWithCommand() { return true; }
   bool CloseTargetMatches(int original) { return document == original; }
   bool MaterializeSplitRows() { return true; }
   bool RefreshSelection() { return true; }
@@ -113,6 +116,15 @@ struct PinnedPrivateTabPages {
 };
 COMMIT_SPLIT
 void VerifySubmission() {
+  for (bool sizing : {false, true}) {
+    PinnedPrivateTabPages tabs;
+    tabs.popup = true;
+    PrivateSplitRequest request{1, 7};
+    request.sizing = sizing;
+    tabs.split_intent_ = PinnedPrivateTabPages::Intent{42, request, {1}};
+    assert(tabs.CommitSplit(42) == sizing);
+    assert(tabs.callbacks_.split.commits == (sizing ? 1 : 0));
+  }
   NavigationSelection navigation;
   navigation.Visit(&navigation, AVEN_COMMAND_OPEN_TAB, "", "", "", "Switch", 1, 1);
   navigation.Visit(&navigation, AVEN_COMMAND_NAVIGATION, "", "", "", "Search", 0, 1);

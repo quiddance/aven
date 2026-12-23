@@ -31,6 +31,8 @@ class SplitDragRepeatTests(unittest.TestCase):
 #include <string>
 #include <utility>
 #include <vector>
+struct Log{template<class T>Log&operator<<(const T&){return *this;}};
+Log VLOG(int){return {};}
 struct WindowHandle {}; using HWND=WindowHandle*;
 WindowHandle owner_handle, viewport_handle;using UINT=unsigned;struct POINT{int x,y;};
 HWND GetCapture(){return &owner_handle;}unsigned GetWindowThreadProcessId(HWND,void*){return 1;}unsigned GetCurrentThreadId(){return 1;}
