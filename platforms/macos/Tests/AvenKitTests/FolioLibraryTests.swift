@@ -3,6 +3,13 @@ import XCTest
 
 @testable import AvenKit
 
+func testFolioPage(_ text: String) -> Data {
+    Data(
+        #"""
+        {"version":1,"drawing":{"version":1,"rectangles":[{"id":7,"origin":[10,20],"size":[160,100]}],"connectors":[]},"notes":{"7":"\#(text)"}}
+        """#.utf8)
+}
+
 final class FolioLibraryTests: XCTestCase {
     @MainActor
     func testDrawerPromotionAndCommandSplitKeepLocalDataOutOfWorkspace() async throws {
@@ -18,8 +25,8 @@ final class FolioLibraryTests: XCTestCase {
         let page = try XCTUnwrap(store.selectedPage)
         store.librarySection = .folios
         XCTAssertFalse(store.browsingContentVisible)
-        let first = try library.create(drawing: Data("first".utf8))
-        let second = try library.create(drawing: Data("second".utf8))
+        let first = try library.create(drawing: testFolioPage("first"))
+        let second = try library.create(drawing: testFolioPage("second"))
         store.renameFolio(first, title: "Sketchbook")
         XCTAssertTrue(store.openFolio(first, split: false))
         XCTAssertNil(store.librarySection)
@@ -54,11 +61,11 @@ final class FolioLibraryTests: XCTestCase {
         }
         store.closeTab(tab.id)
         XCTAssertFalse(store.workspace.archivedTabs?.contains { $0.tab.id == tab.id } ?? false)
-        library.update(first, drawing: Data("changed".utf8))
+        library.update(first, drawing: testFolioPage("changed"))
         let restored = FolioLibrary(workspace: state)
         restored.load()
-        XCTAssertEqual(restored.entry(first)?.drawing, Data("changed".utf8))
-        XCTAssertEqual(restored.entry(second)?.drawing, Data("second".utf8))
+        XCTAssertEqual(restored.entry(first)?.drawing, testFolioPage("changed"))
+        XCTAssertEqual(restored.entry(second)?.drawing, testFolioPage("second"))
         XCTAssertEqual(restored.entry(first)?.title, "Private design")
         let other = AvenStore(
             engine: nil, stateURL: state, privateProfile: AvenProfile(name: "Private"), monitorDownloadFiles: false)
@@ -77,11 +84,11 @@ final class FolioLibraryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = root.appendingPathComponent("state")
         let library = FolioLibrary(workspace: workspace)
-        let id = try library.create(drawing: Data([1]))
+        let id = try library.create(drawing: testFolioPage("1"))
         let backup = root.appendingPathComponent("backup")
         try FileManager.default.moveItem(at: library.directory, to: backup)
         try Data([0]).write(to: library.directory)
-        library.update(id, drawing: Data([2]))
+        library.update(id, drawing: testFolioPage("2"))
         XCTAssertTrue(library.unsaved.contains(id))
         try FileManager.default.removeItem(at: library.directory)
         try FileManager.default.moveItem(at: backup, to: library.directory)
@@ -91,7 +98,7 @@ final class FolioLibraryTests: XCTestCase {
         try Data([3]).write(to: broken)
         let restored = FolioLibrary(workspace: workspace)
         restored.load()
-        XCTAssertEqual(restored.entry(id)?.drawing, Data([2]))
+        XCTAssertEqual(restored.entry(id)?.drawing, testFolioPage("2"))
         XCTAssertNotNil(restored.failure)
         XCTAssertEqual(try Data(contentsOf: broken), Data([3]))
     }

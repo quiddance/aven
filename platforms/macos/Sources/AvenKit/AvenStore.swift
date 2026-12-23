@@ -903,7 +903,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if !browsingContentVisible { librarySection = nil }
         commandBarEditsCurrentTab = editCurrent && selectedTab != nil && selectedTab?.folioID == nil
         splitCommandSpace = addingSplit && canAddSplit ? space.id : nil
-        folios?.load()
+        #if canImport(CAvenFolio)
+            folios?.load()
+        #endif
         commandBarPresented = true
     }
 
