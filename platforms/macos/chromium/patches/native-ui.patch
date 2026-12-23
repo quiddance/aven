@@ -4256,10 +4256,10 @@ index afb7cf6..eeb5011 100644
 
  bool InitializeVP9() {
 diff --git a/media/gpu/mac/vt_video_encode_accelerator_mac.mm b/media/gpu/mac/vt_video_encode_accelerator_mac.mm
-index 4b1123e..7e6cbea 100644
+index 4b1123e..f34f169 100644
 --- a/media/gpu/mac/vt_video_encode_accelerator_mac.mm
 +++ b/media/gpu/mac/vt_video_encode_accelerator_mac.mm
-@@ -303,7 +303,9 @@ static CFStringRef VideoCodecProfileToVTProfile(VideoCodecProfile profile,
+@@ -303,7 +303,9 @@
                                                  VideoPixelFormat input_format) {
    switch (profile) {
      case H264PROFILE_BASELINE:
@@ -4270,6 +4270,81 @@ index 4b1123e..7e6cbea 100644
      case H264PROFILE_MAIN:
        return kVTProfileLevel_H264_Main_AutoLevel;
      case H264PROFILE_HIGH:
+@@ -1744,6 +1746,22 @@
+   MaybeRunFlushCallback();
+ }
+
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_X86_FAMILY)
++namespace {
++
++bool CanUseMacSoftwareH264(EncoderType type,
++                     VideoCodec codec,
++                     bool low_delay,
++                     size_t temporal_layers,
++                     Bitrate::Mode mode) {
++  return (type == EncoderType::kNoPreference || type == EncoderType::kSoftware) &&
++         codec == VideoCodec::kH264 && low_delay && temporal_layers <= 1 &&
++         mode != Bitrate::Mode::kExternal;
++}
++
++}  // namespace
++#endif
++
+ bool VTVideoEncodeAccelerator::ResetCompressionSession(
+     gfx::ColorSpace::RangeID source_range) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -1752,11 +1770,22 @@
+
+   auto source_attrs = CreateSourceImageBufferAttributes(
+       input_format_, input_visible_size_, source_range);
+-  if (auto created = CreateCompressionSession(
+-          profile_, input_visible_size_, required_encoder_type_,
+-          require_low_delay_, &VTVideoEncodeAccelerator::CompressionCallback,
+-          this, source_attrs.get());
+-      created.has_value()) {
++  auto create = [&](EncoderType type) {
++    return CreateCompressionSession(
++        profile_, input_visible_size_, type, require_low_delay_,
++        &VTVideoEncodeAccelerator::CompressionCallback, this, source_attrs.get());
++  };
++  auto created = create(required_encoder_type_);
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_X86_FAMILY)
++  // The low-latency rate controller needs hardware. The software path
++  // omits it but still sets RealTime and disables frame reordering.
++  if (!created.has_value() && required_encoder_type_ == EncoderType::kNoPreference &&
++      CanUseMacSoftwareH264(required_encoder_type_, codec_, require_low_delay_,
++                            num_temporal_layers_, bitrate_.mode())) {
++    created = create(EncoderType::kSoftware);
++  }
++#endif
++  if (created.has_value()) {
+     compression_session_ = std::move(created.value());
+   } else if (created.error() == kVTVideoEncoderNotAvailableNowErr ||
+              created.error() == kVTCouldNotCreateInstanceErr) {
+@@ -1785,8 +1814,21 @@
+
+   video_toolbox::SessionPropertySetter session_property_setter(
+       compression_session_);
+-  if (!SetSessionProfileLevel(session_property_setter, profile_,
+-                              input_format_)) {
++  bool profile_set =
++      SetSessionProfileLevel(session_property_setter, profile_, input_format_);
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_X86_FAMILY)
++  // The Intel system software encoder rejects the constrained selector
++  // but emits Constrained Baseline (42e0) with the Baseline selector.
++  if (!profile_set && profile_ == H264PROFILE_BASELINE &&
++      CanUseMacSoftwareH264(required_encoder_type_, codec_, require_low_delay_,
++                            num_temporal_layers_, bitrate_.mode()) &&
++      !IsHardwareEncoder(compression_session_.get())) {
++    profile_set = session_property_setter.Set(
++        kVTCompressionPropertyKey_ProfileLevel,
++        kVTProfileLevel_H264_Baseline_AutoLevel);
++  }
++#endif
++  if (!profile_set) {
+     NotifyErrorStatus({EncoderStatus::Codes::kEncoderUnsupportedProfile,
+                        "Unsupported profile: " + GetProfileName(profile_)});
+     return false;
 diff --git a/media/mojo/services/gpu_mojo_media_client_mac.cc b/media/mojo/services/gpu_mojo_media_client_mac.cc
 index 1d1ec8a..9421537 100644
 --- a/media/mojo/services/gpu_mojo_media_client_mac.cc

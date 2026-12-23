@@ -1392,7 +1392,11 @@ Implementation/provenance (2026-12-01): explicit Aven split requirements in this
 
 ## macOS media playback and video calls
 
-On Apple silicon, a site or file plays H.264 through VideoToolbox and AAC through AudioToolbox. WebRTC peers can negotiate platform H.264 including Constrained Baseline, or another mutually supported codec such as VP8. Existing site controls, device permissions and site-owned playback or connection errors apply. Leaving the page or ending the call uses the normal media lifecycle. This adds no controls, shortcuts, focus changes, prompts or animation. There is no extra codec download. Other platforms keep their existing behavior.
+On supported Macs, a site or file plays H.264 through VideoToolbox and AAC through AudioToolbox. WebRTC peers can negotiate platform H.264 including Constrained Baseline, or another mutually supported codec such as VP8. Existing site controls, device permissions and site-owned playback or connection errors apply. Leaving the page or ending the call uses the normal media lifecycle. This adds no controls, shortcuts, focus changes, prompts or animation. There is no extra codec download. Other platforms keep their existing behavior.
+
+On Intel Macs, an H.264 stream with one temporal layer that allows either encoder can retry with Apple's real-time software encoder if the hardware low-latency session fails. Hardware-only requests, external quantization and multiple temporal layers cannot take this path. Browser controls, permissions, focus and motion are unchanged. The macOS menu test uses the desktop shortcut catalog and excludes mobile actions.
+
+On 23 December 2026, Aven's own Intel VM tests reproduced the failure with Chromium 159.0.8154.113. The system encoder accepted the Baseline selector and produced a Constrained Baseline 42e0 frame. The retry in `platforms/macos/chromium/patches/native-ui.patch` follows the pinned Chromium VideoToolbox session setup and Apple's VideoToolbox APIs. `tools/tests/test_intel_encoder.py` checks eligibility. The standalone encoder probe does not establish end-to-end call support on physical hardware.
 
 Verification basis, 20 December 2026. The macOS Chromium arguments and patches select the decoders. The protected-media fixture exercises Clear Key, progressive MP4, ADTS, Web Audio and local WebRTC streams with synthetic tracks, through EngineSmokePlayback.swift and tools/smoke.py. These checks do not use physical capture devices or third-party calling services.
 
