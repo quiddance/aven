@@ -49,6 +49,10 @@ struct BrowserShortcutLabel {
   const char* command;
   const wchar_t* label;
 };
+// Optional WinUI proof for a shortcut arriving on a regular sidebar tab.
+using CanReloadSidebar = bool (*)(ShortcutRouteKey key, HWND input);
+inline constexpr char kCanReloadSidebarSymbol[] = "AvenCanReloadSidebar1";
+
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;
   uint32_t size;

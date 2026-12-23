@@ -1204,6 +1204,31 @@ class SidebarSpaces {
   bool active() const { return active_; }
   bool pinned() const { return !!pinned_action_; }
 
+  bool IsFocusedTab(const Button& button) const {
+    if (!button || !active_ || !pinned() || private_mode_ || drag_ ||
+        space_motion_hit_test_ || !manager_space_.empty() ||
+        button.FocusState() == FocusState::Unfocused ||
+        last_.size() != controls_.size())
+      return false;
+    for (size_t i = 0; i < last_.size(); ++i) {
+      const auto& row = last_[i];
+      const auto& control = controls_[i];
+      if (row.kind == SidebarRowKind::kSplit) {
+        if (row.panes.size() != control.pane_buttons.size())
+          continue;
+        for (size_t j = 0; j < row.panes.size(); ++j) {
+          if (row.panes[j].ticket && control.pane_buttons[j] == button)
+            return true;
+        }
+      } else if (row.ticket && control.button == button &&
+                 (IsPinnedPinRow(row) ||
+                  row.kind == SidebarRowKind::kEssential)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void BindPinnedSpaceEditor(std::function<bool(const std::string&)> can_edit) {
     space_settings_binding_ = std::make_shared<int>(0);
     can_edit_pinned_space_ = std::move(can_edit);
