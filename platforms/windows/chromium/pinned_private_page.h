@@ -92,7 +92,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       base::RepeatingCallback<bool(const GURL&)> permits,
       base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit,
       base::RepeatingCallback<void(Action)> action,
-      base::RepeatingCallback<bool(content::WebContents*)> is_insecure);
+      base::RepeatingCallback<bool(content::WebContents*)> is_insecure,
+      base::RepeatingCallback<std::wstring(const GURL&)> address_label);
 
   ~PinnedPrivatePage() override;
 
@@ -791,9 +792,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                    !tabs_close_dispatched_);
     const GURL visible = page ? page->GetVisibleURL() : GURL();
     const std::wstring title = page ? base::UTF16ToWide(page->GetTitle()) : L"";
-    const std::wstring address = visible.is_valid()
-                                     ? base::UTF8ToWide(visible.spec())
-                                     : L"Search or enter a URL";
+    const std::wstring address = address_label_.Run(visible);
     const PrivateWindowPage display{
         title.c_str(),
         address.c_str(),
@@ -1655,6 +1654,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   const base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit_;
   const base::RepeatingCallback<void(Action)> action_;
   const base::RepeatingCallback<bool(content::WebContents*)> is_insecure_;
+  const base::RepeatingCallback<std::wstring(const GURL&)> address_label_;
   std::unique_ptr<content::WebContents> page_;
   std::unique_ptr<views::Widget> widget_;
   PinnedLibraryPageFade library_page_fade_;
@@ -1820,7 +1820,8 @@ inline PinnedPrivatePage::PinnedPrivatePage(
     base::RepeatingCallback<bool(const GURL&)> permits,
     base::RepeatingCallback<void(const GURL&, std::u16string_view)> commit,
     base::RepeatingCallback<void(Action)> action,
-    base::RepeatingCallback<bool(content::WebContents*)> is_insecure)
+    base::RepeatingCallback<bool(content::WebContents*)> is_insecure,
+    base::RepeatingCallback<std::wstring(const GURL&)> address_label)
     : owner_(owner),
       key_(key),
       profile_(profile),
@@ -1828,7 +1829,8 @@ inline PinnedPrivatePage::PinnedPrivatePage(
       permits_(std::move(permits)),
       commit_(std::move(commit)),
       action_(std::move(action)),
-      is_insecure_(std::move(is_insecure)) {}
+      is_insecure_(std::move(is_insecure)),
+      address_label_(std::move(address_label)) {}
 
 inline PinnedPrivatePage::~PinnedPrivatePage() {
   DismissFind(false);

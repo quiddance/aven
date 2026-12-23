@@ -52,6 +52,23 @@ using GetPinnedPageActionsApi = const PinnedPageActionsApi* (*)();
 inline constexpr char kGetPinnedPageActionsApiSymbol[] =
     "AvenGetPinnedPageActionsApi1";
 
+// Optional atomic update. Keep the original display and entry points intact
+// for older clients. All strings are borrowed only during this call.
+struct PageConnectionDisplay {
+  const wchar_t* symbol;
+  const wchar_t* detail;
+  bool warning;
+  bool can_inspect;
+  bool read_only;
+};
+
+using UpdatePinnedPageActionsFn = bool (*)(HWND,
+                                           void*,
+                                           const PageActionDisplay*,
+                                           const PageConnectionDisplay*);
+inline constexpr char kUpdatePinnedPageActionsSymbol[] =
+    "AvenUpdatePinnedPageActions2";
+
 using SetPinnedPageActionDevTools = bool (*)(HWND owner,
                                              void* context,
                                              bool available);

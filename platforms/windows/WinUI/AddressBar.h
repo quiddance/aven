@@ -21,9 +21,10 @@ class AddressBar {
     icon_column.Width({1, GridUnitType::Auto});
     label_.ColumnDefinitions().Append(icon_column);
     label_.ColumnDefinitions().Append(text_column);
-    lock_ = Glyph(L"\uE785", 13);
+    lock_ = NamedGlyph(L"connection.insecure", 14);
     lock_.Margin({0, 0, 7, 0});
     lock_.Foreground(Brush({255, 215, 67, 70}));
+    lock_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetAccessibilityView(
         lock_, Automation::Peers::AccessibilityView::Raw);
     label_.Children().Append(lock_);
@@ -35,6 +36,14 @@ class AddressBar {
     label_.Children().Append(address_);
     button_.Content(label_);
     root_.Child(button_);
+  }
+
+  void Theme(bool dark, bool contrast) {
+    if (contrast)
+      lock_.ClearValue(IconElement::ForegroundProperty());
+    else
+      lock_.Foreground(dark ? Brush({255, 255, 179, 170})
+                            : Brush({255, 150, 35, 28}));
   }
 
   void Update(const hstring& address, bool insecure) {

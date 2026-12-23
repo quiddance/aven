@@ -686,6 +686,8 @@ class AvenView {
     background_.Apply(root_, sidebar_, native_ != nullptr);
     spaces_.ApplyTheme(background_.command_surface());
     title_bar_.ApplyTheme(CaptionForeground());
+    address_.Theme(root_.ActualTheme() == ElementTheme::Dark,
+                   background_.style().high_contrast());
     page_actions_.Theme(
         background_.command_surface(), root_.ActualTheme(),
         Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
@@ -785,8 +787,9 @@ class AvenView {
     }
   }
 
-  void UpdatePageActions(const PageActionDisplay* display) {
-    page_actions_.Update(display);
+  void UpdatePageActions(const PageActionDisplay* display,
+                         const PageConnectionDisplay* connection = nullptr) {
+    page_actions_.Update(display, connection);
   }
 
   void SetPasswordPrompt(const PasswordPromptDisplay* request,
