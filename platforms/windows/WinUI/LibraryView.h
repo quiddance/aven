@@ -290,6 +290,14 @@ class LibraryView {
   }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
+  void AppendWebsiteProfile(const MenuFlyout& menu,
+                            const Button& anchor,
+                            const std::string& id,
+                            std::optional<size_t> pane,
+                            std::function<bool()> current) {
+    spaces_manager_.AppendWebsiteProfile(menu, anchor, id, pane, {},
+                                         std::move(current));
+  }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,
                                 std::function<bool()> current) {

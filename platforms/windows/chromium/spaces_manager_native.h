@@ -586,7 +586,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
-                            SpacesManagerAction::kSetWebsiteProfile,
                             SpacesManagerAction::kMoveTab,
                             SpacesManagerAction::kCheckMoveTab,
                             SpacesManagerAction::kPinTab,
@@ -603,9 +602,9 @@ void PublishNativeSpaces() {
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kCloseSplit);
-        if (source.flags & 8)
-          capabilities &=
-              ~SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
+        if (row.flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
         text.rows.push_back(
             {display, ticket, row.folder.c_str(), title.url.c_str(),
              title.pinned.c_str(), row.website_profile.c_str(), row.muted,
@@ -1614,12 +1613,16 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       operation = 19;
       break;
     case SpacesManagerAction::kSetWebsiteProfile:
+      if (!record || !(record->flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE) ||
+          (column.flags & (8 | 16)) ||
+          (!native_spaces_.open && !(column.flags & 1)))
+        return false;
       operation = 20;
       break;
     default:
       break;
   }
-  if (operation < 0 || (operation == 20 && ((column.flags & 8) || !record)))
+  if (operation < 0)
     return false;
   const auto expected = *native_spaces_.snapshot;
   std::string item = row;
@@ -1630,22 +1633,35 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       return false;
     item = split->id;
   }
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto opening = native_spaces_.opening;
   auto result =
       ApplySpacesManager(expected, operation, space, item, target, text);
+  if (!weak)
+    return true;
   native_spaces_.request = request.request;
   native_spaces_.succeeded = result.second.empty();
   native_spaces_.error = base::UTF16ToWide(result.second);
   if (result.second.empty()) {
-    if (operation == 20) {
-      const auto weak = weak_factory_.GetWeakPtr();
-      if (!RebindManagerWebsiteProfile(
-              space, row,
-              base::BindRepeating(
-                  [](base::WeakPtr<WindowsWindow> owner, std::string space) {
-                    return owner && owner->NativeSpacesCurrent() &&
-                           owner->IsWorkspaceSpaceAccessible(space);
-                  },
-                  weak, space)))
+    // Removing the rule leaves the live document in its existing profile.
+    if (operation == 20 && !target.empty()) {
+      const auto current = base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> owner, std::string space,
+             uint64_t opening) {
+            // Beforeunload blocks traversal during our own replacement.
+            // Keep the original sidebar or Manager session and owner instead.
+            return owner && owner->NativeSpacesOwner() &&
+                   owner->native_spaces_.opening == opening &&
+                   !owner->ApplicationQuitPending() &&
+                   !owner->WindowClosePending() &&
+                   owner->IsWorkspaceSpaceAccessible(space);
+          },
+          weak, space, opening);
+      const bool rebound =
+          RebindManagerWebsiteProfile(space, row, target, current);
+      if (!weak)
+        return true;
+      if (!rebound)
         native_spaces_.error =
             L"The website rule was saved, but this tab could not change "
             L"profile. Try again.";

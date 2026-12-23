@@ -1911,6 +1911,7 @@ struct Desktop::BackgroundLink {
   content::OpenURLParams params;
   base::OnceCallback<void(content::NavigationHandle&)> callback;
   bool extension_request = false;
+  bool profile_replacement = false;
 };
 #endif
 
@@ -4312,13 +4313,45 @@ class Desktop::SwiftWorkspace {
                   : u"Could not save the new tab. Try again."};
   }
 
+  std::optional<SpacesManagerSnapshot> ManagerWebsiteChoice(
+      const std::string& space,
+      const WorkspaceSpace::Tab& source,
+      const std::string& target,
+      const RegularWindow* window) const {
+    auto snapshot = ReadSpacesManager(window);
+    if (!snapshot || target.empty())
+      return std::nullopt;
+    const auto column = std::ranges::find(snapshot->columns, space,
+                                          &SpacesManagerSnapshot::Column::id);
+    if (column == snapshot->columns.end())
+      return std::nullopt;
+    const auto row = std::ranges::find(column->rows, source.id,
+                                       &SpacesManagerSnapshot::Row::id);
+    if (row == column->rows.end() ||
+        !(row->flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE) ||
+        row->profile != source.profile_id || row->website_profile != target ||
+        row->url != base::UTF8ToUTF16(source.raw_url))
+      return std::nullopt;
+    return snapshot;
+  }
+
   std::pair<std::string, std::u16string> ReplaceRendererTab(
       const std::string& space,
       const WorkspaceSpace::Tab& source,
       const GURL& destination,
-      const RegularWindow* window) const {
+      const RegularWindow* window,
+      const std::string& expected_profile) {
     if (!SupportsRendererTabs())
       return {};
+    if (!expected_profile.empty()) {
+      const auto choice =
+          ManagerWebsiteChoice(space, source, expected_profile, window);
+      if (!choice || destination != source.url)
+        return {{}, u"The website rule changed. Try again."};
+      // The Core transaction checks both this snapshot and the exact binding.
+      return ApplySpacesManager(*choice, window, 21, space, source.id,
+                                expected_profile, {});
+    }
     int32_t status = AVEN_WORKSPACE_INVALID;
     char* message = nullptr;
     const std::unique_ptr<char, decltype(dispose_)> tab(
@@ -14210,15 +14243,19 @@ void Desktop::UpdateProtectedQuickView() {
 bool Desktop::RebindManagerWebsiteProfile(
     const std::string& space,
     const std::string& id,
+    const std::string& target,
     base::RepeatingCallback<bool()> current) {
   if (!swift_workspace_ || !current || !current.Run() || !CanSwitchSpace() ||
-      !IsWorkspaceSpaceAccessible(space))
+      !IsWorkspaceSpaceAccessible(space) || target.empty() ||
+      !IsWorkspaceProfileAccessible(target))
     return false;
   const auto snapshot = swift_workspace_->Space(space, regular_window_.get());
   const auto tab =
       std::ranges::find(snapshot.tabs, id, &WorkspaceSpace::Tab::id);
   if (tab == snapshot.tabs.end() || !IsPageURL(tab->url) ||
-      !IsWorkspaceProfileAccessible(tab->profile_id))
+      !IsWorkspaceProfileAccessible(tab->profile_id) ||
+      !swift_workspace_->ManagerWebsiteChoice(space, *tab, target,
+                                              regular_window_.get()))
     return false;
   if (!swift_workspace_->RendererProfileMismatch(tab->url, tab->profile_id, id,
                                                  regular_window_.get()))
@@ -14241,14 +14278,9 @@ bool Desktop::RebindManagerWebsiteProfile(
           state->child_close_lease || page->GetController().GetPendingEntry() ||
           state->space_id != space || page->GetLastCommittedURL() != tab->url)
         return false;
-      auto route = std::make_unique<ProfileReplacement>(
-          ProfileReplacement{page->GetWeakPtr(),
-                             frame->GetWeakDocumentPtr(),
-                             state->navigation_id,
-                             page->GetLastCommittedURL(),
-                             tab->url,
-                             tab->profile_id,
-                             {}});
+      auto route = std::make_unique<ProfileReplacement>(ProfileReplacement{
+          page->GetWeakPtr(), frame->GetWeakDocumentPtr(), state->navigation_id,
+          page->GetLastCommittedURL(), tab->url, tab->profile_id, target});
       route->renderer_source = *tab;
       route->renderer_space = space;
       route->manager = true;
@@ -14261,7 +14293,7 @@ bool Desktop::RebindManagerWebsiteProfile(
   // No live page needs consent or immediate loading. Reuse the same durable
   // replacement; selecting the saved row later uses its normal profile loader.
   const auto result = swift_workspace_->ReplaceRendererTab(
-      space, *tab, tab->url, regular_window_.get());
+      space, *tab, tab->url, regular_window_.get(), target);
   if (result.first.empty())
     return false;
   NotifyOtherWindowOfWorkspaceChange();
@@ -22756,6 +22788,11 @@ bool Desktop::RecheckRendererProfileReplacement() const {
          tab->raw_url == route.renderer_source->raw_url &&
          tab->pending_web_navigation ==
              route.renderer_source->pending_web_navigation &&
+         (!route.manager ||
+          (IsWorkspaceProfileAccessible(route.target_profile) &&
+           swift_workspace_->ManagerWebsiteChoice(route.renderer_space, *tab,
+                                                  route.target_profile,
+                                                  regular_window_.get()))) &&
          swift_workspace_->RendererProfileMismatch(
              route.destination, route.source_profile, state->id,
              regular_window_.get());
@@ -22799,8 +22836,9 @@ void Desktop::FinishRendererProfileReplacement(int64_t navigation_id,
   const auto source = *profile_replacement_->renderer_source;
   const auto space_id = profile_replacement_->renderer_space;
   const auto destination = profile_replacement_->destination;
+  const auto expected_profile = profile_replacement_->target_profile;
   auto [id, error] = swift_workspace_->ReplaceRendererTab(
-      space_id, source, destination, regular_window_.get());
+      space_id, source, destination, regular_window_.get(), expected_profile);
   if (!owner)
     return;
   profile_replacement_.reset();
@@ -22816,6 +22854,7 @@ void Desktop::FinishRendererProfileReplacement(int64_t navigation_id,
       document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
       snapshot.space_id != space_id || tab == snapshot.tabs.end() ||
       tab->url != destination || !tab->pending_web_navigation ||
+      (!expected_profile.empty() && tab->profile_id != expected_profile) ||
       tab->profile_id == source.profile_id)
     return;
   const auto target = *tab;
@@ -22878,6 +22917,7 @@ void Desktop::LoadRendererReplacement(std::unique_ptr<BackgroundLink> request,
                              u"Could not load this tab. Select it to retry.");
     return;
   }
+  request->profile_replacement = true;
   FinishBackgroundLink(std::move(request), {});
 }
 
@@ -23021,7 +23061,11 @@ content::WebContents* Desktop::FinishBackgroundLink(
   const auto owner = weak_.GetWeakPtr();
   // Resolve a current-Space selection through its existing loader now, rather
   // than dropping the durable request while another profile callback waits.
+  std::optional<bool> split_pane_selected;
+  auto load_owner = owner;
   const auto selected_owner_acquired = [&]() {
+    split_pane_selected.reset();
+    load_owner = owner;
     const auto owners = RegularWindowOwners();
     const auto host = RegularPageHost(request->tab, owners, false);
     if (!host || *host < -1 ||
@@ -23030,8 +23074,38 @@ content::WebContents* Desktop::FinishBackgroundLink(
     if (*host == -1)
       return false;
     const auto selected = owners[*host];
+    if (!selected || !selected->swift_workspace_)
+      return true;
     const auto expected =
         selected->swift_workspace_->Space({}, selected->regular_window_.get());
+    // Standalone selection excludes split members. Recheck the owner, pane
+    // and selection on both sides of WebContents creation so replacing an
+    // inactive pane does not take focus from the selected sibling.
+    if (request->profile_replacement && expected.space_id == request->space) {
+      bool complete = false;
+      const auto groups = selected->swift_workspace_->SplitGroups(
+          complete, selected->regular_window_.get());
+      if (complete && std::ranges::any_of(groups, [&](const auto& group) {
+            return std::ranges::contains(group.panes, request->tab);
+          })) {
+        const auto pane = std::ranges::find(expected.tabs, request->tab,
+                                            &WorkspaceSpace::Tab::id);
+        // Focus may have transferred this entire split to another window
+        // while loading the profile or creating the new page.
+        if (pane == expected.tabs.end() ||
+            selected->active_space_id_ != request->space ||
+            !selected->OwnsBackgroundLinkTarget(*request) ||
+            !selected->IsWorkspaceSpaceAccessible(request->space) ||
+            !selected->IsWorkspaceProfileAccessible(pane->profile_id) ||
+            !selected->swift_workspace_->CanNavigate(
+                pane->url, pane->profile_id, pane->id,
+                selected->regular_window_.get()))
+          return true;
+        load_owner = selected;
+        split_pane_selected = pane->selected;
+        return false;
+      }
+    }
     selected->FinishSavedRegularTabSelection(expected, request->tab, {});
     if (owner && selected.get() == this) {
       const auto acquired = std::ranges::find_if(tabs_, [&](const auto& page) {
@@ -23053,14 +23127,14 @@ content::WebContents* Desktop::FinishBackgroundLink(
     // Continue hidden only if the same target still has no acquired host.
     return !current_host || *current_host != -1;
   };
-  if (selected_owner_acquired())
+  if (selected_owner_acquired() || !load_owner)
     return nullptr;
   const auto tab = *request->target;
-  auto* context = LoadedProfile(tab.profile_id);
+  auto* context = load_owner->LoadedProfile(tab.profile_id);
   if (!context || !context->IsRegularProfile() || context->IsOffTheRecord() ||
-      !swift_workspace_->CanNavigate(tab.url, tab.profile_id, tab.id,
-                                     regular_window_.get()) ||
-      !owner || !OwnsBackgroundLinkTarget(*request))
+      !load_owner->swift_workspace_->CanNavigate(
+          tab.url, tab.profile_id, tab.id, load_owner->regular_window_.get()) ||
+      !owner || !load_owner || !load_owner->OwnsBackgroundLinkTarget(*request))
     return nullptr;
   content::WebContents::CreateParams create(context);
   create.initially_hidden = true;
@@ -23073,10 +23147,14 @@ content::WebContents* Desktop::FinishBackgroundLink(
         u"Could not prepare the background tab. Select it to retry.");
     return nullptr;
   }
-  if (selected_owner_acquired())
+  if (selected_owner_acquired() || !load_owner ||
+      load_owner->LoadedProfile(tab.profile_id) != context)
     return nullptr;
   const auto retained = page->GetWeakPtr();
-  Add(std::move(page), false, tab.id, request->space, true);
+  load_owner->Add(std::move(page), split_pane_selected.value_or(false), tab.id,
+                  request->space, true);
+  if (!retained || !load_owner)
+    return nullptr;
   auto* state = TabState::Get(retained.get());
   state->back_opener = request->source;
   state->saved_url = tab.url;
@@ -23099,6 +23177,8 @@ content::WebContents* Desktop::FinishBackgroundLink(
   auto navigation = retained->GetController().LoadURLWithParams(load);
   if (request->callback && navigation)
     std::move(request->callback).Run(*navigation);
+  if (load_owner && retained && split_pane_selected.has_value())
+    load_owner->Update();
   return retained.get();
 }
 #endif

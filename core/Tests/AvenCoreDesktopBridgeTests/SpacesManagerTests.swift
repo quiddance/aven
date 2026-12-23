@@ -68,6 +68,7 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try withWorkspace { owner, original in
             final class Capture {
                 var columns: [String] = []
+                var profileTargets: [String] = []
                 var rows: [(kind: Int32, space: String, id: String, title: String)] = []
             }
             let captured = Capture()
@@ -78,12 +79,15 @@ final class DesktopSpacesManagerTests: XCTestCase {
                 { context, space, _, _, _, _, _, _, _ in
                     Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().columns.append(String(cString: space))
                 },
-                { context, kind, space, id, _, _, title, _, _, _, _, _, _, _ in
-                    Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().rows.append(
+                { context, kind, space, id, _, _, title, _, _, _, _, flags, _, _ in
+                    let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                    if flags & (1 << 11) != 0 { capture.profileTargets.append(String(cString: id)) }
+                    capture.rows.append(
                         (kind, String(cString: space), String(cString: id), String(cString: title)))
                 }, { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
             XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
             XCTAssertEqual(captured.columns, original.spaces.map { $0.id.uuidString })
+            XCTAssertEqual(captured.profileTargets, [original.spaces[1].tabs[0].id.uuidString])
             XCTAssertTrue(
                 captured.rows.contains { $0.space == original.spaces[1].id.uuidString && $0.title == "Inactive tab" })
             XCTAssertTrue(captured.rows.contains { $0.kind == 6 && $0.title == "Collapsed folder" })
@@ -144,6 +148,168 @@ final class DesktopSpacesManagerTests: XCTestCase {
                         tab: tab.id, sourceProfile: space.profileID, mediaFlags: flag, manager: true))
             }
             XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testWebsiteProfileEligibilityFollowsTheCurrentPage() throws {
+        let address = try XCTUnwrap(URL(string: "https://site.example.test/path"))
+        var pin = AvenTab(url: address, title: "Site", pinned: true)
+        pin.pinnedURL = try XCTUnwrap(URL(string: "https://chromewebstore.google.com/"))
+        XCTAssertTrue(pin.canSetDesktopWebsiteProfile)
+        for input in [
+            "about:blank", "file:///tmp/example.html", "https://name@site.example.test/",
+            "https://ChromeWebStore.Google.com./",
+        ] {
+            pin.url = try XCTUnwrap(URL(string: input))
+            XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        }
+        pin.url = address
+        pin.pendingWebNavigation = true
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        pin.pendingWebNavigation = false
+        pin.folioID = UUID()
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        pin.folioID = nil
+        pin.keepsSourceProfile = true
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        pin.keepsSourceProfile = nil
+        pin.liveItem = LiveFolderItem(key: "managed", url: address, title: "Managed")
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+    }
+
+    func testWebsiteProfileReplacementPreservesPinnedSplitAndSelection() throws {
+        for active in [true, false] {
+            try withWorkspace { owner, original in
+                let other = AvenProfile(name: "Other")
+                var pin = AvenTab(
+                    url: try XCTUnwrap(URL(string: "https://away.example.test/path")), title: "Away", pinned: true)
+                pin.pinnedURL = try XCTUnwrap(URL(string: "https://home.example.test/"))
+                let sibling = AvenTab(url: try XCTUnwrap(URL(string: "https://other.example.test/")), title: "Other")
+                let split = AvenSplit(
+                    tabIDs: [pin.id, sibling.id], layout: .sideBySide, anchor: pin.id, sizing: SplitSizing(primary: 0.6)
+                )
+                let space = original.spaces[0]
+                try owner.mutate { workspace in
+                    workspace.profiles.append(other)
+                    workspace.spaces[0].tabs = [pin, sibling]
+                    workspace.spaces[0].pinnedOrder = [.tab(pin.id)]
+                    workspace.spaces[0].splits = [split]
+                    workspace.spaces[0].selectedTabID = active ? pin.id : sibling.id
+                }
+                let before = try XCTUnwrap(owner.rawSnapshot)
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .websiteProfile, space: space.id, row: pin.id, target: other.id, text: "")
+                // Beforeunload can still refuse the replacement without losing the new rule.
+                XCTAssertEqual(owner.rawSnapshot?.websiteProfiles, ["away.example.test": other.id])
+                XCTAssertEqual(owner.rawSnapshot?.spaces, before.spaces)
+                let replacement = try XCTUnwrap(
+                    owner.applySpacesManager(
+                        in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                        operation: .replaceWebsiteProfile, space: space.id, row: pin.id, target: other.id, text: ""))
+                let result = try XCTUnwrap(owner.rawSnapshot?.spaces[0])
+                var expected = split
+                expected.tabIDs[0] = replacement
+                expected.anchor = replacement
+                XCTAssertEqual(result.splits, [expected])
+                XCTAssertEqual(result.selectedTabID, active ? replacement : sibling.id)
+                XCTAssertEqual(result.pinnedOrder, [.tab(replacement)])
+                XCTAssertEqual(result.tabs[1], sibling)
+                XCTAssertEqual(result.tabs[0].pinnedURL, pin.pinnedURL)
+                XCTAssertEqual(result.tabs[0].profileID, other.id)
+                XCTAssertFalse(result.tabs[0].canSetDesktopWebsiteProfile)
+                XCTAssertThrowsError(
+                    try owner.applySpacesManager(
+                        in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                        operation: .websiteProfile, space: space.id, row: replacement, target: nil, text: ""))
+                XCTAssertEqual(owner.rawSnapshot?.websiteProfiles, ["away.example.test": other.id])
+            }
+        }
+    }
+
+    func testWebsiteProfileConsentCannotFollowAChangeFromAnotherWindow() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            let chosen = AvenProfile(name: "Chosen")
+            let later = AvenProfile(name: "Later")
+            try owner.mutate { $0.profiles += [chosen, later] }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            func apply(_ operation: DesktopSpacesManagerOperation, _ profile: UUID, in window: UUID?) throws -> UUID? {
+                try owner.applySpacesManager(
+                    in: window, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: window)).rows,
+                    operation: operation, space: space.id, row: tab.id, target: profile, text: "")
+            }
+            XCTAssertEqual(try apply(.websiteProfile, chosen.id, in: nil), tab.id)
+            XCTAssertEqual(try apply(.websiteProfile, later.id, in: child.id), tab.id)
+            let edited = owner.rawSnapshot
+            // Even a fresh revision cannot authorize a different profile after consent.
+            XCTAssertThrowsError(try apply(.replaceWebsiteProfile, chosen.id, in: nil))
+            XCTAssertEqual(owner.rawSnapshot, edited)
+            XCTAssertEqual(edited?.spaces[1].tabs, [tab])
+            XCTAssertEqual(edited?.websiteProfiles, ["manager.example.test": later.id])
+            XCTAssertNotNil(try apply(.replaceWebsiteProfile, later.id, in: nil))
+        }
+    }
+
+    func testBackgroundSplitReplacementFollowsForegroundOwnerDuringProfileLoad() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[0].id
+            let page = AvenTab(url: try XCTUnwrap(URL(string: "https://away.example.test/")), title: "Page")
+            let sibling = AvenTab(url: try XCTUnwrap(URL(string: "https://other.example.test/")), title: "Sibling")
+            let other = AvenProfile(name: "Other")
+            try owner.mutate { workspace in
+                workspace.profiles.append(other)
+                workspace.spaces[0].tabs = [page, sibling]
+                workspace.spaces[0].splits = [
+                    AvenSplit(tabIDs: [page.id, sibling.id], layout: .sideBySide, anchor: page.id)
+                ]
+                workspace.spaces[0].selectedTabID = sibling.id
+            }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            try owner.selectRegularWindow(id: child.id, action: 3, target: sibling.id.uuidString)
+            func apply(_ operation: DesktopSpacesManagerOperation) throws -> UUID {
+                try XCTUnwrap(
+                    owner.applySpacesManager(
+                        in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                        operation: operation, space: space, row: page.id, target: other.id, text: ""))
+            }
+            XCTAssertEqual(try apply(.websiteProfile), page.id)
+            let replacement = try apply(.replaceWebsiteProfile)
+            for focused in [0, 1, 0] {
+                XCTAssertEqual(
+                    try owner.regularWindowPageHost(
+                        tab: replacement, windows: [child], visible: [true, true], focused: focused),
+                    focused)
+                let current = try XCTUnwrap(owner.commandSnapshot(in: focused == 0 ? nil : child.id)?.spaces.first)
+                XCTAssertEqual(current.selectedTabID, sibling.id)
+                XCTAssertEqual(current.splits.first?.tabIDs, [replacement, sibling.id])
+                XCTAssertEqual(current.tabs.first?.profileID, other.id)
+                XCTAssertEqual(current.tabs.first?.pendingWebNavigation, true)
+            }
+        }
+    }
+
+    func testWebsiteProfileRuleRejectsStaleCommandsAndClearsWithoutChangingTheTab() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            let initial = owner.revision
+            func apply(_ target: UUID?, at revision: UInt64) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .websiteProfile, space: space.id, row: tab.id, target: target, text: "")
+            }
+            try apply(space.profileID, at: initial)
+            let assigned = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(assigned.websiteProfiles, ["manager.example.test": space.profileID])
+            XCTAssertThrowsError(try apply(nil, at: initial))
+            XCTAssertThrowsError(try apply(UUID(), at: owner.revision))
+            XCTAssertEqual(owner.rawSnapshot, assigned)
+            try apply(nil, at: owner.revision)
+            XCTAssertNil(owner.rawSnapshot?.websiteProfiles)
+            XCTAssertEqual(owner.rawSnapshot?.spaces, assigned.spaces)
+            XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, original.selectedSpaceID)
         }
     }
 

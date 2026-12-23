@@ -145,6 +145,113 @@ class SpacesManager {
   void NewSpace(const std::string& space) {
     CreateForm(SpacesManagerAction::kCreateSpace, space);
   }
+  void AppendWebsiteProfile(const MenuFlyout& menu,
+                            const FrameworkElement& source,
+                            const std::string& id,
+                            std::optional<size_t> pane,
+                            const std::string& column = {},
+                            std::function<bool()> sidebar_current = {}) {
+    MenuFlyoutSubItem profiles;
+    profiles.Text(L"Website Profile");
+    profiles.Visibility(Visibility::Collapsed);
+    menu.Items().Append(profiles);
+    struct Choice {
+      uint64_t opening = 0;
+      std::function<void()> commit;
+    };
+    const auto choice = std::make_shared<Choice>();
+    if (column.empty()) {
+      // Publishing a sidebar change while its menu covers the page hides the
+      // renderer. Wait for dismissal, even when removing a rule won't reload.
+      menu.Closed([choice, queue = source.DispatcherQueue()](auto&&, auto&&) {
+        if (auto commit = std::exchange(choice->commit, {})) {
+          queue.TryEnqueue([choice, opening = choice->opening, commit] {
+            if (choice->opening == opening)
+              commit();
+          });
+        }
+      });
+    }
+    // Sidebar buttons survive navigation and split reordering. Resolve the
+    // pane's real tab ID on opening, then require its exact revision on click.
+    menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
+                  anchor = make_weak(source), flyout = make_weak(menu),
+                  profiles, id, pane, column, choice,
+                  sidebar_current](auto&&, auto&&) {
+      ++choice->opening;
+      choice->commit = {};
+      profiles.Visibility(Visibility::Collapsed);
+      profiles.Items().Clear();
+      if (life.expired() || !bound() || busy_ || dialog_)
+        return;
+      const auto space = column.empty() ? SelectedSpace() : column;
+      const auto entry = entries_.find(space);
+      if (entry == entries_.end() || entry->second->locked ||
+          entry->second->protected_space)
+        return;
+      const auto& rows = entry->second->rows;
+      auto row = std::ranges::find(rows, id, &Row::id);
+      if (pane && row != rows.end()) {
+        if (*pane >= row->panes.size())
+          return;
+        row = std::ranges::find(rows, row->panes[*pane].id, &Row::id);
+      }
+      if (row == rows.end() ||
+          !Allowed(*row, SpacesManagerAction::kSetWebsiteProfile))
+        return;
+      const auto choices = entry->second->profiles;
+      const auto checked = row->website_profile;
+      const auto choose = [this, life, anchor, flyout, space, choice,
+                           sidebar = column.empty(), sidebar_current,
+                           binding = std::weak_ptr<int>(menu_binding_),
+                           target = row->id,
+                           ticket = row->ticket](const std::string& profile) {
+        const auto menu = flyout.get();
+        const auto source = anchor.get();
+        if (life.expired() || binding.expired() || !bound() || busy_ ||
+            dialog_ || !menu || !source || source.ContextFlyout() != menu)
+          return;
+        const auto send = [this, space, target, profile, ticket] {
+          Send(space, SpacesManagerAction::kSetWebsiteProfile, target, profile,
+               {}, {}, SpacesManagerProtectionMethod::kNone, ticket);
+        };
+        if (!sidebar) {
+          MenuChoice(menu, source, send);
+          return;
+        }
+        if (!MenuCurrent(menu, source))
+          return;
+        choice->commit = [this, life, binding, anchor, flyout, space,
+                          sidebar_current, send] {
+          const auto source = anchor.get();
+          const auto menu = flyout.get();
+          if (life.expired() || binding.expired() || !bound() || busy_ ||
+              dialog_ || !menu || menu.IsOpen() || !source ||
+              !source.IsLoaded() ||
+              source.Visibility() != Visibility::Visible ||
+              source.ContextFlyout() != menu || SelectedSpace() != space ||
+              !sidebar_current || !sidebar_current())
+            return;
+          DispatchMenuChoice(send);
+        };
+        // UI Automation can toggle an item without dismissing the flyout.
+        // Retire this verified menu so Closed can dispatch the choice once.
+        menu.Hide();
+      };
+      const auto add = [&](const std::wstring& name,
+                           const std::string& profile) {
+        ToggleMenuFlyoutItem item;
+        item.Text(name);
+        item.IsChecked(checked == profile);
+        item.Click([choose, profile](auto&&, auto&&) { choose(profile); });
+        profiles.Items().Append(item);
+      };
+      add(L"No Website Rule", "");
+      for (const auto& profile : choices)
+        add(profile.name, profile.id);
+      profiles.Visibility(Visibility::Visible);
+    });
+  }
   bool DismissModal() {
     if (dialog_) {
       DismissForms();
@@ -1030,6 +1137,9 @@ class SpacesManager {
                   const std::function<void()>& invoke) {
     if (!MenuCurrent(menu, anchor))
       return;
+    DispatchMenuChoice(invoke);
+  }
+  void DispatchMenuChoice(const std::function<void()>& invoke) {
     const auto life = std::weak_ptr<int>(lifetime_);
     const bool previous = std::exchange(chosen_menu_scope_, true);
     invoke();
@@ -1189,6 +1299,8 @@ class SpacesManager {
     if (row.kind == SidebarRowKind::kSplit) {
       append(L"Unsplit Tabs", SpacesManagerAction::kDissolveSplit);
       append(L"Close Split View", SpacesManagerAction::kCloseSplit);
+      if (source && source.try_as<Button>())
+        AppendWebsiteProfile(menu, source, id, std::nullopt, space);
       return menu;
     }
     if (row.kind == SidebarRowKind::kFolder) {
@@ -1251,26 +1363,7 @@ class SpacesManager {
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
-    if (Allowed(row, SpacesManagerAction::kSetWebsiteProfile)) {
-      MenuFlyoutSubItem profiles;
-      profiles.Text(L"Website Profile");
-      const auto add_profile = [&](const std::wstring& name,
-                                   const std::string& profile) {
-        ToggleMenuFlyoutItem item;
-        item.Text(name);
-        item.IsChecked(row.website_profile == profile);
-        item.Click([this, space, id, profile, menu, source](auto&&, auto&&) {
-          MenuChoice(menu, source, [this, space, id, profile] {
-            Send(space, SpacesManagerAction::kSetWebsiteProfile, id, profile);
-          });
-        });
-        profiles.Items().Append(item);
-      };
-      add_profile(L"No Website Rule", "");
-      for (const auto& profile : column->second->profiles)
-        add_profile(profile.name, profile.id);
-      menu.Items().Append(profiles);
-    }
+    AppendWebsiteProfile(menu, source, id, std::nullopt, space);
     MenuFlyoutSubItem move;
     move.Text(L"Move to");
     for (const auto& target : ordered_) {

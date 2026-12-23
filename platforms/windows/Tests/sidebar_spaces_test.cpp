@@ -10239,6 +10239,72 @@ struct SidebarSpacesTest {
     }
   }
 
+  static void WebsiteProfileMenu(SpacesManager& manager) {
+    auto& column = *manager.entries_.at("space-a");
+    auto& sidebar = *column.sidebar;
+    const auto tab =
+        std::ranges::find(sidebar.last_, "tab-a", &SidebarSpaces::Row::id);
+    Check(tab != sidebar.last_.end(), "Profile menu anchor is missing");
+    const auto button = sidebar.controls_[tab - sidebar.last_.begin()].button;
+    const auto previous = button.ContextFlyout();
+    const auto capability =
+        SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
+    auto& first = column.rows.at(2);
+    auto& second = column.rows.at(3);
+    first.capabilities |= capability;
+    second.capabilities |= capability;
+    first.panes = {{first.id, L"First", true}, {second.id, L"Second", false}};
+    second.website_profile = "drag-profile";
+    column.profiles = {{"drag-profile", L"Drag Profile", L""}};
+    const auto attach = [&](std::optional<size_t> pane) {
+      MenuFlyout menu;
+      // Keep the flyout open even when Website Profile is unavailable.
+      MenuFlyoutItem sibling;
+      sibling.Text(L"Duplicate");
+      menu.Items().Append(sibling);
+      manager.AppendWebsiteProfile(menu, button, first.id, pane);
+      button.ContextFlyout(menu);
+    };
+    const auto verify = [&](std::optional<bool> assigned) {
+      const auto menu = button.ContextFlyout().as<MenuFlyout>();
+      menu.ShowAt(button);
+      PumpUntil([&] { return menu.IsOpen(); });
+      const auto profiles = menu.Items().GetAt(1).as<MenuFlyoutSubItem>();
+      Check(profiles.Text() == L"Website Profile" &&
+                profiles.Visibility() ==
+                    (assigned ? Visibility::Visible : Visibility::Collapsed) &&
+                profiles.Items().Size() == (assigned ? 2u : 0u),
+            "The profile menu exposed a missing or unavailable website");
+      if (assigned) {
+        const auto none = profiles.Items().GetAt(0).as<ToggleMenuFlyoutItem>();
+        const auto other = profiles.Items().GetAt(1).as<ToggleMenuFlyoutItem>();
+        Check(none.Text() == L"No Website Rule" &&
+                  none.IsChecked() != *assigned &&
+                  other.Text() == L"Drag Profile" &&
+                  other.IsChecked() == *assigned,
+              "The profile menu reused an assignment from another tab");
+      }
+      menu.Hide();
+      PumpUntil([&] { return !menu.IsOpen(); });
+    };
+    attach(std::nullopt);
+    verify(false);
+    attach(1);
+    verify(true);
+    const auto ticket = second.ticket++;
+    Check(!manager.Send(column.id, SpacesManagerAction::kSetWebsiteProfile,
+                        second.id, {}, {}, {},
+                        SpacesManagerProtectionMethod::kNone, ticket),
+          "An earlier profile choice targeted a new row revision");
+    second.website_profile.clear();
+    verify(false);
+    second.capabilities &= ~capability;
+    verify(std::nullopt);
+    first.panes.clear();
+    verify(std::nullopt);
+    button.ContextFlyout(previous);
+  }
+
   static void SpacesManagerDrag(OwnedWindow& owner,
                                 const Grid& application_host) {
     HWND hwnd = nullptr;
@@ -10314,6 +10380,9 @@ struct SidebarSpacesTest {
              manager.entries_.at("space-b")->sidebar->scroll_.ActualHeight() >
                  150;
     });
+    WebsiteProfileMenu(manager);
+    publish();
+    manager.Root().UpdateLayout();
     const auto center = [](Windows::Foundation::Rect frame) {
       return Windows::Foundation::Point{frame.X + frame.Width / 2,
                                         frame.Y + frame.Height / 2};

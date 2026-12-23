@@ -256,7 +256,11 @@ public struct GlanceRecord: Codable, Identifiable, Equatable, Sendable {
 
 extension Workspace {
     public func trafficSpace(for url: URL) -> AvenSpace? {
-        for rule in preferences?.trafficRules ?? [] where rule.matches(url) {
+        trafficSpace(for: url, rules: preferences?.trafficRules ?? [])
+    }
+
+    func trafficSpace(for url: URL, rules: [TrafficRule]) -> AvenSpace? {
+        for rule in rules where rule.matches(url) {
             if let space = spaces.first(where: { $0.id == rule.spaceID }) { return space }
         }
         return nil
