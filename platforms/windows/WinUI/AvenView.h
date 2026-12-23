@@ -771,7 +771,8 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
-      if (library_.CancelReturn() || spaces_.CancelSpaceSwipe())
+      if (library_.CancelSpacesDrag() || library_.CancelReturn() ||
+          spaces_.CancelSpaceSwipe())
         return true;
       if (quick_view_.presented())
         quick_view_.Close();
@@ -1604,7 +1605,7 @@ class AvenView {
     sidebar_drag_escape_installed_ = true;
     root_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
       if (args.Key() == Windows::System::VirtualKey::Escape &&
-          library_.HandleLockedSpaceEscape()) {
+          (library_.CancelSpacesDrag() || library_.HandleLockedSpaceEscape())) {
         args.Handled(true);
         return;
       }

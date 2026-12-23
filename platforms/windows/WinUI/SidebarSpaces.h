@@ -5884,6 +5884,24 @@ class SidebarSpaces {
                                                                   : nullptr;
   }
 
+  static double DragScrollStep(Windows::Foundation::Point point,
+                               Windows::Foundation::Rect clip,
+                               bool horizontal = false) {
+    if (clip.Width <= 0 || clip.Height <= 0 || point.X < clip.X ||
+        point.X >= clip.X + clip.Width || point.Y < clip.Y ||
+        point.Y >= clip.Y + clip.Height)
+      return 0;
+    const double extent = horizontal ? clip.Width : clip.Height;
+    const double band = std::min(40.0, extent / 4.0);
+    const double start = horizontal ? point.X - clip.X : point.Y - clip.Y;
+    const double end = extent - start;
+    const double distance = std::min(start, end);
+    if (!(distance < band))
+      return 0;
+    const double speed = 2 + 14 * (1 - distance / band);
+    return start < end ? -speed : speed;
+  }
+
   static bool HasDragPointerCapture(const Button& source, uint32_t pointer) {
     if (!source)
       return false;

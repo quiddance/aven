@@ -365,6 +365,7 @@ class LibraryView {
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
   }
+  bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
   void AppendWebsiteProfile(const MenuFlyout& menu,
