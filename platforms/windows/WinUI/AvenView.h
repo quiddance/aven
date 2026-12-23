@@ -1560,6 +1560,12 @@ class AvenView {
     };
   }
 
+  void BindClearArchive(void* context, ClearArchiveMenuCallback clear) {
+    title_bar_.clear_archive = [context, clear](bool activate) {
+      return clear(context, activate);
+    };
+  }
+
   void BindArchive(void* context, ArchiveActionCallback action) {
     library_.Bind(context, action);
     spaces_.BindArchive(
@@ -1802,9 +1808,10 @@ class AvenView {
 
   bool OpenDownloadLibrary() { return OpenLibrary(true); }
 
-  bool DownloadsLibraryOpen() const {
+  bool WatchLibraryPopup() const {
     // The fallback Media grid uses the same row actions as Downloads.
-    return library_.downloads_open() && !library_.media_open();
+    return (library_.downloads_open() && !library_.media_open()) ||
+           library_.archive_restoring();
   }
 
   bool OpenLibrarySection(LibrarySection section) {
@@ -1874,8 +1881,10 @@ class AvenView {
   void UpdateArchive(const ArchiveRowDisplay* rows,
                      size_t count,
                      const wchar_t* message,
-                     bool restoring) {
-    library_.Update(rows, count, message, restoring);
+                     bool restoring,
+                     const SidebarFaviconDisplay* icons = nullptr,
+                     const double* closed = nullptr) {
+    library_.Update(rows, count, message, restoring, icons, closed);
   }
 
   void UpdateDownloadLibrary(const CompletedDownloadDisplay* rows,

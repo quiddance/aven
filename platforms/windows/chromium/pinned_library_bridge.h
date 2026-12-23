@@ -5,6 +5,7 @@
 
 #include "download_library_bridge.h"
 #include "ui_bridge.h"
+#include "sidebar_favicon_bridge.h"
 
 namespace aven {
 
@@ -39,6 +40,26 @@ struct PinnedLibraryApi {
 };
 using GetPinnedLibraryApi = const PinnedLibraryApi* (*)();
 inline constexpr char kGetPinnedLibraryApiSymbol[] = "AvenGetPinnedLibraryApi1";
+
+// Regular library only. V1 Library and CEF archive rows keep their ABI.
+// The parallel image and timestamp arrays are borrowed for this call.
+using ClearArchiveMenuCallback = bool (*)(void* context, bool activate);
+struct ArchiveTools {
+  uint32_t version;
+  size_t size;
+  bool (*bind)(HWND, void*, ClearArchiveMenuCallback);
+  void (*cancel)(void* prompt);
+  bool (*update)(HWND,
+                 void*,
+                 const ArchiveRowDisplay*,
+                 const SidebarFaviconDisplay*,
+                 const double* closed,
+                 size_t,
+                 const wchar_t*,
+                 bool restoring);
+};
+using GetArchiveTools = const ArchiveTools* (*)();
+inline constexpr char kGetArchiveToolsSymbol[] = "AvenGetArchiveTools1";
 
 // Additive full Downloads/Media contract; the published Library table above
 // remains unchanged. All strings/arrays and IStream are borrowed for the call.

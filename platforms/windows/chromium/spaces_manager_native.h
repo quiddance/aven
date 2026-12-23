@@ -127,7 +127,21 @@ void UpdateNativeSpaceAccess() {
   for (const auto& profile : PinnedLibraryProfiles())
     profiles.insert(profile.id);
   if (profiles != native_space_access_profiles_) {
+    const bool revoked =
+        !std::ranges::includes(profiles, native_space_access_profiles_);
     native_space_access_profiles_ = profiles;
+    CancelArchiveDecision();
+    if (!lifetime)
+      return;
+    // A cross-profile archive may contain a revoked profile even when the
+    // page underneath belongs to an ordinary Space. Background owners cannot
+    // repaint the drawer. Retire it instead of retaining a stale projection.
+    if (revoked && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kArchive) {
+      ClosePinnedLibrary(false);
+      if (!lifetime)
+        return;
+    }
     native_media_.download_batch.reset();
     native_clipboard_->Prune(profiles);
     native_media_exports_->Cleanup(native_clipboard_->entries,
@@ -159,10 +173,14 @@ void UpdateNativeSpaceAccess() {
       pinned_library_->media_rows.clear();
       pinned_library_->refresh_rows.clear();
       pinned_library_->request = pinned_library_->preview = 0;
-      if (pinned_library_->section == LibrarySection::kArchive)
-        ShowPinnedArchive();
-      else if (!NativeMediaOpen())
+      if (pinned_library_->section == LibrarySection::kArchive) {
+        pinned_library_->archive_dirty = true;
+        UpdatePinnedLibrary();
+      } else if (!NativeMediaOpen()) {
         RequestPinnedDownloadHistory();
+      }
+      if (!lifetime)
+        return;
     }
   }
   if (native_spaces_.query_source && !NativeSpacesQueryCurrent()) {

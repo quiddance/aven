@@ -1079,6 +1079,7 @@ class WindowsWindow final : public Desktop,
     if (auto* context = IsRegularChild() ? regular_child_context_.get()
                                          : primary_context_.get())
       context->retiring = true;
+    CancelArchiveDecision();
     CancelWebPrompt(web_prompt_.id());
   }
 
@@ -1575,6 +1576,7 @@ class WindowsWindow final : public Desktop,
     bind_pinned_create_new2_ = primary.bind_pinned_create_new2_;
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
+    archive_tools_ = primary.archive_tools_;
     spaces_manager_api_ = primary.spaces_manager_api_;
     sidebar_selection_api_ = primary.sidebar_selection_api_;
     pinned_media_library_api_ = primary.pinned_media_library_api_;
@@ -2454,6 +2456,14 @@ class WindowsWindow final : public Desktop,
         library_api->open && library_api->select && library_api->close &&
         library_api->archive && library_api->downloads)
       pinned_library_api_ = library_api;
+    const auto get_archive_tools = reinterpret_cast<GetArchiveTools>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetArchiveToolsSymbol));
+    const auto* archive = get_archive_tools ? get_archive_tools() : nullptr;
+    if (archive && archive->version == 1 &&
+        archive->size == sizeof(ArchiveTools) && archive->bind &&
+        archive->cancel && archive->update)
+      archive_tools_ = archive;
     const auto get_media = reinterpret_cast<GetPinnedMediaLibraryApi>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kGetPinnedMediaLibraryApiSymbol));
@@ -16665,6 +16675,8 @@ class WindowsWindow final : public Desktop,
             ? BindPinnedLibraryCallbacks(regular_child_context_.get())
             : BindPinnedLibraryCallbacks(this);
     if (pinned_library_bound_) {
+      if (archive_tools_ && show_prompt_ && pinned_settings_shortcut_icon_)
+        archive_tools_->bind(host_, PinnedLibraryContext(), ClearArchiveMenu);
       if (auto* index = PinnedLibraryDownloadIndex()) {
         pinned_library_readiness_ = index->ObserveReadiness(base::BindRepeating(
             &WindowsWindow::UpdatePinnedLibrary, weak_factory_.GetWeakPtr()));
@@ -16922,6 +16934,17 @@ class WindowsWindow final : public Desktop,
              !NativeMediaOpen()));
   }
 
+  void RevokePinnedArchiveRestore() {
+    if (!pinned_library_ ||
+        pinned_library_->section != LibrarySection::kArchive ||
+        !pinned_library_->restore)
+      return;
+    pinned_library_->restore = 0;
+    pinned_library_->archive_dirty = true;
+    pinned_library_->archive_status =
+        L"Restore cancelled. Select the archived tab again.";
+  }
+
   void PinnedLibraryActivationChanged(bool active) {
     if (!active) {
       if (!pinned_library_)
@@ -16930,6 +16953,8 @@ class WindowsWindow final : public Desktop,
       // Invalidate their authority now and defer all UI and storage changes.
       if (PinnedDownloadRowsOpen())
         RevokePinnedDownloadActions();
+      else
+        RevokePinnedArchiveRestore();
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE,
           base::BindOnce(&WindowsWindow::ReconcilePinnedLibraryDeactivation,
@@ -16939,6 +16964,12 @@ class WindowsWindow final : public Desktop,
     }
     if (native_media_.bound)
       UpdateNativeClipboardOwner(NativeClipboardSequence());
+    // A sibling window can close, reopen or restore tabs while this
+    // archive is in the background. Re-read its current search on return.
+    if (pinned_library_ &&
+        pinned_library_->section == LibrarySection::kArchive &&
+        !pinned_library_->restore)
+      pinned_library_->archive_dirty = true;
     UpdatePinnedLibrary();
   }
 
@@ -17046,11 +17077,8 @@ class WindowsWindow final : public Desktop,
           InvalidatePinnedDownloadResults(true);
         else
           ClosePinnedLibrary(false);
-      } else if (pinned_library_->restore) {
-        pinned_library_->restore = 0;
-        pinned_library_->archive_dirty = true;
-        pinned_library_->archive_status =
-            L"Restore cancelled. Select the archived tab again.";
+      } else {
+        RevokePinnedArchiveRestore();
       }
       return;
     }
@@ -17065,7 +17093,8 @@ class WindowsWindow final : public Desktop,
     }
     if (pinned_library_->archive_dirty && PinnedLibraryCurrent()) {
       pinned_library_->archive_dirty = false;
-      ShowPinnedArchive(pinned_library_->archive_status.c_str());
+      auto status = std::exchange(pinned_library_->archive_status, {});
+      ShowPinnedArchive(status.c_str());
     }
   }
 
@@ -17200,17 +17229,48 @@ class WindowsWindow final : public Desktop,
     auto& state = *pinned_library_;
     const auto rows = state.query.size() <= 512 ? PinnedArchiveRows(state.query)
                                                 : std::nullopt;
+    if (rows && !ArchiveProfilesAccessible(*rows)) {
+      ClosePinnedLibrary(false);
+      return;
+    }
     state.archives = rows.value_or(std::vector<PinnedArchiveRow>());
     struct Text {
-      std::wstring id, title, host, date;
+      std::wstring id, title, host, date, custom;
+      SidebarFaviconData image;
     };
     std::vector<Text> text;
     std::vector<ArchiveRowDisplay> display;
+    std::vector<SidebarFaviconDisplay> icons;
+    std::vector<double> closed;
+    size_t remaining = 64 * 1024 * 1024;
     text.reserve(state.archives.size());
-    for (const auto& row : state.archives) {
-      const auto& label = text.emplace_back(
-          Text{base::UTF8ToWide(row.id), base::UTF16ToWide(row.title),
-               base::UTF16ToWide(row.host), PinnedLibraryDate(row.closed)});
+    // Borrow from this local snapshot. WinUI focus changes can retire the
+    // drawer's live row vector during a synchronous publication.
+    const auto records = rows ? base::span<const PinnedArchiveRow>(*rows)
+                              : base::span<const PinnedArchiveRow>();
+    for (const auto& row : records) {
+      auto& label = text.emplace_back(Text{base::UTF8ToWide(row.id),
+                                           base::UTF16ToWide(row.title),
+                                           base::UTF16ToWide(row.host),
+                                           PinnedLibraryDate(row.closed),
+                                           {},
+                                           {}});
+      if (archive_tools_) {
+        // The archive key resolves only to that projected saved record.
+        // Never select a live tab or fetch an icon from the site.
+        // Limit decode work even when the archive contains thousands of
+        // tiny images. Searching gives the newest matches the same budget.
+        if (remaining && icons.size() < 128) {
+          label.image = SidebarFavicon("archive:" + row.id);
+          label.custom = base::UTF16ToWide(label.image.custom_icon);
+          if (label.image.saved.size() > remaining)
+            std::vector<uint8_t>().swap(label.image.saved);
+          remaining -= label.image.saved.size();
+        }
+        icons.push_back({row.id.c_str(), 0, 0, label.custom.c_str(), nullptr, 0,
+                         label.image.saved.data(), label.image.saved.size()});
+        closed.push_back(row.closed);
+      }
       display.push_back({label.id.c_str(), label.title.c_str(),
                          label.host.c_str(), label.date.c_str(), row.enabled});
     }
@@ -17222,8 +17282,22 @@ class WindowsWindow final : public Desktop,
         : !state.query.empty() && display.empty()
             ? L"No archived tabs match this search."
             : L"";
-    pinned_library_api_->archive(host_, PinnedLibraryContext(), display.data(),
-                                 display.size(), message, state.restore != 0);
+    const auto weak = weak_factory_.GetWeakPtr();
+    const auto generation = state.generation;
+    const std::wstring feedback(message);
+    const bool updated =
+        archive_tools_
+            ? archive_tools_->update(host_, PinnedLibraryContext(),
+                                     display.data(), icons.data(),
+                                     closed.data(), display.size(),
+                                     feedback.c_str(), state.restore != 0)
+            : pinned_library_api_->archive(
+                  host_, PinnedLibraryContext(), display.data(), display.size(),
+                  feedback.c_str(), state.restore != 0);
+    if (!updated && weak && pinned_library_ &&
+        pinned_library_->generation == generation &&
+        pinned_library_->section == LibrarySection::kArchive)
+      ClosePinnedLibrary(false);
   }
 
   void RunPinnedArchive(ArchiveAction action, const wchar_t* value) {
@@ -17257,17 +17331,25 @@ class WindowsWindow final : public Desktop,
         return;
       const uint64_t token = ++pinned_library_serial_;
       state.restore = token;
+      const auto weak = weak_factory_.GetWeakPtr();
+      auto current = base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> window, uint64_t token) {
+            return window && window->PinnedLibraryCurrent() &&
+                   window->pinned_library_->section ==
+                       LibrarySection::kArchive &&
+                   window->pinned_library_->restore == token;
+          },
+          weak, token);
       ShowPinnedArchive();
+      if (!current.Run()) {
+        // No asynchronous completion will retire this restore if publication
+        // interrupted ownership without closing the drawer.
+        if (weak && pinned_library_ && pinned_library_->restore == token)
+          RevokePinnedArchiveRestore();
+        return;
+      }
       RestorePinnedArchive(
-          text,
-          base::BindRepeating(
-              [](base::WeakPtr<WindowsWindow> window, uint64_t token) {
-                return window && window->PinnedLibraryCurrent() &&
-                       window->pinned_library_->section ==
-                           LibrarySection::kArchive &&
-                       window->pinned_library_->restore == token;
-              },
-              weak_factory_.GetWeakPtr(), token),
+          text, std::move(current),
           base::BindOnce(
               [](base::WeakPtr<WindowsWindow> window, uint64_t token,
                  std::u16string error) {
@@ -24505,6 +24587,8 @@ class WindowsWindow final : public Desktop,
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedLibraryApi> pinned_library_api_ = nullptr;
+  raw_ptr<const ArchiveTools> archive_tools_ = nullptr;
+  uintptr_t archive_confirmation_ = 0;
   raw_ptr<const PinnedMediaLibraryApi> pinned_media_library_api_ = nullptr;
   bool pinned_media_library_bound_ = false;
 

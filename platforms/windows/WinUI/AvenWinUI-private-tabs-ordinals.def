@@ -128,3 +128,4 @@ EXPORTS
     AvenWindowPlayback1 @131
     AvenGetSidebarSelectionApi1 @132
     AvenCanReloadSidebar1 @133
+    AvenGetArchiveTools1 @134

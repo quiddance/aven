@@ -137,7 +137,10 @@ final class DesktopWorkspace {
     }
     var spaceProfilePlans: [UUID: SpaceProfilePlan] = [:]
     var nextSpaceProfileToken: UInt64 = 0
-    private(set) var revision: UInt64 = 0
+    private var archiveIconIndex: [UUID: Int]?
+    private(set) var revision: UInt64 = 0 {
+        didSet { archiveIconIndex = nil }
+    }
     private(set) var commandContextRevision: UInt64 = 0
     var protectedAccess = ProtectedSpaceAccess()
     let supportsProtection: Bool
@@ -1925,6 +1928,27 @@ final class DesktopWorkspace {
             workspace.redirectProfile(for: url, originatingProfile: contextProfile, isPrivate: false) == nil
         else { return .profileMismatch }
         return .allowed
+    }
+
+    // A batch of decoration reads should not reproject every archived tab
+    // for each icon. Retain only row offsets and recheck access on every read.
+    func visitArchiveIcon(_ id: UUID, in child: UUID?, _ visit: (AvenTab) -> Void) {
+        guard !visiting, let workspace = rawCommandSnapshot(in: child), let rows = workspace.archivedTabs else {
+            return
+        }
+        if archiveIconIndex == nil {
+            var offsets = [UUID: Int]()
+            for index in rows.indices { offsets[rows[index].id] = index }
+            archiveIconIndex = offsets
+        }
+        guard let offset = archiveIconIndex?[id], rows.indices.contains(offset) else { return }
+        let row = rows[offset]
+        guard row.id == id, row.tab.profileID.map({ $0 == row.profileID }) ?? true,
+            protectedAccess.isProfileAccessible(row.profileID, in: workspace)
+        else { return }
+        visiting = true
+        defer { visiting = false }
+        visit(row.tab)
     }
 
     func visitSnapshot(in child: UUID? = nil, _ visit: (Workspace) -> Void) {

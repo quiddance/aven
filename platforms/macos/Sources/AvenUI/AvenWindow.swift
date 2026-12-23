@@ -1354,12 +1354,21 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .openFile: openFile()
         case .sharePage: sharePage()
         case .clearArchive:
+            let expected = store.presentationWorkspace.archivedTabs?.map { [$0.id, $0.profileID, $0.tab.id] }
             AvenPrompt(
                 title: "Clear archived tabs?",
                 message:
-                    "This removes archived tabs from every profile. Open tabs, pins, and downloaded files will stay.",
+                    "This removes archived tabs and their saved navigation from all unlocked profiles. "
+                    + "Locked profiles, open tabs, pins, and downloaded files will stay.",
                 accept: "Clear Archive", destructive: true
-            ).confirm(in: browser.window) { store.performCommand(.clearArchive) }
+            ).confirm(in: browser.window) {
+                let current = store.presentationWorkspace.archivedTabs?.map { [$0.id, $0.profileID, $0.tab.id] }
+                guard current == expected else {
+                    store.showToast("The archive changed. Review it and try again.", symbol: "exclamationmark.triangle")
+                    return
+                }
+                store.performCommand(.clearArchive)
+            }
         case .hideApp: NSApp.hide(sender)
         case .hideOthers: NSApp.hideOtherApplications(sender)
         case .quit: NSApp.terminate(sender)
