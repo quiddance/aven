@@ -13,10 +13,12 @@ private enum DownloadFlag {
     static let canPause: UInt32 = 1 << 3
     static let canCancel: UInt32 = 1 << 4
     static let canResumeNow: UInt32 = 1 << 5
+    static let canHide: UInt32 = 1 << 6
     static let updateMask = paused | canResume | blocked
 
     static func project(_ record: DownloadRecord) -> UInt32 {
         var flags = (record.paused ? paused : 0) | (record.canResume ? canResume : 0) | (record.blocked ? blocked : 0)
+        if record.canHide { flags |= canHide }
         if record.state == .running && !record.blocked {
             let actions = DownloadPresentation(
                 state: record.state, blocked: record.blocked, paused: record.paused, canResume: record.canResume

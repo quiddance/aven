@@ -71,8 +71,31 @@ package final class DownloadRepository {
             [.text(Self.id(profile: profile, guid: guid)), .text(profile.uuidString)])
     }
 
+    // Keep the engine observation separate from the resolved file name. Only
+    // native file inspectors receive this reference, never presentation code.
+    package func completedReference(id: String, in profile: UUID, started: Date) throws
+        -> (engineName: String, enginePath: String, path: String, identity: String)
+    {
+        guard Self.canonicalID(id, profile: profile) == id, !id.hasPrefix("capture:"),
+            let result = try db.first(
+                "SELECT payload,engine_path,path,identity FROM downloads WHERE id=? AND profile=?",
+                [.text(id), .text(profile.uuidString)],
+                map: { row in
+                    (
+                        try decode(row, at: 0), DownloadSQLite.text(row, 1), DownloadSQLite.text(row, 2),
+                        DownloadSQLite.optionalText(row, 3)
+                    )
+                }),
+            let identity = result.3, !identity.isEmpty, result.0.id == id, result.0.profile == profile,
+            result.0.state == .complete, !result.0.blocked, result.0.started == started,
+            Self.isAbsolutePath(result.1, allowNetwork: true), Self.isAbsolutePath(result.2, allowNetwork: true)
+        else { throw Failure.invalidRecord }
+        return (result.0.name, result.1, result.2, identity)
+    }
+
     package func reconcileFile(
-        guid: UUID, in profile: UUID, at path: String, name: String, kind: DownloadKind, identity: String?
+        guid: UUID, in profile: UUID, at path: String, name: String, kind: DownloadKind?, identity: String?,
+        renaming expected: (path: String, started: Date)? = nil
     ) throws {
         guard Self.isSafeText(path), Self.isSafeText(name), kind != .all, Self.isSafeText(identity ?? "")
         else { throw Failure.invalidRecord }
@@ -83,10 +106,25 @@ package final class DownloadRepository {
             let matches =
                 !path.isEmpty && Self.isAbsolutePath(path, allowNetwork: true) && file.identity != nil
                 && file.canReconcile(currentIdentity: identity)
+            if let expected {
+                let original = try completedReference(
+                    id: Self.id(profile: profile, guid: guid), in: profile, started: expected.started)
+                // A rename must keep the same parent and file association. A
+                // stale observation may neither move nor hide a newer record.
+                guard matches, original.path.utf8.elementsEqual(expected.path.utf8),
+                    original.identity.utf8.elementsEqual((identity ?? "").utf8),
+                    let separator = expected.path.lastIndex(where: { $0 == "/" || $0 == "\\" }),
+                    let dot = expected.path[expected.path.index(after: separator)...].lastIndex(of: "."),
+                    let newDot = name.lastIndex(of: "."), newDot != name.startIndex,
+                    expected.path[dot...].utf8.elementsEqual(name[newDot...].utf8),
+                    !name.contains("/"), !name.contains("\\"), !name.contains(":"),
+                    (String(expected.path[...separator]) + name).utf8.elementsEqual(path.utf8)
+                else { throw Failure.invalidRecord }
+            }
             if matches {
                 try db.write(
-                    "UPDATE downloads SET path=?,name=?,kind=?,available=1 WHERE id=? AND profile=?",
-                    [.text(path), .text(name), .text(kind.rawValue)] + key)
+                    "UPDATE downloads SET path=?,name=?,kind=COALESCE(?,kind),available=1 WHERE id=? AND profile=?",
+                    [.text(path), .text(name), kind.map { .text($0.rawValue) } ?? .null] + key)
             } else if path == file.path {
                 try markUnavailable(key, file: file)
             } else {
@@ -216,7 +254,12 @@ package final class DownloadRepository {
 
     package func remove(id: String, in profile: UUID) throws {
         guard Self.canonicalID(id, profile: profile) == id else { throw Failure.invalidRecord }
-        try db.write("DELETE FROM downloads WHERE id=? AND profile=?", [.text(id), .text(profile.uuidString)])
+        try db.transaction {
+            if let current = try record(id: id, in: profile, includeUnavailable: true), !current.canHide {
+                throw Failure.invalidRecord
+            }
+            try db.write("DELETE FROM downloads WHERE id=? AND profile=?", [.text(id), .text(profile.uuidString)])
+        }
     }
 
     package func checkLibraryFile(id: String, in profile: UUID, at path: String, observation: FileObservation) throws
@@ -284,7 +327,7 @@ package final class DownloadRepository {
             resolved: current.map { DownloadFileReference(path: $0.path, identity: $0.identity) })
         if let identity = current?.identity { file.identity = identity }
         if file.identity == nil { file.identity = entry.currentIdentity }
-        let relocated = file.path != record.path
+        let relocated = !file.path.utf8.elementsEqual(record.path.utf8)
         let available: Bool
         if record.state == .complete && !record.blocked, let current,
             relocated || (current.identity != nil && !current.available)

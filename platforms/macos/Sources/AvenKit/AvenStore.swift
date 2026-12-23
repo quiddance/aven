@@ -1762,7 +1762,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             return
         }
         if action == "remove" {
-            guard item.state != .running, !downloads.active.contains(where: { $0.id == item.id }) else {
+            guard item.canHide, !downloads.active.contains(where: { $0.id == item.id }) else {
                 showToast("Finish or cancel the download before hiding it", symbol: "exclamationmark")
                 return
             }

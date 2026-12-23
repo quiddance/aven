@@ -16725,8 +16725,11 @@ class WindowsWindow final : public Desktop,
                                                  base::UTF8ToWide(row.detail),
                                                  base::UTF8ToWide(row.kind)});
       uint32_t actions = row.actions;
-      if (!PinnedMediaDownloadItem(row))
+      const auto* item = PinnedMediaDownloadItem(row);
+      if (!item)
         actions &= ~(4u | 8u | 16u | 32u);
+      if (!CanHideDownloadTransfer(item, row))
+        actions &= ~64u;
       rows.push_back({entry.token, label.name.c_str(), label.detail.c_str(),
                       label.kind.c_str(), row.started, row.progress, row.state,
                       actions, entry.token == state.selected});
@@ -16849,6 +16852,8 @@ class WindowsWindow final : public Desktop,
                     state.selected &&
                     (before == state.media_rows.end() ||
                      after == state.refresh_rows.end() ||
+                     before->row.name != after->row.name ||
+                     before->row.started != after->row.started ||
                      before->row.state != after->row.state ||
                      before->row.flags != after->row.flags ||
                      before->row.detail != after->row.detail ||
@@ -16949,6 +16954,29 @@ class WindowsWindow final : public Desktop,
       RequestPinnedMediaLibrary();
   }
 
+  static bool MatchesDownloadTransfer(
+      const download::DownloadItem& item,
+      const DesktopDownloadIndex::LibraryRow& row) {
+    const auto& name = row.engine_name.empty() ? row.name : row.engine_name;
+    return item.GetFileNameToReportUser().BaseName().AsUTF8Unsafe() == name &&
+           item.GetStartTime().InSecondsFSinceUnixEpoch() == row.started &&
+           (row.engine_path.empty() ||
+            item.GetTargetFilePath().AsUTF8Unsafe() == row.engine_path);
+  }
+
+  static bool CanHideDownloadTransfer(
+      const download::DownloadItem* item,
+      const DesktopDownloadIndex::LibraryRow& row) {
+    // Only captures are owned exclusively by the index. Forgetting a
+    // transfer without removing its live item lets Chromium re-import it.
+    if (!(row.actions & 64) || row.state == 0)
+      return false;
+    if (row.id.starts_with("capture:"))
+      return true;
+    return item && item->GetState() != download::DownloadItem::IN_PROGRESS &&
+           MatchesDownloadTransfer(*item, row);
+  }
+
   bool OpenPinnedMediaFile(uint64_t token, MediaLibraryAction action) {
     if (!PinnedLibraryCurrent() || !PinnedMediaProfilesCurrent() ||
         GetCapture())
@@ -16961,12 +16989,9 @@ class WindowsWindow final : public Desktop,
       return false;
     const auto row = found->row;
     auto* item = PinnedMediaDownloadItem(row);
-    if (item &&
-        (item->GetState() != download::DownloadItem::COMPLETE ||
-         item->IsDangerous() || item->IsInsecure() ||
-         item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-             row.name ||
-         item->GetStartTime().InSecondsFSinceUnixEpoch() != row.started))
+    if (item && (item->GetState() != download::DownloadItem::COMPLETE ||
+                 item->IsDangerous() || item->IsInsecure() ||
+                 !MatchesDownloadTransfer(*item, row)))
       return false;
     if (!std::ranges::contains(state.filter.profiles, row.profile))
       return false;
@@ -17005,6 +17030,11 @@ class WindowsWindow final : public Desktop,
                   found->row.id != original.id ||
                   found->row.profile != original.profile ||
                   found->row.started != original.started ||
+                  found->row.name != original.name ||
+                  found->row.state != original.state ||
+                  found->row.flags != original.flags ||
+                  found->row.engine_path != original.engine_path ||
+                  found->row.engine_name != original.engine_name ||
                   !std::ranges::contains(state.filter.profiles,
                                          original.profile) ||
                   (!thumbnail && (action == MediaLibraryAction::kSelect
@@ -17012,15 +17042,13 @@ class WindowsWindow final : public Desktop,
                                       : state.reveal != request)))
                 return;
               auto* item = owner->PinnedMediaDownloadItem(found->row);
-              if (item &&
-                  (item->GetState() != download::DownloadItem::COMPLETE ||
-                   item->IsDangerous() || item->IsInsecure() ||
-                   item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-                       original.name ||
-                   item->GetStartTime().InSecondsFSinceUnixEpoch() !=
-                       original.started ||
-                   (!path.empty() &&
-                    item->GetTargetFilePath().AsUTF8Unsafe() != path))) {
+              if ((!item && !path.empty()) ||
+                  (item &&
+                   (item->GetState() != download::DownloadItem::COMPLETE ||
+                    item->IsDangerous() || item->IsInsecure() ||
+                    !MatchesDownloadTransfer(*item, original) ||
+                    (!path.empty() &&
+                     item->GetTargetFilePath().AsUTF8Unsafe() != path)))) {
                 if (action == MediaLibraryAction::kSelect)
                   owner->pinned_media_library_api_->preview(
                       owner->host_, owner->PinnedLibraryContext(), token,
@@ -17030,6 +17058,10 @@ class WindowsWindow final : public Desktop,
                 else if (!thumbnail)
                   owner->ShowPinnedMediaLibrary(
                       L"This download changed. Select it again.");
+                return;
+              }
+              if (file.renamed) {
+                owner->RefreshPinnedMediaLibrary();
                 return;
               }
               const auto name = base::UTF8ToWide(original.name);
@@ -17046,8 +17078,11 @@ class WindowsWindow final : public Desktop,
                 if (!thumbnail)
                   owner->ShowPinnedMediaLibrary(
                       file.unavailable ? L"This download is unavailable."
-                                       : L"Could not show this download in "
-                                         L"File Explorer. Try again.");
+                      : action == MediaLibraryAction::kReveal
+                          ? L"Could not show this download in File Explorer. "
+                            L"Try again."
+                          : L"Could not verify this file. Check access and try "
+                            L"again.");
                 return;
               }
               if (action == MediaLibraryAction::kSelect || thumbnail) {
@@ -17070,7 +17105,20 @@ class WindowsWindow final : public Desktop,
               // The checked stream keeps the leaf and every ancestor locked
               // through the deliberate Shell action. Preview never invokes the
               // Shell.
-              if (action == MediaLibraryAction::kReveal) {
+              if (action == MediaLibraryAction::kCopyFile) {
+                if (!(found->row.actions & 128) ||
+                    owner->PrivateSpaceVault(original.profile))
+                  return;
+                auto data = Microsoft::WRL::Make<windows::MediaDataObject>();
+                const auto native = base::FilePath::FromUTF8Unsafe(file.path);
+                if ((!data || !data->AddFile(native.value()) ||
+                     FAILED(OleSetClipboard(data.Get())) ||
+                     FAILED(OleFlushClipboard())) &&
+                    owner && owner->PinnedLibraryCurrent() &&
+                    owner->pinned_library_->generation == generation)
+                  owner->ShowPinnedMediaLibrary(
+                      L"Could not copy this download. Try again.");
+              } else if (action == MediaLibraryAction::kReveal) {
                 const HRESULT shown = file.item
                                           ? SHOpenFolderAndSelectItems(
                                                 file.item.get(), 0, nullptr, 0)
@@ -17091,7 +17139,8 @@ class WindowsWindow final : public Desktop,
               }
             },
             weak_factory_.GetWeakPtr(), state.generation, token, request,
-            action, row, path));
+            action, row, path),
+        action == MediaLibraryAction::kSelect || thumbnail);
     return true;
   }
 
@@ -17158,6 +17207,8 @@ class WindowsWindow final : public Desktop,
     const auto row = found->row;
     if (action == MediaLibraryAction::kSelect) {
       ++state.action_revision;
+      if (state.selected != token)
+        state.reveal = 0;
       state.selected = token;
       state.preview = 0;
       const auto lifetime = weak_factory_.GetWeakPtr();
@@ -17201,15 +17252,23 @@ class WindowsWindow final : public Desktop,
                     : action == MediaLibraryAction::kCancel   ? 4
                     : action == MediaLibraryAction::kCopyLink ? 5
                     : action == MediaLibraryAction::kRemove   ? 6
+                    : action == MediaLibraryAction::kCopyFile ? 7
                                                               : -1;
     if (bit < 0 || !(row.actions & (1u << bit)))
       return false;
     if (action == MediaLibraryAction::kOpen ||
+        action == MediaLibraryAction::kCopyFile ||
         action == MediaLibraryAction::kReveal)
       return OpenPinnedMediaFile(token, action);
     auto* item = PinnedMediaDownloadItem(row);
     const bool capture = row.id.starts_with("capture:");
-    if (!capture && !item && action != MediaLibraryAction::kRemove) {
+    if (action == MediaLibraryAction::kRemove &&
+        !CanHideDownloadTransfer(item, row)) {
+      ShowPinnedMediaLibrary(
+          L"This download changed or its profile is still loading. Try again.");
+      return false;
+    }
+    if (!capture && !item) {
       if (!allow_profile_load) {
         ShowPinnedMediaLibrary(
             L"This download is unavailable. Try again after its profile "
@@ -17238,10 +17297,7 @@ class WindowsWindow final : public Desktop,
               weak_factory_.GetWeakPtr(), generation, revision, action, token));
       return true;
     }
-    if (item &&
-        (item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-             row.name ||
-         item->GetStartTime().InSecondsFSinceUnixEpoch() != row.started))
+    if (item && !MatchesDownloadTransfer(*item, row))
       return false;
     if (action == MediaLibraryAction::kCopyLink) {
       if (!item || !item->GetURL().SchemeIsHTTPOrHTTPS() ||
@@ -17263,6 +17319,7 @@ class WindowsWindow final : public Desktop,
         return false;
       item->Cancel(true);
     } else if (action == MediaLibraryAction::kRemove) {
+      state.reveal = 0;
       auto* index = PinnedLibraryDownloadIndex();
       if (!index || !index->ready())
         return false;
@@ -17432,10 +17489,15 @@ class WindowsWindow final : public Desktop,
       return false;
     }
     const auto path = item->GetTargetFilePath();
+    const auto transfer = row->row;
+    const auto lifetime = weak_factory_.GetWeakPtr();
     state.reveal = token;
     ShowPinnedDownloadLibrary(L"Checking download…");
+    if (!lifetime || !PinnedLibraryCurrent() ||
+        pinned_library_->reveal != token)
+      return false;
     index->CheckCompletedFile(
-        state.source.profile, row->row.guid,
+        pinned_library_->source.profile, transfer.guid, transfer.started,
         std::filesystem::path(path.value()),
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, uint64_t token,
@@ -20310,7 +20372,9 @@ class WindowsWindow final : public Desktop,
               return;
             found->detail = status;
             found->progress = progress;
-            found->actions = 32 | 64;
+            found->actions = 32;
+            if (flags & AVEN_DOWNLOAD_CAN_HIDE)
+              found->actions |= 64;
             if (found->state != 0 && found->can_resume)
               found->actions |= 8;
             if (found->state == 1 && !found->blocked)
@@ -20448,6 +20512,8 @@ class WindowsWindow final : public Desktop,
     if (!item)
       return false;
     if (action == MediaLibraryAction::kSelect) {
+      if (state.selected != token)
+        ++state.shell;
       state.selected = token;
       ++state.preview;
       const auto generation = state.generation;
@@ -20536,6 +20602,9 @@ class WindowsWindow final : public Desktop,
                 const auto current = std::ranges::find(
                     state.rows, row.token, &PrivateMediaState::Row::token);
                 if (current == state.rows.end() || current->guid != row.guid ||
+                    current->started != row.started ||
+                    current->name != row.name || current->path != row.path ||
+                    current->state != row.state || current->blocked ||
                     (action == MediaLibraryAction::kSelect &&
                      (state.preview != serial ||
                       state.selected != row.token)) ||
@@ -20623,6 +20692,9 @@ class WindowsWindow final : public Desktop,
         return false;
       item->Cancel(true);
     } else if (action == MediaLibraryAction::kRemove) {
+      if (!(row.actions & 64) ||
+          item->GetState() == download::DownloadItem::IN_PROGRESS)
+        return false;
       ++state.preview;
       ++state.shell;
       state.identities.erase(token);

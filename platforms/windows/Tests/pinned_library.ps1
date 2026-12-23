@@ -1980,6 +1980,32 @@ function Invoke-PinnedLibraryWitness($Original) {
     Feature-Require ((Field-Value (Feature-One 'Search Downloads' $featureEdit)) -ceq $query) 'Completion refresh replaced the active query.'
     Library-Return $Original Back
     $null=Library-File $held
+    $feature.phase='library_renamed_completion'
+    $renameRow=Library-Download personal
+    $oldPath=Library-File $renameRow
+    $newName='renamed-'+$renameRow.name
+    $newPath=Join-Path ([IO.Path]::GetDirectoryName($oldPath)) $newName
+    $field=Library-OpenDownloads
+    $target=Wait-For 'owned completion before a rename' {Library-DownloadRow $renameRow.name}
+    Feature-Click $target
+    $reveal=Wait-For 'original reveal control' {Feature-One ('Show '+$renameRow.name+' in File Explorer') $featureButton}
+    $before=@(Library-ExplorerHandles)
+    [IO.File]::Move($oldPath,$newPath)
+    $replacement=[IO.File]::Open($oldPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try{$replacement.WriteByte(42)}finally{$replacement.Dispose()}
+    Feature-Click $reveal
+    Wait-For 'rename refreshes the current row' {Library-DownloadRow $newName} | Out-Null
+    Library-NoShell $before 'a stale filename must not dispatch a Shell command'
+    Library-Query $field $newName
+    Wait-For 'new filename is searchable' {Library-DownloadRow $newName} | Out-Null
+    Feature-Button ('Actions for '+$newName)
+    $hide=Wait-For 'renamed completion can be hidden' {Feature-One 'Hide from Aven' $featureMenuItem}
+    Feature-Require ([bool](Feature-One 'Copy File' $featureMenuItem)) 'The regular completed file has no Copy action.'
+    Feature-Click $hide
+    Wait-For 'Hide removes the result from this exact search' {Feature-One 'No Matches' $textType} | Out-Null
+    Feature-Require ((Get-FileHash -LiteralPath $newPath -Algorithm SHA256).Hash -ieq $renameRow.sha256 -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldPath)) -ceq 'Kg==') 'Hide changed a fixture file.'
+    Library-Return $Original Escape
     $feature.phase='library_media_preview'
     $mediaFiles=@{}
     foreach($kind in @('png','pdf','wav','mp4')){
