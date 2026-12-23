@@ -5636,3 +5636,68 @@ diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
  TEST_F(DrawingBufferDeleteBuffersInBackgroundTest, BackgroundBindReallocation) {
    SetupDrawingBuffer(kEnableMultisampling, /*want_depth=*/true,
                       /*want_stencil=*/true);
+--- a/components/content_settings/core/browser/content_settings_default_provider.cc
++++ b/components/content_settings/core/browser/content_settings_default_provider.cc
+@@ -240,14 +240,29 @@
+     base::AutoReset<bool> auto_reset(&updating_preferences_, true);
+     // Lock the memory map access, so that values are not read by
+     // |GetRuleIterator| at the same time as they are written here. Do not lock
+     // the preference access though; preference updates send out notifications
+     // whose callbacks may try to reacquire the lock on the same thread.
++    // Aven can override the registered fallback on an admitted profile.
++    // Resolve it before locking. Keep explicit choices (including Ask)
++    // distinct from an empty value, which resets to that fallback.
++    const base::Value* fallback = nullptr;
++    if (content_type == ContentSettingsType::AUTOMATIC_DOWNLOADS) {
++      fallback = prefs_->GetDefaultPrefValue(GetPrefName(content_type));
++    }
++    const bool overridden =
++        fallback && *fallback != GetDefaultValue(content_type);
+     {
+       base::AutoLock lock(lock_);
+-      ChangeSetting(content_type, in_value.Clone());
+-    }
+-    WriteToPref(content_type, in_value);
++      ChangeSetting(content_type, overridden && in_value.is_none()
++                                      ? fallback->Clone()
++                                      : in_value.Clone());
++    }
++    if (overridden && !in_value.is_none()) {
++      prefs_->Set(GetPrefName(content_type), in_value);
++    } else {
++      WriteToPref(content_type, in_value);
++    }
+   }
+
+   NotifyObservers(ContentSettingsPattern::Wildcard(),
+                   ContentSettingsPattern::Wildcard(), content_type);
+--- a/chrome/browser/resources/settings/site_settings/automatic_downloads_page.html
++++ b/chrome/browser/resources/settings/site_settings/automatic_downloads_page.html
+@@ -7,10 +7,12 @@
+       $i18n{siteSettingsAutomaticDownloadsDescription}
+   </div>
+   <settings-category-default-radio-group
+       category="[[contentSettingsTypesEnum_.AUTOMATIC_DOWNLOADS]]"
++      allow-option-label="$i18n{siteSettingsAllow}"
++      allow-option-icon="cr:download"
+       ask-option-label="$i18n{siteSettingsAutomaticDownloadsAsk}"
+-      ask-option-icon="cr:download"
++      ask-option-icon="cr:help"
+       block-option-label="$i18n{siteSettingsAutomaticDownloadsBlocked}"
+       block-option-icon="privacy:file-download-off">
+   </settings-category-default-radio-group>
+   <category-setting-exceptions
+--- a/chrome/browser/resources/settings/site_settings/site_settings_page.ts
++++ b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
+@@ -83,9 +83,10 @@
+       route: routes.SITE_SETTINGS_AUTOMATIC_DOWNLOADS,
+       id: Id.AUTOMATIC_DOWNLOADS,
+       label: 'siteSettingsAutomaticDownloads',
+       icon: 'cr:download',
+-      enabledLabel: 'siteSettingsAutomaticDownloadsAsk',
++      enabledLabel: 'siteSettingsAllow',
++      askLabel: 'siteSettingsAutomaticDownloadsAsk',
+       disabledLabel: 'siteSettingsAutomaticDownloadsBlocked',
+     },
+     {
+       route: routes.SITE_SETTINGS_AUTOMATIC_FULLSCREEN,
