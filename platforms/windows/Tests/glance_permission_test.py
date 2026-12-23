@@ -222,6 +222,10 @@ struct WindowsWindow {
       if(!presentable)return std::nullopt;
       return identity;
     }
+    std::optional<Document> ErrorDocument()const{
+      if(presentable)return std::nullopt;
+      return identity;
+    }
     std::optional<Document> ReadyDocument()const{return std::nullopt;}
     bool MatchesDocument(Document)const{return false;}
     static bool SameDocument(std::optional<Document> d,Document expected){return d==expected;}
@@ -325,6 +329,18 @@ int main(){
     c.registered=true;c.application_hold_=c.composing_=false;
     after_page_focus=after_web_focus=nullptr;
   }
+  // A failed document can receive keyboard focus but no permission.
+  c.presentable=false;
+  state->prompt=&request;request.answer=-1;
+  assert(!c.CurrentPermission()&&!late(c.route,21,&choice,true));
+  transfers=0;focus=site;
+  c.FocusPage(nullptr);
+  assert(transfers==1&&focus==endpoint);
+  transfers=0;focus=site;
+  after_web_focus=[&]{++c.identity;};
+  c.FocusPage(nullptr);
+  assert(!transfers&&focus==site);
+  after_web_focus=nullptr;c.presentable=true;
   state->RotateOwner(page);auto prior=state->owner;
   state->auxiliary=false;state->RotateOwner(page);
   assert(state->owner!=prior&&permissions::PermissionRequestManager::FromWebContents(page)->token==state->owner);

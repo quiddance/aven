@@ -170,6 +170,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
+#include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -8819,9 +8820,64 @@ class Desktop::TabState final
     }
   }
 
+#if BUILDFLAG(IS_WIN)
+  // A failed cross-profile load keeps its original navigation lease. A
+  // renderer reload cannot use it. Bind the hint to this error document only.
+  content::WeakDocumentPtr pending_profile_error_;
+  base::WeakPtr<Desktop> pending_profile_error_owner_;
+
+  void TrackPendingProfileError(content::NavigationHandle& navigation) {
+    pending_profile_error_ = {};
+    pending_profile_error_owner_.reset();
+    if (!desktop_ || !pending_web_navigation || !attempted_pending_load ||
+        !pending_navigation_id || pending_navigation_id != navigation_id ||
+        navigation.GetNavigationId() != pending_navigation_id ||
+        navigation.IsSameDocument() || !navigation.IsErrorPage() ||
+        navigation.IsPost() || navigation.GetRequestMethod() != "GET" ||
+        !navigation.GetURL().SchemeIsHTTPOrHTTPS())
+      return;
+    const auto error = navigation.GetNetErrorCode();
+    if (error == net::OK || error == net::ERR_ABORTED ||
+        net::IsCertificateError(error) ||
+        net::IsClientCertificateError(error) ||
+        net::IsRequestBlockedError(error))
+      return;
+    auto* frame = navigation.GetRenderFrameHost();
+    if (frame && frame == web_contents()->GetPrimaryMainFrame() &&
+        frame->IsErrorDocument()) {
+      pending_profile_error_ = frame->GetWeakDocumentPtr();
+      pending_profile_error_owner_ = desktop_;
+    }
+  }
+
+  void DOMContentLoaded(content::RenderFrameHost* frame) override {
+    if (!frame || frame != pending_profile_error_.AsRenderFrameHostIfValid())
+      return;
+    pending_profile_error_ = {};
+    auto* page = web_contents();
+    if (!desktop_ || pending_profile_error_owner_.get() != desktop_.get() ||
+        !page || close_committed || page->GetDelegate() != desktop_.get() ||
+        !pending_web_navigation || !attempted_pending_load ||
+        !pending_navigation_id || pending_navigation_id != navigation_id ||
+        page->GetPrimaryMainFrame() != frame || !frame->IsActive() ||
+        !frame->IsRenderFrameLive() || !frame->IsErrorDocument() ||
+        page->GetController().GetPendingEntry() ||
+        !desktop_->IsWorkspacePageAccessible(page))
+      return;
+    const auto* security =
+        security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
+            page);
+    if (!security || !security->HasPendingOrActiveInterstitial())
+      desktop_->PresentPendingProfileError(frame);
+  }
+#endif
+
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
       return;
+#if BUILDFLAG(IS_WIN)
+    TrackPendingProfileError(*handle);
+#endif
     if (pending_web_navigation && desktop_)
       desktop_->AcknowledgeProfileReplacement(*handle);
     if (!save_history_)
@@ -9903,8 +9959,11 @@ void Desktop::QuickViewSession::DidFinishNavigation(
     content::NavigationHandle* navigation) {
   if (Current() && navigation->IsInPrimaryMainFrame() &&
       navigation->HasCommitted()) {
+#if !BUILDFLAG(IS_WIN)
+    // Windows displays the renderer error document in the preview.
     if (navigation->IsErrorPage())
       error_ = u"This preview could not load the page.";
+#endif
     desktop_->RefreshQuickViewPresentation();
   }
 }

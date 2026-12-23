@@ -47,6 +47,11 @@ inline std::string PinnedSidebarMetadataID(std::string_view id) {
 inline std::string PinnedSidebarQuickViewID(std::string_view id) {
   return "aven:quick-view:" + std::string(id);
 }
+// A local presentation fact only. Split command keys identify a position,
+// while a toast follows the underlying tab across layout changes.
+inline std::string PinnedSidebarToastID(std::string_view tab) {
+  return "aven:toast-tab:" + std::string(tab);
+}
 // Optional current-Space Clear capability, never a tab UUID or row action.
 inline std::string PinnedSidebarClearID(std::string_view space) {
   return "aven:clear-tabs:" + std::string(space);

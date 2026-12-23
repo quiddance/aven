@@ -169,6 +169,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+#include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
@@ -1372,6 +1373,7 @@ class WindowsWindow final : public Desktop,
     void QueueRefresh();
     void Refresh();
     void Invalidate();
+    std::optional<Document> ErrorDocument() const;
     std::optional<Document> PresentableDocument() const;
     std::optional<Document> ReadyDocument() const;
     static bool SameDocument(const std::optional<Document>&, const Document&);
@@ -2357,17 +2359,98 @@ class WindowsWindow final : public Desktop,
     }
   }
 
+  bool HasToastTab(const std::string& space, const std::string& tab) const {
+    const auto sidebar = Sidebar();
+    if (space != pinned_sidebar_.space || space != sidebar.space_id ||
+        !IsWorkspaceSpaceAccessible(space))
+      return false;
+    return std::ranges::any_of(pinned_sidebar_.targets, [&](const auto& entry) {
+      const auto& [id, target] = entry;
+      if (!target.local || target.action != PinnedSidebarAction::kSelect ||
+          (target.split_tab.empty() ? id : target.split_tab) != tab)
+        return false;
+      if (target.page)
+        return SidebarPageTabID(target.page.get()) == tab &&
+               IsWorkspacePageAccessible(target.page.get());
+      // Pending profile loads and pins can be selected without a saved
+      // close descriptor. Authenticate their current workspace row instead.
+      const auto accessible = [&](const auto& row) {
+        return row.id == tab && !row.in_other_window &&
+               !row.profile_id.empty() &&
+               IsWorkspaceProfileAccessible(row.profile_id);
+      };
+      return CanSelectSavedRegularTab(tab) &&
+             (std::ranges::any_of(sidebar.entries, accessible) ||
+              std::ranges::any_of(sidebar.essentials, accessible));
+    });
+  }
+
   static void ActivateToastTab(void* context,
                                const char* space,
                                const char* tab) {
     auto* window = CallbackWindow<WindowsWindow>(context);
-    if (!window || !space || !tab || !*tab ||
-        !window->RegularWindowHasForeground() ||
-        window->Sidebar().space_id != space || !window->can_use_page_history_ ||
-        !window->can_use_page_history_(window->host_) ||
-        !window->FinishPinnedSpaceEdit())
+    if (!window || !space || !*space || !tab || !*tab ||
+        !window->can_use_page_history_ || !window->CanSwitchSpace() ||
+        !window->HasToastTab(space, tab))
+      return;
+    // A Library takeover disables the viewport. Release only the bound
+    // current takeover, then recheck both the binding and the destination.
+    const auto current = [&] {
+      return CallbackWindow<WindowsWindow>(context) == window &&
+             !window->native_spaces_.open &&
+             window->RegularWindowHasForeground() &&
+             window->HasToastTab(space, tab);
+    };
+    if (window->native_spaces_.open) {
+      if (window->pinned_library_ || !window->NativeSpacesCurrent() ||
+          !window->CanUsePinnedLibrary() ||
+          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+        return;
+      window->CloseNativeSpaces(false);
+    } else if (window->pinned_library_ && !window->NativeMediaOpen()) {
+      if (!window->PinnedLibraryOwnerCurrent() ||
+          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+        return;
+      window->ClosePinnedLibrary(false);
+    }
+    if (!current() || !window->can_use_page_history_(window->host_) ||
+        !current() || !window->FinishPinnedSpaceEdit() || !current())
       return;
     window->SelectCreatedTab(space, tab);
+  }
+
+  void PresentPendingProfileError(content::RenderFrameHost* frame) override {
+    std::wstring hint = L"Reselect this tab to try again.";
+    if (const auto bindings = BrowserShortcuts(0)) {
+      for (const auto& binding : *bindings) {
+        if (binding.command != "reload" || binding.key.empty())
+          continue;
+        const auto label = DesktopShortcutText(
+            {0, base::UTF8ToUTF16(binding.key), binding.modifiers});
+        hint = L"Select this tab and press " + label + L" to try again.";
+        break;
+      }
+    }
+    // No script callback, navigation or retry authority. The bundled DNS
+    // updater toggles hidden on this node, so keep it disabled and invisible.
+    constexpr char script[] = R"JS(
+      (hint => {
+        if (document.title !== 'Page unavailable \u2014 Aven') return;
+        const button = document.querySelector(
+          'main[aria-labelledby="heading"] > #explanation + button#reload');
+        if (!button || !document.querySelector('main > details code#code')) return;
+        button.disabled = true;
+        button.style.display = 'none';
+        const note = document.createElement('p');
+        note.textContent = hint;
+        button.after(note);
+      })
+    )JS";
+    const auto text = base::WriteJson(base::Value(base::WideToUTF8(hint)));
+    if (text)
+      frame->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(std::string(script) + "(" + *text + ")"), {},
+          ISOLATED_WORLD_ID_CHROME_INTERNAL);
   }
 
   void ShowRendererProfileWarning() override {
@@ -5191,6 +5274,8 @@ class WindowsWindow final : public Desktop,
       std::vector<std::string> pin_away_ids;
       std::vector<std::string> metadata_ids;
       std::vector<std::string> quick_view_ids;
+      std::vector<std::string> toast_ids;
+      toast_ids.reserve(projection->targets.size());
       quick_view_ids.reserve(projection->targets.size());
       pin_away_ids.reserve(projection->targets.size());
       metadata_ids.reserve(projection->targets.size());
@@ -5214,6 +5299,12 @@ class WindowsWindow final : public Desktop,
           }
         }
         targets.push_back({id.c_str(), target.ticket});
+        // Selection can precede page creation and close eligibility.
+        if (target.local && target.action == PinnedSidebarAction::kSelect) {
+          toast_ids.push_back(PinnedSidebarToastID(
+              target.split_tab.empty() ? id : target.split_tab));
+          targets.push_back({toast_ids.back().c_str(), target.ticket});
+        }
         if (HasRetainedQuickView(id)) {
           quick_view_ids.push_back(PinnedSidebarQuickViewID(id));
           targets.push_back({quick_view_ids.back().c_str(), target.ticket});
@@ -16298,7 +16389,7 @@ class WindowsWindow final : public Desktop,
       if (!lifetime || !OwnsPinnedQuickViewSurface(key))
         return;
     }
-    LayoutPinnedQuickView();
+    const bool laid_out = LayoutPinnedQuickView();
     if (!lifetime || !OwnsPinnedQuickViewSurface(key))
       return;
     const auto& saved = *pinned_quick_view_surface_;
@@ -16307,7 +16398,10 @@ class WindowsWindow final : public Desktop,
             ? base::UTF8ToWide(
                   url::Origin::Create(display.committed_url).Serialize())
             : L"Quick View";
-    const auto error = base::UTF16ToWide(display.error);
+    const auto error = base::UTF16ToWide(PinnedQuickViewStatus(
+        saved.preview.get(), display.error,
+        laid_out && saved.web &&
+            saved.web->web_contents() == saved.preview.get()));
     const bool can_promote =
         display.can_promote && saved.preview && !saved.prompt &&
         (!saved.motion || (saved.motion_revealed && !saved.motion_closing &&
@@ -26331,17 +26425,33 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   const auto address = base::UTF8ToWide(url.host());
   const auto committed =
       base::UTF8ToWide(url.SchemeIsHTTPOrHTTPS() ? url.spec() : "");
+  // A failed document can own the viewport and keyboard without ever being
+  // published as ready for promotion, permissions or link handling.
+  const auto* frame = page->GetPrimaryMainFrame();
+  const bool failed = frame && frame->IsErrorDocument();
+  const auto expected_page = page->GetWeakPtr();
   // A permitted, committed page can paint while subresources are pending.
   // Publishing the document for promotion still requires full readiness.
-  const bool show_loading_page = !Preview() && phase_ == Phase::kLive &&
-                                 page->IsLoading() && error_.empty() &&
-                                 PresentableDocument();
+  const bool show_loading_page = !failed && !Preview() &&
+                                 phase_ == Phase::kLive && page->IsLoading() &&
+                                 error_.empty() && PresentableDocument();
+  const bool show_error_page = failed && ErrorDocument().has_value();
+  if (!Current(phase_ == Phase::kCommitted) || !AccessAllowed() ||
+      access_parked_ || !expected_page ||
+      (page_ ? page_.get() : adopted_page_.get()) != page ||
+      page->GetLastCommittedURL() != url) {
+    UpdateAccess();
+    return;
+  }
   const auto status = base::UTF16ToWide(
       !error_.empty() ? error_
       : page->IsCrashed()
           ? u"This page stopped responding. Reload to try again."
-      : page->IsLoading() && !show_loading_page ? u"Loading…"
-                                                : std::u16string());
+      : page->IsLoading() && !show_loading_page && !show_error_page
+          ? u"Loading…"
+      : failed && !show_error_page
+          ? u"This page could not load. Reload to try again."
+          : std::u16string());
   const auto location_key = Label(AVEN_GLANCE_LOCATION);
   const auto promote_key = Label(AVEN_GLANCE_PROMOTE);
   const auto reload_key = Label(AVEN_GLANCE_RELOAD);
@@ -26356,7 +26466,7 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   }
   const bool live = phase_ == Phase::kLive && !prompt_;
   const bool promotable =
-      (live && published_ready_) || phase_ == Phase::kCommitted;
+      (live && published_ready_ && !failed) || phase_ == Phase::kCommitted;
   const auto security = PageActionSecurity(page);
   const PinnedGlanceDisplay display{
       kPinnedGlanceUiVersion,
@@ -26374,7 +26484,7 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       targets.size(),
       url.SchemeIs("http") || security == AVEN_PAGE_SECURITY_WARNING ||
           security == AVEN_PAGE_SECURITY_DANGEROUS,
-      published_ready_ || show_loading_page,
+      (published_ready_ && !failed) || show_loading_page || show_error_page,
       live && page->GetController().CanGoBack(),
       live && page->GetController().CanGoForward(),
       live && !committed.empty(),
@@ -26413,6 +26523,36 @@ void WindowsWindow::PinnedGlanceController::Invalidate() {
   published_document_.reset();
   if (!session_->update.Run({}, {}, false))
     error_ = u"This page could not be registered. Reload to try again.";
+}
+
+std::optional<WindowsWindow::PinnedGlanceController::Document>
+WindowsWindow::PinnedGlanceController::ErrorDocument() const {
+  if (phase_ != Phase::kLive || !Current() || !AccessAllowed() ||
+      access_parked_ || !page_)
+    return std::nullopt;
+  const auto page = page_->GetWeakPtr();
+  const auto url = page->GetLastCommittedURL();
+  if (!url.SchemeIsHTTPOrHTTPS() || !session_->permits.Run(url) || !Current() ||
+      !AccessAllowed() || access_parked_ || !page ||
+      page.get() != page_.get() || phase_ != Phase::kLive || prompt_ ||
+      dialog_ || page->IsCrashed() || !widget_ || widget_->IsClosed() ||
+      !web_ || web_->web_contents() != page.get() ||
+      !page->GetRenderWidgetHostView())
+    return std::nullopt;
+  auto* frame = page->GetPrimaryMainFrame();
+  auto& controller = page->GetController();
+  const auto* entry = controller.GetLastCommittedEntry();
+  const auto* security =
+      security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
+          page.get());
+  if (!frame || !frame->IsActive() || !frame->IsRenderFrameLive() ||
+      !frame->IsErrorDocument() || !entry || controller.GetPendingEntry() ||
+      controller.NeedsReload() || page->GetLastCommittedURL() != url ||
+      entry->GetURL() != url ||
+      (security && security->HasPendingOrActiveInterstitial()))
+    return std::nullopt;
+  return Document{page, frame->GetWeakDocumentPtr(), url, page->GetTitle(),
+                  entry->GetUniqueID()};
 }
 
 std::optional<WindowsWindow::PinnedGlanceController::Document>
@@ -26826,7 +26966,8 @@ void WindowsWindow::PinnedGlanceController::QueuePagePointerFocus(
        (message.hwnd != viewport || capture != viewport)))
     return;
   TraceChildCancelFocus(owner, 63, 3);
-  const auto document = PresentableDocument();
+  const auto ordinary = PresentableDocument();
+  const auto document = ordinary ? ordinary : ErrorDocument();
   auto* view = document ? page_->GetRenderWidgetHostView() : nullptr;
   if (!view || !view->GetNativeView() ||
       static_cast<content::RenderWidgetHostViewBase*>(view)
@@ -26838,14 +26979,17 @@ void WindowsWindow::PinnedGlanceController::QueuePagePointerFocus(
       FROM_HERE,
       base::BindOnce(
           [](std::weak_ptr<PinnedGlanceController> weak, uint64_t epoch,
-             Document document, base::WeakPtr<views::Widget> widget,
+             Document document, bool failed,
+             base::WeakPtr<views::Widget> widget,
              base::WeakPtr<aura::Window> native_view, HWND owner, HWND origin,
              HWND viewport, HWND hit, POINT point) {
             const auto self = weak.lock();
             TraceChildCancelFocus(owner, 63, 5);
             if (!self || self->input_epoch_ != epoch ||
                 self->phase_ != Phase::kLive || self->Window() != owner ||
-                !SameDocument(self->PresentableDocument(), document) ||
+                !SameDocument(failed ? self->ErrorDocument()
+                                     : self->PresentableDocument(),
+                              document) ||
                 !self->CanInteract() || !document.page || !widget ||
                 widget->IsClosed() || self->widget_.get() != widget.get() ||
                 !self->web_ ||
@@ -26866,9 +27010,9 @@ void WindowsWindow::PinnedGlanceController::QueuePagePointerFocus(
               SetFocus(hit);
             TraceChildCancelFocus(owner, 63, GetFocus() == hit ? 7 : 8);
           },
-          weak_from_this(), input_epoch_, *document, widget_->GetWeakPtr(),
-          view->GetNativeView()->GetWeakPtrAsWindow(), owner, origin, viewport,
-          hit, message.pt));
+          weak_from_this(), input_epoch_, *document, !ordinary,
+          widget_->GetWeakPtr(), view->GetNativeView()->GetWeakPtrAsWindow(),
+          owner, origin, viewport, hit, message.pt));
 }
 
 void WindowsWindow::PinnedGlanceController::FocusPage(
@@ -26876,13 +27020,15 @@ void WindowsWindow::PinnedGlanceController::FocusPage(
   const auto self = Pin(ContextToken());
   if (permission)
     TraceChildCancelFocus(Window(), 62, 1);
-  if (!self || !CanInteract() || phase_ != Phase::kLive ||
-      (!permission && !published_ready_) || focus_running_ || !widget_ ||
-      widget_->IsClosed() || !web_ || web_->web_contents() != page_.get())
+  if (!self || !CanInteract() || phase_ != Phase::kLive || focus_running_ ||
+      !widget_ || widget_->IsClosed() || !web_ ||
+      web_->web_contents() != page_.get())
     return;
+  const bool failed = !permission && !published_ready_;
   const auto document = permission
                             ? std::optional<Document>(permission->document)
-                            : ReadyDocument();
+                        : failed ? ErrorDocument()
+                                 : ReadyDocument();
   if (!document)
     return;
   const auto widget = widget_->GetWeakPtr();
@@ -26906,7 +27052,8 @@ void WindowsWindow::PinnedGlanceController::FocusPage(
           (origin != Window() && origin != viewport && origin != endpoint &&
            !IsPrimarySiteFocus(Window(), origin)))
         return false;
-    } else if (!MatchesDocument(*document)) {
+    } else if (failed ? !SameDocument(ErrorDocument(), *document)
+                      : !MatchesDocument(*document)) {
       return false;
     }
     return CanInteract() && phase_ == Phase::kLive && widget &&
@@ -28588,8 +28735,7 @@ void WindowsWindow::PinnedGlanceController::DidFinishNavigation(
   if (!self || !navigation || !navigation->IsInPrimaryMainFrame() ||
       navigation->GetWebContents() != page_.get())
     return;
-  if (navigation->HasCommitted() && navigation->IsErrorPage())
-    error_ = u"This page could not load. Reload to try again.";
+  // A committed error document owns its explanation and Reload action.
   QueueRefresh();
 }
 

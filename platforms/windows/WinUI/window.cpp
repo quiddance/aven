@@ -1080,14 +1080,14 @@ class AvenWindow {
                        void* context,
                        const wchar_t* message,
                        PinnedToastSymbol symbol,
-                       std::function<void()> activate = {}) {
+                       winui::ToastTabAction target = {}) {
     if (!OwnsPinnedRegularRegistration(owner, context) || !primary_ready_ ||
         primary_close_queued_ || regular_close_queued_ || !view_ ||
         (IsRegularSecondary() && !full_regular_window_) ||
         !IsWindowVisible(owner) || !IsWindowEnabled(owner) || IsIconic(owner)) {
       return false;
     }
-    return view_->ShowToast(message, symbol, std::move(activate));
+    return view_->ShowToast(message, symbol, std::move(target));
   }
 
   bool ShowPinnedTabToast(HWND owner,
@@ -1102,17 +1102,19 @@ class AvenWindow {
     const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
     return ShowPinnedToast(
         owner, context, message, symbol,
-        [this, lifetime, owner, context, space = std::string(space),
-         tab = std::string(tab), activate] {
-          if (!lifetime.expired() &&
-              OwnsPinnedRegularRegistration(owner, context) && primary_ready_ &&
-              !primary_close_queued_ && !regular_close_queued_ && view_ &&
-              IsWindowVisible(owner) && IsWindowEnabled(owner) &&
-              !IsIconic(owner) && !settings_.open() && !unload_dialog_ &&
-              PrimaryOwnsActivation(GetForegroundWindow()) &&
-              view_->CanUsePageHistory())
-            activate(context, space.c_str(), tab.c_str());
-        });
+        {space, tab,
+         [this, lifetime, owner, context, activate](const char* space_id,
+                                                    const char* tab_id) {
+           if (!lifetime.expired() &&
+               OwnsPinnedRegularRegistration(owner, context) &&
+               primary_ready_ && !primary_close_queued_ &&
+               !regular_close_queued_ && view_ && IsWindowVisible(owner) &&
+               IsWindowEnabled(owner) && !IsIconic(owner) &&
+               !settings_.open() && !unload_dialog_ &&
+               PrimaryOwnsActivation(GetForegroundWindow()) &&
+               view_->CanActivateToastTab())
+             activate(context, space_id, tab_id);
+         }});
   }
 
   bool CanOpenPinnedRegular(HWND owner, void* context, bool restoring) const {
