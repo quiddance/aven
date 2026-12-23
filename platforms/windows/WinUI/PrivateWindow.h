@@ -304,18 +304,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (!title_bar_)
       return;
     title_bar_->SetShortcutLabels(std::move(labels));
-    const auto copy_binding = title_bar_->ShortcutLabel("copyURL");
-    Automation::AutomationProperties::SetAcceleratorKey(copy_, copy_binding);
-    ToolTipService::SetToolTip(
-        copy_, box_value(hstring(L"Copy Link") +
-                         (copy_binding.empty() ? hstring()
-                                               : L" (" + copy_binding + L")")));
-    const auto binding = title_bar_->ShortcutLabel("newTab");
-    Automation::AutomationProperties::SetAcceleratorKey(new_tab_, binding);
-    ToolTipService::SetToolTip(
-        new_tab_,
-        box_value(hstring(L"New Tab") +
-                  (binding.empty() ? hstring() : L" (" + binding + L")")));
+    find_bar_.SetShortcutHints(*title_bar_);
+    title_bar_->SetButtonHint(new_tab_, L"New Tab", "newTab");
+    title_bar_->SetButtonHint(search_, L"Search or enter a URL", "newTab");
+    if (split_surface_)
+      split_surface_->SetNewTabShortcut(title_bar_->ShortcutLabel("newTab"));
   }
   void BindBrowserShortcutRouting() {
     browser_shortcut_routing_ = true;
@@ -943,7 +936,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   void SetReloadPresentation(bool loading) {
     const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
     Name(reload_, reload_label);
-    ToolTipService::SetToolTip(reload_, box_value(reload_label));
+    if (title_bar_)
+      title_bar_->SetLoading(loading);
+    else
+      ToolTipService::SetToolTip(reload_, box_value(reload_label));
     reload_.Content(Glyph(loading ? L"\uE711" : L"\uE72C"));
   }
 
@@ -1226,6 +1222,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
                  !(library_ && library_->blocks_page()) && CanUseTitleMenu();
         },
         [this] { Send(Action::kNewTab); }, [this] { Send(Action::kDismiss); });
+    if (title_bar_)
+      split_surface_->SetNewTabShortcut(title_bar_->ShortcutLabel("newTab"));
     split_surface_->BindGhost(std::move(present), std::move(hide));
     Grid::SetRow(split_surface_->Sidebar(), 1);
     sidebar_frame_.Children().Append(split_surface_->Sidebar());

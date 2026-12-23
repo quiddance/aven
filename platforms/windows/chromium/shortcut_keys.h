@@ -33,6 +33,35 @@ inline uint64_t ShortcutModifiers() {
               ? kShortcutWin
               : 0);
 }
+// A non-Latin layout can have no translation for the browser's ASCII
+// shortcuts. Use the same Windows key positions for recording, dispatch and
+// RegisterHotKey. Never change the input language or translate typed text.
+inline bool NeedsShortcutPositions(HKL layout) {
+  return VkKeyScanExW(L'a', layout) == -1;
+}
+inline constexpr std::array<std::pair<char16_t, UINT>, 11> kShortcutOemKeys{{
+    {u'=', VK_OEM_PLUS},
+    {u'-', VK_OEM_MINUS},
+    {u',', VK_OEM_COMMA},
+    {u'.', VK_OEM_PERIOD},
+    {u';', VK_OEM_1},
+    {u'/', VK_OEM_2},
+    {u'\x60', VK_OEM_3},
+    {u'[', VK_OEM_4},
+    {u'\\', VK_OEM_5},
+    {u']', VK_OEM_6},
+    {u'\'', VK_OEM_7},
+}};
+inline std::optional<char16_t> ShortcutPosition(UINT code) {
+  if (code >= 'A' && code <= 'Z')
+    return u'a' + (code - 'A');
+  if (code >= '0' && code <= '9')
+    return static_cast<char16_t>(code);
+  for (const auto& [character, key] : kShortcutOemKeys)
+    if (code == key)
+      return character;
+  return std::nullopt;
+}
 inline std::optional<UINT> ShortcutVirtualKey(std::u16string_view text,
                                               uint64_t modifiers) {
   if (text.size() != 1)
@@ -45,7 +74,17 @@ inline std::optional<UINT> ShortcutVirtualKey(std::u16string_view text,
     return VK_F1 + (key - 0xf704);
   if (key >= 0xf700)
     return std::nullopt;
-  const SHORT scan = VkKeyScanExW(key, GetKeyboardLayout(0));
+  const auto layout = GetKeyboardLayout(0);
+  if (NeedsShortcutPositions(layout)) {
+    if (key >= u'a' && key <= u'z')
+      return 'A' + (key - u'a');
+    if (key >= u'0' && key <= u'9')
+      return key;
+    for (const auto& [character, code] : kShortcutOemKeys)
+      if (key == character)
+        return code;
+  }
+  const SHORT scan = VkKeyScanExW(key, layout);
   if (scan == -1 || (HIBYTE(scan) & ~7) || ((HIBYTE(scan) & 6) == 6))
     return std::nullopt;
   const auto required = ((HIBYTE(scan) & 1) ? kShortcutShift : 0) |
@@ -83,6 +122,11 @@ inline std::optional<std::u16string> ShortcutRecordedKey(const MSG& message) {
       code == VK_RSHIFT || code == VK_LCONTROL || code == VK_RCONTROL ||
       code == VK_LMENU || code == VK_RMENU)
     return std::nullopt;
+  const auto layout = GetKeyboardLayout(0);
+  if (NeedsShortcutPositions(layout)) {
+    if (const auto position = ShortcutPosition(code))
+      return std::u16string(1, *position);
+  }
   std::array<BYTE, 256> state{};
   if (!GetKeyboardState(state.data()))
     return std::nullopt;
@@ -95,7 +139,7 @@ inline std::optional<std::u16string> ShortcutRecordedKey(const MSG& message) {
   // keeps dead-key/IME state intact while reading the unmodified character.
   const int count =
       ToUnicodeEx(code, (message.lParam >> 16) & 0xff, state.data(),
-                  buffer.data(), buffer.size(), 4, GetKeyboardLayout(0));
+                  buffer.data(), buffer.size(), 4, layout);
   if (count != 1 || (buffer[0] >= 0xd800 && buffer[0] <= 0xdfff))
     return std::nullopt;
   return std::u16string(1, static_cast<char16_t>(buffer[0]));

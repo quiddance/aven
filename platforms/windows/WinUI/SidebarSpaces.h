@@ -35,11 +35,21 @@
 #include "SidebarIcons.h"
 #include "FolderPreview.h"
 #include "EssentialPreview.h"
+#include "TitleBar.h"
 
 namespace aven::winui {
 
 class SidebarSpaces {
  public:
+  void SetNewTabShortcut(const hstring& label) {
+    new_tab_shortcut_ = label;
+    for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
+      if (last_[i].kind == SidebarRowKind::kNewTab && controls_[i].drop_target)
+        SetButtonShortcutHint(controls_[i].drop_target.as<Button>(), L"New Tab",
+                              label);
+    }
+  }
+
   void BindIntegrations(integrations::Query query) {
     integration_query_ = std::move(query);
   }
@@ -2136,6 +2146,8 @@ class SidebarSpaces {
             button.Click([this](auto&&, auto&&) { new_tab_(); });
             control.drop_target = button;
           }
+          SetButtonShortcutHint(control.drop_target.as<Button>(), L"New Tab",
+                                new_tab_shortcut_);
           control.drop_target.as<Button>().Foreground(style_.secondary());
           append_row(control.drop_target);
           break;
@@ -7734,6 +7746,7 @@ class SidebarSpaces {
   Send send_;
   PinnedAction pinned_action_;
   OpenNewTab new_tab_;
+  hstring new_tab_shortcut_;
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   std::function<bool(const char*)> can_show_tab_in_window_;

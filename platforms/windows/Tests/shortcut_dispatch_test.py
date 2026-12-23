@@ -84,6 +84,17 @@ int main(){
   owner.route->scope=1;owner.effective={{"reload","k",aven::windows::kShortcutControl}};
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.scopes.back()==1);
   owner.route->scope=4;assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.scopes.back()==0);
+  russian=true;
+  for (int scope : {0,1}) {
+    owner.route->scope=scope;
+    owner.effective={{"find","k",aven::windows::kShortcutControl},{"addSplit","f",aven::windows::kShortcutControl}};
+    assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects.back()=="find"&&owner.scopes.back()==scope);
+    assert(owner.PreTranslateBrowserShortcut(key('F'))&&owner.effects.back()=="addSplit");
+    owner.effective={{"copy","c",aven::windows::kShortcutControl},{"paste","v",aven::windows::kShortcutControl}};
+    assert(owner.PreTranslateBrowserShortcut(key('C'))&&owner.effects.back()=="copy");
+    assert(owner.PreTranslateBrowserShortcut(key('V'))&&owner.effects.back()=="paste");
+  }
+  russian=false;owner.effective={{"reload","k",aven::windows::kShortcutControl}};
   const auto count=owner.effects.size();owner.admitted=false;
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects.size()==count);
   owner.admitted=true;owner.composition=true;

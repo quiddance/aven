@@ -20,6 +20,15 @@
 
 namespace aven::winui {
 
+inline void SetButtonShortcutHint(const Button& button,
+                                  const wchar_t* title,
+                                  const hstring& label) {
+  Automation::AutomationProperties::SetAcceleratorKey(button, label);
+  ToolTipService::SetToolTip(
+      button, box_value(label.empty() ? hstring(title)
+                                      : hstring(title) + L" (" + label + L")"));
+}
+
 class BrowserTitleBar {
  public:
   static constexpr int kMinimumWindowWidth = 640;
@@ -32,24 +41,47 @@ class BrowserTitleBar {
     return found == shortcut_labels_->end() ? hstring()
                                             : hstring(found->second);
   }
+  void SetButtonHint(const Button& button,
+                     const wchar_t* title,
+                     const char* command) const {
+    const auto label = ShortcutLabel(command);
+    SetButtonShortcutHint(button, title, label);
+  }
+
+  void SetMenuHint(const MenuFlyoutItem& item,
+                   const char* command,
+                   const wchar_t* fallback = L"") const {
+    const auto label = ShortcutLabel(command, fallback);
+    item.KeyboardAcceleratorTextOverride(label);
+    Automation::AutomationProperties::SetAcceleratorKey(item, label);
+  }
+
+  void SetLoading(bool loading) {
+    loading_ = loading;
+    if (shortcut_controls_.size() == 4)
+      SetButtonHint(shortcut_controls_[3],
+                    loading ? L"Stop Loading" : L"Reload",
+                    loading ? "stop" : "reload");
+  }
+
   void SetShortcutLabels(std::map<std::string, std::wstring> labels) {
     shortcut_labels_ = std::move(labels);
-    const std::array<const char*, 4> commands{"sidebar", "back", "forward",
-                                              "reload"};
-    const std::array<const wchar_t*, 4> titles{L"Toggle Sidebar", L"Back",
-                                               L"Forward", L"Reload"};
-    for (size_t i = 0; i < shortcut_controls_.size(); ++i) {
-      const auto label = ShortcutLabel(commands[i]);
-      Automation::AutomationProperties::SetAcceleratorKey(shortcut_controls_[i],
-                                                          label);
-      ToolTipService::SetToolTip(
-          shortcut_controls_[i],
-          box_value(label.empty() ? hstring(titles[i])
-                                  : hstring(titles[i]) + L" (" + label + L")"));
+    if (shortcut_controls_.size() == 4) {
+      SetButtonHint(shortcut_controls_[0], L"Toggle Sidebar", "sidebar");
+      SetButtonHint(shortcut_controls_[1], L"Back", "back");
+      SetButtonHint(shortcut_controls_[2], L"Forward", "forward");
+      SetLoading(loading_);
     }
+    if (address_button_)
+      Automation::AutomationProperties::SetAcceleratorKey(
+          address_button_, ShortcutLabel("openLocation"));
+    if (copy_button_)
+      SetButtonHint(copy_button_, L"Copy Link", "copyURL");
   }
   std::optional<std::map<std::string, std::wstring>> shortcut_labels_;
   std::vector<Button> shortcut_controls_;
+  Button address_button_{nullptr}, copy_button_{nullptr};
+  bool loading_ = false;
 
   struct Entry {
     std::wstring title;
@@ -113,6 +145,7 @@ class BrowserTitleBar {
 
   void SetControls(const std::array<Button, 4>& controls,
                    const AddressBar& address) {
+    address_button_ = address.Control();
     shortcut_controls_.assign(controls.begin(), controls.end());
     left_.Children().Append(controls[0]);
     for (size_t i = 1; i < controls.size(); ++i)
@@ -135,6 +168,9 @@ class BrowserTitleBar {
   }
 
   void AttachCopy(const Button& copy) {
+    copy_button_ = copy;
+    if (shortcut_labels_)
+      SetButtonHint(copy, L"Copy Link", "copyURL");
     Grid::SetColumn(copy, 0);
     copy.Margin({0, 0, 4, 0});
     controls_.insert(controls_.end() - 1, copy);
@@ -283,42 +319,43 @@ class BrowserTitleBar {
     items.Clear();
     if (new_tab) {
       auto item = Item(L"New Tab", new_tab);
-      item.KeyboardAcceleratorTextOverride(ShortcutLabel("newTab", L"Ctrl+T"));
+      SetMenuHint(item, "newTab", L"Ctrl+T");
       items.Append(item);
     }
     if (new_window) {
       auto item = Item(L"New Window", new_window, true);
-      item.KeyboardAcceleratorTextOverride(
-          ShortcutLabel("newWindow", L"Ctrl+N"));
+      SetMenuHint(item, "newWindow", L"Ctrl+N");
       items.Append(item);
     }
     if (reopen_archive) {
       auto reopen = Item(L"Reopen Last Closed Tab", reopen_archive, true);
-      reopen.KeyboardAcceleratorTextOverride(
-          ShortcutLabel("reopenTab", L"Ctrl+Shift+T"));
+      SetMenuHint(reopen, "reopenTab", L"Ctrl+Shift+T");
       reopen.IsEnabled(archive_available && archive_available());
       items.Append(reopen);
     }
-    if (archived_tabs)
-      items.Append(Item(L"Archived Tabs", archived_tabs, true));
+    if (archived_tabs) {
+      auto item = Item(L"Archived Tabs", archived_tabs, true);
+      SetMenuHint(item, "archive");
+      items.Append(item);
+    }
     if (duplicate_tab) {
       const auto action = duplicate_tab();
       auto item = Item(L"Duplicate Tab", action, true);
+      SetMenuHint(item, "duplicateTab");
       item.IsEnabled(static_cast<bool>(action));
       items.Append(item);
     }
     if (private_window) {
       auto item = Item(L"New Private Window", private_window);
-      item.KeyboardAcceleratorTextOverride(
-          ShortcutLabel("privateWindow", L"Ctrl+Shift+N"));
+      SetMenuHint(item, "privateWindow", L"Ctrl+Shift+N");
       item.IsEnabled(!private_available || private_available());
       items.Append(item);
     }
     if (glance) {
       auto item = Item(L"New Glance", glance, true);
-      item.KeyboardAcceleratorTextOverride(ShortcutLabel(
-          "glance", pinned_glance_available ? pinned_glance_shortcut.c_str()
-                                            : L"Ctrl+Alt+N"));
+      SetMenuHint(item, "glance",
+                  pinned_glance_available ? pinned_glance_shortcut.c_str()
+                                          : L"Ctrl+Alt+N");
       if (pinned_glance_available)
         item.IsEnabled(pinned_glance_available());
       items.Append(item);
@@ -346,16 +383,15 @@ class BrowserTitleBar {
     items.Append(MenuFlyoutSeparator());
     if (settings) {
       auto item = Item(L"Settings…", settings);
-      item.KeyboardAcceleratorTextOverride(
-          ShortcutLabel("settings", L"Ctrl+,"));
+      SetMenuHint(item, "settings", L"Ctrl+,");
       items.Append(item);
     }
     auto close = Item(L"Close Window", close_window, true);
-    close.KeyboardAcceleratorTextOverride(ShortcutLabel("closeWindow"));
+    SetMenuHint(close, "closeWindow");
     items.Append(close);
     if (quit) {
       auto item = Item(L"Quit Aven", quit, true);
-      item.KeyboardAcceleratorTextOverride(ShortcutLabel("quit"));
+      SetMenuHint(item, "quit");
       items.Append(item);
     }
   }

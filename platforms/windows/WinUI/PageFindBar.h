@@ -9,6 +9,7 @@
 #include <winrt/Windows.System.h>
 
 #include "SidebarStyle.h"
+#include "TitleBar.h"
 
 namespace aven::winui {
 
@@ -132,6 +133,13 @@ class PageFindBar {
   }
 
   ~PageFindBar() { Hide(); }
+
+  void SetShortcutHints(const BrowserTitleBar& shortcuts) {
+    Automation::AutomationProperties::SetAcceleratorKey(
+        input_, shortcuts.ShortcutLabel("find"));
+    shortcuts.SetButtonHint(previous_, L"Find Previous", "findPrevious");
+    shortcuts.SetButtonHint(next_, L"Find Next", "findNext");
+  }
 
   bool composing() const { return composing_; }
   bool RestoreRecentFocus() {

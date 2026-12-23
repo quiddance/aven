@@ -285,11 +285,9 @@ inline uint64_t PinnedPrivatePage::PrepareSplitAction(const char* text,
     });
     if (group == groups->end() && tabs_->selected_id() != id)
       return 0;
-    const auto url = tabs_->SplitNewTabURL();
-    if (!url.is_valid())
-      return 0;
-    request.operation = 12;
-    request.value = url.spec();
+    // The user has not selected a destination yet. Validate only the
+    // existing panes. Submission will check the actual URL or tab.
+    request.operation = 14;
   } else {
     request.operation = static_cast<int32_t>(action);
     if (request.operation < 0 || request.operation > 8)

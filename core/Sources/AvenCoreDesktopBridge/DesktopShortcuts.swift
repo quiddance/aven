@@ -1,6 +1,10 @@
 import AvenCore
 import Foundation
 
+#if os(Windows)
+    import WinSDK
+#endif
+
 // Only implemented Windows actions appear in Settings or claim a chord.
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
@@ -16,9 +20,18 @@ enum DesktopShortcutScope: Int32, CaseIterable {
     case regular, privateWindow, glance, recentTabs
 
     func accepts(_ command: BrowserCommand) -> Bool {
-        desktopWindowsShortcutImplemented(command)
-            && (command != .copyURL || self == .regular || self == .privateWindow)
-            && ShortcutScope(rawValue: rawValue)!.accepts(command)
+        guard desktopWindowsShortcutImplemented(command), ShortcutScope(rawValue: rawValue)!.accepts(command) else {
+            return false
+        }
+        // An unavailable native route must not consume a page or editor chord.
+        switch self {
+        case .regular, .recentTabs: return true
+        case .glance: return ![.copyURL, .newWindow, .privateWindow, .settings].contains(command)
+        case .privateWindow:
+            return ![
+                BrowserCommand.newWindow, .settings, .glance, .reopenTab, .clearTabs, .duplicateTab, .history, .archive,
+            ].contains(command)
+        }
     }
 }
 
@@ -26,11 +39,38 @@ func desktopWindowsShortcutDefaults(_ command: BrowserCommand) -> [ShortcutBindi
     command.defaultBindings(on: .windows)
 }
 
+// Older recorders stored the localized character instead of the Windows
+// virtual key. Match the unmodified key on an enabled non-Latin layout.
+private func windowsLegacyKey(_ key: String) -> String? {
+    #if os(Windows)
+        guard let unit = key.utf16.first, unit < 0xF700 else { return nil }
+        let count = GetKeyboardLayoutList(0, nil)
+        guard count > 0 else { return nil }
+        var layouts = [HKL?](repeating: nil, count: Int(count))
+        let read = GetKeyboardLayoutList(count, &layouts)
+        for layout in layouts.prefix(max(0, Int(read))) where VkKeyScanExW(97, layout) == -1 {
+            let code = VkKeyScanExW(unit, layout)
+            switch code {
+            case 65...90: return String(UnicodeScalar(UInt8(code + 32)))
+            case 48...57: return String(UnicodeScalar(UInt8(code)))
+            default:
+                let punctuation: [Int16: String] = [
+                    186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/", 192: "\u{60}",
+                    219: "[", 220: "\\", 221: "]", 222: "'",
+                ]
+                if let key = punctuation[code] { return key }
+            }
+        }
+    #endif
+    return nil
+}
+
 func desktopWindowsShortcuts(
     _ overrides: [String: ShortcutOverride]?, scope: DesktopShortcutScope
 ) -> [BrowserCommand: [ShortcutBinding]] {
     ShortcutController(
-        platform: .windows, scope: ShortcutScope(rawValue: scope.rawValue)!, overrides: overrides,
+        platform: .windows, scope: ShortcutScope(rawValue: scope.rawValue)!,
+        overrides: ShortcutController.resolvingLegacyKeys(in: overrides, position: windowsLegacyKey),
         available: scope.accepts
     ).bindings
 }
@@ -43,6 +83,7 @@ private func desktopShortcutToken(_ overrides: [String: ShortcutOverride]?) thro
 
 func desktopShortcutDisplay(_ binding: ShortcutBinding) -> String {
     let names = [
+        "\r": "Enter", "\u{8}": "Backspace", "\u{F72E}": "Print Screen",
         "\t": "Tab", "\u{1B}": "Esc", " ": "Space", "\u{F700}": "Up", "\u{F701}": "Down",
         "\u{F702}": "Left", "\u{F703}": "Right", "\u{F727}": "Insert", "\u{F728}": "Delete",
         "\u{F729}": "Home", "\u{F72B}": "End", "\u{F72C}": "Page Up", "\u{F72D}": "Page Down",
@@ -147,7 +188,8 @@ public func setDesktopShortcut(
                     binding: action == 1 ? nil : .init(key, modifiers: UInt(modifiers)))
             }
             try ShortcutController.validate(
-                overrides, platform: .windows, changing: command, available: desktopWindowsShortcutImplemented)
+                ShortcutController.resolvingLegacyKeys(in: overrides, position: windowsLegacyKey),
+                platform: .windows, changing: command, available: desktopWindowsShortcutImplemented)
             workspace.setShortcutOverrides(overrides.isEmpty ? nil : overrides, for: .windows)
         }
         outcome(.ok, status: nil, error: error)

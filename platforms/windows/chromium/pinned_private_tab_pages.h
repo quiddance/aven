@@ -227,9 +227,6 @@ class PinnedPrivateTabPages final {
     split_intent_.reset();
     split_origin_.reset();
   }
-  GURL SplitNewTabURL() const {
-    return callbacks_.resolve_new_tab.Run(u"about:blank");
-  }
   bool UseSplitOrigin(uint64_t token) {
     if (!split_intent_ || split_intent_->serial != token || !CanInteract())
       return false;

@@ -192,6 +192,14 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
 public enum ShortcutError: Error, Equatable { case invalidBinding, conflict(BrowserCommand) }
 
 public enum ShortcutCatalog {
+    // Validation and dispatch must agree on the owner when a customized key
+    // shadows a default introduced by an upgrade or a keyboard layout change.
+    private static func bindingOrder(_ overrides: [String: ShortcutOverride]?) -> [BrowserCommand] {
+        let custom = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] != nil }
+        let inherited = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] == nil }
+        return custom + inherited
+    }
+
     public static func validate(
         _ overrides: [String: ShortcutOverride]?, changing editedCommand: BrowserCommand? = nil,
         defaults: (BrowserCommand) -> [ShortcutBinding]
@@ -206,7 +214,7 @@ public enum ShortcutCatalog {
             throw ShortcutError.invalidBinding
         }
         var owners = [ShortcutBinding: BrowserCommand]()
-        for command in BrowserCommand.catalogCommands {
+        for command in bindingOrder(overrides) {
             for binding in command.bindings(overrides: overrides, defaults: defaults) {
                 guard command == .dismissFeature || binding != .escape else { throw ShortcutError.invalidBinding }
                 if let owner = owners[binding], owner != command,
@@ -214,7 +222,7 @@ public enum ShortcutCatalog {
                 {
                     throw ShortcutError.conflict(editedCommand == owner ? command : owner)
                 }
-                owners[binding] = command
+                if owners[binding] == nil { owners[binding] = command }
             }
         }
     }
@@ -223,11 +231,9 @@ public enum ShortcutCatalog {
         _ overrides: [String: ShortcutOverride]?, defaults: (BrowserCommand) -> [ShortcutBinding]
     ) -> [BrowserCommand: [ShortcutBinding]] {
         // User bindings win over new defaults after an upgrade; malformed settings cannot break tab restoration.
-        let custom = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] != nil }
-        let inherited = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] == nil }
         var claimed = Set<ShortcutBinding>()
         var result = [BrowserCommand: [ShortcutBinding]]()
-        for command in custom + inherited {
+        for command in bindingOrder(overrides) {
             result[command] = command.bindings(overrides: overrides, defaults: defaults).filter {
                 $0.isValid && (command == .dismissFeature || $0 != .escape) && claimed.insert($0).inserted
             }

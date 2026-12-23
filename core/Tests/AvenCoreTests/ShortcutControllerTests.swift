@@ -3,6 +3,28 @@ import Foundation
 import XCTest
 
 final class ShortcutControllerTests: XCTestCase {
+    func testLegacyRussianFindOwnsTheKeyBeforeCloseTabAndNewCaptures() throws {
+        let control: UInt = 1 << 18
+        let saved = [
+            "find": ShortcutOverride(binding: .init("ц", modifiers: control)),
+            "reload": ShortcutOverride(binding: nil),
+        ]
+        var effective = try XCTUnwrap(
+            ShortcutController.resolvingLegacyKeys(in: saved) { $0 == "ц" ? "w" : nil })
+        let key = ShortcutBinding("w", modifiers: control)
+        for scope in [ShortcutScope.regular, .privateWindow] {
+            let resolver = ShortcutController(platform: .windows, scope: scope, overrides: effective)
+            XCTAssertEqual(resolver.command(matching: key), .find)
+            XCTAssertEqual(resolver.bindings[.closeTab], [])
+            XCTAssertEqual(resolver.bindings[.reload], [])
+        }
+        XCTAssertEqual(saved["find"]?.binding?.key, "ц")
+        effective["addSplit"] = ShortcutOverride(binding: key)
+        XCTAssertThrowsError(try ShortcutController.validate(effective, platform: .windows, changing: .addSplit)) {
+            XCTAssertEqual($0 as? ShortcutError, .conflict(.find))
+        }
+    }
+
     func testMobileActionsCannotClaimDesktopBindings() {
         for platform in ShortcutPlatform.allCases {
             let binding = ShortcutBinding("t", modifiers: platform == .macOS ? 1 << 20 : 1 << 18)

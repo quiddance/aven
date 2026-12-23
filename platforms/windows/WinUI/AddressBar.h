@@ -44,8 +44,7 @@ class AddressBar {
                       ? hstring(std::wstring(L"Not secure, ") + address.c_str())
                       : address);
     Automation::AutomationProperties::SetHelpText(
-        button_,
-        insecure ? L"Connection is not secure" : L"Open Location (Ctrl+L)");
+        button_, insecure ? L"Connection is not secure" : L"Open Location");
     ToolTipService::SetToolTip(button_, box_value(address));
   }
 

@@ -157,6 +157,9 @@ class PrivateSplitSurface {
                  std::function<void()> hide) {
     sidebar_.BindDragOverlay(std::move(present), std::move(hide));
   }
+  void SetNewTabShortcut(const hstring& label) {
+    sidebar_.SetNewTabShortcut(label);
+  }
   Grid Sidebar() const { return sidebar_.Root(); }
   Canvas Board() const { return board_.Root(); }
   void Cancel() {

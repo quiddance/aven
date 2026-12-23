@@ -61,6 +61,9 @@ class ShortcutSettings {
     search_.TextChanged([this, life](auto&&, auto&&) {
       if (!life.expired()) {
         Cancel();
+        if (life.expired())
+          return;
+        SetFeedback("", L"");
         Refresh();
       }
     });
@@ -116,6 +119,13 @@ class ShortcutSettings {
     root_.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
     if (show)
       Refresh();
+  }
+  bool RefreshFromPeer() {
+    // A confirmation must still validate the token it originally presented.
+    if (dialog_open_ || !recording_.empty())
+      return false;
+    SetFeedback("", L"");
+    return Refresh();
   }
   bool Refresh() {
     if (owner_.expired() || calling_ || !callbacks_.read_shortcuts)
@@ -184,7 +194,7 @@ class ShortcutSettings {
     if (!life_ || owner_.expired() || !command || !error)
       return false;
     recording_ = recording ? command : "";
-    error_.Text(error);
+    SetFeedback(command, error);
     RenderBindings();
     if (!recording) {
       const auto life = std::weak_ptr<int>(life_);
@@ -192,12 +202,7 @@ class ShortcutSettings {
       Refresh();
       if (life.expired())
         return false;
-      const bool allowed = can_edit_ && can_edit_();
-      if (life.expired() || owner_.expired())
-        return false;
-      if (const auto found = pool_.find(previous);
-          found != pool_.end() && allowed)
-        found->second.record.Focus(FocusState::Programmatic);
+      FocusBinding(previous);
     }
     return true;
   }
@@ -215,6 +220,26 @@ class ShortcutSettings {
     TextBlock title, detail;
     Button record, reset, disable;
   };
+  void SetFeedback(const std::string& id, const hstring& message) {
+    feedback_id_ = message.empty() ? "" : id;
+    feedback_ = message;
+    error_.Text(id.empty() ? message : hstring());
+  }
+  void FocusBinding(const std::string& id) {
+    const auto life = std::weak_ptr<int>(life_);
+    const bool allowed = can_edit_ && can_edit_();
+    if (life.expired() || owner_.expired() || !allowed || !readable_)
+      return;
+    // A search by chord can drop the edited row. Never focus its pooled
+    // button after it leaves the visible result set.
+    for (const auto& value : values_) {
+      if (value.id == id && value.available) {
+        pool_.at(id).record.Focus(FocusState::Keyboard);
+        return;
+      }
+    }
+    search_.Focus(FocusState::Keyboard);
+  }
   void Cancel() {
     const auto life = std::weak_ptr<int>(life_);
     if (!recording_.empty() && !owner_.expired() && callbacks_.cancel_recording)
@@ -253,10 +278,12 @@ class ShortcutSettings {
         });
     if (life.expired() || owner_.expired())
       return;
-    error_.Text(saved           ? L""
-                : error.empty() ? L"Could not save shortcuts. Try again."
-                                : error);
-    Refresh();
+    SetFeedback(id, saved ? hstring()
+                    : error.empty()
+                        ? hstring(L"Could not save shortcuts. Try again.")
+                        : hstring(error));
+    if (Refresh() && !life.expired() && !id.empty())
+      FocusBinding(id);
   }
   void ConfirmReset() {
     if (!readable_ || !customized_ || dialog_open_ || owner_.expired())
@@ -287,6 +314,8 @@ class ShortcutSettings {
         try {
           if (operation.GetResults() == ContentDialogResult::Primary)
             Apply("", 3);
+          else
+            RefreshFromPeer();
         } catch (...) {
           error_.Text(L"Could not reset shortcuts. Try again.");
         }
@@ -310,6 +339,8 @@ class ShortcutSettings {
     label.Spacing(3);
     row.title.TextWrapping(TextWrapping::Wrap);
     row.detail.TextWrapping(TextWrapping::Wrap);
+    Automation::AutomationProperties::SetLiveSetting(
+        row.detail, Automation::Peers::AutomationLiveSetting::Polite);
     label.Children().Append(row.title);
     label.Children().Append(row.detail);
     row.root.Children().Append(label);
@@ -340,14 +371,24 @@ class ShortcutSettings {
     return row;
   }
   void RenderBindings() {
+    bool feedback_visible = false;
     for (const auto& value : values_) {
       auto& row = pool_.at(value.id);
       const bool recording = recording_ == value.id;
+      const auto message = feedback_id_ == value.id ? feedback_ : hstring();
+      feedback_visible |= !message.empty();
+      row.detail.Text(!message.empty()             ? message
+                      : !value.explanation.empty() ? hstring(value.explanation)
+                      : value.customized           ? hstring(L"Customized")
+                                                   : hstring());
+      row.detail.Visibility(row.detail.Text().empty() ? Visibility::Collapsed
+                                                      : Visibility::Visible);
+      Automation::AutomationProperties::SetHelpText(row.record, message);
       row.record.Content(box_value(recording               ? L"Type shortcut…"
                                    : value.binding.empty() ? L"Record Shortcut"
                                                            : value.binding));
       Name(row.record,
-           hstring(recording ? L"Recording shortcut"
+           hstring(recording ? L"Recording shortcut for " + value.title
                              : L"Shortcut: " + value.title + L", " +
                                    (value.binding.empty() ? L"unassigned"
                                                           : value.binding)));
@@ -357,6 +398,8 @@ class ShortcutSettings {
       Name(row.reset, hstring(L"Reset " + value.title));
       Name(row.disable, hstring(L"Disable " + value.title));
     }
+    if (!feedback_id_.empty())
+      error_.Text(feedback_visible ? hstring() : feedback_);
     reset_all_.IsEnabled(readable_ && customized_);
   }
   void Render() {
@@ -384,11 +427,6 @@ class ShortcutSettings {
         found = pool_.emplace(value.id, MakeRow(value.id)).first;
       auto& row = found->second;
       row.title.Text(value.title);
-      row.detail.Text(value.explanation.empty()
-                          ? (value.customized ? L"Customized" : L"")
-                          : value.explanation);
-      row.detail.Visibility(row.detail.Text().empty() ? Visibility::Collapsed
-                                                      : Visibility::Visible);
       order.push_back(row.root);
     }
     if (order.empty()) {
@@ -447,7 +485,8 @@ class ShortcutSettings {
   Border sticky_;
   TextBlock sticky_title_, error_, empty_;
   Button reset_all_;
-  std::string token_, recording_;
+  std::string token_, recording_, feedback_id_;
+  hstring feedback_;
   std::vector<RowValue> values_;
   std::map<std::string, Row> pool_;
   std::map<std::wstring, TextBlock> headings_;

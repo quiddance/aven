@@ -1783,7 +1783,9 @@ char* aven_core_workspace_split_in_window(AvenCoreWorkspaceHandle workspace,
 // folder-first=6. Split-row anchors insert before/after the whole row.
 // Private Split capability: generation-scoped, ephemeral state only. Commands
 // 0...8 match the existing Split command enum;9 ordered drop,10/11 Sidebar
-// before/after (order holds optional anchor),12 append URL to active Split.
+// before/after (order holds optional anchor), 12 append URL to active Split.
+// Preparation only: 13 validates drag origins, 14 validates Add Split before
+// the user has chosen a URL or a tab. Neither can be committed.
 void aven_core_private_window_visit_splits(
     AvenCorePrivateWindowHandle handle,
     const char* generation,

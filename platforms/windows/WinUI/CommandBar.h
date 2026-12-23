@@ -1363,6 +1363,8 @@ class CommandBar {
       ~Rendering() { value = false; }
     } rendering{rendering_};
     const auto state = SplitStatus();
+    if (presentation_callbacks_.split_state)
+      SetAddingSplit(state == CommandSplitState::kAdding);
     if (state != split_state_)
       split_warning_.Text(L"");
     split_state_ = state;

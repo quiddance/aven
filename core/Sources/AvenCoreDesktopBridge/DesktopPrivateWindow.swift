@@ -189,15 +189,19 @@ final class DesktopPrivateWindow {
                 let placed = plan.applying(to: next, replacementID: target, hasLivePage: true)
             else { throw WorkspaceStatus.invalid }
             next = placed
-        } else if operation == 12 {
+        } else if operation == 12 || operation == 14 {
             guard order.isEmpty, let selected, space.visibleTabIDs.contains(target),
                 space.visibleTabIDs.count < SplitLayout.limit
             else {
                 throw WorkspaceStatus.invalid
             }
             try validate(space.visibleTabIDs)
-            let tab = try next.addDesktopTab(browserURL(value), title: "", in: 0, isPrivate: true)
-            try next.addDesktopSplitPane(tab, beside: selected, layout: "", in: 0, isPrivate: true)
+            if operation == 14 {
+                guard phase == 0, value.isEmpty else { throw WorkspaceStatus.invalid }
+            } else {
+                let tab = try next.addDesktopTab(browserURL(value), title: "", in: 0, isPrivate: true)
+                try next.addDesktopSplitPane(tab, beside: selected, layout: "", in: 0, isPrivate: true)
+            }
         } else if operation == 13 {
             guard phase == 0, order.isEmpty, value.isEmpty else { throw WorkspaceStatus.invalid }
             try validate(Array(Set(space.visibleTabIDs + (space.split(containing: target)?.tabIDs ?? [target]))))
