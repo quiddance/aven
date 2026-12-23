@@ -338,7 +338,8 @@ extension Workspace {
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
-                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0),
+                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
+                | (tab.liveItem == nil && tab.pendingWebNavigation != true ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

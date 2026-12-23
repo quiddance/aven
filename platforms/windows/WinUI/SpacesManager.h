@@ -155,6 +155,10 @@ class SpacesManager {
     profiles.Text(L"Website Profile");
     profiles.Visibility(Visibility::Collapsed);
     menu.Items().Append(profiles);
+    MenuFlyoutSubItem move;
+    move.Text(L"Move to");
+    move.Visibility(Visibility::Collapsed);
+    menu.Items().Append(move);
     struct Choice {
       uint64_t opening = 0;
       std::function<void()> commit;
@@ -176,18 +180,19 @@ class SpacesManager {
     // pane's real tab ID on opening, then require its exact revision on click.
     menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
                   anchor = make_weak(source), flyout = make_weak(menu),
-                  profiles, id, pane, column, choice,
+                  profiles, move, id, pane, column, choice,
                   sidebar_current](auto&&, auto&&) {
       ++choice->opening;
       choice->commit = {};
       profiles.Visibility(Visibility::Collapsed);
       profiles.Items().Clear();
+      move.Visibility(Visibility::Collapsed);
+      move.Items().Clear();
       if (life.expired() || !bound() || busy_ || dialog_)
         return;
       const auto space = column.empty() ? SelectedSpace() : column;
       const auto entry = entries_.find(space);
-      if (entry == entries_.end() || entry->second->locked ||
-          entry->second->protected_space)
+      if (entry == entries_.end() || entry->second->locked)
         return;
       const auto& rows = entry->second->rows;
       auto row = std::ranges::find(rows, id, &Row::id);
@@ -196,24 +201,34 @@ class SpacesManager {
           return;
         row = std::ranges::find(rows, row->panes[*pane].id, &Row::id);
       }
-      if (row == rows.end() ||
-          !Allowed(*row, SpacesManagerAction::kSetWebsiteProfile))
+      if (row == rows.end())
         return;
       const auto choices = entry->second->profiles;
       const auto checked = row->website_profile;
+      const bool can_set_profile =
+          !entry->second->protected_space &&
+          Allowed(*row, SpacesManagerAction::kSetWebsiteProfile);
       const auto choose = [this, life, anchor, flyout, space, choice,
                            sidebar = column.empty(), sidebar_current,
                            binding = std::weak_ptr<int>(menu_binding_),
-                           target = row->id,
-                           ticket = row->ticket](const std::string& profile) {
+                           target = row->id, ticket = row->ticket,
+                           opening = choice->opening](
+                              SpacesManagerAction action,
+                              const std::string& destination) {
         const auto menu = flyout.get();
         const auto source = anchor.get();
         if (life.expired() || binding.expired() || !bound() || busy_ ||
-            dialog_ || !menu || !source || source.ContextFlyout() != menu)
+            dialog_ || !menu || !source || source.ContextFlyout() != menu ||
+            opening != choice->opening)
           return;
-        const auto send = [this, space, target, profile, ticket] {
-          Send(space, SpacesManagerAction::kSetWebsiteProfile, target, profile,
-               {}, {}, SpacesManagerProtectionMethod::kNone, ticket);
+        const auto send = [this, space, target, action, destination, ticket] {
+          if (action == SpacesManagerAction::kMoveTab && destination.empty()) {
+            CreateForm(SpacesManagerAction::kCreateSpace, space, target,
+                       ticket);
+            return;
+          }
+          Send(space, action, target, destination, {}, {},
+               SpacesManagerProtectionMethod::kNone, ticket);
         };
         if (!sidebar) {
           MenuChoice(menu, source, send);
@@ -238,12 +253,52 @@ class SpacesManager {
         // Retire this verified menu so Closed can dispatch the choice once.
         menu.Hide();
       };
+      if (Allowed(*row, SpacesManagerAction::kMoveTab)) {
+        const auto source_id = row->id;
+        const auto ticket = row->ticket;
+        const auto targets = ordered_;
+        for (const auto& target : targets) {
+          const auto name = entries_.at(target)->name;
+          if (space == target) {
+            ToggleMenuFlyoutItem current;
+            current.Text(name);
+            current.IsChecked(true);
+            current.IsEnabled(false);
+            move.Items().Append(current);
+            continue;
+          }
+          // The visible split wrapper does not carry the underlying pane's
+          // placement or profile binding. Ask Core about the actual tab.
+          bool accepts = false;
+          if (!entries_.at(target)->locked) {
+            DispatchMenuChoice([&] {
+              accepts = Send(space, SpacesManagerAction::kCheckMoveTab,
+                             source_id, target, {}, {},
+                             SpacesManagerProtectionMethod::kNone, ticket);
+            });
+            if (life.expired() || targets != ordered_)
+              return;
+          }
+          move.Items().Append(MenuItem(name.c_str(), accepts, [choose, target] {
+            choose(SpacesManagerAction::kMoveTab, target);
+          }));
+        }
+        move.Items().Append(MenuFlyoutSeparator());
+        move.Items().Append(MenuItem(L"New Space…", true, [choose] {
+          choose(SpacesManagerAction::kMoveTab, {});
+        }));
+        move.Visibility(Visibility::Visible);
+      }
+      if (!can_set_profile)
+        return;
       const auto add = [&](const std::wstring& name,
                            const std::string& profile) {
         ToggleMenuFlyoutItem item;
         item.Text(name);
         item.IsChecked(checked == profile);
-        item.Click([choose, profile](auto&&, auto&&) { choose(profile); });
+        item.Click([choose, profile](auto&&, auto&&) {
+          choose(SpacesManagerAction::kSetWebsiteProfile, profile);
+        });
         profiles.Items().Append(item);
       };
       add(L"No Website Rule", "");
@@ -252,7 +307,16 @@ class SpacesManager {
       profiles.Visibility(Visibility::Visible);
     });
   }
+  bool CancelDrag() {
+    if (!drag_ || finishing_drag_)
+      return false;
+    FinishDrag(false);
+    return true;
+  }
+
   bool DismissModal() {
+    if (CancelDrag())
+      return true;
     if (dialog_) {
       DismissForms();
       return true;
@@ -443,6 +507,7 @@ class SpacesManager {
     columns_.Children().Append(create_column_);
     entries_.clear();
     ordered_.clear();
+    pending_order_.reset();
     profiles_.clear();
   }
 
@@ -453,6 +518,14 @@ class SpacesManager {
               const wchar_t* status) {
     if (!lifetime_ || !bound())
       return false;
+    // A ticket change invalidates the entire drag, including folders that
+    // were under the pointer before another window changed the destination.
+    if (drag_ && (protection.busy || !DragSnapshotCurrent(columns))) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      FinishDrag(false);
+      if (life.expired() || !bound())
+        return false;
+    }
     profiles_.clear();
     for (const auto& profile : profiles)
       profiles_.push_back({profile.id, profile.name, profile.icon});
@@ -532,6 +605,10 @@ class SpacesManager {
       column.profile.Text(column.profile_name);
       column.icon.Content(SpaceIcon(column.symbol, style_.primary(), 13));
       Name(column.root, hstring(L"Space " + column.name));
+      Automation::AutomationProperties::SetPositionInSet(
+          column.root, static_cast<int32_t>(order.size() + 1));
+      Automation::AutomationProperties::SetSizeOfSet(
+          column.root, static_cast<int32_t>(columns.size()));
       Name(column.edit, hstring(L"Edit " + column.name));
       column.edit.IsEnabled(Allowed(column, SpacesManagerAction::kEditSpace));
       column.left.IsEnabled(value.can_move_left);
@@ -591,6 +668,7 @@ class SpacesManager {
       form_auth_fields_();
     RefreshAuthenticationRetry();
     RefreshStorageFields();
+    CompleteColumnMove(result);
     return true;
   }
 
@@ -670,6 +748,83 @@ class SpacesManager {
     std::unique_ptr<SidebarSpaces> sidebar;
     std::map<std::string, weak_ref<Button>> drag_buttons;
   };
+
+  struct ColumnMove {
+    std::string id;
+    uint64_t request;
+    size_t index;
+    bool left, focused;
+  };
+
+  void MoveColumn(const std::string& id, bool left) {
+    const auto pos = std::ranges::find(ordered_, id);
+    if (pos == ordered_.end() || busy_ || drag_ || dialog_)
+      return;
+    const auto& column = *entries_.at(id);
+    const auto button = left ? column.left : column.right;
+    if (!button.IsEnabled())
+      return;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto request = request_serial_ + 1;
+    pending_order_ =
+        ColumnMove{id, request, static_cast<size_t>(pos - ordered_.begin()),
+                   left, FocusWithin(button)};
+    if (!Send(id, left ? SpacesManagerAction::kMoveSpaceLeft
+                       : SpacesManagerAction::kMoveSpaceRight) &&
+        !life.expired() && pending_order_ && pending_order_->request == request)
+      pending_order_.reset();
+  }
+
+  void CompleteColumnMove(const SpacesManagerResult& result) {
+    if (!pending_order_ || result.request != pending_order_->request ||
+        result.busy)
+      return;
+    const auto move = std::exchange(pending_order_, std::nullopt);
+    const auto pos = std::ranges::find(ordered_, move->id);
+    if (!result.succeeded || pos == ordered_.end() || !bound() || dialog_ ||
+        (editor_ && editor_->presented()) || GetForegroundWindow() != owner_ ||
+        !root_.IsLoaded() || root_.Visibility() != Visibility::Visible)
+      return;
+    const auto index = static_cast<size_t>(pos - ordered_.begin());
+    if (index == move->index)
+      return;
+    const auto& column = *entries_.at(move->id);
+    auto button = move->left ? column.left : column.right;
+    if (!button.IsEnabled())
+      button = move->left ? column.right : column.left;
+    const hstring message(column.name + L", Space " +
+                          std::to_wstring(index + 1) + L" of " +
+                          std::to_wstring(ordered_.size()));
+    const auto life = std::weak_ptr<int>(lifetime_);
+    if (move->focused && button.IsEnabled())
+      button.Focus(FocusState::Keyboard);
+    if (life.expired() || !button.IsLoaded())
+      return;
+    auto peer =
+        Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(
+            button);
+    if (peer)
+      peer.RaiseNotificationEvent(
+          Automation::Peers::AutomationNotificationKind::Other,
+          Automation::Peers::AutomationNotificationProcessing::
+              CurrentThenMostRecent,
+          message, L"Aven.SpaceOrder");
+  }
+
+  bool DragSnapshotCurrent(std::span<const SpacesManagerColumn> columns) const {
+    if (columns.size() != ordered_.size())
+      return false;
+    for (size_t index = 0; index < columns.size(); ++index) {
+      const auto& value = columns[index];
+      if (!value.id || ordered_[index] != value.id || !value.ticket)
+        return false;
+      const auto found = entries_.find(value.id);
+      if (found == entries_.end() || found->second->ticket != value.ticket ||
+          found->second->locked != value.locked)
+        return false;
+    }
+    return true;
+  }
 
   std::string SelectedSpace() const {
     const auto selected = std::ranges::find_if(
@@ -897,12 +1052,10 @@ class SpacesManager {
     StackPanel arrows;
     arrows.Orientation(Orientation::Horizontal);
     arrows.Spacing(8);
-    column.left = IconButton(L"Move Space Left", L"arrow.left", 24, [this, id] {
-      Send(id, SpacesManagerAction::kMoveSpaceLeft);
-    });
-    column.right = IconButton(
-        L"Move Space Right", L"arrow.right", 24,
-        [this, id] { Send(id, SpacesManagerAction::kMoveSpaceRight); });
+    column.left = IconButton(L"Move Space Left", L"arrow.left", 24,
+                             [this, id] { MoveColumn(id, true); });
+    column.right = IconButton(L"Move Space Right", L"arrow.right", 24,
+                              [this, id] { MoveColumn(id, false); });
     arrows.Children().Append(column.left);
     arrows.Children().Append(column.right);
     column.footer.Children().Append(arrows);
@@ -1395,21 +1548,6 @@ class SpacesManager {
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
     AppendWebsiteProfile(menu, source, id, std::nullopt, space);
-    MenuFlyoutSubItem move;
-    move.Text(L"Move to");
-    for (const auto& target : ordered_) {
-      const auto& destination = *entries_.at(target);
-      move.Items().Append(
-          make_item(destination.name.c_str(), !destination.locked,
-                    [this, space, id, target] {
-                      Send(space, SpacesManagerAction::kMoveTab, id, target);
-                    }));
-    }
-    move.Items().Append(MenuFlyoutSeparator());
-    move.Items().Append(make_item(L"New Space…", true, [this, space, id] {
-      CreateForm(SpacesManagerAction::kCreateSpace, space, id);
-    }));
-    menu.Items().Append(move);
     menu.Items().Append(MenuFlyoutSeparator());
     append(row.pinned ? L"Remove Pin" : L"Pin",
            row.pinned ? SpacesManagerAction::kUnpinTab
@@ -1641,11 +1779,18 @@ class SpacesManager {
 
   void CreateForm(SpacesManagerAction action,
                   const std::string& space,
-                  const std::string& row = {}) {
-    form_space_ = space;
+                  const std::string& row = {},
+                  uint64_t expected_ticket = 0) {
     const auto found = entries_.find(space);
     if (dialog_ || found == entries_.end())
       return;
+    if (!row.empty()) {
+      const auto* source = FindRow(*found->second, row);
+      if (!source || !expected_ticket || source->ticket != expected_ticket ||
+          !Allowed(*source, SpacesManagerAction::kMoveTab))
+        return;
+    }
+    form_space_ = space;
     StackPanel form;
     form.Spacing(20);
     TextBox name;
@@ -1793,7 +1938,7 @@ class SpacesManager {
     ShowForm(
         title, form, L"Create",
         [this, space, row, action, name, profile, ids, private_space, method,
-         fallback, secret, confirmation, icon] {
+         fallback, secret, confirmation, icon, expected_ticket] {
           const auto text = name.Text();
           if (!Send(space, SpacesManagerAction::kValidateName, {}, {},
                     {text.c_str(), text.size()}))
@@ -1824,7 +1969,7 @@ class SpacesManager {
                        : SelectedMethod(method);
           const bool accepted = Send(
               space, action, row, destination, {text.c_str(), text.size()},
-              {value.c_str(), value.size()}, protection_method, 0,
+              {value.c_str(), value.size()}, protection_method, expected_ticket,
               protection_method == SpacesManagerProtectionMethod::kDeviceOwner
                   ? 2
                   : 1,
@@ -2288,6 +2433,12 @@ class SpacesManager {
       Send(space, SpacesManagerAction::kReadAuthentication);
   }
 
+  struct ScrollEdge {
+    ScrollViewer view{nullptr};
+    bool horizontal = false;
+    double step = 0;
+  };
+
   struct Drag {
     std::string space, row;
     uint64_t ticket, serial = 0;
@@ -2297,6 +2448,9 @@ class SpacesManager {
     weak_ref<FrameworkElement> source;
     bool started = false, split = false;
     std::optional<SidebarSpaces::DragFace> face;
+    Windows::Foundation::Point point{};
+    ScrollEdge edge;
+    Microsoft::UI::Dispatching::DispatcherQueueTimer timer{nullptr};
   };
   struct Drop {
     std::string space, folder, anchor;
@@ -2357,7 +2511,8 @@ class SpacesManager {
                   if (column == entries_.end() || column->second->locked)
                     return;
                   const auto row = FindRow(*column->second, id);
-                  if (!row || !Allowed(*row, SpacesManagerAction::kMoveTab))
+                  if (!row ||
+                      !Allowed(*row, SpacesManagerAction::kCheckMoveTab))
                     return;
                   const auto button = sender.template as<Button>();
                   const auto current = source.get();
@@ -2437,7 +2592,7 @@ class SpacesManager {
             return;
           }
           MoveDrag(args.GetCurrentPoint(root_).Position());
-          if (drag_ && drag_->started)
+          if (!life.expired() && drag_ && drag_->started)
             args.Handled(true);
         })),
         true);
@@ -2479,7 +2634,25 @@ class SpacesManager {
                      true);
   }
 
+  static std::string NextDropAnchor(std::span<const SidebarSpaces::Row> rows,
+                                    bool child,
+                                    std::string_view moving) {
+    // A split and an ordinary tab each occupy one slot in the Tabs list.
+    // Children stop at the end of their own folder.
+    for (const auto& row : rows) {
+      if (child && row.kind != SidebarRowKind::kFolderTab)
+        break;
+      if ((child || row.kind == SidebarRowKind::kRegular ||
+           row.kind == SidebarRowKind::kSplit) &&
+          row.id != moving)
+        return row.id;
+    }
+    return {};
+  }
+
   std::optional<Drop> ResolveDrop(Windows::Foundation::Point point) const {
+    if (!Contains(Bounds(scroll_), point))
+      return {};
     if (!drag_ || !Contains({0, 0, static_cast<float>(root_.ActualWidth()),
                              static_cast<float>(root_.ActualHeight())},
                             point))
@@ -2545,44 +2718,91 @@ class SpacesManager {
           divider = bounds.Y + bounds.Height;
           continue;
         }
-        if (!Contains(bounds, point))
-          continue;
-        if (row.kind == SidebarRowKind::kFolder)
-          return Drop{id, row.id, "", SpacesManagerPlacement::kFolder, bounds};
-        if (row.id == drag_->row)
-          return {};
+        const auto kind = row.kind;
+        const bool header = kind == SidebarRowKind::kFolder;
+        const bool child = kind == SidebarRowKind::kFolderTab;
+        const bool last_child = child && (index + 1 == sidebar.last_.size() ||
+                                          sidebar.last_[index + 1].kind !=
+                                              SidebarRowKind::kFolderTab);
+        const float bottom = bounds.Y + bounds.Height;
         const float edge = std::min(7.0f, bounds.Height / 4);
-        if (!drag_->split && row.kind == SidebarRowKind::kPin &&
-            point.Y > bounds.Y + edge &&
-            point.Y < bounds.Y + bounds.Height - edge)
-          return Drop{id,
-                      "",
-                      row.id,
-                      SpacesManagerPlacement::kPins,
-                      {bounds.X + 16, bounds.Y + bounds.Height + 0.5f,
-                       std::max(0.0f, bounds.Width - 16), 2},
-                      true};
+        // The outer boundary follows the last visible child. The inner
+        // halves of a child order siblings without detaching the pin.
+        const bool below = last_child && point.Y >= bottom - edge &&
+                           point.Y < bottom + sidebar.rows_.Spacing() &&
+                           point.X >= bounds.X &&
+                           point.X < bounds.X + bounds.Width;
+        if (!below && !Contains(bounds, point))
+          continue;
         const bool after = point.Y >= bounds.Y + bounds.Height / 2;
-        std::string before = row.id;
-        if (after) {
-          before.clear();
-          for (size_t next = index + 1; next < sidebar.last_.size(); ++next) {
-            const auto& candidate = sidebar.last_[next];
-            if (candidate.kind == row.kind && candidate.id != drag_->row) {
-              before = candidate.id;
+        const float line = (after ? bottom : bounds.Y) - 1;
+        if (header || below || kind == SidebarRowKind::kPin) {
+          if (header) {
+            const bool children =
+                index + 1 < sidebar.last_.size() &&
+                sidebar.last_[index + 1].kind == SidebarRowKind::kFolderTab;
+            if (point.Y >= bounds.Y + edge &&
+                (children || point.Y <= bottom - edge))
+              return Drop{id, row.id, row.id, SpacesManagerPlacement::kFolder,
+                          bounds};
+          } else if (!below) {
+            if (row.id == drag_->row)
+              return {};
+            if (!drag_->split && point.Y > bounds.Y + edge &&
+                point.Y < bottom - edge)
+              return Drop{id,     "",  row.id, SpacesManagerPlacement::kPins,
+                          bounds, true};
+          }
+          // A root anchor can be either a loose pin or a folder. Skip
+          // displayed children and the retained drag source.
+          std::string anchor;
+          for (size_t i = index + (after ? 1 : 0); i < sidebar.last_.size();
+               ++i) {
+            const auto& next = sidebar.last_[i];
+            if ((next.kind == SidebarRowKind::kFolder ||
+                 next.kind == SidebarRowKind::kPin) &&
+                next.id != drag_->row) {
+              anchor = next.id;
               break;
             }
           }
+          if (below) {
+            size_t parent = index;
+            while (parent &&
+                   sidebar.last_[parent].kind == SidebarRowKind::kFolderTab)
+              --parent;
+            if (sidebar.last_[parent].kind != SidebarRowKind::kFolder)
+              return {};
+            const auto& button = sidebar.controls_[parent].button;
+            if (!button)
+              return {};
+            bounds = Bounds(button);
+          }
+          return Drop{id,
+                      "",
+                      anchor,
+                      SpacesManagerPlacement::kPins,
+                      {bounds.X, line, bounds.Width, 2}};
         }
+        if (row.id == drag_->row)
+          return {};
+        std::string folder;
+        if (child) {
+          const auto member = FindRow(column, row.id);
+          if (!member || member->folder.empty())
+            return {};
+          folder = member->folder;
+        }
+        const std::string before =
+            after ? NextDropAnchor(std::span(sidebar.last_).subspan(index + 1),
+                                   child, drag_->row)
+                  : row.id;
         return Drop{id,
-                    "",
+                    folder,
                     before,
-                    row.kind == SidebarRowKind::kPin ||
-                            row.kind == SidebarRowKind::kFolderTab
-                        ? SpacesManagerPlacement::kPins
-                        : SpacesManagerPlacement::kTabs,
-                    {bounds.X, bounds.Y + (after ? bounds.Height : 0),
-                     bounds.Width, 2}};
+                    child ? SpacesManagerPlacement::kFolder
+                          : SpacesManagerPlacement::kTabs,
+                    {bounds.X, line, bounds.Width, 2}};
       }
       if (sidebar.pins_end_ && Contains(Bounds(sidebar.pins_end_), point))
         return Drop{id, "", "", SpacesManagerPlacement::kPins,
@@ -2619,12 +2839,114 @@ class SpacesManager {
     return action_(context_, request);
   }
 
+  ScrollEdge DragScrollEdge(Windows::Foundation::Point point) const {
+    const auto clip = Bounds(scroll_);
+    if (!Contains(clip, point))
+      return {};
+    // Prefer crossing Spaces at a corner. Only scroll the list under the
+    // pointer when the outer strip cannot travel in that direction.
+    const auto edge = [&](const ScrollViewer& view, auto bounds,
+                          bool horizontal) {
+      const double step =
+          SidebarSpaces::DragScrollStep(point, bounds, horizontal);
+      const double offset =
+          horizontal ? view.HorizontalOffset() : view.VerticalOffset();
+      const double limit =
+          horizontal ? view.ScrollableWidth() : view.ScrollableHeight();
+      const double delta = std::clamp(offset + step, 0.0, limit) - offset;
+      return ScrollEdge{view, horizontal, delta};
+    };
+    const auto outer = edge(scroll_, clip, true);
+    if (outer.step)
+      return outer;
+    for (const auto& id : ordered_) {
+      const auto& column = *entries_.at(id);
+      if (column.locked || !Contains(Bounds(column.root), point))
+        continue;
+      const auto& list = column.sidebar->scroll_;
+      return edge(list, Bounds(list), false);
+    }
+    return {};
+  }
+
+  void StopDragScroll() {
+    if (drag_->timer) {
+      drag_->timer.Stop();
+      drag_->timer = nullptr;
+    }
+    drag_->edge = {};
+  }
+
+  void UpdateDragScroll(Windows::Foundation::Point point) {
+    const auto edge = DragScrollEdge(point);
+    drag_->point = point;
+    if (drag_->timer && edge.step && edge.view == drag_->edge.view &&
+        (edge.step < 0) == (drag_->edge.step < 0))
+      return;
+    StopDragScroll();
+    if (!edge.step)
+      return;
+    drag_->edge = edge;
+    drag_->timer = root_.DispatcherQueue().CreateTimer();
+    drag_->timer.Interval(std::chrono::milliseconds(200));
+    drag_->timer.Tick([this, life = std::weak_ptr<int>(lifetime_),
+                       serial = drag_->serial](const auto& timer, auto&&) {
+      if (life.expired() || !drag_ || finishing_drag_ ||
+          drag_->serial != serial || timer != drag_->timer)
+        return;
+      const auto column = entries_.find(drag_->space);
+      const auto row = column == entries_.end() || column->second->locked
+                           ? nullptr
+                           : FindRow(*column->second, drag_->row);
+      if (!bound() || GetForegroundWindow() != owner_ || !root_.IsLoaded() ||
+          root_.Visibility() != Visibility::Visible || busy_ || dialog_ ||
+          (editor_ && editor_->presented()) || !row ||
+          row->ticket != drag_->ticket ||
+          !Allowed(*row, SpacesManagerAction::kCheckMoveTab) ||
+          !SidebarSpaces::HasDragPointerCapture(drag_->button.get(),
+                                                drag_->pointer)) {
+        FinishDrag(false);
+        return;
+      }
+      const auto point = drag_->point;
+      const auto next = DragScrollEdge(point);
+      if (!next.step || next.view != drag_->edge.view ||
+          (next.step < 0) != (drag_->edge.step < 0)) {
+        StopDragScroll();
+        MoveDrag(point);
+        return;
+      }
+      // A placeholder changes the list extent and belongs to the old offset.
+      // Re-hit-test on movement, at the limit, and on release.
+      if (drop_) {
+        drop_.reset();
+        RestoreDropLayout();
+        drop_outline_.Visibility(Visibility::Collapsed);
+      }
+      timer.Interval(std::chrono::milliseconds(24));
+      const bool changed =
+          next.horizontal
+              ? next.view.ChangeView(next.view.HorizontalOffset() + next.step,
+                                     nullptr, nullptr, true)
+              : next.view.ChangeView(nullptr,
+                                     next.view.VerticalOffset() + next.step,
+                                     nullptr, true);
+      if (!changed && !life.expired() && drag_ && drag_->timer == timer)
+        StopDragScroll();
+    });
+    drag_->timer.Start();
+  }
+
   void MoveDrag(Windows::Foundation::Point point) {
     if (!drag_)
       return;
     const auto source_column = entries_.find(drag_->space);
     const auto source = drag_->source.get();
-    if (source_column == entries_.end() || !source) {
+    if (!bound() || busy_ || dialog_ || (editor_ && editor_->presented()) ||
+        GetForegroundWindow() != owner_ || !root_.IsLoaded() ||
+        root_.Visibility() != Visibility::Visible ||
+        source_column == entries_.end() || source_column->second->locked ||
+        !source) {
       FinishDrag(false);
       return;
     }
@@ -2658,8 +2980,16 @@ class SpacesManager {
         (drop_->space != drag_->space ||
          drop_->placement != SpacesManagerPlacement::kTabs))
       drop_.reset();
-    if (drop_ && !DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab))
-      drop_.reset();
+    if (drop_) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto serial = drag_->serial;
+      const bool allowed =
+          DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab);
+      if (life.expired() || !drag_ || drag_->serial != serial)
+        return;
+      if (!allowed)
+        drop_.reset();
+    }
     PreviewDrop();
     drop_outline_.Visibility(drop_ ? Visibility::Visible
                                    : Visibility::Collapsed);
@@ -2684,6 +3014,7 @@ class SpacesManager {
     }
     Canvas::SetLeft(face.root, point.X - 20);
     Canvas::SetTop(face.root, point.Y - (tile ? 26 : 18.5));
+    UpdateDragScroll(point);
   }
 
   void RestoreDropLayout() {
@@ -2727,6 +3058,12 @@ class SpacesManager {
 
   void PreviewDrop() {
     if (!drag_ || !drop_) {
+      RestoreDropLayout();
+      return;
+    }
+    // Group and order can use the same pin as anchor. A previous
+    // insertion placeholder must not survive a switch to the area cue.
+    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder) {
       RestoreDropLayout();
       return;
     }
@@ -2778,8 +3115,6 @@ class SpacesManager {
         sidebar.empty_essentials_.Opacity(0);
       return;
     }
-    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder)
-      return;
     const auto source =
         std::ranges::find(sidebar.last_, drag_->row, &SidebarSpaces::Row::id);
     if (source != sidebar.last_.end()) {
@@ -2818,6 +3153,7 @@ class SpacesManager {
     if (!drag_ || finishing_drag_)
       return;
     finishing_drag_ = true;
+    StopDragScroll();
     const auto gesture = std::move(*drag_);
     RestoreDropLayout();
     const auto destination = commit ? drop_ : std::nullopt;
@@ -3276,6 +3612,7 @@ class SpacesManager {
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;
+  std::optional<ColumnMove> pending_order_;
   std::vector<Profile> profiles_;
   std::vector<std::string> owned_target_ids_;
   bool busy_ = false;

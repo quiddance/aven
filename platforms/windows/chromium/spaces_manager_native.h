@@ -604,7 +604,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
-                            SpacesManagerAction::kMoveTab,
                             SpacesManagerAction::kCheckMoveTab,
                             SpacesManagerAction::kPinTab,
                             SpacesManagerAction::kUnpinTab,
@@ -620,6 +619,9 @@ void PublishNativeSpaces() {
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kCloseSplit);
+        if (row.flags & AVEN_WORKSPACE_MOVE_TO_SPACE)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kMoveTab);
         if (row.flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
@@ -1304,11 +1306,16 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       request.action == SpacesManagerAction::kGroupTabs ||
       (request.action == SpacesManagerAction::kCreateSpace &&
        request.method == SpacesManagerProtectionMethod::kNone)) {
-    const int operation = request.action == SpacesManagerAction::kCreateSpace
-                              ? AVEN_SPACE_CHANGE_CREATE_SPACE
-                          : request.action == SpacesManagerAction::kGroupTabs
-                              ? AVEN_SPACE_CHANGE_GROUP_TABS
-                              : AVEN_SPACE_CHANGE_TRANSFER;
+    int operation = AVEN_SPACE_CHANGE_TRANSFER;
+    if (request.action == SpacesManagerAction::kCheckMoveTab)
+      operation = AVEN_SPACE_CHANGE_CHECK_TRANSFER;
+    else if (request.action == SpacesManagerAction::kCreateSpace)
+      operation = AVEN_SPACE_CHANGE_CREATE_SPACE;
+    else if (request.action == SpacesManagerAction::kGroupTabs)
+      operation = AVEN_SPACE_CHANGE_GROUP_TABS;
+    else if (request.action == SpacesManagerAction::kMoveTab &&
+             !native_spaces_.open)
+      operation = AVEN_SPACE_CHANGE_MOVE_TO_SPACE;
     auto prepared = PrepareSpaceChange(
         operation, operation == AVEN_SPACE_CHANGE_CREATE_SPACE ? "" : space,
         text, 0, row, target, request.folder ? request.folder : "",
@@ -1316,10 +1323,8 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
         static_cast<int32_t>(request.placement));
     if (!prepared.first)
       return false;
-    if (request.action == SpacesManagerAction::kCheckMoveTab) {
-      CancelSpaceChange(*prepared.first);
+    if (request.action == SpacesManagerAction::kCheckMoveTab)
       return true;
-    }
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = request.request;
     return CommitSpaceChange(

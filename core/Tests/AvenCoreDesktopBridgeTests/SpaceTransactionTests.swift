@@ -385,6 +385,220 @@ final class DesktopSpaceTransactionTests: XCTestCase {
         }
     }
 
+    func testSidebarMoveFollowsOnlyTheChosenPaneInItsWindow() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let target = original.spaces[1].id
+            let tab = source.tabs[0].id
+            let sibling = AvenTab(url: try XCTUnwrap(URL(string: "https://transactions.example.test/sibling")))
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs.append(sibling)
+                workspace.spaces[0].setSplit([tab, sibling.id], layout: .sideBySide)
+            }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            let before = owner.rawSnapshot
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .moveToSpace, space: source.id, name: "", method: nil,
+                target: target, moving: tab)
+            XCTAssertTrue(plan.retiring.isEmpty)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.selectedSpaceID, target)
+            XCTAssertEqual(after.spaces[1].selectedTabID, tab)
+            XCTAssertEqual(after.spaces[0].tabs.map(\.id), [sibling.id])
+            XCTAssertNil(after.spaces[0].split(containing: sibling.id))
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, source.id)
+        }
+    }
+
+    func testTransferPreviewUsesBothUnderlyingSplitEssentialsAndKeepsPendingCommit() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let target = original.spaces[1].id
+            let anchor = source.tabs[0]
+            var child = AvenTab(url: anchor.url, pinned: true)
+            child.essential = true
+            let other = AvenTab(url: anchor.url)
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs[0].pinned = true
+                workspace.spaces[0].tabs[0].essential = true
+                workspace.spaces[0].tabs += [child, other]
+                workspace.spaces[0].setSplit([anchor.id, child.id], layout: .sideBySide)
+                workspace.spaces[1].tabs = (0..<AvenSpace.essentialsLimit).map { _ in
+                    var item = AvenTab(url: anchor.url, pinned: true)
+                    item.essential = true
+                    return item
+                }
+            }
+            let before = owner.rawSnapshot
+            let pending = try owner.prepareSpaceChange(
+                in: nil, operation: .moveToSpace, space: source.id, name: "", method: nil, target: target,
+                moving: other.id)
+            for id in [anchor.id, child.id] {
+                for operation in [DesktopSpaceChangeOperation.checkTransfer, .moveToSpace, .transfer] {
+                    XCTAssertThrowsError(
+                        try owner.prepareSpaceChange(
+                            in: nil, operation: operation, space: source.id, name: "", method: nil,
+                            target: target, moving: id))
+                }
+            }
+            let preview = try owner.prepareSpaceChange(
+                in: nil, operation: .checkTransfer, space: source.id, name: "", method: nil, target: target,
+                moving: other.id)
+            XCTAssertEqual(preview.token, 0)
+            XCTAssertEqual(before, owner.rawSnapshot)
+            _ = try owner.finishSpaceChange(in: nil, token: pending.token, authenticated: false, commit: true)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].selectedTabID, other.id)
+        }
+    }
+
+    func testTransferPreviewChecksProfileAndProtectedBoundaries() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let target = original.spaces[1].id
+            let profile = AvenProfile(name: "Other profile")
+            let other = AvenSpace(name: "Elsewhere", profileID: profile.id)
+            let local = try ["file:///C:/fixture.html", "chrome://settings/"].map {
+                AvenTab(url: try XCTUnwrap(URL(string: $0)))
+            }
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs += local
+                workspace.profiles.append(profile)
+                workspace.spaces.append(other)
+            }
+            func check(_ id: UUID, _ destination: UUID, _ placement: TabPlacement? = nil) throws {
+                _ = try owner.prepareSpaceChange(
+                    in: nil, operation: .checkTransfer, space: source.id, name: "", method: nil,
+                    target: destination, moving: id, placement: placement)
+            }
+            for item in local {
+                XCTAssertNoThrow(try check(item.id, target))
+                XCTAssertThrowsError(try check(item.id, other.id))
+                XCTAssertThrowsError(try check(item.id, other.id, .tabs))
+            }
+            XCTAssertNoThrow(try check(source.tabs[0].id, other.id))
+            #if !os(Windows)
+                let plan = try owner.prepareSpaceChange(
+                    in: nil, operation: .protectSpace, space: target, name: "", method: .password)
+                _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: true, commit: true)
+                XCTAssertNoThrow(try check(source.tabs[0].id, target))
+                for item in local {
+                    XCTAssertThrowsError(try check(item.id, target))
+                }
+                try owner.lockProtectedSpace(target)
+                XCTAssertThrowsError(try check(source.tabs[0].id, target))
+            #endif
+        }
+    }
+
+    func testSidebarMoveRejectsSameSpaceAndInactiveSource() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let other = original.spaces[1]
+            for space in [source.id, other.id] {
+                XCTAssertThrowsError(
+                    try owner.prepareSpaceChange(
+                        in: nil, operation: .moveToSpace, space: space, name: "", method: nil,
+                        target: source.id, moving: source.tabs[0].id))
+            }
+            XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testMoveToNewSpaceSelectsMovedTabOnlyAfterCommit() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let tab = source.tabs[0].id
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .createSpace, space: nil, name: "Study", method: nil,
+                target: source.profileID, moving: tab)
+            XCTAssertEqual(owner.rawSnapshot, original)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, plan.space)
+            XCTAssertEqual(owner.rawSnapshot?.spaces.last?.selectedTabID, tab)
+        }
+    }
+
+    func testManagerFolderRowsResolveAgainstSavedOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Workspace.json")
+        var workspace = Workspace()
+        var folder = AvenFolder(name: "Projects")
+        folder.collapsed = true
+        let next = AvenFolder(name: "Archive")
+        let tabs = try (0...3).map { index in
+            AvenTab(
+                url: try XCTUnwrap(URL(string: "https://example.test/\(index)")),
+                title: "Page \(index)", pinned: index != 3)
+        }
+        let space = workspace.selectedSpaceID
+        let moving = tabs[3].id
+        workspace.spaces[0].folders = [folder, next]
+        workspace.spaces[0].tabs = tabs
+        workspace.spaces[0].tabs[0].folderID = folder.id
+        workspace.spaces[0].tabs[1].folderID = folder.id
+        workspace.spaces[0].selectedTabID = moving
+        workspace.spaces[0].pinnedOrder = [.folder(folder.id), .tab(tabs[2].id), .folder(next.id)]
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let original = owner.rawSnapshot
+        func preview(_ placement: TabPlacement, before: UUID?) throws -> AvenSpace {
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .transfer, space: space, name: "", method: nil, target: space,
+                moving: moving, placement: placement, before: before)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: false)
+            XCTAssertEqual(owner.rawSnapshot, original)
+            return try XCTUnwrap(plan.updated.spaces.first)
+        }
+        let first = try preview(.folder(folder.id), before: folder.id)
+        XCTAssertTrue(first.folders[0].collapsed)
+        XCTAssertEqual(first.selectedTabID, moving)
+        XCTAssertEqual(first.tabs.filter { $0.folderID == folder.id }.map(\.id), [moving, tabs[0].id, tabs[1].id])
+        let middle = try preview(.folder(folder.id), before: tabs[1].id)
+        XCTAssertEqual(middle.tabs.filter { $0.folderID == folder.id }.map(\.id), [tabs[0].id, moving, tabs[1].id])
+        let root = try preview(.pins, before: next.id)
+        XCTAssertEqual(root.pinnedItems, [.folder(folder.id), .tab(tabs[2].id), .tab(moving), .folder(next.id)])
+        XCTAssertThrowsError(try preview(.pins, before: tabs[0].id))
+        XCTAssertThrowsError(try preview(.pins, before: UUID()))
+        XCTAssertThrowsError(try preview(.folder(folder.id), before: tabs[2].id))
+        XCTAssertThrowsError(try preview(.folder(UUID()), before: folder.id))
+        XCTAssertEqual(owner.rawSnapshot, original)
+    }
+
+    func testManagerDropRejectsDestinationChangeAndRetriesAgainstFreshOrder() throws {
+        try withWorkspace { owner, original, file in
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            let source = original.spaces[0]
+            let destination = original.spaces[1].id
+            let folder = AvenFolder(name: "Later")
+            let moving = source.tabs[0].id
+            try owner.mutate { $0.spaces[1].folders = [folder] }
+            func prepare() throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(
+                    in: nil, operation: .transfer, space: source.id, name: "", method: nil,
+                    target: destination, moving: moving, placement: .folder(folder.id), before: folder.id)
+            }
+            let stale = try prepare()
+            let pin = AvenTab(url: source.tabs[0].url, pinned: true)
+            try owner.mutate(in: child.id) { workspace in
+                workspace.spaces[1].tabs = [pin]
+                workspace.spaces[1].tabs[0].folderID = folder.id
+            }
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: nil, token: stale.token, authenticated: false, commit: true))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0].tabs.first?.id, moving)
+            let fresh = try prepare()
+            _ = try owner.finishSpaceChange(in: nil, token: fresh.token, authenticated: false, commit: true)
+            let restored = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file))
+            XCTAssertEqual(restored.selectedSpaceID, source.id)
+            XCTAssertEqual(restored.spaces[1].tabs.map(\.id), [moving, pin.id])
+            XCTAssertTrue(restored.spaces[1].tabs.allSatisfy { $0.folderID == folder.id && $0.pinned })
+        }
+    }
+
     func testInactiveTransferPreservesOtherWindowAndLocalSelection() throws {
         try withWorkspace { owner, original, _ in
             let child = try XCTUnwrap(owner.openRegularWindow(from: nil))

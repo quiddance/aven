@@ -10399,11 +10399,28 @@ struct SidebarSpacesTest {
       manager.AppendWebsiteProfile(menu, button, first.id, pane);
       button.ContextFlyout(menu);
     };
-    const auto verify = [&](std::optional<bool> assigned) {
+    const auto verify = [&](std::optional<bool> assigned,
+                            bool accepts = false) {
       const auto menu = button.ContextFlyout().as<MenuFlyout>();
       menu.ShowAt(button);
       PumpUntil([&] { return menu.IsOpen(); });
       const auto profiles = menu.Items().GetAt(1).as<MenuFlyoutSubItem>();
+      const auto move = menu.Items().GetAt(2).as<MenuFlyoutSubItem>();
+      const bool movable = !first.panes.empty();
+      Check(move.Text() == L"Move to" &&
+                move.Visibility() ==
+                    (movable ? Visibility::Visible : Visibility::Collapsed) &&
+                move.Items().Size() == (movable ? 4u : 0u),
+            "Move to followed a missing split pane or a website rule");
+      if (movable) {
+        const auto current = move.Items().GetAt(0).as<ToggleMenuFlyoutItem>();
+        Check(current.IsChecked() && !current.IsEnabled() &&
+                  move.Items().GetAt(1).as<MenuFlyoutItem>().IsEnabled() ==
+                      accepts &&
+                  move.Items().GetAt(3).as<MenuFlyoutItem>().Text() ==
+                      L"New Space…",
+              "Move to lost the current or available Spaces");
+      }
       Check(profiles.Text() == L"Website Profile" &&
                 profiles.Visibility() ==
                     (assigned ? Visibility::Visible : Visibility::Collapsed) &&
@@ -10422,7 +10439,7 @@ struct SidebarSpacesTest {
       PumpUntil([&] { return !menu.IsOpen(); });
     };
     attach(std::nullopt);
-    verify(false);
+    verify(false, true);
     attach(1);
     verify(true);
     const auto ticket = second.ticket++;
@@ -10453,6 +10470,13 @@ struct SidebarSpacesTest {
         hwnd, &returns,
         [](void* context, const SpacesManagerRequest& request) {
           auto& state = *static_cast<ReturnState*>(context);
+          if (request.action == SpacesManagerAction::kCheckMoveTab) {
+            Check(std::string_view(request.destination_space) == "space-b" &&
+                      request.placement == SpacesManagerPlacement::kUnchanged,
+                  "The menu validated the wrong destination or placement");
+            // Simulate a full destination refusing the second pane.
+            return std::string_view(request.row) == "tab-a";
+          }
           if (request.action == SpacesManagerAction::kReturnPinnedURL) {
             Check(state.manager->CanInvoke(request.request),
                   "Manager Return lost current invocation admission");
@@ -10486,6 +10510,7 @@ struct SidebarSpacesTest {
         row.pin_away = index == 0;
         row.capabilities =
             SpacesManagerCapability(SpacesManagerAction::kMoveTab) |
+            SpacesManagerCapability(SpacesManagerAction::kCheckMoveTab) |
             SpacesManagerCapability(SpacesManagerAction::kReturnPinnedURL);
       }
       auto& value = columns[column];
@@ -10672,7 +10697,60 @@ struct SidebarSpacesTest {
               empty_tabs->placement == SpacesManagerPlacement::kTabs &&
               empty_tabs->bounds.Y >= empty_pins.Y + empty_pins.Height,
           "An empty column's Pins target swallowed Tabs");
-    manager.FinishDrag(false);
+    Check(manager.CancelDrag() && !manager.drag_ && !manager.drop_,
+          "Escape left the manager gesture or its insertion target active");
+
+    auto folder = rows[1];
+    folder[0].display = {
+        SidebarRowKind::kFolder, "folder", L"Folder", L"", false, false, false};
+    for (size_t i : {size_t{1}, size_t{2}}) {
+      folder[i].display = {SidebarRowKind::kFolderTab,
+                           i == 1 ? "one" : "two",
+                           L"Child",
+                           L"",
+                           false,
+                           false,
+                           true,
+                           profile.id};
+      folder[i].folder_id = "folder";
+    }
+    folder[3].display = {SidebarRowKind::kPin,
+                         "next",
+                         L"Next",
+                         L"",
+                         false,
+                         false,
+                         true,
+                         profile.id};
+    columns[1].rows = folder.data();
+    columns[1].row_count = folder.size();
+    publish();
+    manager.Root().UpdateLayout();
+    manager.drag_.emplace();
+    manager.drag_->space = columns[0].id;
+    manager.drag_->row = ids[0][0];
+    manager.drag_->started = true;
+    const auto header = manager.Bounds(empty.controls_.at(1).button);
+    const auto child = manager.Bounds(empty.controls_.at(3).root);
+    const auto inside = manager.ResolveDrop(center(header));
+    Check(inside && inside->placement == SpacesManagerPlacement::kFolder &&
+              inside->folder == "folder" && inside->anchor == "folder",
+          "An expanded folder header lost the first child insertion");
+    auto point = center(child);
+    point.Y = child.Y + 3;
+    const auto before = manager.ResolveDrop(point);
+    Check(before && before->folder == "folder" && before->anchor == "two",
+          "A child insertion detached a pin from its folder");
+    point.Y = child.Y + child.Height - 1;
+    manager.drop_ = manager.ResolveDrop(point);
+    Check(manager.drop_ &&
+              manager.drop_->placement == SpacesManagerPlacement::kPins &&
+              manager.drop_->anchor == "next",
+          "The lower edge of a populated folder swallowed the next root pin");
+    ++columns[1].ticket;
+    publish();
+    Check(!manager.drag_ && !manager.drop_,
+          "A stale destination survived publication from another window");
     std::vector<std::string> overflow_ids;
     std::vector<SpacesManagerRow> overflow_rows(81);
     overflow_ids.reserve(overflow_rows.size());

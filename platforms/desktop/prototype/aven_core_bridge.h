@@ -175,6 +175,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
+  AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
 };
 
@@ -389,6 +390,10 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CREATE_SPACE,
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
+  AVEN_SPACE_CHANGE_MOVE_TO_SPACE = 8,
+  // Phase 0 only. Check transfer eligibility without issuing a ticket,
+  // calling the visitor, or replacing a pending change.
+  AVEN_SPACE_CHANGE_CHECK_TRANSFER = 9,
   AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
   AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
 };
