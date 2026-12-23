@@ -2,72 +2,65 @@ import AvenCore
 import Combine
 import Foundation
 
+#if canImport(CAvenFolio)
+    import CAvenFolio
+#endif
+
 /// The only writer for a workspace's local documents, shared by regular windows.
 /// Local saves never publish, enter history or pass through workspace serialization.
 @MainActor
 package final class FolioLibrary: ObservableObject {
-    package struct Entry: Codable, Identifiable, Equatable {
-        package let id: UUID
-        package var title: String
-        package var drawing: Data
-        var modified: Date
-        var version = 1
-        package var objectIDs: FolioObjectIDs?
-
-        package var name: String {
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Untitled Folio" : trimmed
-        }
-    }
-
-    package let directory: URL
+    package typealias Entry = FolioFile
+    private let files: FolioFiles
+    package var directory: URL { files.directory }
+    @Published package private(set) var recoveries = [FolioFiles.Recovery]()
     @Published package private(set) var entries = [Entry]()
     @Published package private(set) var failure: String?
     @Published package private(set) var unsaved = Set<UUID>()
     private var loaded = false
 
     init(workspace: URL) {
-        directory = workspace.appendingPathExtension("folios")
+        files = FolioFiles(directory: workspace.appendingPathExtension("folios")) { data in
+            #if canImport(CAvenFolio)
+                guard !data.isEmpty,
+                    let handle = data.withUnsafeBytes({
+                        aven_folio_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+                    })
+                else { return false }
+                aven_folio_close(handle)
+                return true
+            #else
+                // Builds without the editor can only inspect the shared envelope.
+                return true
+            #endif
+        }
     }
 
     package func load() {
         guard !loaded else { return }
         do {
-            guard FileManager.default.fileExists(atPath: directory.path) else {
-                loaded = true
-                return
-            }
-            let files = try FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            var valid = [Entry]()
-            for url in files where url.pathExtension == "folio" {
-                do {
-                    let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                    guard flags.isRegularFile == true, flags.isSymbolicLink != true else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    let entry = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: url))
-                    guard entry.version == 1, file(entry.id).lastPathComponent == url.lastPathComponent,
-                        !entry.drawing.isEmpty
-                    else { throw CocoaError(.fileReadCorruptFile) }
-                    valid.append(entry)
-                } catch {
-                    failure = "Some Folios could not be read. The original files were preserved."
-                }
-            }
-            entries = valid.sorted { $0.modified > $1.modified }
+            let result = try files.load()
+            entries = result.entries
+            recoveries = result.recoveries
+            failure = result.unreadable ? "Some Folios or media couldn’t be read. The original files were kept." : nil
             loaded = true
         } catch {
             failure = "Couldn’t open Folios. " + error.localizedDescription
         }
     }
 
-    package func mediaDirectory(_ id: UUID) -> URL {
-        directory.appendingPathComponent(id.uuidString + ".media", isDirectory: true)
+    package func recover(_ id: UUID) throws -> UUID {
+        guard let candidate = recoveries.first(where: { $0.id == id }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        let copy = try files.recover(candidate)
+        entries.insert(copy, at: 0)
+        recoveries.removeAll { $0.id == id }
+        return copy.id
     }
 
-    private func file(_ id: UUID) -> URL {
-        directory.appendingPathComponent(id.uuidString).appendingPathExtension("folio")
+    package func mediaDirectory(_ id: UUID) -> URL {
+        files.mediaDirectory(id)
     }
 
     package func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
@@ -75,8 +68,8 @@ package final class FolioLibrary: ObservableObject {
     package func create(drawing: Data) throws -> UUID {
         load()
         guard loaded, !drawing.isEmpty else { throw CocoaError(.fileWriteUnknown) }
-        let entry = Entry(id: UUID(), title: "", drawing: drawing, modified: Date())
-        try write(entry)
+        let entry = Entry(drawing: drawing)
+        try files.save(entry)
         entries.insert(entry, at: 0)
         return entry.id
     }
@@ -93,12 +86,6 @@ package final class FolioLibrary: ObservableObject {
         entries[index] = entry
     }
 
-    private func write(_ entry: Entry) throws {
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(entry).write(to: file(entry.id), options: .atomic)
-    }
-
     package func update(_ id: UUID, title: String? = nil, drawing: Data? = nil, objectIDs: FolioObjectIDs? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         var entry = entries[index]
@@ -110,6 +97,12 @@ package final class FolioLibrary: ObservableObject {
         entry.modified = Date()
         entries[index] = entry
         save(entry)
+    }
+
+    private func write(_ entry: Entry) throws {
+        if try files.save(entry), recoveries.contains(where: { $0.id == entry.id }) {
+            recoveries.removeAll { $0.id == entry.id }
+        }
     }
 
     private func save(_ entry: Entry) {

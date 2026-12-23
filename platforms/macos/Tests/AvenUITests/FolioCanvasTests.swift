@@ -23,12 +23,23 @@
             XCTAssertNotEqual(editor.drawing, entry.drawing)
             var notifications = 0
             editor.bindDrawing(to: library, entry: entry) { notifications += 1 }
-            editor.save?(Data("local edit".utf8))
-            editor.save?(Data("second edit".utf8))
-            let newer = Data("replacement drawing".utf8)
+            func page(_ text: String) -> Data {
+                Data(
+                    #"""
+                    {"version":1,"drawing":{"version":1,"rectangles":[{"id":7,"origin":[10,20],"size":[160,100]}],"connectors":[]},"notes":{"7":"\#(text)"}}
+                    """#.utf8)
+            }
+            editor.save?(page("local edit"))
+            editor.save?(page("second edit"))
+            let newer = page("replacement drawing")
             library.update(id, drawing: newer)
-            editor.save?(Data("late import".utf8))
+            editor.save?(page("late import"))
             XCTAssertEqual(library.entry(id)?.drawing, newer)
+            XCTAssertTrue(library.unsaved.isEmpty)
+            let file = library.directory.appendingPathComponent(id.uuidString + ".folio")
+            let saved = try JSONDecoder().decode(FolioLibrary.Entry.self, from: Data(contentsOf: file))
+            XCTAssertEqual(saved.drawing, newer)
+            XCTAssertNotNil(FolioSession(saved.drawing))
             XCTAssertEqual(notifications, 2)
         }
 
