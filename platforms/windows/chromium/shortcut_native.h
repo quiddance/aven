@@ -345,7 +345,63 @@ bool RunQuickViewTabShortcut(ShortcutRouteKey key, const std::string& command) {
   return weak && GetForegroundWindow() == host_ && SelectRegularTab(target);
 }
 
-bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
+#include "open_file.h"
+
+// Clipboard reads can complete after the user switches windows or tabs.
+// Keep the original owner and selection authoritative through submission.
+void FinishPasteAsNewTab(ShortcutRouteKey key,
+                         std::string selected,
+                         std::string space,
+                         content::WeakDocumentPtr document,
+                         ui::ClipboardSequenceNumberToken sequence,
+                         std::u16string text) {
+  const auto input =
+      base::TrimWhitespace(std::u16string_view(text), base::TRIM_ALL);
+  if (input.empty() || input.size() > 32768 || input.contains(u'\0') ||
+      ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+          ui::ClipboardBuffer::kCopyPaste) != sequence)
+    return;
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto current = [&] {
+    if (!weak || ApplicationQuitPending() ||
+        CurrentShortcutRoute() != std::optional(key) || !weak ||
+        !pinned_settings_shortcut_icon_ ||
+        !pinned_settings_shortcut_icon_->can_route(key, "pasteAsTab") ||
+        !weak || CurrentShortcutRoute() != std::optional(key) || !weak ||
+        ShortcutSelected(key) != selected || !weak)
+      return false;
+    if (key.scope == 0) {
+      if (command_open_ || pinned_library_ || Sidebar().space_id != space)
+        return false;
+    } else if (key.scope != 1 || !private_page_ ||
+               private_page_->ShortcutCommandOpen() ||
+               (private_media_ && private_media_->open)) {
+      return false;
+    }
+    if (ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+            ui::ClipboardBuffer::kCopyPaste) != sequence)
+      return false;
+    const auto page = ShortcutPage(key);
+    if (selected.empty())
+      return !page;
+    return page && !page->GetController().GetPendingEntry() &&
+           page->GetPrimaryMainFrame() &&
+           page->GetPrimaryMainFrame() == document.AsRenderFrameHostIfValid();
+  };
+  if (!current())
+    return;
+  if (key.scope == 1) {
+    private_page_->PasteAsNewTab(input);
+    return;
+  }
+  const auto url = Resolve(input, true).url;
+  if (url.is_valid() && url.SchemeIsHTTPOrHTTPS() && current())
+    Submit(url, true);
+}
+
+bool RunBrowserShortcut(ShortcutRouteKey key,
+                        const std::string& command,
+                        uint64_t share_token = 0) {
   if (ApplicationQuitPending())
     return false;
   if (command == "quit")
@@ -489,6 +545,72 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
       return false;
     return Submit(url, true);
   }
+  if (*kind == "openFile" && command == "openFile" && key.scope == 0) {
+    return base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&WindowsWindow::PickLocalFile, weak, key,
+                                  selected, *id, *value));
+  }
+  if (*kind == "sharePage" && command == "sharePage") {
+    const auto* address = plan->FindString("address");
+    if (key.scope != 0 || !page || !frame || !address || (flags & 1) ||
+        library != -1 || !base::EqualsCaseInsensitiveASCII(*id, selected))
+      return false;
+    const auto target = CurrentPinnedPanelTarget();
+    if (!weak || !target || !page || target->page.get() != page.get() ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        target->url != GURL(*address) ||
+        (share_token &&
+         (toolbar_tools_.token != share_token || !toolbar_tools_.target ||
+          !SamePinnedPageActionTarget(*toolbar_tools_.target, *target))))
+      return false;
+    CommitPageTool(*target, PageAction::kShare, host_, false, {});
+    return true;
+  }
+  if (*kind == "pasteAsTab" && command == "pasteAsTab") {
+    if ((key.scope != 0 && key.scope != 1) || (flags & 1) || library != -1 ||
+        (!selected.empty() && !frame))
+      return false;
+    auto* clipboard = ui::Clipboard::GetForCurrentThread();
+    const auto buffer = ui::ClipboardBuffer::kCopyPaste;
+    clipboard->ReadText(
+        buffer, std::nullopt,
+        base::BindOnce(&WindowsWindow::FinishPasteAsNewTab, weak, key, selected,
+                       key.scope == 0 ? Sidebar().space_id : std::string(),
+                       document, clipboard->GetSequenceNumber(buffer)));
+    return true;
+  }
+  if (*kind == "copyFormattedLink" &&
+      (command == "copyMarkdown" || command == "copyQuote")) {
+    const auto* address = plan->FindString("address");
+    const auto target = key.scope == 1 ? CurrentPrivatePageActionTarget()
+                                       : CurrentPinnedPanelTarget();
+    if (!weak || !target || !address || value->empty() ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) || !page || !frame ||
+        target->page.get() != page.get() ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        target->url != GURL(*address) ||
+        page->GetBrowserContext()->IsOffTheRecord() != (key.scope == 1))
+      return false;
+    if (key.scope == 1)
+      MarkNativePrivateClipboard();
+    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+        .WriteText(base::UTF8ToUTF16(*value));
+    if (!weak)
+      return true;
+    if (key.scope == 1) {
+      // The private owner presents its own confirmation without passing
+      // private link text to the regular window.
+      MarkNativePrivateClipboard();
+      if (weak && CurrentShortcutRoute() == std::optional(key) && weak)
+        ui->perform_ui(key, command.c_str());
+    } else if (show_pinned_toast_) {
+      show_pinned_toast_(host_, PresentationContext(),
+                         command == "copyMarkdown" ? L"Link copied as Markdown"
+                                                   : L"Link copied as quote",
+                         PinnedToastSymbol::kLink);
+    }
+    return true;
+  }
   if (*kind == "tabAction" && command == "pinTab" && key.scope == 0) {
     const auto row =
         std::ranges::find_if(pinned_sidebar_.targets, [&](const auto& row) {
@@ -524,7 +646,11 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
   if (*kind == "pageAction") {
     if (!page || !frame ||
         page->GetPrimaryMainFrame() != document.AsRenderFrameHostIfValid() ||
-        ShortcutPage(key).get() != page.get())
+        ShortcutPage(key).get() != page.get() || !weak || !page)
+      return false;
+    if ((command == "savePage" || command == "printPage") &&
+        ((flags & 1) || library != -1 ||
+         frame != document.AsRenderFrameHostIfValid()))
       return false;
     if (command == "back" && key.scope == 0) {
       if (!CanGoBack(page.get()))

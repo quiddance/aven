@@ -467,19 +467,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         _ address: URL, title originalTitle: String, format: BrowserCommand = .copyURL,
         feedback: ((AvenToast) -> Void)? = nil
     ) {
-        guard [.copyURL, .copyMarkdown, .copyQuote].contains(format) else { return }
-        let url = address.absoluteString
-        let title = originalTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
-            of: "[", with: "\\["
-        ).replacingOccurrences(of: "]", with: "\\]")
-        let markdownURL = url.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
-        let text =
-            format == .copyURL
-            ? url : format == .copyMarkdown ? "[\(title)](\(markdownURL))" : "> \(originalTitle)\n\(url)"
-        let confirmation =
-            format == .copyURL
-            ? "Link copied" : format == .copyMarkdown ? "Link copied as Markdown" : "Link copied as quote"
-        writeLink(text, confirmation: confirmation, feedback: feedback)
+        guard let link = format.pageLink(address, title: originalTitle) else { return }
+        writeLink(link.text, confirmation: link.confirmation, feedback: feedback)
     }
 
     public func copyLink(_ text: String, confirmation: String = "Link copied") {

@@ -94,6 +94,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/referrer.h"
+#include "net/base/filename_util.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -245,6 +246,28 @@ bool IsPageURL(const GURL& url) {
   return url.is_valid() && url.SchemeIsHTTPOrHTTPS() && url.has_host() &&
          !url.has_username() && !url.has_password();
 }
+
+#if BUILDFLAG(IS_WIN)
+// Local documents are never web destinations. A picker-created tab also
+// has to match the exact URL, tab and profile in the workspace below.
+bool IsPickedFileURL(const GURL& url) {
+  if (!url.is_valid() || !url.SchemeIsFile() || url.has_host() ||
+      url.has_query() || url.has_ref())
+    return false;
+  base::FilePath path;
+  if (!net::FileURLToFilePath(url, &path) || path.ReferencesParent() ||
+      net::FilePathToFileURL(path) != url)
+    return false;
+  const auto& text = path.value();
+  if (text.size() <= 3 || !base::IsAsciiAlpha(text[0]) || text[1] != L':' ||
+      text[2] != L'\\' || text.find(L':', 2) != std::wstring::npos ||
+      path.EndsWithSeparator())
+    return false;
+  const auto drive = GetDriveTypeW(text.substr(0, 3).c_str());
+  return drive == DRIVE_FIXED || drive == DRIVE_REMOVABLE ||
+         drive == DRIVE_CDROM || drive == DRIVE_RAMDISK;
+}
+#endif
 
 base::FilePath WorkspaceProfilePath(const base::FilePath& root,
                                     std::string_view id) {
@@ -3716,13 +3739,15 @@ class Desktop::SwiftWorkspace {
         command_settings_allowed_ &&
         command_settings_allowed_(url.spec().c_str()))
       settings_page = true;
-    if (settings_page && !tab_id.empty()) {
+    const bool picked_file = IsPickedFileURL(url);
+    if ((settings_page || picked_file) && !tab_id.empty()) {
       struct Request {
         std::string_view tab;
         std::string_view profile;
         std::string_view address;
+        bool picked_file;
         bool found = false;
-      } request{tab_id, profile_id, url.spec()};
+      } request{tab_id, profile_id, url.spec(), picked_file};
       Visit(window, &request,
             [](void* context, int32_t kind, const char* id, const char*,
                const char* profile, const char*, const char* address,
@@ -3731,6 +3756,8 @@ class Desktop::SwiftWorkspace {
               if (kind == AVEN_WORKSPACE_TAB && id == row.tab &&
                   profile == row.profile &&
                   std::string_view(address) == row.address &&
+                  (!row.picked_file ||
+                   (flags & AVEN_WORKSPACE_PICKED_LOCAL_FILE)) &&
                   !(flags & AVEN_WORKSPACE_PINNED)) {
                 row.found = true;
               }
@@ -8408,6 +8435,11 @@ class Desktop::TabState final
 #if BUILDFLAG(IS_WIN)
               if (!desktop->IsWorkspacePageAccessible(page))
                 return Throttle::CANCEL_AND_IGNORE;
+              if (navigation.GetURL().SchemeIsFile() &&
+                  (navigation.IsRendererInitiated() ||
+                   !navigation.IsInPrimaryMainFrame() ||
+                   navigation.WasServerRedirect()))
+                return Throttle::CANCEL_AND_IGNORE;
 #endif
               if (page == desktop->retiring_profile_page_.get() ||
                   (desktop->IsRegularChild() &&
@@ -8751,16 +8783,21 @@ class Desktop::TabState final
     if (!service)
       return;
     const auto* entry = web_contents()->GetController().GetLastCommittedEntry();
-    service->AddPage(
+    const auto* headers = handle->GetResponseHeaders();
+    const int response_code = headers ? headers->response_code() : 0;
+    const auto transition = handle->GetPageTransition();
+    // The short AddPage overload only hides subframes. Chromium requires
+    // every 404 visit to be hidden, including top-level navigations.
+    const bool hidden = !ui::PageTransitionIsMainFrame(transition) ||
+                        (response_code >= 400 && response_code < 600);
+    service->AddPage(history::HistoryAddPageArgs(
         url, entry->GetTimestamp(),
         history::ContextIDForWebContents(web_contents()), entry->GetUniqueID(),
-        handle->GetReferrer().url, handle->GetRedirectChain(),
-        handle->GetPageTransition(), history::SOURCE_BROWSED,
-        handle->GetResponseHeaders() &&
-                handle->GetResponseHeaders()->response_code() == 404
-            ? history::VisitResponseCodeCategory::k404
-            : history::VisitResponseCodeCategory::kNot404,
-        handle->DidReplaceEntry());
+        /*local_navigation_id=*/std::nullopt, handle->GetReferrer().url,
+        handle->GetRedirectChain(), transition, hidden, history::SOURCE_BROWSED,
+        response_code == 404 ? history::VisitResponseCodeCategory::k404
+                             : history::VisitResponseCodeCategory::kNot404,
+        handle->DidReplaceEntry(), /*consider_for_ntp_most_visited=*/true));
     history_url_ = url;
     recorded_history_ = true;
     if (handle->IsSameDocument() ||
@@ -18571,15 +18608,50 @@ void Desktop::MoveRegularTabTo(Desktop& target,
 #endif
 }
 
-content::WebContents* Desktop::CreateTab(const GURL& url, bool activate) {
+#if BUILDFLAG(IS_WIN)
+bool Desktop::OpenPickedFile(const base::FilePath& path,
+                             const std::string& space,
+                             const std::string& profile) {
+  if (closing_ || !swift_workspace_ || HasPendingSpaceProfileChange() ||
+      regular_restore_busy_ || !tab_closes_.empty() || IsDetachedWindow() ||
+      space != active_space_id_ || profile != space_profile_id_ ||
+      !IsWorkspaceSpaceAccessible(space) ||
+      !IsWorkspaceProfileAccessible(profile))
+    return false;
+  const auto url = net::FilePathToFileURL(path);
+  if (!IsPickedFileURL(url))
+    return false;
+  auto* page = CreateTab(url, true, /*picked_file=*/true);
+  if (!page || page != active())
+    return false;
+  const auto owner = weak_.GetWeakPtr();
+  auto retained = page->GetWeakPtr();
+  DismissFind(false);
+  if (!owner || !retained || retained.get() != active() ||
+      !CanNavigate(url, retained.get()))
+    return false;
+  retained->GetController().LoadURL(url, content::Referrer(),
+                                    ui::PAGE_TRANSITION_TYPED, {});
+  if (owner && retained && retained.get() == active() &&
+      IsWorkspacePageAccessible(retained.get()))
+    retained->Focus();
+  return true;
+}
+#endif
+
+content::WebContents* Desktop::CreateTab(const GURL& url,
+                                         bool activate,
+                                         bool picked_file) {
   auto* profile = NewTabProfile();
-  if (!profile || !CanNavigate(url, nullptr))
+  if (!profile || (!picked_file && !CanNavigate(url, nullptr)))
     return nullptr;
   std::string id;
   if (swift_workspace_) {
     auto created = swift_workspace_->Apply(
-        AVEN_WORKSPACE_ADD_TAB, regular_window_ ? active_space_id_ : "",
-        url.spec(), {}, regular_window_.get(), space_profile_id_);
+        picked_file ? AVEN_WORKSPACE_OPEN_PICKED_FILE : AVEN_WORKSPACE_ADD_TAB,
+        regular_window_ || picked_file ? active_space_id_ : "", url.spec(),
+        picked_file ? space_profile_id_ : "", regular_window_.get(),
+        space_profile_id_);
     if (!created || created->empty())
       return nullptr;
     id = std::move(*created);
@@ -18590,6 +18662,8 @@ content::WebContents* Desktop::CreateTab(const GURL& url, bool activate) {
       content::WebContents::Create(content::WebContents::CreateParams(profile));
   auto* contents = page.get();
   Add(std::move(page), activate, std::move(id), active_space_id_, true);
+  if (picked_file && swift_workspace_)
+    TabState::Get(contents)->saved_url = url;
   Update();
   NotifyOtherWindowOfWorkspaceChange();
   return contents;
@@ -18653,7 +18727,7 @@ bool Desktop::CanSelectSavedRegularTab(
     return false;
   const bool blank = SupportsRendererTabAdoption() &&
                      swift_workspace_->IsRendererBlankTab(space, *tab);
-  if ((!blank && !IsPageURL(tab->url)) ||
+  if ((!blank && !IsPageURL(tab->url) && !IsPickedFileURL(tab->url)) ||
       !swift_workspace_->ProfileIDs().contains(tab->profile_id) ||
       (!blank && !swift_workspace_->CanNavigate(tab->url, tab->profile_id, id,
                                                 regular_window_.get())))
@@ -23351,7 +23425,7 @@ void Desktop::SaveTab(content::WebContents* page) {
     address.clear();
 #endif
 #if BUILDFLAG(IS_WIN)
-  if (url.SchemeIs("chrome")) {
+  if (url.SchemeIs("chrome") || IsPickedFileURL(url)) {
     // CanNavigate authenticated this saved tab/profile. Only save its title;
     // the generic navigation mutation deliberately refuses internal URLs.
     if (state->saved_url != url)

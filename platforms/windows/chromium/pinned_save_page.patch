@@ -1,0 +1,124 @@
+diff --git a/chrome/browser/download/save_package_file_picker.h b/chrome/browser/download/save_package_file_picker.h
+--- a/chrome/browser/download/save_package_file_picker.h
++++ b/chrome/browser/download/save_package_file_picker.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_DOWNLOAD_SAVE_PACKAGE_FILE_PICKER_H_
+ #define CHROME_BROWSER_DOWNLOAD_SAVE_PACKAGE_FILE_PICKER_H_
+
++#include <memory>
+ #include <vector>
+
+ #include "base/functional/callback_helpers.h"
+@@ -15,6 +16,10 @@
+ #include "ui/shell_dialogs/select_file_dialog.h"
+
+ class DownloadPrefs;
++
++namespace aven {
++class PinnedSavePage;
++}  // namespace aven
+
+ // Handles showing a dialog to the user to ask for the filename to save a page.
+ class SavePackageFilePicker : public ui::SelectFileDialog::Listener {
+@@ -63,6 +68,9 @@
+   // native save file dialog is open.
+   base::ScopedClosureRunner fullscreen_block_;
+
++  // Only for Aven's embedded Windows Save Page command.
++  std::unique_ptr<aven::PinnedSavePage> pinned_save_page_;
++
+   // For managing select file dialogs.
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+ };
+diff --git a/chrome/browser/download/save_package_file_picker.cc b/chrome/browser/download/save_package_file_picker.cc
+--- a/chrome/browser/download/save_package_file_picker.cc
++++ b/chrome/browser/download/save_package_file_picker.cc
+@@ -8,6 +8,8 @@
+
+ #include <memory>
+
++#include "aven_desktop/pinned_private_save_file_dialog.h"
++#include "aven_desktop/pinned_save_page.h"
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+@@ -224,6 +226,8 @@
+   }
+
+   if (g_should_prompt_for_filename) {
++    const auto source = web_contents->GetWeakPtr();
++    pinned_save_page_ = aven::PinnedSavePage::Take(*web_contents);
+     if (web_contents) {
+       auto fullscreen_block =
+           web_contents->ForSecurityDropFullscreen(display::kInvalidDisplayId);
+@@ -237,13 +241,35 @@
+       fullscreen_block_ = std::move(*fullscreen_block);
+     }
+
+-    select_file_dialog_ = ui::SelectFileDialog::Create(
+-        this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++    const HWND owner = pinned_save_page_
++                           ? pinned_save_page_->Owner(/*returning=*/false)
++                           : nullptr;
++    auto* view = source ? source->GetNativeView() : nullptr;
++    auto* window = view ? platform_util::GetTopLevel(view) : nullptr;
++    const HWND widget = window && window->GetHost()
++                            ? window->GetHost()->GetAcceleratedWidget()
++                            : nullptr;
++    if (owner && widget) {
++      // Keep Chrome's policy, sandboxed chooser, filters and callback. Its
++      // native owner guard verifies the child against the exact WinUI root.
++      select_file_dialog_ = aven::CreatePinnedPrivateSaveFileDialog(
++          this, std::make_unique<ChromeSelectFilePolicy>(web_contents), owner);
++    } else if (!pinned_save_page_ && widget &&
++               ::GetAncestor(widget, GA_ROOT) == widget) {
++      select_file_dialog_ = ui::SelectFileDialog::Create(
++          this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++    }
++    if (!select_file_dialog_) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&SavePackageFilePicker::FileSelectionCanceled,
++                                    base::Unretained(this)));
++      return;
++    }
+     select_file_dialog_->SelectFile(
+         ui::SelectFileDialog::SELECT_SAVEAS_FILE, std::u16string(),
+         suggested_path_copy, &file_type_info, file_type_index,
+         default_extension_copy,
+-        platform_util::GetTopLevel(web_contents->GetNativeView()),
++        window,
+         /*caller=*/
+         web_contents
+             ? &web_contents->GetPrimaryMainFrame()->GetLastCommittedURL()
+@@ -270,6 +296,13 @@
+ void SavePackageFilePicker::FileSelected(const ui::SelectedFileInfo& file,
+                                          int index) {
+   std::unique_ptr<SavePackageFilePicker> delete_this(this);
++  // Validate before touching the profile's raw DownloadPrefs pointer.
++  if (pinned_save_page_ &&
++      (!pinned_save_page_->Owner(/*returning=*/true) ||
++       (can_save_as_complete_ &&
++        (index <= 0 || index >= static_cast<int>(save_types_.size()))))) {
++    return;
++  }
+   RenderProcessHost* process = RenderProcessHost::FromID(render_process_id_);
+   if (!process)
+     return;
+@@ -297,6 +330,8 @@
+     save_type = content::SAVE_PAGE_TYPE_AS_ONLY_HTML;
+   }
+
++  if (pinned_save_page_ && !pinned_save_page_->Owner(/*returning=*/true))
++    return;
+   base::FilePath path = file.path();
+   base::i18n::NormalizeFileNameEncoding(&path);
+
+@@ -325,6 +360,8 @@
+     }
+   }
+ #endif
++  if (pinned_save_page_ && !pinned_save_page_->Owner(/*returning=*/true))
++    return;
+   std::move(callback_).Run(std::move(params),
+                            base::BindOnce(&OnSavePackageDownloadCreated));
+ }

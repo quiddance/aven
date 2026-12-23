@@ -314,6 +314,8 @@ class BrowserTitleBar {
 
   std::function<void()> new_tab, private_window, glance, settings, close_window, quit;
   std::function<void()> new_window, reopen_archive, archived_tabs, menu_opening;
+  std::function<void()> open_file, share_page;
+  std::function<bool()> can_share;
   std::function<bool()> archive_available, private_available;
   std::function<bool()> pinned_glance_available;
   std::wstring pinned_glance_shortcut;
@@ -347,6 +349,23 @@ class BrowserTitleBar {
       auto item = Item(L"New Window", new_window, true);
       SetMenuHint(item, "newWindow", L"Ctrl+N");
       items.Append(item);
+    }
+    if (open_file) {
+      auto item = Item(L"Open File…", open_file, true);
+      SetMenuHint(item, "openFile", L"Ctrl+O");
+      items.Append(item);
+    }
+    if (open_file || share_page) {
+      auto share = Item(L"Share Page…", share_page, true);
+      SetMenuHint(share, "sharePage");
+      share.IsEnabled(share_page && can_share && can_share());
+      if (!share.IsEnabled()) {
+        const hstring reason(
+            L"Sharing requires an available web page in a regular window");
+        Automation::AutomationProperties::SetHelpText(share, reason);
+        ToolTipService::SetToolTip(share, box_value(reason));
+      }
+      items.Append(share);
     }
     if (reopen_archive) {
       auto reopen = Item(L"Reopen Last Closed Tab", reopen_archive, true);

@@ -34,6 +34,7 @@ struct ScopedClipboardWriter{
 }
 struct Profile{bool otr=true;bool IsOffTheRecord()const{return otr;}};
 struct URL{
+  bool operator==(const URL&)const=default;
   bool valid=true;std::string text="https://private.test/path?q=secret#anchor";
   bool is_valid()const{return valid;}const std::string&spec()const{return text;}
 };
@@ -45,7 +46,10 @@ struct WebContents{
   void*GetDelegate(){return delegate;}Profile*GetBrowserContext(){return profile;}
   bool IsBeingDestroyed(){return destroyed;}bool IsCrashed(){return crashed;}
   Visibility GetVisibility(){return visibility;}WebContents*GetWeakPtr(){return this;}
+  bool pending=false,mismatch=false;
   URL GetVisibleURL(){return url;}
+  URL GetLastCommittedURL(){auto current=url;if(mismatch)current.text="stale";return current;}
+  WebContents& GetController(){return *this;}bool GetPendingEntry(){return pending;}
 };
 }
 struct Owner{
@@ -74,6 +78,8 @@ int main(){
   refuse([](Owner&o){o.first.visibility=content::Visibility::HIDDEN;});
   refuse([](Owner&o){o.first.visibility=content::Visibility::OCCLUDED;});
   refuse([](Owner&o){o.first.url.valid=false;});
+  refuse([](Owner&o){o.first.pending=true;});
+  refuse([](Owner&o){o.first.mismatch=true;});
 }
 """.replace("ACTUAL", actual)
     with tempfile.TemporaryDirectory(prefix="aven-private-copy-") as directory:
