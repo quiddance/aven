@@ -247,7 +247,10 @@ extension Workspace {
     }
 
     package mutating func setFolderIcon(_ id: UUID, icon: String, inSpace spaceID: UUID?) -> Bool {
-        guard AvenFolder.validIcon(icon), let location = folderLocation(id, inSpace: spaceID) else { return false }
+        let icon = BrowserEditorInput.name(icon)
+        guard !icon.isEmpty, AvenFolder.validIcon(icon), let location = folderLocation(id, inSpace: spaceID),
+            spaces[location.space].folders[location.folder].live == nil
+        else { return false }
         spaces[location.space].folders[location.folder].icon = icon
         return true
     }

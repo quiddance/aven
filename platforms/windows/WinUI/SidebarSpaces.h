@@ -601,10 +601,9 @@ class SidebarSpaces {
     reveal_surface_.Background(Brush(surface));
     folder_surface_ = surface;
     folder_preview_->ApplyTheme(surface, viewport_.ActualTheme());
-    surface.A = Byte(0.8);
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
       if (controls_[i].folder_icon)
-        controls_[i].folder_icon->fill.Color(surface);
+        controls_[i].folder_icon->Palette(style_.primary(), surface);
       if (last_[i].kind == SidebarRowKind::kEssential)
         UpdateEssentialBrushes(last_[i], controls_[i]);
       else if (last_[i].kind == SidebarRowKind::kFolder)
@@ -638,6 +637,9 @@ class SidebarSpaces {
     return folder_preview_->OwnsFocusedPopup(foreground);
   }
   bool FolderEditing() const { return folder_preview_->editing(); }
+  const FolderPreview* FolderEditor() const {
+    return folder_preview_ && FolderEditing() ? folder_preview_.get() : nullptr;
+  }
   bool FolderRetire(uint64_t token) { return folder_preview_->Retire(token); }
   bool FolderRefresh(uint64_t old,
                      uint64_t replacement,
@@ -2174,6 +2176,7 @@ class SidebarSpaces {
                  ticket(PinnedSidebarQuickViewID(pane.id)) == ticket(pane.id)});
       }
     }
+    CountFolderChildren(next);
     // A transfer, disclosure or changed pane can reuse the same outer row.
     // Retire the old cue and scroll before publishing its successor, even
     // if another update restores the old selection before the next frame.
@@ -2289,6 +2292,7 @@ class SidebarSpaces {
       folder_preview_->SourceChanged();
       return;
     }
+    FinishFolderRows();
     EndDrag(false);
     const bool settled_swipe = swipe_ && swipe_->dispatched &&
                                old_selected_space == swipe_->source &&
@@ -2594,6 +2598,10 @@ class SidebarSpaces {
     }
     if (!pins_end_ && pins_end_layer_.Children().Size())
       pins_end_layer_.Children().Clear();
+    if (!mode_changed && same_owner && !settling_drag && !settled_swipe &&
+        !previous_space.empty() && previous_space == next_space &&
+        rows_.IsLoaded() && SidebarAnimationsEnabled())
+      PrepareFolderRows(previous_rows, next_rows);
     ReconcileSidebarChildren(essentials_, next_essentials);
     ReconcileSidebarChildren(rows_, next_rows);
     ReconcileSidebarChildren(space_list_, next_spaces);
@@ -2712,8 +2720,30 @@ class SidebarSpaces {
     uint64_t pin_close_ticket = 0;
     bool remove_pin = false;
     bool away = false, metadata = false, quick_view = false;
+    size_t visible_children = 0;
     bool operator==(const Row&) const = default;
   };
+
+  static void CountFolderChildren(std::vector<Row>& rows) {
+    Row* header = nullptr;
+    for (auto& row : rows) {
+      if (row.kind == SidebarRowKind::kFolderTab && header) {
+        ++header->visible_children;
+      } else {
+        header = row.kind == SidebarRowKind::kFolder ? &row : nullptr;
+        if (header)
+          header->visible_children = 0;
+      }
+    }
+  }
+
+  static std::wstring FolderStatus(bool collapsed, size_t count) {
+    if (collapsed && !count)
+      return L"Collapsed";
+    return (collapsed ? L"Partially expanded, " : L"Expanded, ") +
+           std::to_wstring(count) + (collapsed ? L" open" : L"") +
+           (count == 1 ? L" pin" : L" pins");
+  }
 
   void DispatchPinnedAction(PinnedSidebarAction action, std::string_view id,
                             uint64_t ticket) {
@@ -3369,9 +3399,12 @@ class SidebarSpaces {
       const auto& control = controls_[i];
       if (row.kind == SidebarRowKind::kFolder && row.id == id && row.ticket &&
           control.button)
-        return FolderPreview::Source{row.id, row.ticket, control.button,
+        return FolderPreview::Source{row.id,
+                                     row.ticket,
+                                     control.button,
                                      control.folder_label,
-                                     control.folder_title};
+                                     control.folder_title,
+                                     row.collapsed};
     }
     return std::nullopt;
   }
@@ -3756,7 +3789,114 @@ class SidebarSpaces {
                         reuse);
   }
 
+  // Compare only child rows of a retained header whose disclosure changed.
+  // Metadata, live children that stay visible and the whole Pins section
+  // never become decorative copies or interrupt keyboard traversal.
+  struct FolderChange {
+    size_t header, child, offset;
+  };
+  static std::vector<FolderChange> ChangedFolderRows(
+      const std::vector<Row>& expanded,
+      const std::vector<Row>& collapsed) {
+    std::vector<FolderChange> changes;
+    for (size_t index = 0; index < expanded.size(); ++index) {
+      const auto& folder = expanded[index];
+      if (folder.kind != SidebarRowKind::kFolder || folder.collapsed ||
+          !folder.visible_children)
+        continue;
+      const auto header = std::ranges::find(collapsed, folder.id, &Row::id);
+      if (header == collapsed.end() ||
+          header->kind != SidebarRowKind::kFolder || !header->collapsed)
+        continue;
+      const auto children = std::span(collapsed).subspan(
+          static_cast<size_t>(header - collapsed.begin()) + 1,
+          header->visible_children);
+      for (size_t offset = 0; offset < folder.visible_children; ++offset) {
+        const auto child = index + offset + 1;
+        if (std::ranges::find(children, expanded[child].id, &Row::id) ==
+            children.end())
+          changes.push_back(
+              {static_cast<size_t>(header - collapsed.begin()), child, offset});
+      }
+    }
+    return changes;
+  }
+
+  struct FolderMotionRow {
+    Grid root;
+    bool exiting;
+  };
+  std::vector<FolderMotionRow> folder_rows_;
+  CompositionTarget::Rendering_revoker folder_rendering_;
+
+  void PaintFolderRows(double progress) {
+    for (const auto& row : folder_rows_) {
+      const double fraction = row.exiting ? 1 - progress : progress;
+      row.root.Height(appearance::kTabRowHeight * fraction);
+      row.root.Margin({16, 0, 0, -rows_.Spacing() * (1 - fraction)});
+      row.root.Opacity(fraction);
+    }
+  }
+
+  void FinishFolderRows() {
+    if (folder_rows_.empty())
+      return;
+    folder_rendering_.revoke();
+    PaintFolderRows(1);
+    const auto finished = std::exchange(folder_rows_, {});
+    for (const auto& row : finished) {
+      uint32_t index = 0;
+      if (row.exiting && rows_.Children().IndexOf(row.root, index))
+        rows_.Children().RemoveAt(index);
+    }
+    ApplyRowMotion();
+    QueueScrollRefresh();
+  }
+
+  void PrepareFolderRows(const std::vector<Row>& previous,
+                         std::vector<UIElement>& elements) {
+    for (const auto& change : ChangedFolderRows(last_, previous))
+      folder_rows_.push_back({controls_[change.child].root, false});
+    for (const auto& change : ChangedFolderRows(previous, last_)) {
+      const auto header = std::ranges::find(
+          elements, controls_[change.header].button.as<UIElement>());
+      if (header == elements.end())
+        continue;
+      // Outgoing decorations are never the retired interactive controls.
+      const auto& row = previous[change.child];
+      RowControls visual;
+      const auto root = TabRow(row, visual, false);
+      RefreshTabVisual(row, visual, false);
+      MakeDragVisualInert(root);
+      elements.insert(
+          header + 1 +
+              std::min(change.offset,
+                       static_cast<size_t>(elements.end() - header - 1)),
+          root);
+      folder_rows_.push_back({root, true});
+    }
+    if (folder_rows_.empty())
+      return;
+    SidebarRowTransitions(rows_, false);
+    PaintFolderRows(0);
+    using Clock = std::chrono::steady_clock;
+    folder_rendering_ = CompositionTarget::Rendering(
+        auto_revoke, [this, weak = std::weak_ptr<int>(lifetime_),
+                      start = Clock::now()](auto&&, auto&&) {
+          if (weak.expired())
+            return;
+          const auto elapsed =
+              std::chrono::duration<double, std::milli>(Clock::now() - start)
+                  .count();
+          if (elapsed >= FolderGeometry::duration_ms)
+            FinishFolderRows();
+          else
+            PaintFolderRows(FolderGeometry::progress(0, 1, elapsed));
+        });
+  }
+
   void SettleFolderIcons() {
+    FinishFolderRows();
     for (const auto& control : controls_)
       if (control.folder_icon)
         SidebarIcons::PresentFolder(control.folder_icon,
@@ -3811,7 +3951,8 @@ class SidebarSpaces {
   }
 
   void ApplyRowMotion() {
-    const bool reposition = !(drag_ && drag_->started) && returning_.empty();
+    const bool reposition = folder_rows_.empty() &&
+                            !(drag_ && drag_->started) && returning_.empty();
     SidebarRowTransitions(rows_, reposition, false);
     SidebarRowTransitions(essentials_, reposition, false);
     SidebarRowTransitions(content_, false);
@@ -4174,7 +4315,7 @@ class SidebarSpaces {
         auto folder = FolderButton(row, false);
         RowControls visual;
         RefreshDisclosure(row, visual, folder, false, false);
-        visual.folder_icon->fill.Color(source.folder_surface_);
+        visual.folder_icon->Palette(style_.primary(), source.folder_surface_);
         if (current.folder_icon)
           SidebarIcons::FreezeFolder(current.folder_icon, visual.folder_icon);
         rows.Children().Append(folder);
@@ -7480,6 +7621,7 @@ class SidebarSpaces {
   }
 
   void StartDragRow(size_t source) {
+    FinishFolderRows();
     const auto drag_trace_lifetime = std::weak_ptr<int>(lifetime_);
     const auto drag_trace = [this, drag_trace_lifetime](unsigned stage,
                                                         unsigned kind = 0) {
@@ -8208,12 +8350,16 @@ class SidebarSpaces {
         break;
       case SidebarRowKind::kFolder:
         Name(button, hstring(row.title));
-        if (manager_menu_)
+        // A bound manager uses the same validated inline editor as the
+        // sidebar. Only the legacy, unbound manager needs a form menu.
+        if (manager_menu_ && !folder_preview_->bound())
           button.ContextFlyout(manager_menu_(row.id, button));
+        else if (button.ContextFlyout())
+          button.ContextFlyout(nullptr);
         UpdateFolderBrushes(row, control);
         RefreshDisclosure(row, control, button, false);
         Automation::AutomationProperties::SetItemStatus(
-            button, row.collapsed ? L"Collapsed" : L"Expanded");
+            button, hstring(FolderStatus(row.collapsed, row.visible_children)));
         return;
       case SidebarRowKind::kEssential: {
         if (integration_query_ && pinned() && !manager_menu_) {

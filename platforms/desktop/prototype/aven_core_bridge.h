@@ -176,6 +176,8 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
   AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
+  // Only folder detail and Spaces Manager header rows.
+  AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
 };
 
@@ -1218,6 +1220,39 @@ typedef void (*AvenCoreWorkspaceVisitor)(void* context,
 void aven_core_workspace_visit(AvenCoreWorkspaceHandle workspace,
                                void* context,
                                AvenCoreWorkspaceVisitor visitor);
+
+// Optional Spaces Manager projection with live pins in accessible columns.
+int32_t aven_core_workspace_visit_spaces_manager_with_pages(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    void*,
+    AvenCoreSpacesManagerColumnVisitor,
+    AvenCoreSpacesManagerRowVisitor,
+    AvenCoreSpacesManagerProfileVisitor,
+    AvenCoreSpacesManagerSplitVisitor,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    void* pages,
+    AvenCoreTabLoaded loaded);
+
+// Optional paired projections. Both borrow the same type of live-page
+// predicate synchronously, without retaining the host or changing disclosure.
+// The sidebar visitor emits ordinary workspace rows with open folder pins.
+void aven_core_workspace_visit_sidebar(AvenCoreWorkspaceHandle workspace,
+                                       AvenCoreRegularWindowHandle child,
+                                       void* pages,
+                                       AvenCoreTabLoaded loaded,
+                                       void* context,
+                                       AvenCoreWorkspaceVisitor visitor);
+char* aven_core_workspace_sidebar_shortcut_intent(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* command,
+    const char* selected,
+    int32_t context_flags,
+    int32_t library,
+    void* pages,
+    AvenCoreTabLoaded loaded);
 
 // Optional folder snapshot. The exact registered regular owner must still have
 // expected_space/profile selected. Query never saves, selects, expands rows or

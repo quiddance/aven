@@ -98,7 +98,7 @@ class LibraryView {
     KeyboardAccelerator escape;
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
-      if (!open() || composing())
+      if (!open() || composing() || FolderEditor())
         return;
       args.Handled(true);
       Dismiss();
@@ -282,7 +282,7 @@ class LibraryView {
         true);
     root_.PreviewKeyDown(
         [this, life](auto&&, const Input::KeyRoutedEventArgs& args) {
-          if (!life.expired() && CancelReturn() &&
+          if (!life.expired() && !FolderEditor() && CancelReturn() &&
               args.Key() == Windows::System::VirtualKey::Escape)
             args.Handled(true);
         });
@@ -364,6 +364,11 @@ class LibraryView {
   }
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
+  }
+  const FolderPreview* FolderEditor() const {
+    return open() && section_ == LibrarySection::kSpaces
+               ? spaces_manager_.FolderEditor()
+               : nullptr;
   }
   bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }

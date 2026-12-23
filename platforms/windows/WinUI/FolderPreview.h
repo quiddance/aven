@@ -24,6 +24,7 @@
 #include <winrt/Windows.System.h>
 
 #include "../chromium/pinned_folder_bridge.h"
+#include "IconPicker.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
 
@@ -39,6 +40,7 @@ class FolderPreview {
     Button button{nullptr};
     Grid label{nullptr};
     TextBlock title{nullptr};
+    bool collapsed = false;
   };
   using Lookup = std::function<std::optional<Source>(std::string_view)>;
   using Available = std::function<bool(bool interactive)>;
@@ -185,6 +187,11 @@ class FolderPreview {
   bool editing() const {
     return phase_ == Phase::kRename || phase_ == Phase::kIcon;
   }
+  TextBox EditField() const {
+    if (composing_ || !editing())
+      return nullptr;
+    return phase_ == Phase::kRename ? rename_ : icon_input_;
+  }
   bool active() const { return phase_ != Phase::kIdle; }
   bool CanYieldToSwipe() const {
     return phase_ == Phase::kPreview && !menu_ && !intent_ && !closing_ &&
@@ -199,6 +206,10 @@ class FolderPreview {
           return true;
     }
     if (dialog_ && phase_ == Phase::kIcon) {
+      if (session_ && icon_picker_ && icon_input_ == icon_picker_->emoji &&
+          icon_picker_->view.XamlRoot() == root_ &&
+          icon_picker_->OwnsEmojiPopup(child))
+        return true;
       DependencyObject current = dialog_;
       while (current) {
         if (current == child)
@@ -221,9 +232,9 @@ class FolderPreview {
         (!closing_ || phase_ != Phase::kPreview || !popup_.IsOpen()))
       return false;
     const auto source = source_(folder);
-    return source && source->ticket == ticket &&
-           source->button == anchor_.get() && source->button.IsLoaded() &&
-           source->button.IsEnabled() &&
+    return source && (phase_ != Phase::kPreview || source->collapsed) &&
+           source->ticket == ticket && source->button == anchor_.get() &&
+           source->button.IsLoaded() && source->button.IsEnabled() &&
            source->button.Visibility() == Visibility::Visible &&
            source->button.XamlRoot() == root_;
   }
@@ -234,16 +245,24 @@ class FolderPreview {
   }
 
   void Hover(const Source& source, bool inside) {
-    if (!bound() || editing() || phase_ == Phase::kMenu || intent_)
+    // An expanded neighbour must not cancel a collapsed header's close.
+    if (!source.collapsed || !bound() || editing() || phase_ == Phase::kMenu ||
+        intent_)
       return;
     StopHover();
     if (inside) {
       if (phase_ == Phase::kPreview && folder_ == source.id && !closing_)
         return;
       Schedule(source, 450, true);
-    } else if (phase_ == Phase::kPreview && folder_ == source.id &&
-               !in_panel_) {
-      Schedule(source, 180, false);
+    } else if (phase_ == Phase::kPreview && !closing_ && !in_panel_) {
+      // Crossing a second header briefly cancels its pending open. Close
+      // the still-visible preview against its own current anchor instead.
+      const auto current = source_(folder_);
+      if (current && current->collapsed && current->ticket == header_ticket_ &&
+          current->button == anchor_.get())
+        Schedule(*current, 180, false);
+      else
+        Abort(false);
     }
   }
 
@@ -257,7 +276,7 @@ class FolderPreview {
       return;
     if (!Query(source, Phase::kMenu))
       return;
-    if (!Ready()) {
+    if ((data_->rows.front().flags & kPinnedFolderManaged) || !Ready()) {
       Abort(false);
       return;
     }
@@ -372,8 +391,8 @@ class FolderPreview {
     if (!active())
       return;
     const auto source = source_(folder_);
-    if (!source || source->button != anchor_.get() ||
-        source->ticket != header_ticket_)
+    if (!source || (phase_ == Phase::kPreview && !source->collapsed) ||
+        source->button != anchor_.get() || source->ticket != header_ticket_)
       Abort(false);
   }
 
@@ -508,11 +527,13 @@ class FolderPreview {
         if ((header ? row.kind != PinnedFolderRowKind::kFolder
                     : row.kind != PinnedFolderRowKind::kMember) ||
             (header &&
-             ((row.flags & ~kPinnedFolderCollapsed) || *row.url ||
-              row.has_visited || row.favicon_available || row.live_image_size ||
-              row.saved_image_size || *row.return_url)) ||
-            (!header && ((row.flags & kPinnedFolderCollapsed) ||
-                         !(row.flags & kPinnedFolderPinned))) ||
+             ((row.flags & ~(kPinnedFolderCollapsed | kPinnedFolderManaged)) ||
+              *row.url || row.has_visited || row.favicon_available ||
+              row.live_image_size || row.saved_image_size ||
+              *row.return_url)) ||
+            (!header &&
+             ((row.flags & (kPinnedFolderCollapsed | kPinnedFolderManaged)) ||
+              !(row.flags & kPinnedFolderPinned))) ||
             std::ranges::any_of(
                 rows, [&](const Item& item) { return item.id == row.id; })) {
           invalid = true;
@@ -654,8 +675,12 @@ class FolderPreview {
     Abort(false);
     if (previous_life.expired() || previous_binding.expired())
       return;
-    if (!Query(source, Phase::kPreview))
+    if (!source.collapsed || !Query(source, Phase::kPreview))
       return;
+    if (!(data_->rows.front().flags & kPinnedFolderCollapsed)) {
+      Abort(false);
+      return;
+    }
     if (visual_generation_ == UINT64_MAX) {
       Abort(false);
       return;
@@ -766,6 +791,21 @@ class FolderPreview {
       timer_.Stop();
     timer_tick_.revoke();
   }
+  void FinishHover(const std::string& id,
+                   uint64_t ticket,
+                   const Button& anchor,
+                   bool open) {
+    const auto source = source_(id);
+    if (open && anchor && source && source->ticket == ticket &&
+        source->button == anchor && source->collapsed) {
+      Open(*source);
+      return;
+    }
+    // A replacement header can disappear, expand or change identity during
+    // the delay. Its cancelled open must still retire the previous preview.
+    if (phase_ == Phase::kPreview && !intent_ && !in_panel_ && !closing_)
+      Close(true);
+  }
   void Schedule(const Source& source, int delay, bool open) {
     const auto queue = source.button.DispatcherQueue();
     if (!queue)
@@ -785,14 +825,8 @@ class FolderPreview {
                                             id, ticket, open](auto&&, auto&&) {
       if (weak.expired() || binding.expired() || serial != hover_serial_)
         return;
-      const auto source = source_(id);
-      if (!source || source->ticket != ticket || source->button != anchor.get())
-        return;
       try {
-        if (open)
-          Open(*source);
-        else if (!in_panel_)
-          Close(true);
+        FinishHover(id, ticket, anchor.get(), open);
       } catch (const hresult_error&) {
         if (!weak.expired() && !binding.expired()) {
           Abort(false);
@@ -1054,6 +1088,32 @@ class FolderPreview {
     session_ = 0;
     Close(false);
   }
+  // An accepted edit may synchronously republish rows and retire this
+  // session. Resolve the header again after the editor has unmounted.
+  void RestoreHeader(const std::string& id) {
+    panel_.DispatcherQueue().TryEnqueue(
+        [this, weak = Weak(), binding = Binding(), generation = serial_, id] {
+          if (weak.expired() || binding.expired() || generation != serial_ ||
+              active() || GetForegroundWindow() != owner_ || !available_ ||
+              !available_(true))
+            return;
+          const auto source = source_(id);
+          if (source && source->button.IsLoaded() &&
+              source->button.IsEnabled() &&
+              source->button.Visibility() == Visibility::Visible)
+            source->button.Focus(FocusState::Programmatic);
+        });
+  }
+
+  void CancelHeaderEdit() {
+    const auto id = folder_;
+    const auto weak = Weak();
+    const auto binding = Binding();
+    Abort(false);
+    if (!weak.expired() && !binding.expired())
+      RestoreHeader(id);
+  }
+
   void Rename() {
     const auto source = source_(folder_);
     if (!source || !source->label || !source->title || !Ready()) {
@@ -1061,43 +1121,45 @@ class FolderPreview {
       return;
     }
     phase_ = Phase::kRename;
-    rename_ = TextBox();
-    rename_.Text(data_->rows[0].title);
-    rename_.FontSize(13);
-    rename_.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
-    rename_.BorderThickness({0, 0, 0, 0});
-    rename_.Padding({0, 0, 0, 0});
-    rename_.Background(style_.clear());
-    Name(rename_, hstring(L"Rename " + data_->rows[0].title));
+    rename_ = style_.InlineTitle(hstring(data_->rows[0].title),
+                                 source->title.FontWeight());
     WatchComposition(rename_, Phase::kRename);
     const auto weak = Weak();
     const auto binding = Binding();
     const auto serial = serial_;
-    rename_.KeyDown([this, weak, binding, serial](
-                        auto&&, const Input::KeyRoutedEventArgs& args) {
+    // Attach before requesting focus. Handle edit keys before the TextBox
+    // consumes Escape or Enter, but leave composition to the input method.
+    rename_.Loaded([this, weak, binding, serial](auto&&, auto&&) {
+      if (weak.expired() || binding.expired() || serial != serial_ ||
+          phase_ != Phase::kRename)
+        return;
+      const auto input = rename_;
+      if (input.Focus(FocusState::Programmatic))
+        input.SelectAll();
+    });
+    rename_.PreviewKeyDown([this, weak, binding, serial](
+                               auto&&, const Input::KeyRoutedEventArgs& args) {
       if (weak.expired() || binding.expired() || serial != serial_ ||
           composing_)
         return;
       if (args.Key() == Windows::System::VirtualKey::Enter) {
+        args.Handled(true);
         Save(PinnedFolderEdit::kRename, rename_.Text());
-        args.Handled(true);
       } else if (args.Key() == Windows::System::VirtualKey::Escape) {
-        Abort(true);
         args.Handled(true);
+        CancelHeaderEdit();
       }
     });
     rename_.LostFocus([this, weak, binding, serial](auto&&, auto&&) {
       if (!weak.expired() && !binding.expired() && serial == serial_ &&
           phase_ == Phase::kRename && !committing_ && !composing_)
-        Save(PinnedFolderEdit::kRename, rename_.Text());
+        Save(PinnedFolderEdit::kRename, rename_.Text(), false);
     });
     Grid::SetColumn(rename_, 1);
     source->title.Visibility(Visibility::Collapsed);
-    source->label.Children().Append(rename_);
     rename_host_ = make_weak(source->label);
     rename_title_ = make_weak(source->title);
-    rename_.Focus(FocusState::Programmatic);
-    rename_.SelectAll();
+    source->label.Children().Append(rename_);
     if (!weak.expired() && !binding.expired() && serial == serial_)
       changed_();
   }
@@ -1125,39 +1187,12 @@ class FolderPreview {
     StackPanel content;
     content.Width(298);
     content.Spacing(18);
-    Grid icons;
-    icons.RowSpacing(8);
-    icons.ColumnSpacing(8);
-    for (int i = 0; i < 6; ++i)
-      icons.ColumnDefinitions().Append(ColumnDefinition());
-    const wchar_t* symbols[] = {L"📁", L"💻", L"🛠️",  L"📚", L"🌿", L"🏠",
-                                L"💼", L"🎨", L"🎮", L"🎵", L"⭐️", L"🔖",
-                                L"🧪", L"💬", L"📰", L"✈️",  L"🍿", L"🛒"};
-    for (size_t i = 0; i < std::size(symbols); ++i) {
-      if (i % 6 == 0)
-        icons.RowDefinitions().Append(RowDefinition());
-      auto button = style_.MakeButton(symbols[i], true);
-      button.Width(40);
-      button.Height(40);
-      TextBlock label;
-      label.Text(symbols[i]);
-      label.FontSize(24);
-      button.Content(label);
-      button.Click([this, weak, binding, serial, value = hstring(symbols[i])](
-                       auto&&, auto&&) {
-        if (!weak.expired() && !binding.expired() && serial == serial_)
-          icon_input_.Text(value);
-      });
-      Grid::SetColumn(button, static_cast<int>(i % 6));
-      Grid::SetRow(button, static_cast<int>(i / 6));
-      icons.Children().Append(button);
-    }
-    content.Children().Append(icons);
-    icon_input_ = TextBox();
-    icon_input_.Text(data_->rows[0].icon);
-    Name(icon_input_, L"Custom folder icon");
+    icon_picker_ =
+        IconPicker::Create(data_->rows[0].icon, L"Use Default", L"folder");
+    icon_input_ = icon_picker_->emoji;
+    icon_input_.TabIndex(0);
     WatchComposition(icon_input_, Phase::kIcon);
-    content.Children().Append(icon_input_);
+    content.Children().Append(icon_picker_->view);
     icon_error_ = TextBlock();
     icon_error_.TextWrapping(TextWrapping::Wrap);
     Automation::AutomationProperties::SetLiveSetting(
@@ -1173,7 +1208,7 @@ class FolderPreview {
           args.Cancel(true);
           if (!weak.expired() && !binding.expired() && serial == serial_ &&
               !composing_)
-            Save(PinnedFolderEdit::kIcon, icon_input_.Text());
+            Save(PinnedFolderEdit::kIcon, icon_picker_->Value());
         });
     dialog.Opened([this, weak, binding, serial](auto&&, auto&&) {
       if (!weak.expired() && !binding.expired() && serial == serial_ &&
@@ -1190,7 +1225,7 @@ class FolderPreview {
     }
     if (!weak.expired() && !binding.expired() && serial == serial_) {
       dialog_ = nullptr;
-      Abort(true);
+      CancelHeaderEdit();
     }
   }
 
@@ -1202,7 +1237,7 @@ class FolderPreview {
     const auto end = value.find_last_not_of(L" \t\r\n");
     return value.substr(begin, end - begin + 1);
   }
-  void Save(PinnedFolderEdit edit, const hstring& draft) {
+  void Save(PinnedFolderEdit edit, const hstring& draft, bool restore = true) {
     if (committing_ || composing_ || !Ready())
       return;
     const auto value = Trim(draft);
@@ -1214,15 +1249,23 @@ class FolderPreview {
     const auto binding = Binding();
     const auto serial = serial_;
     const auto api = api_;
+    const auto id = folder_;
     committing_ = true;
     const auto result =
         api.edit(api.context, owner_, session_, edit, value.c_str());
-    if (weak.expired() || binding.expired() || serial != serial_)
+    if (weak.expired() || binding.expired())
       return;
-    committing_ = false;
+    if (serial != serial_ && result != PinnedFolderEditResult::kDone)
+      return;
+    if (serial == serial_)
+      committing_ = false;
     switch (result) {
       case PinnedFolderEditResult::kDone:
-        Abort(false);
+        if (serial == serial_)
+          Abort(false);
+        if (restore && !weak.expired() && !binding.expired() &&
+            edit != PinnedFolderEdit::kRemoveKeepPins)
+          RestoreHeader(id);
         return;
       case PinnedFolderEditResult::kRetry:
         Error(edit, L"Could not save this folder. Try again.");
@@ -1268,17 +1311,17 @@ class FolderPreview {
     const auto weak = Weak();
     const auto binding = Binding();
     const auto serial = serial_;
-    icon_input_.TextChanged([this, weak, binding, serial,
-                             field = make_weak(icon_input_)](auto&&, auto&&) {
+    icon_picker_->changed = [this, weak, binding, serial,
+                             field = make_weak(icon_input_)] {
       if (!weak.expired() &&
           CompositionCurrent(field.get(), binding, serial, Phase::kIcon))
         RefreshIconSave();
-    });
+    };
   }
   void RefreshIconSave() {
     if (phase_ == Phase::kIcon && dialog_ && icon_input_)
       dialog_.IsPrimaryButtonEnabled(!composing_ &&
-                                     !Trim(icon_input_.Text()).empty());
+                                     !Trim(icon_picker_->Value()).empty());
   }
   void CompositionChanged(const weak_ref<TextBox>& field,
                           const std::weak_ptr<int>& binding,
@@ -1440,6 +1483,7 @@ class FolderPreview {
       dialog.Hide();
     }
     icon_input_ = nullptr;
+    icon_picker_.reset();
     icon_error_ = nullptr;
     rename_host_ = {};
     rename_title_ = {};
@@ -1573,6 +1617,7 @@ class FolderPreview {
   TextBlock empty_;
   TranslateTransform offset_;
   MenuFlyout menu_{nullptr};
+  std::shared_ptr<IconPicker> icon_picker_;
   TextBox rename_{nullptr}, icon_input_{nullptr};
   TextBlock icon_error_{nullptr};
   weak_ref<Grid> rename_host_;

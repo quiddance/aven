@@ -55,11 +55,11 @@ public enum BrowserCommandIntent: Equatable {
 
 extension Workspace {
     package func commandIntent(
-        _ command: BrowserCommand, context: BrowserCommandContext, isPrivate: Bool
+        _ command: BrowserCommand, context: BrowserCommandContext, isPrivate: Bool, openTabIDs: Set<UUID> = []
     ) -> BrowserCommandIntent {
         guard (!isPrivate || !command.requiresRegularWorkspace), let index = spaceIndex(selectedSpaceID)
         else { return .none }
-        switch navigationShortcut(command, selectedTab: context.selectedTab) {
+        switch navigationShortcut(command, selectedTab: context.selectedTab, openTabIDs: openTabIDs) {
         case .tab(let id): return id.map(BrowserCommandIntent.selectTab) ?? .none
         case .space(let id, let focus): return .selectSpace(id, focus: focus)
         case .unavailable: return .none

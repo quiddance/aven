@@ -4202,42 +4202,67 @@ struct SidebarSpacesTest {
     const auto close_value = [](float a, float b) {
       return std::abs(a - b) < 0.001f;
     };
-    Check(visual->root.Width() == 22 && visual->root.Height() == 22 &&
-              visual->back.Glyph() == L"\uE8B7" &&
+    Check(visual->root.Width() == 22 && visual->root.Height() == 24 &&
+              visual->back.Data()
+                      .as<PathGeometry>()
+                      .Figures()
+                      .GetAt(0)
+                      .Segments()
+                      .Size() == 9 &&
               visual->front.StrokeThickness() == 1.5 &&
               visual->front.StrokeLineJoin() == PenLineJoin::Round &&
               visual->figure.IsClosed() &&
               visual->figure.Segments().Size() == 8 &&
               visual->badge.Children().Size() == 0 &&
-              close_value(visual->figure.StartPoint().X, 3.32f) &&
-              close_value(visual->figure.StartPoint().Y, 7.48f) &&
-              visual->back.Opacity() == 1 && visual->badge_offset.Y() == 2,
+              close_value(visual->figure.StartPoint().X, 3.82f) &&
+              close_value(visual->figure.StartPoint().Y, 7.2f) &&
+              visual->back_stroke.Opacity() == 1 &&
+              close_value(visual->mark_projection.Matrix().OffsetY -
+                              visual->front_projection.Matrix().OffsetY,
+                          2.5f),
           "Closed folder lost the authored front/outline endpoint");
     Inert(visual->root);
+    Check(
+        Automation::AutomationProperties::GetItemStatus(button) == L"Collapsed",
+        "A closed folder must expose its disclosure status");
     rows[1].collapsed = false;
     publish();
     sidebar.SettleFolderIcons();
+    Check(Automation::AutomationProperties::GetItemStatus(button) ==
+              L"Expanded, 0 pins",
+          "An open empty folder must expose its child count");
     Check(retained() && visual->expanded && !visual->motion &&
-              close_value(visual->figure.StartPoint().X, 1.56f) &&
-              close_value(visual->figure.StartPoint().Y, 9.68f) &&
-              close_value(visual->top_right.Point2().X, 22.44f) &&
-              close_value(visual->top_right.Point2().Y, 11.68f) &&
-              close_value(static_cast<float>(visual->back.Opacity()), 0.55f) &&
-              visual->badge_offset.Y() == 3 && actions == 0,
+              close_value(visual->figure.StartPoint().X, 7.0f) &&
+              close_value(visual->figure.StartPoint().Y, 10.32f) &&
+              close_value(visual->top_right.Point2().X, 23.54f) &&
+              close_value(visual->top_right.Point2().Y, 11.82f) &&
+              visual->back_stroke.Opacity() == 0.75 &&
+              visual->back_projection.Matrix().M21 > 0 &&
+              visual->mark_projection.Matrix().M21 < 0 &&
+              visual->front_projection.Matrix().M11 == 0.94 && actions == 0,
           "Expanded folder lost its immediate endpoint or changed identity");
     const std::pair<const wchar_t*, const wchar_t*> symbols[] = {
-        {L"💻", L"\uE943"}, {L"👨‍💻", L"\uE943"}, {L"🔖", L"\uE8A4"},
-        {L"🛠️", L"\uE90F"},  {L"🔧", L"\uE90F"},          {L"⚡", L"\uE8B2"},
-        {L"⚡️", L"\uE8B2"}, {L"🎬", L"\uE945"},          {L"🎵", L"\uE8D6"},
-        {L"⭐", L"\uE735"}, {L"🌟", L"\uE735"},
+        {L"💻", L"chevron.left.forwardslash.chevron.right"},
+        {L"👨‍💻", L"chevron.left.forwardslash.chevron.right"},
+        {L"🔖", L"bookmark.fill"},
+        {L"🛠️", L"wrench.and.screwdriver.fill"},
+        {L"🔧", L"wrench.and.screwdriver.fill"},
+        {L"⚡", L"bolt.fill"},
+        {L"⚡️", L"bolt.fill"},
+        {L"🎬", L"film"},
+        {L"🎵", L"music.note"},
+        {L"⭐", L"star.fill"},
+        {L"🌟", L"star.fill"},
     };
-    for (const auto& [symbol, glyph] : symbols) {
+    for (const auto& [symbol, key] : symbols) {
       rows[1].icon = symbol;
       publish();
-      Check(
-          retained() && visual->badge.Children().Size() == 1 &&
-              visual->badge.Children().GetAt(0).as<FontIcon>().Glyph() == glyph,
-          "Folder semantic symbol did not use the native Windows glyph");
+      Check(retained() && visual->badge.Children().Size() == 1,
+            "Folder badge missing");
+      const auto badge = visual->badge.Children().GetAt(0).as<FontIcon>();
+      Check(badge.Glyph() == icons::FontGlyph(key, true) &&
+                badge.FontSize() == 12,
+            "Folder badge lost its shared bold icon");
       Inert(visual->root);
     }
     rows[1].icon = L"🧭";
@@ -4251,16 +4276,15 @@ struct SidebarSpacesTest {
     style.Apply({255, 255, 255, 255}, true);
     sidebar.ApplyTheme({255, 0, 0, 0});
     Check(retained() && visual->badge.Children().GetAt(0) == mark &&
-              visual->fill.Color() == Windows::UI::Color{204, 0, 0, 0} &&
+              visual->fill.Color() == Windows::UI::Color{255, 0, 0, 0} &&
               visual->front.Stroke().as<SolidColorBrush>().Color() ==
                   style.primary().Color() &&
               actions == 0,
           "Folder theme refresh replaced resources or retained stale colors");
-    visual->figure.StartPoint({4, 8});
-    visual->back.Opacity(0.7);
-    visual->badge_offset.Y(2.4);
-    const double source_opacity = visual->back.Opacity();
-    const double source_offset = visual->badge_offset.Y();
+    visual->Paint(0.4);
+    const auto start = visual->figure.StartPoint();
+    const auto projection = visual->mark_projection.Matrix();
+    const double source_opacity = visual->back_stroke.Opacity();
     sidebar.SnapshotSpace();
     const auto snapshot = sidebar.outgoing_space_.Child().as<StackPanel>();
     const auto copied_rows = snapshot.Children()
@@ -4275,21 +4299,24 @@ struct SidebarSpacesTest {
     const auto icon = copy.Content().as<Grid>().Children().GetAt(0).as<Grid>();
     const auto front =
         icon.Children().GetAt(1).as<Microsoft::UI::Xaml::Shapes::Path>();
+    const auto back =
+        icon.Children().GetAt(0).as<Microsoft::UI::Xaml::Shapes::Path>();
+    visual->Paint(0.8);
     Check(copy != button && icon != visual->root && front.Fill() != fill &&
               front.Data().as<PathGeometry>().Figures().GetAt(0).StartPoint() ==
-                  Windows::Foundation::Point{4, 8} &&
-              icon.Children().GetAt(0).Opacity() == source_opacity &&
+                  start &&
+              back.Stroke().Opacity() == source_opacity &&
               icon.Children()
                       .GetAt(2)
                       .RenderTransform()
-                      .as<TranslateTransform>()
-                      .Y() == source_offset &&
+                      .as<MatrixTransform>()
+                      .Matrix() == projection &&
               actions == 0,
           "Outgoing folder did not freeze the current visual independently");
     Inert(snapshot);
     sidebar.CancelMotion();
     Check(retained() && !visual->motion &&
-              close_value(visual->figure.StartPoint().X, 1.56f) && actions == 0,
+              close_value(visual->figure.StartPoint().X, 7.0f) && actions == 0,
           "Folder motion cancellation did not settle without a command");
   }
 
@@ -4929,7 +4956,18 @@ struct SidebarSpacesTest {
       Check(!candidate.Valid(folder),
             "Invalid borrowed folder row was admitted");
     };
+    auto managed = header;
+    managed.flags |= kPinnedFolderManaged;
+    FolderPreview::Snapshot managed_snapshot;
+    managed_snapshot.Append(managed);
+    managed_snapshot.Append(row);
+    Check(managed_snapshot.Valid(folder) &&
+              !FolderPreview::SameScope(snapshot, managed_snapshot),
+          "Changing folder ownership must retire the old header session");
     auto invalid = row;
+    invalid.flags |= kPinnedFolderManaged;
+    refuses(invalid);
+    invalid = row;
     invalid.flags &= ~kPinnedFolderPinned;
     refuses(invalid);
     invalid = row;
@@ -5091,9 +5129,10 @@ struct SidebarSpacesTest {
     const auto begin = [&] {
       editor.phase_ = FolderPreview::Phase::kIcon;
       editor.dialog_ = ContentDialog();
-      editor.icon_input_ = TextBox();
-      editor.icon_input_.Text(L"⭐");
-      editor.dialog_.Content(editor.icon_input_);
+      editor.icon_picker_ =
+          IconPicker::Create(L"⭐", L"Use Default", L"folder");
+      editor.icon_input_ = editor.icon_picker_->emoji;
+      editor.dialog_.Content(editor.icon_picker_->view);
       editor.WatchComposition(editor.icon_input_, FolderPreview::Phase::kIcon);
       editor.WatchIconDraft();
       editor.RefreshIconSave();

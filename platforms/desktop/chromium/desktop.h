@@ -476,10 +476,11 @@ class Desktop : public content::WebContentsDelegate {
     bool collapsed = false;
     uint64_t revision = 0, rows_revision = 0;
     std::vector<SidebarFolderMember> members;
-    bool manager = false;
+    bool manager = false, managed = false;
     bool operator==(const SidebarFolderSnapshot&) const = default;
     bool SameAuthority(const SidebarFolderSnapshot& other) const {
-      if (manager != other.manager || space != other.space || profile != other.profile || id != other.id ||
+      if (manager != other.manager || managed != other.managed ||
+          space != other.space || profile != other.profile || id != other.id ||
           selected != other.selected || collapsed != other.collapsed ||
           members.size() != other.members.size())
         return false;
@@ -1871,7 +1872,8 @@ class Desktop : public content::WebContentsDelegate {
   void BeginChildTabClose(content::WebContents* page,
                           bool prior_consent = false);
   bool IsCurrentSelectedClose(content::WebContents* page) const;
-  bool HasLiveTabInAnyWindow(std::string_view id) const;
+  bool HasLiveTabInAnyWindow(std::string_view id,
+                             bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)
   std::optional<SidebarFolderPage> CaptureSidebarFolderPage(
       const SidebarFolderSnapshot& snapshot,
@@ -1886,6 +1888,7 @@ class Desktop : public content::WebContentsDelegate {
   bool MatchesSelectedSidebarFolderMember(
       const SidebarFolderSelection& expected,
       bool restoring_here = false) const;
+  void QueueFolderProjectionUpdate();
   bool HasPendingTabRestore(std::string_view id) const;
   bool SavedPinPageAbsent(const std::string& id,
                           bool restoring_here = false) const;
@@ -2103,6 +2106,7 @@ class Desktop : public content::WebContentsDelegate {
   std::shared_ptr<ClearTabsRequest> clear_tabs_;
   std::set<std::string> glance_adoptions_;
   std::set<std::string, std::less<>> restoring_tab_ids_;
+  bool folder_projection_queued_ = false;
   bool glance_replacement_pending_ = false;
 #endif
   bool reconciling_regular_pages_ = false;

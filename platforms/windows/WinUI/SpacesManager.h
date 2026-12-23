@@ -49,10 +49,26 @@ class SpacesManager {
     columns_.Children().Append(create_column_);
     BuildLockedSurface();
     BindDragEvents();
+    const auto reposition = [this, life = std::weak_ptr<int>(lifetime_)](
+                                auto&&, auto&&) {
+      if (!life.expired())
+        ResizeFolderPreviews();
+    };
+    scroll_.ViewChanged(reposition);
+    root_.Loaded([this, life = std::weak_ptr<int>(lifetime_), reposition](
+                     auto&&, auto&&) {
+      if (life.expired())
+        return;
+      if (const auto xaml = root_.XamlRoot())
+        folder_resize_ = xaml.Changed(auto_revoke, reposition);
+      ResizeFolderPreviews();
+    });
     root_.Unloaded(
         [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
-          if (!life.expired())
-            DismissForms();
+          if (life.expired())
+            return;
+          folder_resize_.revoke();
+          DismissForms();
         });
     const auto refresh_theme = [this, life = std::weak_ptr<int>(lifetime_)](
                                    auto&&, auto&&) {
@@ -115,6 +131,15 @@ class SpacesManager {
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
+    // Dismiss even idle columns. They may still have a delayed hover open.
+    const auto ids = ordered_;
+    for (const auto& id : ids) {
+      const auto found = entries_.find(id);
+      if (found != entries_.end())
+        found->second->sidebar->FolderDismiss();
+      if (life.expired() || generation != form_generation_ || dialog != dialog_)
+        return;
+    }
     FinishDrag(false);
     ResetFormState();
     if (life.expired() || generation != form_generation_ || dialog != dialog_)
@@ -126,6 +151,7 @@ class SpacesManager {
   }
 
   void Layout(double width, double height) {
+    ResizeFolderPreviews();
     if (editor_)
       editor_->Layout(width, height, width, true);
   }
@@ -312,6 +338,15 @@ class SpacesManager {
       return false;
     FinishDrag(false);
     return true;
+  }
+
+  const FolderPreview* FolderEditor() const {
+    for (const auto& [id, column] : entries_) {
+      if (!column->locked && column->folder_bound)
+        if (const auto editor = column->sidebar->FolderEditor())
+          return editor;
+    }
+    return nullptr;
   }
 
   bool DismissModal() {
@@ -626,6 +661,7 @@ class SpacesManager {
       return std::ranges::find(order, entry.first) == order.end();
     });
     ordered_ = std::move(order);
+    ResizeFolderPreviews();
     for (const auto& id : ordered_) {
       auto& column = *entries_.at(id);
       column.header.ContextFlyout(SpaceMenu(id));
@@ -1082,6 +1118,19 @@ class SpacesManager {
     if (action)
       button.Click([action = std::move(action)](auto&&, auto&&) { action(); });
     return button;
+  }
+
+  void ResizeFolderPreviews() {
+    // Placement transforms the header into XamlRoot coordinates. A Library
+    // card or its scroll viewport is not the popup's available rectangle.
+    const auto xaml = root_.XamlRoot();
+    if (!xaml || !root_.IsLoaded())
+      return;
+    const auto size = xaml.Size();
+    for (const auto& [id, column] : entries_) {
+      if (column->folder_bound && !column->locked)
+        column->sidebar->FolderResize(size.Width, size.Height, true);
+    }
   }
 
   void PublishRows(Column& column) {
@@ -3577,6 +3626,7 @@ class SpacesManager {
   std::function<void()> manage_spaces_;
   std::function<void()> editor_layout_;
   Grid root_, locked_root_;
+  XamlRoot::Changed_revoker folder_resize_;
   StackPanel lock_body_;
   TextBlock lock_title_, lock_error_;
   PasswordBox lock_secret_;

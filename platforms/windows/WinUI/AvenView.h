@@ -507,6 +507,8 @@ class AvenView {
                          })),
                      true);
     root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      if (FolderEditor())
+        return;
       if (spaces_.CancelSpaceSwipe() && args.Key() == VirtualKey::Escape) {
         args.Handled(true);
         return;
@@ -702,6 +704,11 @@ class AvenView {
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
   }
+  const FolderPreview* FolderEditor() const {
+    if (const auto editor = spaces_.FolderEditor())
+      return editor;
+    return library_.FolderEditor();
+  }
   bool CanBrowserShortcut(std::string_view command) const {
     if (command_bar_.presented() &&
         (command == "zoomIn" || command == "zoomOut" || command == "resetZoom"))
@@ -715,6 +722,11 @@ class AvenView {
         !IsWindowEnabled(native_) || GetCapture() || command_bar_.composing() ||
         find_bar_.composing() || library_.composing())
       return false;
+    // Let WinUI route Escape to the inline field or the dialog. A folder
+    // edit is not a competing surface for its own validation callbacks.
+    if (const auto editor = FolderEditor())
+      return IsShortcutEditing(command) && !HasCompetingCommandSurface() &&
+             ShortcutHasTextFocus(editor->EditField());
     if (IsShortcutEditing(command))
       return true;
     if (command == "dismissFeature" || command == "closeTab")
@@ -734,8 +746,12 @@ class AvenView {
   bool PerformBrowserShortcut(std::string_view command) {
     if (!CanBrowserShortcut(command))
       return false;
-    if (IsShortcutEditing(command))
+    if (IsShortcutEditing(command)) {
+      // Dialog fields can live outside the main visual tree.
+      if (const auto editor = FolderEditor())
+        return PerformShortcutEditing(editor->EditField(), command);
       return PerformShortcutEditing(root_, command);
+    }
     if (command == "newTab") {
       Perform(Action::kNewTab);
       return true;
@@ -1619,6 +1635,8 @@ class AvenView {
       return;
     sidebar_drag_escape_installed_ = true;
     root_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
+      if (FolderEditor())
+        return;
       if (args.Key() == Windows::System::VirtualKey::Escape &&
           (library_.CancelSpacesDrag() || library_.HandleLockedSpaceEscape())) {
         args.Handled(true);
@@ -4362,8 +4380,8 @@ class AvenView {
           const bool flush_space_editor =
               space_shortcut && pinned_space_editor_ &&
               space_editor_.autosave() && space_editor_.presented();
-          if (command_bar_.composing() || unload_prompt_presented_ ||
-              naming_presented_ ||
+          if (FolderEditor() || command_bar_.composing() ||
+              unload_prompt_presented_ || naming_presented_ ||
               (editing_presented_ && !flush_space_editor) ||
               (flush_space_editor && space_editor_.composing()) ||
               recent_tabs_.open())

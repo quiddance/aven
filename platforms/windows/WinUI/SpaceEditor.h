@@ -18,41 +18,10 @@
 
 #include "BrowserBackground.h"
 #include "CommandScrim.h"
-#include "../../desktop/icons/space_icons.h"
+#include "IconPicker.h"
 #include "../../desktop/chromium/prepared_close.h"
 
 namespace aven::winui {
-
-using SpaceIconOption = icons::WideSpaceIcon;
-inline constexpr auto& kSpaceIcons = icons::kWideSpaceIcons;
-
-inline FrameworkElement SpaceIcon(std::wstring_view symbol,
-                                  const SolidColorBrush& foreground,
-                                  double size) {
-  const wchar_t* glyph =
-      icons::FontGlyph(symbol.empty() ? L"circle.fill" : symbol);
-  if (!glyph) {
-    const auto option = std::ranges::find_if(
-        kSpaceIcons, [symbol](const SpaceIconOption& candidate) {
-          const std::wstring_view name = candidate.symbol;
-          return name == symbol || (name.starts_with(symbol) &&
-                                    name.substr(symbol.size()) == L".fill");
-        });
-    if (option != kSpaceIcons.end())
-      glyph = icons::FontGlyph(option->symbol);
-  }
-  if (glyph) {
-    auto icon = Glyph(glyph, size);
-    icon.Foreground(foreground);
-    return icon;
-  }
-  TextBlock custom;
-  custom.Text(hstring(symbol));
-  custom.FontSize(size);
-  custom.Foreground(foreground);
-  custom.TextTrimming(TextTrimming::CharacterEllipsis);
-  return custom;
-}
 
 class SpaceEditor {
  public:
