@@ -1276,6 +1276,15 @@ class SettingsWindow {
       Build();
       Update(values);
       window_.Content(root_);
+      if (general_settings_) {
+        const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+        window_.Activated([this, life](auto&&, const auto& args) {
+          if (!life.expired() && general_settings_ &&
+              args.WindowActivationState() !=
+                  WindowActivationState::Deactivated)
+            general_settings_->RefreshDefaultBrowser();
+        });
+      }
       settings_header_->Attach(window_, root_);
       const auto theme_root = make_weak(root_);
       const auto theme_window = make_weak(window_);

@@ -1615,7 +1615,7 @@ Turning off the switch stops the crash subscription, cancels all outstanding rep
 
 The isolated pinned Windows General extension uses the existing shared Swift preference for **Show full URL in the address bar**. The primary window keeps its working sidebar position control and offers the full-URL switch when both preference functions and the optional owner-scoped Settings host are available. A regular child offers only the full-URL switch. Unsupported macOS General actions and Quick View controls remain outside this pinned surface. The existing native labels, scrolling layout, system palette and immediate control updates remain in use. Its own native build and browser replay remain pending. [Pinned Settings host](../platforms/windows/chromium/window.cc) · [Native Settings controls](../platforms/windows/WinUI/SettingsWindow.h) · [Shared persisted preference](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserPreferences.swift)
 
-Windows General follow-up, source prepared 30 November 2026: optional `AvenGetPinnedSettingsGeneralApi1` adds **Restore browsing windows when Aven opens** and **Make Default…** to the existing General pane, retaining sidebar/full-URL and existing optional Profiles/Search/Downloads controls. Restore reads the actual shared `restoreSession` preference, defaults on for older workspaces, saves through the existing shared preference effect and rereads the effective value. Turning it off clears retained tab navigation and uses the existing session/placement restore policy; it does not close the current pages. A failed write preserves the effective switch state and reports an inline polite error. **Make Default…** opens the Windows-owned Default Apps chooser; it does not claim to assign a handler or register Aven. Failure to launch that surface is reported inline. Missing optional explanatory status text does not disable otherwise working controls.
+Windows General follow-up, source prepared 30 November 2026: optional `AvenGetPinnedSettingsGeneralApi1` adds **Restore browsing windows when Aven opens** and **Make Default…** to the existing General pane, retaining sidebar/full-URL and existing optional Profiles/Search/Downloads controls. Restore reads the actual shared `restoreSession` preference, defaults on for older workspaces, saves through the existing shared preference effect and rereads the effective value. Turning it off clears retained tab navigation and uses the existing session/placement restore policy; it does not close the current pages. A failed write preserves the effective switch state and reports an inline polite error. **Make Default…** opens the Windows-owned Default Apps chooser. The later [installed-browser setup](#windows-installed-browser-and-activation--23-december-2026) registers the current executable before opening the chooser. Failure to launch that surface is reported inline. Missing optional explanatory status text does not disable otherwise working controls.
 
 The Windows navigation now uses stable identifiers for all ten planned sections rather than positional indexes. This slice renders General and its already bound Profiles pane; sections acquire a visible entry when their working adapter is connected. No blank sections, implementation-status copy, or inactive feature switches are added. Primary and eligible regular-child owners retain exact owner/context/thread/lifetime and action-time foreground checks. The private-window Settings route remains unavailable. Mac `AvenWindowController.showSettings` has no explicit private-entry guard and retains its own store/controller, while `AvenSettings` gates inaccessible profiles; that source difference does not authorize broadening the Windows route. Native control sizes, focus, scrolling, close keys, system appearance and reduced-motion behavior remain in use; this slice adds no animation or shortcut. The three [General bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/GeneralBrowserPreferencesTests.swift) pass for defaults, persistence, old-key compatibility, navigation/session effects and invalid inputs. `GeneralSettingsControls` in the [WinUI component suite](../platforms/windows/Tests/sidebar_spaces_test.cpp) prepares effective-value/error/capability, optional-status, malformed-snapshot and retired-owner assertions. Windows compilation, physical control/OS-chooser interaction, restart, regular-child/private matrix and assistive-technology verification remain pending. This is the first General slice, not acceptance of the full Settings port. [General module](../platforms/windows/WinUI/GeneralSettings.h) · [Additive contract](../platforms/windows/chromium/settings_general_bridge.h) · [Desktop preference bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserPreferences.swift)
 
@@ -1998,6 +1998,14 @@ Activating a website’s file input, including an image input opened by a profil
 Aven cancels requests from a closed, hidden, locked or preview-only page, an inactive or unrelated frame, or a window already showing a sheet. Chromium retains its chooser concurrency, visibility, minimum size and file-selection policy checks. This change covers ordinary single and multiple file inputs. It leaves directory uploads, save dialogs and other platforms unchanged.
 
 On 12 December 2026 the user reported that X’s profile-photo button did nothing. Source review found that the inherited Chromium delegate immediately cancelled the chooser. Aven’s [page delegate](../platforms/macos/chromium/embedder/aven_engine.mm) now calls Chromium’s `FileSelectHelper`. Sources include official Chromium `6449d9f9a6a906edff724b7b220199b3fde4615c`, specifically `web_contents_delegate.cc`, `web_contents_impl.cc`, `browser_web_contents_delegate.cc`, `file_select_helper.cc` and `select_file_dialog_mac.mm`. The [isolated delegate test](../tools/tests/test_file_chooser.py) verified ownership, parameter forwarding, cancellation and retry with a stand-in for the native panel. The hidden macOS guest was unavailable, so native panel interaction and X’s signed-in flow remain unverified.
+
+### Web file uploads on Windows (candidate)
+
+Activating an upload control in the selected regular or private page opens the Windows **Open** dialog in that page’s browser window. An avatar button can invoke a hidden image input on a visible page. Chromium applies the site’s file filters and single or multiple selection mode. Open returns the selection once to the original input, including an input inside an iframe. Cancel or Escape leaves the previous selection intact and permits a retry. Windows controls placement, focus and return to the form, keyboard navigation, accessibility, appearance and motion, including reduced motion. Aven adds no shortcut or animation.
+
+A hidden, locked, closing, preview-only or inactive page cannot open a picker. A competing request is cancelled. Aven rechecks the original document, mounted page and owner after filter preparation and before delivering files. Closing the frame, replacing its document or losing that owner invalidates the result even if the dialog stays open. The picker itself can cover and disable its owner. Browser Open File, directory selection and download Save As remain separate.
+
+Verification and provenance, 23 December 2026. [QUI-100](https://linear.app/quiddance/issue/QUI-100) and Aven’s macOS upload behavior above supplied the requirements. At official Chromium 159.0.8154.113 (`d5259508ce2741a8a95a777bc5322901f84ffbf2`), both Windows delegates inherited cancellation from `WebContentsDelegate`, and `BaseShellDialogImpl::BeginRun` requires a top-level owner. The [regular](../platforms/windows/chromium/window.cc) and [private](../platforms/windows/chromium/pinned_private_page.h) delegates use the [same frame and mode checks as macOS](../platforms/desktop/chromium/web_file_input.h). The [Windows adapter](../platforms/windows/chromium/pinned_file_input.h) and [engine patch](../platforms/windows/chromium/pinned_file_input.patch) retain Chromium’s `FileSelectHelper`, policy checks and isolated picker while validating the WinUI parent of the Aura child. [Windows host tests](../tools/tests/test_windows_file_input.py) and the [macOS delegate test](../tools/tests/test_file_chooser.py) use stand-ins for native dialogs. Windows build and [guest fixture](../platforms/windows/Tests/fixtures/web-file-input.html) checks for actual filters, pointer and keyboard activation, focus return, Narrator, reduced motion and stale frame results remain pending.
 
 ### Document-modal prompts
 
@@ -4118,6 +4126,51 @@ Implementation sources: Aven's own GeneralSettings/SettingsWindow/SettingsParity
 Verification for this slice: host Windows ARM64 native/UI builds pass; 15 selected `DesktopShortcutSettingsTests`/`GeneralBrowserPreferencesTests` pass, including legacy document override rejection, preference defaults/persistence and save failure. The delivered cohort passed 27 disposable Settings checks and two cold-start passes: exact saved regular windows restore when enabled and stay closed when disabled; both switches reread their saved values. Dark General/narrow captures were reviewed. Test-only failures were a UI Automation query racing normal process retirement and an incorrect one-window seed assumption; lightweight receipts retain both, corrected checks pass without a product rebuild. The full canonical WinUI fixture suite, physical hardware, screen-reader narration and other appearances remain unverified. Personal delivery and retention identity are recorded separately in the task receipts; G01/G02 still require Nick’s confirmation.
 
 Delivery: the verified native `0196EACA…` / UI `F5612D6F…` cohort normally replaced personal PID 1552 with visible foreground PID 4676. Loaded identities match, the regular profile and 1,249 other package files are preserved, and current/immediate rollback retention is verified. The exact disposable browser/server actors have retired.
+
+### Windows installed browser and activation — 23 December 2026
+
+Launching installed `Aven.exe` from Explorer, a shortcut or the updater starts
+the WinUI browser with the Swift workspace. Bare launches and Chromium's fast
+second-launch lookup use `%LOCALAPPDATA%\Aven\User Data`. A registered link
+retains its explicit data directory. Windows policy still takes precedence.
+A failed profile lookup or invalid supplied directory stops installed startup.
+The development launcher continues to use `chrome.exe` and its separate Aven Dev
+directory. Browser UI startup excludes child processes and headless invocations.
+
+While Aven is open, launching it again without a link requests foreground for
+the active surviving regular window or another published regular window. It
+restores a minimized window and respects visible owned dialogs. Windows grants
+or denies foreground. Aven leaves drafts, tab selection and keyboard focus
+within that window alone. A link still enters the existing queue once per
+HTTP or HTTPS argument. The shared Traffic Control decision precedes any
+regular-window activation. A regular link waits for a usable window, focus
+and the existing destination access checks. Glance receives its own foreground
+request without raising a regular window first. The existing cold windowless
+route and normal startup readiness gate remain in use.
+
+In **Settings → General → Default browser**, keyboard or pointer activation of
+**Make Default…** opens Windows Settings after per-user registration. On
+opening or returning to Aven Settings, a polite status below the button
+reports whether this copy handles both protocols, one, neither or whether
+the check failed. Choosing another browser or dismissing the chooser leaves
+Windows in charge of both associations. Registration and launch failures remain
+inline. There are no new shortcuts, dialogs or animations, including with
+reduced motion enabled. The process and installed URL registration share
+`Quiddance.Aven` across updates. Chromium's shortcut migration and profile
+Jump List tasks are disabled for this installed executable.
+
+Sources reviewed 23 December 2026 include [QUI-150](https://linear.app/quiddance/issue/QUI-150),
+Aven's `updater/platform.go`, `platforms/windows/run.ps1`, `DesktopExternalLinks.swift`
+and Chromium [159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/chrome/).
+Microsoft documents [process and shortcut identity](https://learn.microsoft.com/en-us/windows/win32/shell/appids),
+[ProgID values](https://learn.microsoft.com/en-us/windows/win32/shell/fa-progids)
+and [effective association queries](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-assocquerystringw).
+Implementation spans `installed_browser.patch`, `browser_registration.h`,
+`register_browser.ps1`, Desktop's external queue, the Windows window adapter
+and WinUI General Settings. Host tests in `installed_browser_test.py` and
+`browser_registration_test.py` use controlled OS peers. The
+[disposable Windows checks](../platforms/windows/README.md#installed-release-activation)
+are still pending.
 
 ### Windows default-browser setup — 8 December 2026
 
