@@ -746,6 +746,9 @@ class SidebarDragGhost {
 
 void RepositionApplicationQuitDialogs(HWND owner);
 
+class AvenWindow;
+std::shared_ptr<AvenWindow> FindPinnedRegularOwner(HWND owner, void* context);
+
 class AvenWindow {
  public:
   explicit AvenWindow(UiCallbacks callbacks) : callbacks_(callbacks) {}
@@ -2981,6 +2984,14 @@ class AvenWindow {
       view_->BindLibraryRail(context, action);
   }
 
+  bool UpdateBackgroundDownloadsQuery(HWND owner,
+                                      void* context,
+                                      const wchar_t* query) {
+    return OwnsPinnedLibrary(owner, context) && IsWindowVisible(owner) &&
+           IsWindowEnabled(owner) && !IsIconic(owner) && !settings_.open() &&
+           GetForegroundWindow() != owner && view_->UpdateDownloadsQuery(query);
+  }
+
   void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
     if (view_)
       view_->SelectLibrarySection(section, query);
@@ -4528,7 +4539,41 @@ class AvenWindow {
     return (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME));
   }
 
+  void StopWatchingLibraryPopup() {
+    if (const auto popup = std::exchange(library_popup_, nullptr))
+      RemoveWindowSubclass(popup, LibraryPopupActivation,
+                           reinterpret_cast<UINT_PTR>(hwnd_));
+  }
+
+  static LRESULT CALLBACK LibraryPopupActivation(HWND popup,
+                                                 UINT message,
+                                                 WPARAM wparam,
+                                                 LPARAM lparam,
+                                                 UINT_PTR id,
+                                                 DWORD_PTR context) {
+    if ((message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) ||
+        message == WM_NCDESTROY) {
+      RemoveWindowSubclass(popup, LibraryPopupActivation, id);
+      try {
+        const auto owner = FindPinnedRegularOwner(
+            reinterpret_cast<HWND>(id), reinterpret_cast<void*>(context));
+        if (owner && owner->library_popup_ == popup) {
+          owner->library_popup_ = nullptr;
+          const HWND next = message == WM_ACTIVATE
+                                ? reinterpret_cast<HWND>(lparam)
+                                : GetForegroundWindow();
+          if (owner->primary_ready_ && next != owner->hwnd_)
+            owner->HandlePrimaryDeactivation(next == popup ? nullptr : next);
+        }
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+      }
+    }
+    return DefSubclassProc(popup, message, wparam, lparam);
+  }
+
   void DeferPinnedLibraryActivation() {
+    StopWatchingLibraryPopup();
     const auto queue =
         Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
     const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
@@ -4544,19 +4589,49 @@ class AvenWindow {
     }
   }
 
-  void DeferPrimaryDeactivation() {
+  void HandlePrimaryDeactivation(HWND next) {
+    StopWatchingLibraryPopup();
+    const bool owned = PrimaryOwnsActivation(next);
+    // A popup can pass activation outside the owner chain without the host
+    // receiving a second WM_ACTIVATE. Follow just the active Downloads popup.
+    // If it cannot be observed, cancel pending actions conservatively.
+    const bool watch = owned && next != hwnd_ && pinned_library_activation_ &&
+                       view_ && view_->DownloadsLibraryOpen();
+    if (watch &&
+        SetWindowSubclass(next, LibraryPopupActivation,
+                          reinterpret_cast<UINT_PTR>(hwnd_),
+                          reinterpret_cast<DWORD_PTR>(callbacks_.context))) {
+      library_popup_ = next;
+    }
+    // WM_ACTIVATE identifies the next owner before the foreground query is
+    // reliable. Revoke pending Downloads actions even on a quick round trip.
+    const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+    const bool notified =
+        pinned_library_activation_ && (!owned || (watch && !library_popup_));
+    if (notified) {
+      pinned_library_activation_(callbacks_.context, false);
+      if (lifetime.expired())
+        return;
+    }
+    // A rapid return must not restore an in-flight sidebar reveal, even if
+    // this window handed activation to its own Downloads popup.
+    if (view_)
+      view_->InterruptSelectedTabReveal();
+    if (lifetime.expired() || library_popup_)
+      return;
     const auto queue =
         Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
-    const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
     if (queue) {
-      queue.TryEnqueue([this, lifetime] {
+      queue.TryEnqueue([this, lifetime, notified] {
         if (!lifetime.lock() || !primary_ready_ || !view_)
           return;
         if (PrimaryOwnsActivation(GetForegroundWindow()))
           return;
         try {
           view_->Deactivate(true);
-          if (pinned_library_activation_)
+          if (!notified && lifetime.lock() && primary_ready_ &&
+              pinned_library_activation_ &&
+              !PrimaryOwnsActivation(GetForegroundWindow()))
             pinned_library_activation_(callbacks_.context, false);
         } catch (const hresult_error& error) {
           OutputDebugStringW(error.message().c_str());
@@ -4709,7 +4784,7 @@ class AvenWindow {
         }
         case WM_ACTIVATE:
           if (LOWORD(wparam) == WA_INACTIVE && self->primary_ready_)
-            self->DeferPrimaryDeactivation();
+            self->HandlePrimaryDeactivation(reinterpret_cast<HWND>(lparam));
           else if (self->primary_ready_)
             self->DeferPinnedLibraryActivation();
           break;
@@ -4734,6 +4809,7 @@ class AvenWindow {
           return 0;
         }
         case WM_NCDESTROY: {
+          self->StopWatchingLibraryPopup();
           self->RetirePinnedQuickView();
           SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
           self->hwnd_ = nullptr;
@@ -4857,6 +4933,7 @@ class AvenWindow {
   bool regular_closed_ = false;
   bool regular_callbacks_armed_ = false;
   PinnedLibraryActivation pinned_library_activation_ = nullptr;
+  HWND library_popup_ = nullptr;
   std::optional<PinnedQuickViewPresentation> pinned_quick_view_;
   PinnedRecentTabsKey pinned_recent_{};
   uint64_t pinned_recent_generation_ = 0;
@@ -4871,7 +4948,6 @@ thread_local std::unordered_map<RegularWindowHandle,
 std::atomic<RegularWindowHandle> next_regular_window{0};
 
 std::shared_ptr<AvenWindow> FindRegularOwner(HWND owner);
-std::shared_ptr<AvenWindow> FindPinnedRegularOwner(HWND owner, void* context);
 bool HasPinnedGlances();
 
 RegularWindowHandle NextRegularWindowHandle() {
@@ -8220,9 +8296,11 @@ const PinnedLibraryApi pinned_library_api = {
               (section == LibrarySection::kMedia &&
                !(child->MediaLibraryBound() || child->MediaPanelBound())))
             return false;
-          child->SelectLibrarySection(section, query);
-          return true;
+          return child->SelectLibrarySection(section, query);
         }
+        if (section == LibrarySection::kDownloads &&
+            GetForegroundWindow() != owner)
+          return target->UpdateBackgroundDownloadsQuery(owner, context, query);
         if (!query ||
             (section != LibrarySection::kArchive &&
              section != LibrarySection::kDownloads &&

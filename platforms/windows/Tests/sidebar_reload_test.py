@@ -136,6 +136,8 @@ int main(){
     *blocked=true;assert(!priv.CanBrowserShortcut("reload"));*blocked=false;
   }
   Private::Surface library{true};priv.library_=&library;assert(!priv.CanBrowserShortcut("reload"));
+  assert(!priv.CanBrowserShortcut("dismissFeature") && !priv.CanBrowserShortcut("closeTab"));
+  library.active=false;assert(priv.CanBrowserShortcut("dismissFeature"));
 }
 """
         for token, content, marker in (

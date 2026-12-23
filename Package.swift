@@ -77,6 +77,7 @@ if downloadsEnabled {
     let macOS = "platforms/macos"
     var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge"]
     var uiLinker: [LinkerSetting] = []
+    var canvasLinker: [LinkerSetting] = []
     var uiFlags: [SwiftSetting] = []
     var moduleFlags: [SwiftSetting] = []
     if let bundle = ProcessInfo.processInfo.environment["AVEN_MODULES_PATH"] {
@@ -118,7 +119,7 @@ if downloadsEnabled {
             uiFlags += [.define("AVEN_FOLIO_EIDOS"), .unsafeFlags(["-I" + host])]
             uiLinker.append(.unsafeFlags(["-Xlinker", "\(host)/libEidosHost.a"]))
         }
-        uiLinker += [
+        canvasLinker = [
             .unsafeFlags(["-Xlinker", "\(canvas)/target/release/libcanvas_render_native.a"]),
             .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("CoreText"),
         ]
@@ -154,8 +155,8 @@ if downloadsEnabled {
             name: "AvenKit",
             dependencies: [
                 "AvenCore", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
-            ], path: "\(macOS)/Sources/AvenKit",
-            resources: [.copy("Resources")], swiftSettings: sharingFlags),
+            ] + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
+            resources: [.copy("Resources")], swiftSettings: sharingFlags, linkerSettings: canvasLinker),
         .target(
             name: "AvenUI", dependencies: uiDependencies, path: "\(macOS)/Sources/AvenUI",
             swiftSettings: uiFlags, linkerSettings: uiLinker),

@@ -1,10 +1,12 @@
 #ifndef AVEN_DESKTOP_DOWNLOAD_INDEX_H_
 #define AVEN_DESKTOP_DOWNLOAD_INDEX_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/callback_list.h"
@@ -56,6 +58,62 @@ class DesktopDownloadIndex {
     std::string profile, query, kind = "all";
     int32_t state = -1;
     bool media = false;
+
+    bool IncludesProfile(const std::string& id) const {
+      return !id.empty() &&
+             std::binary_search(profiles.begin(), profiles.end(), id);
+    }
+
+    // Callers supply the same repository and a current, sorted set of
+    // authorized profiles. Only the query is shared, never the facets.
+    bool SharesQueryWith(const LibraryFilter& other) const {
+      return !media && !other.media && !profiles.empty() &&
+             profiles == other.profiles && profile == other.profile &&
+             kind == other.kind && state == other.state &&
+             (profile.empty() || IncludesProfile(profile));
+    }
+  };
+  // A mounted editor remembers the Downloads type when switching to Media.
+  // Only send a type accepted by DownloadKind.visible(mediaOnly:) to a read.
+  struct LibrarySelection : LibraryFilter {
+    std::string media_kind;
+
+    static bool IsMediaKind(std::string_view value) {
+      return value == "image" || value == "video" || value == "audio";
+    }
+
+    std::string_view EffectiveKind() const {
+      if (!media)
+        return kind;
+      const std::string_view selected = media_kind.empty() ? kind : media_kind;
+      return IsMediaKind(selected) ? selected : "all";
+    }
+
+    bool SetKind(const std::string& value) {
+      if (value != "all" && !IsMediaKind(value) &&
+          (media ||
+           (value != "document" && value != "archive" && value != "other")))
+        return false;
+      if (media) {
+        media_kind = value;
+      } else {
+        kind = value;
+        media_kind.clear();
+      }
+      return true;
+    }
+
+    bool MatchesKind(std::string_view value) const {
+      const auto selected = EffectiveKind();
+      return (!media || IsMediaKind(value)) &&
+             (selected == "all" || selected == value);
+    }
+
+    LibraryFilter ForRead() const {
+      LibraryFilter result = *this;
+      result.kind = EffectiveKind();
+      return result;
+    }
   };
   struct LibraryRow {
     std::string profile, id, name, host, kind, mime, detail;

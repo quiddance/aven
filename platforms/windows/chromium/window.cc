@@ -3893,13 +3893,8 @@ class WindowsWindow final : public Desktop,
         OpenPinnedLibrary(LibrarySection::kMedia);
       return true;
     }
-    if (NativeMediaOpen() && event == WM_KEYDOWN &&
-        message.wParam == VK_ESCAPE && GetForegroundWindow() == host_ &&
-        !command_open_) {
-      if (native_media_.preview)
-        CloseNativeMediaPreview(false, false, true);
-      else
-        ClosePinnedLibrary(true);
+    if (CanDismissLegacyMediaFromPage(message)) {
+      ClosePinnedLibrary(true);
       return true;
     }
     if (SupportsMultipleRegularWindows() && message.hwnd == host_ &&
@@ -16473,7 +16468,8 @@ class WindowsWindow final : public Desktop,
     std::vector<content::WebContents::ScopedIgnoreInputEvents> input = {};
     std::vector<std::unique_ptr<views::WebView::ScopedAxDisconnectLock>> ax =
         {};
-    std::string archive_query = {}, download_query = {};
+    std::string query;
+    bool downloads_dirty = false;
     std::vector<PinnedArchiveRow> archives = {};
     struct Download {
       DesktopDownloadIndex::CompletedRow row;
@@ -16487,7 +16483,7 @@ class WindowsWindow final : public Desktop,
     std::vector<MediaDownload> media_rows, refresh_rows;
     size_t refresh_count = 0;
     bool media_refreshing = false, media_dirty = false;
-    DesktopDownloadIndex::LibraryFilter filter;
+    DesktopDownloadIndex::LibrarySelection filter;
     std::map<uint64_t, std::string> profile_tokens;
     std::set<uint64_t> thumbnails;
     uint64_t selected = 0, preview = 0, generation = 0, action_revision = 0;
@@ -16508,7 +16504,7 @@ class WindowsWindow final : public Desktop,
             IsWindowVisible(foreground) && IsWindowEnabled(foreground));
   }
 
-  bool CanUsePinnedLibrary() const {
+  bool CanDisplayPinnedLibrary() const {
     return pinned_library_bound_ && !primary_ready_ && !regular_child_ready_ &&
            !pinned_close_queued_ && !pinned_retire_failed_ && !parked_ &&
            (!private_key_.window || NativeMediaOpen()) &&
@@ -16518,9 +16514,13 @@ class WindowsWindow final : public Desktop,
                              : IsPrimaryOwner(host_)) &&
            IsWindowVisible(host_) && IsWindowEnabled(host_) &&
            !IsIconic(host_) &&
-           (NativeMediaOpen() || OwnsPinnedLibraryForeground()) &&
            !javascript_dialogs::AppModalDialogQueue::GetInstance()
                 ->HasActiveDialog();
+  }
+
+  bool CanUsePinnedLibrary() const {
+    return CanDisplayPinnedLibrary() &&
+           (NativeMediaOpen() || OwnsPinnedLibraryForeground());
   }
 
   std::optional<PinnedLibrarySource> CapturePinnedLibrarySource(
@@ -16602,7 +16602,7 @@ class WindowsWindow final : public Desktop,
                : source.panes.empty();
   }
 
-  bool PinnedLibraryCurrent() const {
+  bool PinnedLibraryOwnerCurrent() const {
     return pinned_library_ && CanUsePinnedLibrary() &&
            (NativeMediaOpen()
                 ? pinned_library_->source.owner == host_ &&
@@ -16613,6 +16613,10 @@ class WindowsWindow final : public Desktop,
                       GetParent(pinned_library_->source.viewport) == host_
                 : !pinned_library_->source.profile.empty() &&
                       SamePinnedLibrarySource(pinned_library_->source));
+  }
+
+  bool PinnedLibraryCurrent() const {
+    return PinnedLibraryOwnerCurrent() && !pinned_library_->downloads_dirty;
   }
 
   template <typename Context>
@@ -16679,7 +16683,8 @@ class WindowsWindow final : public Desktop,
   bool OpenPinnedLibrary(
       LibrarySection section,
       std::optional<PinnedLibrarySource> prepared = std::nullopt,
-      std::optional<std::wstring> continuing_query = std::nullopt) {
+      std::optional<std::wstring> continuing_query = std::nullopt,
+      DesktopDownloadIndex::LibrarySelection filter = {}) {
     if (section == LibrarySection::kSpaces)
       return OpenNativeSpaces();
     if (pinned_library_closing_ || !CanUsePinnedLibrary() || pinned_library_ ||
@@ -16713,13 +16718,12 @@ class WindowsWindow final : public Desktop,
       return lifetime && pinned_library_ &&
              pinned_library_->generation == generation;
     };
-    if (continuing_query) {
-      if (section == LibrarySection::kArchive)
-        pinned_library_->archive_query = base::WideToUTF8(*continuing_query);
-      else if (section == LibrarySection::kDownloads ||
-               section == LibrarySection::kMedia)
-        pinned_library_->download_query = base::WideToUTF8(*continuing_query);
-    }
+    pinned_library_->filter = std::move(filter);
+    pinned_library_->filter.media = section == LibrarySection::kMedia;
+    if (continuing_query)
+      pinned_library_->query = base::WideToUTF8(*continuing_query);
+    else if (section == LibrarySection::kDownloads)
+      pinned_library_->query = InitialPinnedDownloadQuery();
     if (NativeMediaOpen())
       native_media_.query = continuing_query.value_or(L"");
     const auto fail = [&] {
@@ -16766,13 +16770,20 @@ class WindowsWindow final : public Desktop,
       ClosePinnedLibrary(false);
       return false;
     }
-    const bool presented =
+    bool presented =
         continuing_query
             ? pinned_library_api_->select(host_, PinnedLibraryContext(),
                                           section, continuing_query->c_str())
             : pinned_library_api_->open(host_, PinnedLibraryContext(), section);
     if (!current())
       return false;
+    if (presented && !continuing_query && !pinned_library_->query.empty()) {
+      const auto query = base::UTF8ToWide(pinned_library_->query);
+      presented = pinned_library_api_->select(host_, PinnedLibraryContext(),
+                                              section, query.c_str());
+      if (!current())
+        return false;
+    }
     if (!presented) {
       ClosePinnedLibrary(false);
       return false;
@@ -16895,21 +16906,39 @@ class WindowsWindow final : public Desktop,
     }
   }
 
-  void PinnedLibraryActivationChanged(bool active) {
-    if (active && native_media_.bound)
-      UpdateNativeClipboardOwner(NativeClipboardSequence());
-    if (!active && NativeMediaOpen() && !OwnsPinnedLibraryForeground())
+  void ReconcilePinnedLibraryDeactivation(uint64_t generation) {
+    if (!pinned_library_ || pinned_library_->generation != generation ||
+        OwnsPinnedLibraryForeground())
+      return;
+    if (NativeMediaOpen())
       native_media_.focus_return.reset();
-    if (!active && pinned_library_ && !NativeMediaOpen()) {
-      if (pinned_library_->section != LibrarySection::kArchive) {
-        ClosePinnedLibrary(false);
-      } else if (pinned_library_->restore) {
-        pinned_library_->restore = 0;
-        pinned_library_->archive_dirty = true;
-        pinned_library_->archive_status =
-            L"Restore cancelled. Select the archived tab again.";
-      }
+    UpdatePinnedLibrary();
+  }
+
+  bool PinnedDownloadRowsOpen() const {
+    return pinned_library_ &&
+           (pinned_library_->section == LibrarySection::kDownloads ||
+            (pinned_library_->section == LibrarySection::kMedia &&
+             !NativeMediaOpen()));
+  }
+
+  void PinnedLibraryActivationChanged(bool active) {
+    if (!active) {
+      if (!pinned_library_)
+        return;
+      // WM_ACTIVATE can interrupt a bridge call borrowing the current rows.
+      // Invalidate their authority now and defer all UI and storage changes.
+      if (PinnedDownloadRowsOpen())
+        RevokePinnedDownloadActions();
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&WindowsWindow::ReconcilePinnedLibraryDeactivation,
+                         weak_factory_.GetWeakPtr(),
+                         pinned_library_->generation));
+      return;
     }
+    if (native_media_.bound)
+      UpdateNativeClipboardOwner(NativeClipboardSequence());
     UpdatePinnedLibrary();
   }
 
@@ -16966,9 +16995,14 @@ class WindowsWindow final : public Desktop,
             pinned_library_->generation != generation)
           return;
         if (auto source = CapturePinnedLibrarySource(true)) {
-          const bool unscoped = source->profile.empty();
+          const bool reset =
+              source->profile.empty() ||
+              source->profile != pinned_library_->source.profile ||
+              source->space != pinned_library_->source.space;
           pinned_library_->source = std::move(*source);
-          if (unscoped) {
+          if (reset) {
+            pinned_library_->filter = {};
+            pinned_library_->query.clear();
             native_media_.query.clear();
             const bool selected = pinned_library_api_->select(
                 host_, PinnedLibraryContext(), LibrarySection::kMedia, L"");
@@ -16998,18 +17032,34 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kArchive &&
         !pinned_library_->filter.profiles.empty() &&
         !PinnedMediaProfilesCurrent()) {
+      if (!OwnsPinnedLibraryForeground()) {
+        ClosePinnedLibrary(false);
+        return;
+      }
       pinned_library_->filter.profiles.clear();
       ResetPinnedMediaResults();
       return;
     }
     if (!OwnsPinnedLibraryForeground()) {
       if (pinned_library_->section != LibrarySection::kArchive) {
-        ClosePinnedLibrary(false);
+        if (KeepBackgroundDownloads())
+          InvalidatePinnedDownloadResults(true);
+        else
+          ClosePinnedLibrary(false);
       } else if (pinned_library_->restore) {
         pinned_library_->restore = 0;
         pinned_library_->archive_dirty = true;
         pinned_library_->archive_status =
             L"Restore cancelled. Select the archived tab again.";
+      }
+      return;
+    }
+    if (pinned_library_->downloads_dirty && PinnedLibraryOwnerCurrent()) {
+      if (pinned_media_library_bound_) {
+        ResetPinnedMediaResults();
+      } else {
+        InvalidatePinnedDownloadResults(false);
+        RequestPinnedDownloadHistory();
       }
       return;
     }
@@ -17042,14 +17092,17 @@ class WindowsWindow final : public Desktop,
           (!unscoped && (!IsWorkspaceProfileAccessible(source->profile) ||
                          !IsWorkspaceSpaceAccessible(source->space))))
         return;
-      const auto query =
-          restore_query && !unscoped ? native_spaces_.query : std::wstring();
+      auto filter = restore_query && !unscoped
+                        ? native_spaces_.filter
+                        : DesktopDownloadIndex::LibrarySelection{};
+      const auto query = base::UTF8ToWide(filter.query);
       CloseNativeSpaces(false, true);
       if (!lifetime)
         return;
       const auto serial = pinned_library_serial_;
-      if (!OpenPinnedLibrary(section, std::move(source), query) && lifetime &&
-          pinned_library_serial_ == serial && !pinned_library_ &&
+      if (!OpenPinnedLibrary(section, std::move(source), query,
+                             std::move(filter)) &&
+          lifetime && pinned_library_serial_ == serial && !pinned_library_ &&
           !native_spaces_.open)
         pinned_library_api_->close(host_, PinnedLibraryContext(), false);
       return;
@@ -17062,51 +17115,56 @@ class WindowsWindow final : public Desktop,
         (section != LibrarySection::kArchive &&
          section != LibrarySection::kMedia && !pinned_library_downloads_ready_))
       return;
-    const auto query =
-        pinned_library_->section == LibrarySection::kMedia
-            ? native_media_.query
-            : base::UTF8ToWide(pinned_library_->section ==
-                                       LibrarySection::kArchive
-                                   ? pinned_library_->archive_query
-                                   : pinned_library_->download_query);
+    const auto lifetime = weak_factory_.GetWeakPtr();
+    const auto generation = pinned_library_->generation;
+    const auto current = [&] {
+      return lifetime && pinned_library_ &&
+             pinned_library_->generation == generation;
+    };
     const bool was_media = NativeMediaOpen();
-    if (was_media)
+    const auto query = was_media ? native_media_.query
+                                 : base::UTF8ToWide(pinned_library_->query);
+    if (was_media) {
+      if (!SamePinnedLibrarySource(pinned_library_->source))
+        return;
       RetireNativeMedia(false);
+      if (!current() || !NativeMediaOpen())
+        return;
+      pinned_library_->query = base::WideToUTF8(query);
+    }
     auto& state = *pinned_library_;
-    state.request = state.restore = state.reveal = 0;
-    state.downloads.clear();
-    state.media_rows.clear();
-    state.refresh_rows.clear();
-    state.media_refreshing = state.media_dirty = false;
-    state.thumbnails.clear();
-    state.selected = state.preview = 0;
-    state.next.reset();
-    ++state.action_revision;
+    InvalidatePinnedDownloadResults(false);
+    state.restore = 0;
     state.section = section;
-    if (section == LibrarySection::kMedia && !native_media_.bound &&
-        state.filter.kind != "image" && state.filter.kind != "video" &&
-        state.filter.kind != "audio")
-      state.filter.kind = "all";
-    if (section == LibrarySection::kArchive)
-      state.archive_query = base::WideToUTF8(query);
-    else if (section == LibrarySection::kDownloads)
-      state.download_query = base::WideToUTF8(query);
-    if (!pinned_library_api_->select(host_, PinnedLibraryContext(), section,
-                                     query.c_str())) {
+    state.filter.media = section == LibrarySection::kMedia;
+    const bool live_media = NativeMediaOpen();
+    if (was_media && !live_media) {
+      SetNativeMediaModal(false, true);
+      if (!current())
+        return;
+      EnableWindow(state.source.viewport, FALSE);
+    }
+    if (!current())
+      return;
+    const bool selected =
+        PinnedLibraryCurrent() &&
+        pinned_library_api_->select(host_, PinnedLibraryContext(), section,
+                                    query.c_str());
+    if (!current() || state.section != section)
+      return;
+    if (!selected || !PinnedLibraryCurrent()) {
       ClosePinnedLibrary(false);
       return;
     }
-    const bool live_media = NativeMediaOpen();
     if (live_media) {
       state.input.clear();
       state.ax.clear();
       EnableWindow(state.source.viewport, state.source.enabled);
+      if (!current() || !NativeMediaOpen())
+        return;
       native_media_.query = query;
       PublishNativeMedia(false);
       RefreshNativeMedia(false);
-    } else {
-      SetNativeMediaModal(false, true);
-      EnableWindow(state.source.viewport, FALSE);
     }
     if (!live_media && section != LibrarySection::kArchive)
       RequestPinnedDownloadHistory();
@@ -17140,9 +17198,8 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kArchive)
       return;
     auto& state = *pinned_library_;
-    const auto rows = state.archive_query.size() <= 512
-                          ? PinnedArchiveRows(state.archive_query)
-                          : std::nullopt;
+    const auto rows = state.query.size() <= 512 ? PinnedArchiveRows(state.query)
+                                                : std::nullopt;
     state.archives = rows.value_or(std::vector<PinnedArchiveRow>());
     struct Text {
       std::wstring id, title, host, date;
@@ -17158,12 +17215,11 @@ class WindowsWindow final : public Desktop,
                          label.host.c_str(), label.date.c_str(), row.enabled});
     }
     const auto* message =
-        *status ? status
-        : state.archive_query.size() > 512
-            ? L"Search Archived Tabs is too long."
+        *status                    ? status
+        : state.query.size() > 512 ? L"Search Archived Tabs is too long."
         : !rows         ? L"Could not read archived tabs. Try searching again."
         : state.restore ? L"Opening the original profile…"
-        : !state.archive_query.empty() && display.empty()
+        : !state.query.empty() && display.empty()
             ? L"No archived tabs match this search."
             : L"";
     pinned_library_api_->archive(host_, PinnedLibraryContext(), display.data(),
@@ -17188,7 +17244,7 @@ class WindowsWindow final : public Desktop,
     const auto text = base::WideToUTF8(value);
     if (action == ArchiveAction::kSearch) {
       state.restore = 0;
-      state.archive_query = text;
+      state.query = text;
       if (text.size() > 512) {
         ShowPinnedArchive(L"Search Archived Tabs is too long.");
         return;
@@ -17246,6 +17302,101 @@ class WindowsWindow final : public Desktop,
     return ids == pinned_library_->filter.profiles;
   }
 
+  // Only the visible Downloads editor can follow a peer. No query is
+  // retained by the repository, by a closed drawer or by a private session.
+  bool CanSharePinnedDownloadQuery() const {
+    if (!pinned_library_ ||
+        pinned_library_->section != LibrarySection::kDownloads ||
+        !pinned_media_library_bound_ || !pinned_library_downloads_ready_ ||
+        !CanDisplayPinnedLibrary() ||
+        !SamePinnedLibrarySource(pinned_library_->source) ||
+        !IsWorkspaceSpaceAccessible(pinned_library_->source.space) ||
+        !IsWorkspaceProfileAccessible(pinned_library_->source.profile) ||
+        IsEncryptedPrivateProfile(pinned_library_->source.profile) ||
+        !PinnedMediaProfilesCurrent())
+      return false;
+    const auto& filter = pinned_library_->filter;
+    return filter.IncludesProfile(pinned_library_->source.profile) &&
+           !std::ranges::any_of(filter.profiles, [&](const auto& profile) {
+             return (filter.profile.empty() || filter.profile == profile) &&
+                    IsEncryptedPrivateProfile(profile);
+           });
+  }
+
+  bool SamePinnedDownloadOwner(const WindowsWindow& other) const {
+    return this != &other && !other.private_key_.window &&
+           other.CanDisplayPinnedLibrary() && PinnedLibraryDownloadIndex() &&
+           PinnedLibraryDownloadIndex() == other.PinnedLibraryDownloadIndex() &&
+           pinned_library_->source.space == other.Sidebar().space_id &&
+           pinned_library_->source.profile == other.PinnedLibraryProfileID();
+  }
+
+  bool KeepBackgroundDownloads() const {
+    if (!CanSharePinnedDownloadQuery())
+      return false;
+    for (const auto& owner : RegularWindowOwners()) {
+      const auto* other = static_cast<WindowsWindow*>(owner.get());
+      if (other && other->OwnsPinnedLibraryForeground() &&
+          SamePinnedDownloadOwner(*other))
+        return true;
+    }
+    return false;
+  }
+
+  bool SharesPinnedDownloadQuery(const WindowsWindow& other) const {
+    return SamePinnedDownloadOwner(other) &&
+           other.CanSharePinnedDownloadQuery() &&
+           pinned_library_->filter.SharesQueryWith(
+               other.pinned_library_->filter);
+  }
+
+  std::string InitialPinnedDownloadQuery() {
+    auto& profiles = pinned_library_->filter.profiles;
+    for (const auto& profile : PinnedLibraryProfiles())
+      profiles.push_back(profile.id);
+    std::ranges::sort(profiles);
+    if (CanSharePinnedDownloadQuery()) {
+      for (const auto& owner : RegularWindowOwners()) {
+        const auto* other = static_cast<WindowsWindow*>(owner.get());
+        if (other && SharesPinnedDownloadQuery(*other))
+          return other->pinned_library_->query;
+      }
+    }
+    return {};
+  }
+
+  void PublishPinnedDownloadQuery() {
+    if (!CanSharePinnedDownloadQuery() || !OwnsPinnedLibraryForeground())
+      return;
+    const auto lifetime = weak_factory_.GetWeakPtr();
+    const auto generation = pinned_library_->generation;
+    const auto query = pinned_library_->query;
+    const auto text = base::UTF8ToWide(query);
+    for (const auto& owner : RegularWindowOwners()) {
+      if (!lifetime || !pinned_library_ ||
+          pinned_library_->generation != generation ||
+          pinned_library_->query != query || !OwnsPinnedLibraryForeground() ||
+          !CanSharePinnedDownloadQuery())
+        return;
+      auto* other = static_cast<WindowsWindow*>(owner.get());
+      if (!other || !SharesPinnedDownloadQuery(*other) ||
+          other->pinned_library_->query == query)
+        continue;
+      const auto serial = other->pinned_library_->generation;
+      other->InvalidatePinnedDownloadResults(true);
+      const auto revision = other->pinned_library_->action_revision;
+      if (!other->pinned_library_api_->select(
+              other->host_, other->PinnedLibraryContext(),
+              LibrarySection::kDownloads, text.c_str()) ||
+          !owner || !other->pinned_library_ ||
+          other->pinned_library_->generation != serial ||
+          other->pinned_library_->action_revision != revision ||
+          other->pinned_library_->section != LibrarySection::kDownloads)
+        continue;
+      other->pinned_library_->query = query;
+    }
+  }
+
   void ShowPinnedMediaLibrary(const wchar_t* message) {
     if (!PinnedLibraryCurrent() ||
         pinned_library_->section == LibrarySection::kArchive)
@@ -17287,7 +17438,7 @@ class WindowsWindow final : public Desktop,
       profiles.push_back({found->first, titles.back().c_str(),
                           state.filter.profile == profile.id});
     }
-    const auto kind = base::UTF8ToWide(state.filter.kind);
+    const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
     pinned_media_library_api_->update(
         host_, PinnedLibraryContext(), state.section, rows.data(), rows.size(),
         profiles.data(), profiles.size(), kind.c_str(), state.filter.state,
@@ -17299,14 +17450,13 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section == LibrarySection::kArchive)
       return;
     auto& state = *pinned_library_;
-    if (state.download_query.size() > 512) {
+    if (state.query.size() > 512) {
       ShowPinnedMediaLibrary(L"Search Downloads is too long.");
       return;
     }
     const uint64_t request = ++pinned_library_serial_;
     state.request = request;
-    state.filter.query = state.download_query;
-    state.filter.media = state.section == LibrarySection::kMedia;
+    state.filter.query = state.query;
     const auto lifetime = weak_factory_.GetWeakPtr();
     const auto generation = state.generation;
     if (!state.media_refreshing)
@@ -17342,8 +17492,15 @@ class WindowsWindow final : public Desktop,
           L"again.");
       return;
     }
+    if (!state.next && !state.media_refreshing) {
+      PublishPinnedDownloadQuery();
+      if (!lifetime || !PinnedLibraryCurrent() ||
+          pinned_library_->generation != generation ||
+          pinned_library_->request != request || !PinnedMediaProfilesCurrent())
+        return;
+    }
     index->ReadLibrary(
-        state.filter, state.next,
+        state.filter.ForRead(), state.next,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> owner, uint64_t request,
                DesktopDownloadIndex::LibraryPage page) {
@@ -17403,7 +17560,7 @@ class WindowsWindow final : public Desktop,
               const auto generation = state.generation;
               owner->ShowPinnedMediaLibrary(
                   state.media_rows.empty()
-                      ? (state.download_query.empty()
+                      ? (state.query.empty()
                              ? (state.filter.media ? L"No Media Yet"
                                                    : L"No Downloads Yet")
                              : L"No Matches")
@@ -17473,17 +17630,30 @@ class WindowsWindow final : public Desktop,
     RequestPinnedMediaLibrary();
   }
 
-  void ResetPinnedMediaResults() {
+  void RevokePinnedDownloadActions() {
     auto& state = *pinned_library_;
     ++state.action_revision;
     state.request = state.reveal = state.preview = state.selected = 0;
+    state.downloads_dirty = true;
+  }
+
+  void InvalidatePinnedDownloadResults(bool refresh_on_activation) {
+    RevokePinnedDownloadActions();
+    auto& state = *pinned_library_;
+    state.downloads_dirty = refresh_on_activation;
+    state.downloads.clear();
     state.media_rows.clear();
     state.refresh_rows.clear();
+    state.refresh_count = 0;
     state.media_refreshing = state.media_dirty = false;
     state.thumbnails.clear();
     state.next.reset();
+  }
+
+  void ResetPinnedMediaResults() {
+    InvalidatePinnedDownloadResults(false);
     const auto lifetime = weak_factory_.GetWeakPtr();
-    const auto generation = state.generation;
+    const auto generation = pinned_library_->generation;
     pinned_media_library_api_->preview(host_, PinnedLibraryContext(), 0,
                                        MediaPreviewState::kNone, L"", L"", L"",
                                        nullptr, false);
@@ -17697,12 +17867,8 @@ class WindowsWindow final : public Desktop,
       return true;
     }
     if (action == MediaLibraryAction::kKind) {
-      const std::string kind = base::WideToUTF8(value);
-      if (kind != "all" && kind != "image" && kind != "video" &&
-          kind != "audio" && kind != "document" && kind != "archive" &&
-          kind != "other")
+      if (!state.filter.SetKind(base::WideToUTF8(value)))
         return false;
-      state.filter.kind = kind;
       ResetPinnedMediaResults();
       return true;
     }
@@ -17730,7 +17896,7 @@ class WindowsWindow final : public Desktop,
       return true;
     }
     if (action == MediaLibraryAction::kReset) {
-      state.filter.kind = "all";
+      state.filter.SetKind("all");
       state.filter.state = -1;
       state.filter.profile.clear();
       ResetPinnedMediaResults();
@@ -17932,7 +18098,7 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kDownloads)
       return;
     auto& state = *pinned_library_;
-    if (state.download_query.size() > 512) {
+    if (state.query.size() > 512) {
       ShowPinnedDownloadLibrary(L"Search Downloads is too long.");
       return;
     }
@@ -17947,7 +18113,7 @@ class WindowsWindow final : public Desktop,
     state.reveal = 0;
     ShowPinnedDownloadLibrary(L"Loading downloads…");
     index->ReadCompleted(
-        state.source.profile, state.download_query, state.next,
+        state.source.profile, state.query, state.next,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, uint64_t token,
                DesktopDownloadIndex::CompletedPage page) {
@@ -17968,11 +18134,11 @@ class WindowsWindow final : public Desktop,
                 state.downloads.push_back({std::move(row), 0});
               for (auto& row : state.downloads)
                 row.token = ++window->pinned_library_serial_;
-              window->ShowPinnedDownloadLibrary(
-                  state.downloads.empty()
-                      ? (state.download_query.empty() ? L"No Downloads Yet"
-                                                      : L"No Matches")
-                      : L"");
+              window->ShowPinnedDownloadLibrary(state.downloads.empty()
+                                                    ? (state.query.empty()
+                                                           ? L"No Downloads Yet"
+                                                           : L"No Matches")
+                                                    : L"");
             },
             weak_factory_.GetWeakPtr(), token));
   }
@@ -18108,22 +18274,31 @@ class WindowsWindow final : public Desktop,
       ClosePinnedLibrary(true);
       return true;
     }
-    if (!PinnedLibraryCurrent())
+    if (!PinnedLibraryOwnerCurrent())
       return false;
+    auto& state = *pinned_library_;
+    if (state.downloads_dirty) {
+      // TextChanged can precede the queued activation refresh. Keep the
+      // latest query without granting access to the previous rows.
+      if (!PinnedDownloadRowsOpen() ||
+          action != DownloadLibraryAction::kSearch || !value)
+        return false;
+      state.query = base::WideToUTF8(value);
+      return state.query.size() <= 512;
+    }
     if (action == DownloadLibraryAction::kSearch && NativeMediaOpen())
       return RunNativeMedia(false, MediaPanelAction::kQuery, 0, value);
     if (action == DownloadLibraryAction::kReveal)
       return RevealPinnedLibraryDownload(value);
-    auto& state = *pinned_library_;
     if (action == DownloadLibraryAction::kSearch && value) {
       const auto query = base::WideToUTF8(value);
       if (pinned_media_library_bound_) {
-        state.download_query = query;
+        state.query = query;
         ResetPinnedMediaResults();
         return query.size() <= 512;
       }
       state.request = state.reveal = 0;
-      state.download_query = query;
+      state.query = query;
       state.downloads.clear();
       state.next.reset();
       if (query.size() > 512) {
@@ -21093,10 +21268,9 @@ class WindowsWindow final : public Desktop,
     std::map<uint64_t, std::string> identities;
     std::set<uint64_t> unavailable, thumbnails, inspecting;
     std::vector<Row> rows;
-    std::string query, kind = "all";
+    DesktopDownloadIndex::LibrarySelection filter;
     std::string policy_profile =
         base::ToUpperASCII(base::Uuid::GenerateRandomV4().AsLowercaseString());
-    int32_t state = -1;
     size_t limit = 40;
     uint64_t next = 0, generation = 0, selected = 0, preview = 0, shell = 0;
     bool bound = false, open = false;
@@ -21152,6 +21326,79 @@ class WindowsWindow final : public Desktop,
     }
     return true;
   }
+  void SelectPrivateLibrarySection(LibrarySection section) {
+    if ((section != LibrarySection::kDownloads &&
+         section != LibrarySection::kMedia) ||
+        !PrivateLibraryCurrent(true) || !private_media_->open ||
+        section == private_media_->section || GetCapture())
+      return;
+    const auto weak = weak_factory_.GetWeakPtr();
+    const auto key = private_key_;
+    void* const context = PrivateLibraryContext();
+    const auto generation = private_media_->generation;
+    const auto current = [&] {
+      return weak && key == private_key_ &&
+             context == PrivateLibraryContext() && private_media_ &&
+             private_media_->open && private_media_->generation == generation;
+    };
+    const bool was_media = NativePrivateMediaOpen();
+    const auto query = was_media
+                           ? native_private_media_.query
+                           : base::UTF8ToWide(private_media_->filter.query);
+    if (was_media) {
+      // Media allows navigation. Take over the currently displayed document,
+      // and leave Media interactive if either lease cannot be acquired.
+      const auto page = private_page_->RecentTabsPage();
+      auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+      if (page && (!frame || page->IsBeingDestroyed() || page->IsCrashed()))
+        return;
+      const auto document =
+          frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr();
+      auto input = private_page_->HoldLibraryInput();
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      auto accessibility = private_page_->HoldRecentTabsAccessibility();
+      if (!current() || !NativePrivateMediaOpen() ||
+          (page && (input.empty() || input.size() != accessibility.size())))
+        return;
+      RetireNativeMedia(true);
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      private_media_->input = std::move(input);
+      private_media_->accessibility = std::move(accessibility);
+      private_page_->SetRecentTabsPresented(true);
+      private_media_->page = page;
+      private_media_->document = document;
+      private_media_->filter.query = base::WideToUTF8(query);
+    }
+    auto& state = *private_media_;
+    state.section = section;
+    state.filter.media = section == LibrarySection::kMedia;
+    state.limit = 40;
+    state.selected = 0;
+    ++state.preview;
+    ++state.shell;
+    const bool selected = PrivateLibraryCurrent(true) &&
+                          pinned_library_api_->select(key.window, context,
+                                                      section, query.c_str());
+    if (!current() || private_media_->section != section)
+      return;
+    if (!selected || !PrivateLibraryCurrent(true)) {
+      pinned_library_api_->close(key.window, context, false);
+      return;
+    }
+    if (NativePrivateMediaOpen()) {
+      SetNativeMediaModal(true, false);
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      native_private_media_.query = query;
+      PublishNativeMedia(true);
+      RefreshNativeMedia(true);
+    } else {
+      ShowPrivateMediaLibrary();
+    }
+  }
+
   template <typename Context>
   void BindPrivateMediaLibraryCallbacks() {
     if (!private_downloads_ || !pinned_library_api_ ||
@@ -21167,41 +21414,8 @@ class WindowsWindow final : public Desktop,
           return owner && owner->RunPrivateDownloadLibrary(action, text);
         },
         [](void* context, LibrarySection section) {
-          if (auto* owner = PrivateLibraryOwner<Context>(context)) {
-            if (!owner->PrivateLibraryCurrent(true) ||
-                !owner->private_media_->open ||
-                section == LibrarySection::kArchive)
-              return;
-            const bool was_media = owner->NativePrivateMediaOpen();
-            const auto query =
-                was_media ? owner->native_private_media_.query
-                          : base::UTF8ToWide(owner->private_media_->query);
-            if (was_media)
-              owner->RetireNativeMedia(true);
-            auto& state = *owner->private_media_;
-            state.section = section;
-            if (section == LibrarySection::kMedia &&
-                !owner->native_private_media_.bound && state.kind != "image" &&
-                state.kind != "video" && state.kind != "audio")
-              state.kind = "all";
-            state.limit = 40;
-            state.selected = 0;
-            ++state.preview;
-            ++state.shell;
-            if (section == LibrarySection::kDownloads)
-              state.query = base::WideToUTF8(query);
-            owner->pinned_library_api_->select(owner->private_key_.window,
-                                               context, section, query.c_str());
-            if (owner->NativePrivateMediaOpen()) {
-              owner->SetNativeMediaModal(true, false);
-              owner->native_private_media_.query = query;
-              owner->PublishNativeMedia(true);
-              owner->RefreshNativeMedia(true);
-            } else {
-              owner->SetNativeMediaModal(true, true);
-              owner->ShowPrivateMediaLibrary();
-            }
-          }
+          if (auto* owner = PrivateLibraryOwner<Context>(context))
+            owner->SelectPrivateLibrarySection(section);
         },
         [](void* context, bool active) {
           // PrivateWindow sends false only after the drawer closes, including
@@ -21253,13 +21467,82 @@ class WindowsWindow final : public Desktop,
     if (private_page_)
       private_page_->SetRecentTabsPresented(false);
   }
+  void RequestPrivateLibraryFocus(PrivateWindowKey key,
+                                  uint64_t generation,
+                                  uint64_t input,
+                                  uint64_t activation,
+                                  PinnedLibrarySource source) {
+    // An old Media close must never displace a newer focus request on the
+    // same private page.
+    if (key != private_key_ || !private_page_ || !private_media_ ||
+        private_media_->open || private_media_->generation != generation ||
+        pinned_split_input_ != input ||
+        private_page_->LibraryActivationEpoch() != activation)
+      return;
+    private_page_->AfterLibraryPagePresentation(base::BindOnce(
+        &WindowsWindow::RestorePrivateLibraryFocus, weak_factory_.GetWeakPtr(),
+        key, generation, input, activation, std::move(source)));
+  }
+  void RestorePrivateLibraryFocus(PrivateWindowKey key,
+                                  uint64_t generation,
+                                  uint64_t input,
+                                  uint64_t activation,
+                                  PinnedLibrarySource source) {
+    const auto* frame = source.document.AsRenderFrameHostIfValid();
+    if (ApplicationQuitPending() || key != private_key_ ||
+        source.owner != key.window || !private_media_ || private_media_->open ||
+        private_media_->generation != generation ||
+        private_media_->policy_profile != source.profile ||
+        pinned_split_input_ != input || !PrivateLibraryCurrent(true) ||
+        private_page_->LibraryActivationEpoch() != activation ||
+        GetForegroundWindow() != key.window || GetCapture() || !source.widget ||
+        source.widget->IsClosed() ||
+        source.widget.get() != private_page_->RecentTabsWidget().get() ||
+        views::HWNDForWidget(source.widget.get()) != source.viewport ||
+        GetParent(source.viewport) != key.window ||
+        !IsWindowVisible(source.viewport) ||
+        !IsWindowEnabled(source.viewport) || !source.page ||
+        source.page.get() != private_page_->BrowserShortcutPage().get() ||
+        !frame || source.page->GetPrimaryMainFrame() != frame ||
+        source.page->GetController().GetPendingEntry())
+      return;
+    private_page_->FocusAfterRecentTabs(source.page, source.document);
+  }
+
   bool RunPrivateDownloadLibrary(DownloadLibraryAction action,
                                  const wchar_t* text) {
     if (action == DownloadLibraryAction::kClose) {
       if (!private_media_ || !private_media_->open)
         return false;
-      pinned_library_api_->close(private_key_.window, PrivateLibraryContext(),
-                                 true);
+      const auto weak = weak_factory_.GetWeakPtr();
+      const auto key = private_key_;
+      const auto input = pinned_split_input_;
+      const auto generation = private_media_->generation + 1;
+      const auto activation = private_page_
+                                  ? private_page_->LibraryActivationEpoch()
+                                  : std::nullopt;
+      const bool foreground =
+          GetForegroundWindow() == key.window && !GetCapture();
+      auto source = foreground ? CapturePrivateLibraryFocus() : std::nullopt;
+      const bool focus_empty = foreground && !source &&
+                               PrivateLibraryCurrent() &&
+                               !private_page_->RecentTabsPage();
+      if (!pinned_library_api_->close(key.window, PrivateLibraryContext(),
+                                      focus_empty))
+        return false;
+      if (!weak || !source || !activation || key != private_key_ ||
+          !private_media_ || private_media_->open ||
+          private_media_->generation != generation)
+        return true;
+      // Wait for both the WinUI drawer and native page presentation.
+      if (!native_private_media_.page_close) {
+        RequestPrivateLibraryFocus(key, generation, input, *activation,
+                                   std::move(*source));
+      } else if (NativeMediaPageClosing(true)) {
+        native_private_media_.page_close->restore_focus = base::BindOnce(
+            &WindowsWindow::RequestPrivateLibraryFocus, weak, key, generation,
+            input, *activation, std::move(*source));
+      }
       return true;
     }
     if (!text || !PrivateLibraryCurrent(true))
@@ -21270,9 +21553,7 @@ class WindowsWindow final : public Desktop,
     if (action == DownloadLibraryAction::kOpen) {
       if (state.open)
         return false;
-      state.query.clear();
-      state.kind = "all";
-      state.state = -1;
+      state.filter = {};
       state.section = LibrarySection::kDownloads;
       state.limit = 40;
       state.page = private_page_->RecentTabsPage();
@@ -21305,7 +21586,7 @@ class WindowsWindow final : public Desktop,
     if (action == DownloadLibraryAction::kSearch && NativePrivateMediaOpen())
       return RunNativeMedia(true, MediaPanelAction::kQuery, 0, text);
     if (action == DownloadLibraryAction::kSearch) {
-      state.query = base::WideToUTF8(text);
+      state.filter.query = base::WideToUTF8(text);
       state.limit = 40;
       state.selected = 0;
       ++state.preview;
@@ -21436,12 +21717,12 @@ class WindowsWindow final : public Desktop,
     if (!PrivateLibraryCurrent() || !private_media_->open)
       return;
     auto& state = *private_media_;
-    if (base::UTF8ToUTF16(state.query).size() > 512) {
+    if (base::UTF8ToUTF16(state.filter.query).size() > 512) {
       state.rows.clear();
-      const auto kind = base::UTF8ToWide(state.kind);
+      const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
       pinned_media_library_api_->update(
           private_key_.window, PrivateLibraryContext(), state.section, nullptr,
-          0, nullptr, 0, kind.c_str(), state.state,
+          0, nullptr, 0, kind.c_str(), state.filter.state,
           L"Search Downloads is too long.", false);
       return;
     }
@@ -21543,12 +21824,11 @@ class WindowsWindow final : public Desktop,
       return left.started != right.started ? left.started > right.started
                                            : left.guid > right.guid;
     });
-    const auto query = base::i18n::ToLower(base::UTF8ToUTF16(state.query));
+    const auto query =
+        base::i18n::ToLower(base::UTF8ToUTF16(state.filter.query));
     std::erase_if(all, [&](const auto& row) {
-      return (state.state != -1 && row.state != state.state) ||
-             (state.kind != "all" && row.kind != state.kind) ||
-             (state.section == LibrarySection::kMedia && row.kind != "image" &&
-              row.kind != "audio" && row.kind != "video") ||
+      return (state.filter.state != -1 && row.state != state.filter.state) ||
+             !state.filter.MatchesKind(row.kind) ||
              (!query.empty() &&
               base::i18n::ToLower(base::UTF8ToUTF16(row.name + " " + row.host))
                       .find(query) == std::u16string::npos);
@@ -21581,17 +21861,17 @@ class WindowsWindow final : public Desktop,
                       text.kind.c_str(), row.started, row.progress, row.state,
                       row.actions, row.token == state.selected});
     }
-    const auto kind = base::UTF8ToWide(state.kind);
+    const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
     const wchar_t* status =
         *message       ? message
         : rows.empty() ? (query.empty() ? L"No Downloads" : L"No Matches")
                        : L"";
     const auto weak = weak_factory_.GetWeakPtr();
     const auto generation = state.generation;
-    pinned_media_library_api_->update(private_key_.window,
-                                      PrivateLibraryContext(), state.section,
-                                      rows.data(), rows.size(), nullptr, 0,
-                                      kind.c_str(), state.state, status, more);
+    pinned_media_library_api_->update(
+        private_key_.window, PrivateLibraryContext(), state.section,
+        rows.data(), rows.size(), nullptr, 0, kind.c_str(), state.filter.state,
+        status, more);
     if (!weak || !PrivateLibraryCurrent() || !private_media_->open ||
         private_media_->generation != generation)
       return;
@@ -21632,19 +21912,16 @@ class WindowsWindow final : public Desktop,
         action == MediaLibraryAction::kReset) {
       const std::wstring_view value(text);
       if (action == MediaLibraryAction::kKind) {
-        if (value != L"all" && value != L"image" && value != L"video" &&
-            value != L"audio" && value != L"document" && value != L"archive" &&
-            value != L"other")
+        if (!state.filter.SetKind(base::WideToUTF8(text)))
           return false;
-        state.kind = base::WideToUTF8(text);
       } else if (action == MediaLibraryAction::kState) {
         if (value != L"-1" && value != L"0" && value != L"1" && value != L"2" &&
             value != L"3")
           return false;
-        state.state = value == L"-1" ? -1 : text[0] - L'0';
+        state.filter.state = value == L"-1" ? -1 : text[0] - L'0';
       } else {
-        state.kind = "all";
-        state.state = -1;
+        state.filter.SetKind("all");
+        state.filter.state = -1;
       }
       state.selected = 0;
       state.limit = 40;
@@ -22760,7 +23037,7 @@ class WindowsWindow final : public Desktop,
                                               base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       label.title.c_str(), label.symbol.c_str(), space.selected,
-                      false, false});
+                      space.pins_collapsed, false});
     }
     update_space_picker_(rows.data(), rows.size(), PresentationContext(),
                          [](void* context, const char* id) {
@@ -22923,7 +23200,8 @@ class WindowsWindow final : public Desktop,
                            [](const SpaceDisplay& a, const SpaceDisplay& b) {
                              return a.id == b.id && a.title == b.title &&
                                     a.symbol == b.symbol &&
-                                    a.selected == b.selected;
+                                    a.selected == b.selected &&
+                                    a.pins_collapsed == b.pins_collapsed;
                            })) {
       BindPinnedCreateNewMenu();
       return;
@@ -22939,7 +23217,7 @@ class WindowsWindow final : public Desktop,
       symbols.push_back(base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       titles.back().c_str(), symbols.back().c_str(),
-                      space.selected, false, false});
+                      space.selected, space.pins_collapsed, false});
     }
     if (regular_child_footer_->update(
             regular_child_handle_,
@@ -22955,11 +23233,13 @@ class WindowsWindow final : public Desktop,
   }
 
   void SelectSpaceFromPinnedRegularChildFooter(std::string id) {
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, HWND owner,
-               RegularWindowHandle handle, std::string id) {
+               RegularWindowHandle handle, bool was_accessible,
+               std::string id) {
               if (!window || window->host_ != owner ||
                   window->regular_child_handle_ != handle ||
                   window->regular_child_ready_ ||
@@ -22973,22 +23253,29 @@ class WindowsWindow final : public Desktop,
               }
               const auto spaces = window->Spaces();
               const auto row = std::ranges::find(spaces, id, &SpaceDisplay::id);
-              if (row != spaces.end() && !row->selected)
+              if (row != spaces.end() && !row->selected &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
                 window->SelectSpace(std::move(id), true);
             },
             weak_factory_.GetWeakPtr(), host_, regular_child_handle_,
-            std::move(id)));
+            was_accessible, std::move(id)));
   }
 
   void SelectSpaceFromFooter(std::string id) {
-    // Finish dismissing the menu before a locally loaded Space repaints it.
+    // A click on an already locked Space can open its unlock surface. A
+    // selection submitted while accessible must not turn into that action
+    // while waiting for menu dismissal or profile loading.
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<WindowsWindow> window, std::string id) {
-                         if (window && window->CanFocusAfterSpaceSwitch())
-                           window->SelectSpace(std::move(id), true);
-                       },
-                       weak_factory_.GetWeakPtr(), std::move(id)));
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window, bool was_accessible,
+               std::string id) {
+              if (window && window->CanFocusAfterSpaceSwitch() &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
+                window->SelectSpace(std::move(id), true);
+            },
+            weak_factory_.GetWeakPtr(), was_accessible, std::move(id)));
   }
 
   bool ShowFind(bool focus) override {

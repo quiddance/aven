@@ -283,6 +283,7 @@ struct SpaceDisplay {
   std::u16string title;
   std::u16string symbol;
   bool selected;
+  bool pins_collapsed = false;
 };
 
 struct SidebarPreferences {
@@ -1802,6 +1803,7 @@ class Desktop : public content::WebContentsDelegate {
 
   void FinishSpaceSwitch(const std::string& id,
                          bool focus_page,
+                         bool was_accessible,
                          std::string error);
   void RestoreSpace(const WorkspaceSpace& space, bool focus_page);
   Profile* LoadedProfile(const std::string& id) const;

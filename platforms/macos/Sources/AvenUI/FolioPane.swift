@@ -31,6 +31,7 @@ struct FolioList: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var library: FolioLibrary
     @State private var query = ""
+    @State private var recoveryError: UUID?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -46,11 +47,49 @@ struct FolioList: View {
                 Text(failure).font(.callout).foregroundStyle(.secondary)
             }
             let entries = library.entries.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-            if entries.isEmpty && !query.isEmpty {
+            let recoveries = library.recoveries.filter {
+                query.isEmpty || $0.entry.name.localizedCaseInsensitiveContains(query)
+            }
+            if entries.isEmpty && recoveries.isEmpty && !query.isEmpty {
                 Text("No matching Folios").foregroundStyle(.secondary)
             }
             ScrollView {
                 LazyVStack(spacing: 3) {
+                    ForEach(recoveries) { recovery in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(recovery.entry.name).fontWeight(.medium).lineLimit(2)
+                            if library.entry(recovery.id) != nil {
+                                Text("Some media is missing from the original.")
+                            } else {
+                                Text(
+                                    recovery.incompatible
+                                        ? "This version of Aven can’t read the original."
+                                        : "The original couldn’t open.")
+                            }
+                            Text(
+                                "Local backup · \(recovery.entry.modified.formatted(date: .abbreviated, time: .shortened))"
+                            )
+                            .foregroundStyle(.secondary)
+                            Button("Open Recovered Copy") {
+                                do {
+                                    store.selectedFolioID = try library.recover(recovery.id)
+                                    recoveryError = nil
+                                    query = ""
+                                } catch {
+                                    recoveryError = recovery.id
+                                }
+                            }
+                            .accessibilityLabel("Open recovered copy of \(recovery.entry.name)")
+                            .help("Create a private copy on this Mac. The original stays unchanged.")
+                            if recoveryError == recovery.id {
+                                Text("Couldn’t save the copy. Check free space and file access, then try again.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityElement(children: .contain)
+                    }
                     ForEach(entries) { entry in
                         let selected = store.selectedFolioID == entry.id
                         Button {
@@ -117,7 +156,7 @@ struct FolioPane: View {
                 if let id, let entry = library.entry(id) {
                     FolioEditor(store: store, library: library, entry: entry, tabID: tabID).id(id)
                 } else if tabID == nil {
-                    FolioEmptyState(hasFolios: !library.entries.isEmpty) {
+                    FolioEmptyState(hasFolios: !library.entries.isEmpty || !library.recoveries.isEmpty) {
                         NewFolioButton(store: store, library: library) { Text("New Folio") }
                     }
                 } else {

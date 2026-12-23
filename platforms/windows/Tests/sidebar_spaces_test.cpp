@@ -5488,6 +5488,128 @@ struct SidebarSpacesTest {
     preview.ClosePinned();
   }
 
+  static void SpaceOverflow(OwnedWindow& owner, const Grid& application_host) {
+    using Automation::AutomationProperties;
+    SidebarStyle style;
+    style.Apply({255, 24, 24, 24}, false);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    unsigned actions = 0;
+    SpacePicker picker(style, hwnd);
+    SidebarSpaces sidebar(
+        style, [](auto, auto, auto) {}, [] {}, [] { return true; }, [](bool) {},
+        [](const Button&) {}, true, nullptr);
+    std::vector<std::string> ids;
+    std::vector<std::wstring> titles;
+    for (size_t i = 0; i < 75; ++i) {
+      ids.push_back("overflow-" + std::to_string(i));
+      titles.push_back(L"Item " + std::to_wstring(i));
+    }
+    std::vector<SidebarRowDisplay> spaces;
+    for (size_t i = 0; i < 15; ++i)
+      spaces.push_back({SidebarRowKind::kSpace, ids[i].c_str(),
+                        titles[i].c_str(), L"globe", i == 14, false, false});
+    const auto publish_spaces = [&] {
+      picker.Update(
+          spaces, &actions,
+          +[](void* state, const char*) { ++*static_cast<unsigned*>(state); },
+          true);
+    };
+    publish_spaces();
+    std::vector<SidebarRowDisplay> rows{
+        spaces.back(),
+        {SidebarRowKind::kDivider, "", L"", L"", false, false, false},
+        {SidebarRowKind::kNewTab, "", L"", L"", false, false, false}};
+    std::vector<PinnedSidebarTarget> targets{{spaces.back().id, 1}};
+    for (size_t i = 15; i < ids.size(); ++i) {
+      rows.push_back({SidebarRowKind::kRegular, ids[i].c_str(),
+                      titles[i].c_str(), L"", i == 74, false, false,
+                      "profile"});
+      targets.push_back({ids[i].c_str(), i + 2});
+    }
+    const auto publish_rows = [&] {
+      sidebar.Update(rows, targets, [&](auto, auto) { ++actions; }, hwnd);
+    };
+    publish_rows();
+    StackPanel host;
+    sidebar.Root().Width(300);
+    sidebar.Root().Height(300);
+    host.Children().Append(sidebar.Root());
+    const auto strip = picker.Strip();
+    strip.Width(176);
+    strip.Height(36);
+    host.Children().Append(strip);
+    owner.value.Content(host);
+    try {
+      PumpUntil(
+          [&] {
+            return strip.ScrollableWidth() > 0 &&
+                   std::abs(strip.HorizontalOffset() -
+                            strip.ScrollableWidth()) <= 1 &&
+                   sidebar.reveal_direction_ == 1;
+          },
+          "Overflowing Spaces or the selected tab did not settle");
+      Check(std::ranges::count_if(picker.controls_,
+                                  [](const auto& item) {
+                                    return AutomationProperties::GetItemStatus(
+                                               item.button) == L"Selected";
+                                  }) == 1,
+            "Footer announced multiple selections");
+      strip.ChangeView(0.0, nullptr, nullptr, true);
+      const auto edge = picker.controls_[4].button;
+      PumpUntil(
+          [&] { return strip.HorizontalOffset() == 0 && edge.Opacity() < 1; },
+          "The trailing Space did not fade");
+      spaces[1].title = L"Renamed";
+      publish_spaces();
+      Check(!picker.reveal_pending_ && strip.HorizontalOffset() == 0,
+            "A title refresh recentered the manually scrolled footer");
+      Check(edge.Focus(FocusState::Keyboard), "Edge Space refused focus");
+      PumpUntil([&] { return edge.Opacity() == 1; },
+                "Stationary focused Space remained faded");
+      Check(picker.controls_[2].button.Focus(FocusState::Keyboard),
+            "Adjacent Space refused focus");
+      PumpUntil([&] { return edge.Opacity() < 1; },
+                "Leaving a stationary Space did not restore its fade");
+      for (bool left : {true, false}) {
+        sidebar.SetLeft(left);
+        for (int direction : {1, -1}) {
+          rows[3].selected = direction < 0;
+          rows.back().selected = direction > 0;
+          publish_rows();
+          PumpUntil(
+              [&] {
+                return sidebar.reveal_direction_ == direction &&
+                       sidebar.reveal_.Visibility() == Visibility::Visible;
+              },
+              "Missing offscreen selected tab cue");
+          const size_t index = direction > 0 ? rows.size() - 1 : 3;
+          Check(AutomationProperties::GetFullDescription(sidebar.reveal_) ==
+                    hstring((direction > 0 ? L"Scroll down to "
+                                           : L"Scroll up to ") +
+                            std::wstring(rows[index].title)),
+                "Selected tab cue lost its direction or destination");
+          Check(sidebar.reveal_.Focus(FocusState::Keyboard),
+                "Selected tab cue refused keyboard focus");
+          sidebar.RevealSelectedTab();
+          PumpUntil(
+              [&] {
+                return sidebar.reveal_.Visibility() == Visibility::Collapsed &&
+                       Input::FocusManager::GetFocusedElement(
+                           host.XamlRoot()) == sidebar.controls_[index].button;
+              },
+              "Reveal did not focus the same visible selected tab");
+          Check(!actions, "Reveal dispatched a Space or tab command");
+        }
+      }
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !host.IsLoaded(); });
+    } catch (...) {
+      owner.value.Content(application_host);
+      throw;
+    }
+  }
+
   static void FooterSpaceSettings(OwnedWindow& owner,
                                   const Grid& application_host) {
     using namespace Microsoft::UI::Xaml::Automation::Peers;
@@ -8896,6 +9018,8 @@ struct SidebarSpacesTest {
     column.tint = L"";
     column.selected = true;
     column.ticket = 11;
+    column.capabilities =
+        SpacesManagerCapability(SpacesManagerAction::kEditSpace);
     column.style = {column.id, column.name, column.symbol, column.tint};
     column.rows = rows.data();
     column.row_count = rows.size();
@@ -8935,6 +9059,9 @@ struct SidebarSpacesTest {
               "Programmatic Spaces entry emitted a search command");
         library.Root().UpdateLayout();
         auto& card = *library.spaces_manager_.entries_.at(column.id);
+        PumpUntil(
+            [&] { return card.edit.FocusState() != FocusState::Unfocused; },
+            "Spaces did not focus the selected column's mounted Edit button");
         const auto row = card.sidebar->RowRoot("pin");
         const auto transitions = card.sidebar->rows_.ChildrenTransitions();
         const auto essential_transitions =
@@ -10027,8 +10154,11 @@ struct SidebarSpacesTest {
         std::fflush(stdout);
       };
       log_lifecycle("retired_invoke_done");
+      constexpr wchar_t retained_query[] = L"retained search";
+      const auto mounted_editor = library.search_;
+      library.SelectSection(LibrarySection::kDownloads, retained_query);
+      mounted_editor.Select(2, 5);
       if (animated) {
-        library.SelectSection(LibrarySection::kDownloads, L"");
         const auto rapid_outgoing = library.outgoing_;
         const auto source_panel = library.section_panel_;
         library.section_motion_.Pause();
@@ -10036,7 +10166,7 @@ struct SidebarSpacesTest {
             std::chrono::milliseconds(60));
         const double source_opacity = source_panel.Opacity();
         const double source_x = library.section_offsets_[0].X();
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         const auto fresh = library.section_motion_.Children();
         Check(source_opacity > 0 && source_opacity < 1 &&
                   (!animated || (source_x > 0 && source_x < 12)) &&
@@ -10085,8 +10215,7 @@ struct SidebarSpacesTest {
               "Library section completion cleared its incoming controls or "
               "dispatched an action");
       } else {
-        library.SelectSection(LibrarySection::kDownloads, L"");
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         Check(!library.outgoing_ && !library.outgoing_motion_ &&
                   !library.section_motion_ &&
                   library.section_panel_.Opacity() == 1 &&
@@ -10094,7 +10223,12 @@ struct SidebarSpacesTest {
                   library.section_offsets_[0].X() == 0,
               "Reduced-motion section replacement retained old visuals");
       }
-      library.SelectSection(LibrarySection::kArchive, L"");
+      library.SelectSection(LibrarySection::kArchive, retained_query);
+      Check(library.search_ == mounted_editor &&
+                mounted_editor.Text() == retained_query &&
+                mounted_editor.SelectionStart() == 2 &&
+                mounted_editor.SelectionLength() == 5,
+            "Rapid Library switches changed the mounted editor or selection");
       const auto before_close = library.outgoing_;
       const auto closed_search = library.search_;
       library.Close();
@@ -10681,6 +10815,7 @@ struct SidebarSpacesTest {
         std::puts("sidebar_component=drag_faces_after");
         MountedSpringWitness(owner, application_host);
         MountedContinuity(owner, application_host);
+        SpaceOverflow(owner, application_host);
         FooterSpaceSettings(owner, application_host);
         QuickViewMotion(owner);
         RegularPinContinuity(owner, application_host);
