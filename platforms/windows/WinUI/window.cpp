@@ -74,6 +74,7 @@
 #include "PrivateWindow.h"
 #include "SettingsWindow.h"
 #include "QuitConfirmation.h"
+#include "WebPrompt.h"
 #include "LinkHoverPreview.h"
 
 namespace aven {
@@ -2955,6 +2956,81 @@ class AvenWindow {
     view_->UpdateSplitRing(x, y, width, height, visible);
   }
 
+  bool PresentWebPrompt(HWND owner,
+                        void* context,
+                        uint64_t id,
+                        const WebPromptDisplay* request,
+                        WebPromptReply reply,
+                        const std::shared_ptr<AvenWindow>& retained) {
+    if (!id || !OwnsPinnedRegularRegistration(owner, context))
+      return false;
+    if (!request) {
+      if (id != web_prompt_id_ || !unload_dialog_)
+        return false;
+      unload_dialog_.Hide();
+      return true;
+    }
+    if (!reply || !primary_ready_ || primary_close_queued_ ||
+        regular_close_queued_ || GetForegroundWindow() != owner ||
+        !IsWindowVisible(owner) || !IsWindowEnabled(owner) || IsIconic(owner) ||
+        !CanUsePageHistory(owner))
+      return false;
+    winui::WebPromptCard card(view_->Root().XamlRoot(), *request);
+    unload_dialog_ = card.dialog;
+    web_prompt_id_ = id;
+    try {
+      view_->SetUnloadPromptPresented(true);
+      auto operation = card.dialog.ShowAsync();
+      operation.Completed([retained, owner, context, id, reply,
+                           input = card.input, password = card.password](
+                              const auto& completed, const auto status) {
+        if (retained->web_prompt_id_ != id)
+          return;
+        bool approved = false;
+        hstring text, secret;
+        try {
+          approved = status == Windows::Foundation::AsyncStatus::Completed &&
+                     completed.GetResults() == ContentDialogResult::Primary;
+          if (approved && input)
+            text = input.Text();
+          if (approved && password)
+            secret = password.Password();
+          if (password)
+            password.Password(L"");
+          if (input)
+            input.Text(L"");
+        } catch (const hresult_error&) {
+          approved = false;
+        }
+        retained->web_prompt_id_ = 0;
+        retained->unload_dialog_ = nullptr;
+        try {
+          if (retained->view_)
+            retained->view_->SetUnloadPromptPresented(false);
+          approved = approved && retained->primary_ready_ &&
+                     !retained->primary_close_queued_ &&
+                     !retained->regular_close_queued_ &&
+                     retained->OwnsPinnedRegularRegistration(owner, context) &&
+                     retained->CanUsePageHistory(owner);
+        } catch (const hresult_error&) {
+          approved = false;
+        }
+        if (approved)
+          reply(context, id, true, text.c_str(), text.size(), secret.c_str(),
+                secret.size());
+        else
+          reply(context, id, false, L"", 0, L"", 0);
+      });
+      return true;
+    } catch (const hresult_error&) {
+      web_prompt_id_ = 0;
+      unload_dialog_ = nullptr;
+      if (view_)
+        view_->SetUnloadPromptPresented(false);
+      return false;
+    }
+  }
+
   void ConfirmUnload(bool is_reload,
                      void* context,
                      void (*resolved)(void*, bool),
@@ -3055,7 +3131,7 @@ class AvenWindow {
   }
 
   void CancelUnload() {
-    if (unload_dialog_)
+    if (unload_dialog_ && !web_prompt_id_)
       unload_dialog_.Hide();
   }
 
@@ -4593,6 +4669,7 @@ class AvenWindow {
   std::shared_ptr<int> pinned_space_editor_binding_;
   winui::SettingsWindow settings_;
   ContentDialog unload_dialog_{nullptr};
+  uint64_t web_prompt_id_ = 0;
   Windows::Graphics::RectInt32 title_caption_{};
   std::vector<Windows::Graphics::RectInt32> title_regions_;
   Microsoft::UI::Input::InputNonClientPointerSource title_input_{nullptr};
@@ -8566,6 +8643,21 @@ extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
   try {
     const auto target = aven::FindRegularOwner(owner);
     return target && target->CanRestorePageFocus(owner);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenSetWebPrompt1(
+    HWND owner,
+    void* context,
+    uint64_t id,
+    const aven::WebPromptDisplay* request,
+    aven::WebPromptReply reply) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PresentWebPrompt(owner, context, id, request, reply, target);
   } catch (const winrt::hresult_error&) {
     return false;
   }

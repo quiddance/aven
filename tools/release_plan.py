@@ -39,6 +39,7 @@ MAC = Target(
         "platforms/macos/chromium",
         "chromium/adblock",
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
+        "platforms/desktop/chromium/web_prompt_text.h",
         "tools/engine.py",
     ),
 )

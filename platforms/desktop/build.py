@@ -121,6 +121,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/site_permissions.patch")
         patches.append(client / "chromium/debugging_approval.patch")
         patches.append(client / "chromium/password_prompts.patch")
+        patches.append(client / "chromium/web_prompts.patch")
         patches.append(client / "chromium/pinned_winui_input.patch")
         patches.append(client / "chromium/pinned_beforeunload_dialog.patch")
         patches.append(client / "chromium/pinned_private_window.patch")

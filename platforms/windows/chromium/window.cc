@@ -49,6 +49,9 @@
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
 #include "aven_desktop/password_prompt.h"
+#include "aven_desktop/web_prompt.h"
+#include "aven_desktop/web_prompt_text.h"
+#include "aven_desktop/web_prompt_bridge.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "content/public/browser/ssl_status.h"
@@ -854,6 +857,7 @@ bool SmartPageDelegate::IsWebContentsCreationOverridden(
 }
 
 class WindowsWindow final : public Desktop,
+                            private content::JavaScriptDialogManager,
                             private ui::EventHandler,
                             private content::WebContentsObserver,
                             private views::WidgetObserver {
@@ -864,6 +868,7 @@ class WindowsWindow final : public Desktop,
   }
 
   ~WindowsWindow() override {
+    RetirePresentation();
     StopSmartRead();
     DebuggingSession::Get().OwnerClosed(host_);
     CancelPinnedSplitResize(0, false);
@@ -1039,6 +1044,7 @@ class WindowsWindow final : public Desktop,
     if (auto* context = IsRegularChild() ? regular_child_context_.get()
                                          : primary_context_.get())
       context->retiring = true;
+    CancelWebPrompt(web_prompt_.id());
   }
 
   struct PrivateTabContext {
@@ -2407,6 +2413,9 @@ class WindowsWindow final : public Desktop,
             base::GetFunctionPointerFromNativeLibrary(
                 library, kSetPinnedPasswordPromptSymbol));
       }
+      set_web_prompt_ = reinterpret_cast<SetWebPrompt>(
+          base::GetFunctionPointerFromNativeLibrary(library,
+                                                    kSetWebPromptSymbol));
       const auto get_focus = reinterpret_cast<GetPinnedTabFocusApi>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kGetPinnedTabFocusApiSymbol));
@@ -3621,6 +3630,18 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (web_prompt_.id() && host_ && renderer_ && pinned_pretranslate_ &&
+        (message.hwnd == host_ || IsChild(host_, message.hwnd) ||
+         GetAncestor(message.hwnd, GA_ROOTOWNER) == host_)) {
+      const HWND viewport = views::HWNDForWidget(renderer_.get());
+      if ((message.hwnd == viewport || IsChild(viewport, message.hwnd)) &&
+          ((message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST) ||
+           (message.message >= WM_MOUSEFIRST &&
+            message.message <= WM_MOUSELAST)))
+        return true;
+      return pinned_pretranslate_(PresentationContext(), host_, viewport,
+                                  &message);
+    }
     if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
         message.message == WM_CANCELMODE ||
         (message.message == WM_ACTIVATE && message.hwnd == host_ &&
@@ -4041,6 +4062,9 @@ class WindowsWindow final : public Desktop,
 
   void Update() override {
     const auto resize_window = weak_factory_.GetWeakPtr();
+    ValidateWebPrompt();
+    if (!resize_window)
+      return;
     ValidatePinnedSplitResize();
     if (!resize_window)
       return;
@@ -17866,11 +17890,27 @@ class WindowsWindow final : public Desktop,
       QueuePinnedPageFocus(*current->page, std::move(focus));
   }
 
+#include "aven_desktop/web_prompt_native.h"
+
   void ConfigureCredentialPage(content::WebContents* page) override {
     auto* profile =
         page ? Profile::FromBrowserContext(page->GetBrowserContext()) : nullptr;
-    if (!set_pinned_password_prompt_ || !profile ||
-        !profile->IsRegularProfile() || profile->IsOffTheRecord())
+    if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
+      return;
+    if (set_web_prompt_) {
+      WebPromptPage::Configure(
+          page,
+          base::BindRepeating(
+              [](base::WeakPtr<WindowsWindow> window,
+                 content::WebContents* source, content::RenderFrameHost* frame,
+                 const WebPrompt& prompt, WebPromptAnswer answer) {
+                return window ? window->ShowWebPrompt(source, frame, prompt,
+                                                      std::move(answer))
+                              : base::OnceClosure();
+              },
+              weak_factory_.GetWeakPtr()));
+    }
+    if (!set_pinned_password_prompt_)
       return;
     ApplyCredentialDefaults(profile->GetPrefs());
     PasswordPage::Configure(

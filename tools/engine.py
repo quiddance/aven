@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
 MAC_CHROMIUM = Path("platforms/macos/chromium")
 SMART_PAGE = Path("platforms/desktop/chromium/aven_essential_preview_script.inc")
+WEB_PROMPT_TEXT = SMART_PAGE.with_name("web_prompt_text.h")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
 DOCK_PLUGIN = "AvenDockTile.docktileplugin"
@@ -158,9 +159,12 @@ def inputs(lock):
         "tools/fixtures",
     ):
         files += sorted(p for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    files += [ROOT / SMART_PAGE, ROOT / MAC_CHROMIUM / "args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"] + sorted(
-        (ROOT / "assets/aven-icon/fold").glob("*.png")
-    )
+    files += [
+        ROOT / SMART_PAGE,
+        ROOT / WEB_PROMPT_TEXT,
+        ROOT / MAC_CHROMIUM / "args.gn",
+        ROOT / "assets/aven-icon/fold/ivory.icns",
+    ] + sorted((ROOT / "assets/aven-icon/fold").glob("*.png"))
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
     manifest["custos"] = custos_inputs()
     manifest["lock"] = lock
@@ -177,7 +181,7 @@ def inputs(lock):
 
 
 def native_inputs(lock):
-    files = [ROOT / SMART_PAGE, ROOT / MAC_CHROMIUM / "args.gn"]
+    files = [ROOT / SMART_PAGE, ROOT / WEB_PROMPT_TEXT, ROOT / MAC_CHROMIUM / "args.gn"]
     for directory in (MAC_CHROMIUM / "bridge", MAC_CHROMIUM / "embedder", "chromium/adblock", MAC_CHROMIUM / "patches"):
         files += sorted(path for path in (ROOT / directory).rglob("*") if path.is_file())
     # Keep native receipt keys stable when the same Chromium inputs move within the repository.
@@ -369,6 +373,7 @@ def prepare(lock):
         shutil.rmtree(overlay)
     shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
     shutil.copy2(ROOT / SMART_PAGE, overlay / SMART_PAGE.name)
+    shutil.copy2(ROOT / WEB_PROMPT_TEXT, overlay / WEB_PROMPT_TEXT.name)
     shutil.copy2(ROOT / MAC_CHROMIUM / "bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
     shutil.copy2(
         LOCAL / "adblock-target/aarch64-apple-darwin/release/libaven_adblock.dylib", overlay / "libaven_adblock.dylib"

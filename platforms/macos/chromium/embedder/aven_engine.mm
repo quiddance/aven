@@ -1,4 +1,5 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/web_prompt_text.h"
 #include "aven_embedder/aven_network_browser.h"
 #include "aven_embedder/aven_content_blocking.h"
 #import "aven_embedder/aven_extensions.h"
@@ -599,15 +600,11 @@ class PageDialogs : public content::JavaScriptDialogManager {
                            DialogClosedCallback callback,
                            bool* suppressed) override {
     *suppressed = false;
-    std::u16string bounded_message;
-    std::u16string bounded_prompt;
-    // Match Chromium's tab-modal dialog bounds before native layout.
-    gfx::ElideRectangleString(message, 24, 80, false, &bounded_message);
-    gfx::ElideString(default_prompt, 2000, &bounded_prompt);
-    Present(contents, @"Website message",
-            base::SysUTF16ToNSString(bounded_message), DialogOrigin(frame),
+    const aven::WebPromptText text(message, default_prompt);
+    Present(contents, @"Website message", base::SysUTF16ToNSString(text.body),
+            DialogOrigin(frame),
             type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT
-                ? base::SysUTF16ToNSString(bounded_prompt)
+                ? base::SysUTF16ToNSString(text.response)
                 : nil,
             @"OK",
             type == content::JAVASCRIPT_DIALOG_TYPE_ALERT ? nil : @"Cancel", NO,
