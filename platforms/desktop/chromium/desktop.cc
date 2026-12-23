@@ -2,6 +2,7 @@
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/extension_routes.h"
+#include "aven_desktop/picture_in_picture.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #endif
 #include "aven_desktop/workspace_create.h"
@@ -182,6 +183,8 @@
 
 namespace aven {
 #if BUILDFLAG(IS_WIN)
+uint64_t video_picture_generation = 0;
+
 scoped_refptr<base::SequencedTaskRunner> WindowsPrivateSpaceWorker() {
   static const base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>>
       worker(base::ThreadPool::CreateCOMSTATaskRunner(
@@ -8619,17 +8622,9 @@ class Desktop::TabState final
     auto* page = web_contents();
     if (!media_observed_from_creation_ || !page || page->IsBeingDestroyed())
       return std::nullopt;
-    const bool active_media =
-        !playing_media_.empty() || !capturing_frames_.empty();
-    auto* session = content::MediaSession::GetIfExists(page);
-    const auto actions =
-        session ? session->GetMediaSessionActionsSync()
-                : std::vector<media_session::mojom::MediaSessionAction>{};
-    const bool meeting =
-        active_media &&
-        (!connections_.empty() ||
-         std::ranges::contains(
-             actions, media_session::mojom::MediaSessionAction::kHangUp));
+    const bool meeting = IsMediaMeeting(
+        page, !playing_media_.empty() || !capturing_frames_.empty(),
+        connections_, MeetingDetection::kIncludeQuietCalls);
     return (page->IsCurrentlyAudible() ? AVEN_TAB_CLEAR_AUDIBLE : 0) |
            (meeting ? AVEN_TAB_CLEAR_MEETING : 0) |
            (page->HasPictureInPictureVideo() ||
@@ -8743,15 +8738,7 @@ class Desktop::TabState final
     if (!host ||
         content::WebContents::FromRenderFrameHost(host) != web_contents())
       return;
-    if (type == "onconnectionstatechange" || type == "connectionstatechange") {
-      if (value == "connected" || value == "\"connected\"")
-        connections_.insert({frame, lid});
-      else if (value == "closed" || value == "failed" ||
-               value == "\"closed\"" || value == "\"failed\"")
-        connections_.erase({frame, lid});
-    } else if (type == "close") {
-      connections_.erase({frame, lid});
-    }
+    UpdateMeetingPeer(connections_, frame, lid, type, value);
     RefreshClearAvailability();
   }
   void OnPeerConnectionRemoved(content::GlobalRenderFrameHostId frame,
@@ -8806,7 +8793,7 @@ class Desktop::TabState final
   mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{
       this};
   std::set<content::MediaPlayerId> playing_media_;
-  std::set<std::pair<content::GlobalRenderFrameHostId, int>> connections_;
+  MeetingPeers connections_;
 #endif
 
   history::HistoryService* HistoryService() const {
@@ -23713,6 +23700,11 @@ void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
 }
 
 #if BUILDFLAG(IS_WIN)
+Desktop::DocumentEntry Desktop::AdmitDocumentPicture(
+    content::WebContents* source) {
+  return source == active() ? DocumentEntry::kManual : DocumentEntry::kReject;
+}
+
 bool Desktop::ActivatePlayback(content::WebContents*) {
   return false;
 }
@@ -23905,13 +23897,18 @@ content::WebContents* Desktop::AddNewContents(
   }
   if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
     auto* manager = PictureInPictureWindowManager::GetInstance();
-    if (closing_ || !source || source != active() ||
-        source->IsBeingDestroyed() ||
+    if (closing_ || !source || source->IsBeingDestroyed() ||
         !source->GetPrimaryMainFrame()->IsRenderFrameLive() || !page ||
         page->GetBrowserContext() != source->GetBrowserContext() ||
         !page->GetPictureInPictureOptions() ||
         !manager->IsSupportedForDocumentPictureInPicture(
             source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    const auto entry = AdmitDocumentPicture(source);
+    if (entry == DocumentEntry::kReject) {
       if (was_blocked)
         *was_blocked = true;
       return nullptr;
@@ -23922,12 +23919,19 @@ content::WebContents* Desktop::AddNewContents(
     const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     const auto owner = weak_.GetWeakPtr();
     manager->EnterStandaloneDocumentPictureInPicture(
-        source, std::move(page), std::move(options), user_gesture);
+        source, std::move(page), std::move(options),
+        user_gesture && entry == DocumentEntry::kManual);
     if (!child) {
       if (was_blocked)
         *was_blocked = true;
       return nullptr;
     }
+    if (entry == DocumentEntry::kAutomatic && owner && opener &&
+        manager->GetWebContents() == opener.get() &&
+        manager->GetChildWebContents() == child.get() &&
+        document.AsRenderFrameHostIfValid() == opener->GetPrimaryMainFrame() &&
+        owner->CanRetainRegularPage(opener.get()))
+      owner->AutomaticDocumentEntered(opener.get());
     // Like renderer-created tabs, this child is pending resume. Wait for
     // ownership transfer to finish before allowing its first frame to paint.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

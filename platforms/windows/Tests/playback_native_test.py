@@ -15,6 +15,8 @@ class PlaybackTests(unittest.TestCase):
         bridge = (WINDOWS / "chromium/page_actions_bridge.h").read_text()
         shared = (WINDOWS.parent / "desktop/chromium/sidebar_playback.h").read_text()
         headers = {
+            "visit.h": tools[tools.index("struct MeetingVisit {") : tools.index("// The Aura view")],
+            "visibility.h": tools[tools.index("// The Aura view") : tools.index("// Track players from page creation")],
             "request.h": tools[tools.index("struct VideoRequest {") : tools.index("class Players final")],
             "navigation.h": tools[
                 tools.index("inline void Players::DidStartNavigation(") : tools.index(
@@ -25,7 +27,7 @@ class PlaybackTests(unittest.TestCase):
             "departure.h": shared[shared.index("enum class PictureTransition") : shared.index("using MediaAction")],
             "native.h": (
                 native[: native.index("void QueuePlayback()")]
-                + native[native.index("void RememberPlayback(") : native.index("static bool AutomaticPictureAllowed")]
+                + native[native.index("void RememberPlayback(") : native.index("bool RequestPlaybackPicture(")]
                 + native[native.index("bool CanActOnPlayback(") :]
             ),
         }

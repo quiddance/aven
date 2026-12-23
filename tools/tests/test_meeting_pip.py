@@ -83,6 +83,7 @@ int main() {
         handler = shared[
             shared.index("inline content::MediaSessionImpl* PictureHandler") : shared.index("// Chromium's default")
         ]
+        dispatch = shared[shared.index("inline bool AutomaticPictureAllowed") : shared.index("// A solo or muted call")]
         methods = []
         for signature in ("- (BOOL)canFloatMeeting", "- (void)enterPictureInPictureAutomatically:(BOOL)automatic"):
             match = re.search(r"^" + re.escape(signature) + r" \{.*?^\}", source, re.MULTILINE | re.DOTALL)
@@ -99,7 +100,7 @@ enum class MediaSessionAction { kEnterPictureInPicture };
 struct GURL {};
 struct Frame {
   bool primary = true;
-  bool IsInPrimaryMainFrame() const { return primary; }
+  bool IsActive() const { return true; }
 };
 struct Contents;
 namespace content {
@@ -119,6 +120,7 @@ struct MediaSessionImpl : MediaSession {
 }
 struct Contents {
   content::MediaSessionImpl* session;
+  Frame* GetPrimaryMainFrame() { return session && session->frame.primary ? &session->frame : nullptr; }
   void* GetBrowserContext() { return nullptr; }
   GURL GetLastCommittedURL() { return {}; }
 };
@@ -149,6 +151,11 @@ Settings settings;
 struct HostContentSettingsMapFactory {
   static Settings* GetForProfile(Profile*) { return &settings; }
 };
+namespace aven {
+"""
+            + dispatch
+            + r"""
+}
 @interface AVPageImpl : NSObject {
  @public
   std::unique_ptr<Contents> _contents;

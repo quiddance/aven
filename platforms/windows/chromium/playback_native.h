@@ -33,6 +33,9 @@ void WatchPlayback(content::WebContents* page) {
   players->token = 0;
   if (players->request)
     players->request->Cancel();
+  players->visit.Cancel(page);
+  players->visit.blurred = false;
+  players->meeting_timer.Stop();
   players->returning = false;
   players->away = true;
   if (!set_playback_ || !PlaybackDismissal())
@@ -105,13 +108,145 @@ bool PlaybackSource(content::WebContents* page) const {
          !page->GetController().GetPendingEntry();
 }
 
-static bool AutomaticPictureAllowed(content::WebContents* page) {
-  auto* settings = HostContentSettingsMapFactory::GetForProfile(
-      Profile::FromBrowserContext(page->GetBrowserContext()));
-  return settings && settings->GetContentSetting(
-                         page->GetLastCommittedURL(), GURL(),
-                         ContentSettingsType::AUTO_PICTURE_IN_PICTURE) !=
-                         CONTENT_SETTING_BLOCK;
+// Keep native keyboard focus with the user's chosen window. Only correct
+// stale renderer focus while a mounted source is behind another app.
+void UpdateMeetingFocus(content::WebContents* page,
+                        tools::MeetingVisit& visit,
+                        bool blur) {
+  if (visit.blurred == blur)
+    return;
+  auto* view = page->GetRenderWidgetHostView();
+  auto* widget = view ? view->GetRenderWidgetHost() : nullptr;
+  if (!widget || !view->HasFocus()) {
+    visit.blurred = false;
+    return;
+  }
+  visit.blurred = blur;
+  if (blur) {
+    widget->Blur();
+    return;
+  }
+  const HWND viewport = views::HWNDForNativeView(view->GetNativeView());
+  const HWND focus = GetFocus();
+  if (GetForegroundWindow() == host_ && viewport &&
+      GetParent(viewport) == host_ &&
+      (focus == host_ || focus == viewport ||
+       IsRendererFocusChild(focus, viewport)))
+    widget->Focus();
+}
+
+content::MediaSessionImpl* AutomaticMeetingHandler(content::WebContents* page,
+                                                   tools::Players& players) {
+  if (RegularRestoreBusy() || players.dismissed_picture ||
+      PictureInPictureWindowManager::GetInstance()->GetWebContents() ||
+      !players.meeting())
+    return nullptr;
+  return MeetingPictureHandler(page, true);
+}
+
+void RequestMeeting(content::WebContents* page, tools::Players& players) {
+  auto& visit = players.visit;
+  const bool mounted = PlaybackMounted(page);
+  const auto now = base::TimeTicks::Now();
+  if (!PlaybackSource(page) || (mounted && !PlaybackBackground()) ||
+      !AutomaticMeetingHandler(page, players) ||
+      (visit.waiting_until && now >= *visit.waiting_until)) {
+    visit.Cancel(page);
+    return;
+  }
+  auto* contents = static_cast<content::WebContentsImpl*>(page);
+  if (mounted && !contents->IsBeingVisiblyCaptured()) {
+    const auto owner = weak_factory_.GetWeakPtr();
+    const auto tab = page->GetWeakPtr();
+    const auto document = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    UpdateMeetingFocus(page, visit, true);
+    if (!owner || !tab || tab->IsBeingDestroyed() ||
+        tab->GetDelegate() != this ||
+        document.AsRenderFrameHostIfValid() != tab->GetPrimaryMainFrame())
+      return;
+    visit.SetBackground(page, true);
+  }
+  // Visibility and Media Session messages use different channels. Wait
+  // at most one second for the hidden state, never retry a sent action.
+  auto* view = static_cast<content::RenderViewHostImpl*>(
+      page->GetPrimaryMainFrame()->GetRenderViewHost());
+  if (!contents->IsBeingVisiblyCaptured() &&
+      view->GetPageLifecycleStateManager()
+              ->last_acknowledged_state()
+              .visibility == blink::mojom::PageVisibilityState::kVisible) {
+    if (!visit.waiting_until)
+      visit.waiting_until = now + base::Seconds(1);
+    players.WakeMeeting(base::Milliseconds(20));
+    return;
+  }
+  auto* session = AutomaticMeetingHandler(page, players);
+  if (!session || !PlaybackSource(page) ||
+      (PlaybackMounted(page) && !PlaybackBackground())) {
+    visit.Cancel(page);
+    return;
+  }
+  visit.waiting_until.reset();
+  // A meeting handler can request a child document, never a video player.
+  // Retire stale video grants before handing control to the service.
+  players.request.reset();
+  visit.sent = now;
+  visit.pending = true;
+  players.WakeMeeting(base::Seconds(3));
+  DispatchMeetingPicture(session, true);
+}
+
+bool FreshPictureInteraction(content::WebContents* page,
+                             base::TimeTicks since) const {
+  return page == active() && !PlaybackBackground() &&
+         RegularWindowHasForeground() && page->HasRecentInteraction() &&
+         page->GetLastInteractionTimeTicks() > since;
+}
+
+DocumentEntry AdmitDocumentPicture(content::WebContents* page) override {
+  auto* players = tools::Players::FromWebContents(page);
+  if (!players || !players->visit.sent)
+    return Desktop::AdmitDocumentPicture(page);
+  auto& visit = players->visit;
+  if (!PlaybackSource(page)) {
+    visit.Cancel(page);
+    return DocumentEntry::kReject;
+  }
+  // Chromium has no request ID. A fresh interaction on the original
+  // foreground page can open its own window after an unanswered request.
+  if (FreshPictureInteraction(page, *visit.sent)) {
+    visit.Cancel(page);
+    visit.sent.reset();
+    return DocumentEntry::kManual;
+  }
+  if (!visit.Live() || !players->away ||
+      (PlaybackMounted(page) && !PlaybackBackground()) ||
+      !AutomaticMeetingHandler(page, *players)) {
+    visit.Cancel(page);
+    return DocumentEntry::kReject;
+  }
+  visit.pending = false;
+  return DocumentEntry::kAutomatic;
+}
+
+void AutomaticDocumentEntered(content::WebContents* page) override {
+  if (auto* players = tools::Players::FromWebContents(page)) {
+    players->automatic.emplace(page);
+    RememberPlayback(page);
+    QueuePlayback();
+  }
+}
+
+// Chromium focuses a Document PiP initiator before closing its child.
+// Accept that handoff only for the live foreground compact window.
+bool ReturningFromDocument(content::WebContents* page) const {
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  if (!page->HasPictureInPictureDocument() || manager->GetWebContents() != page)
+    return false;
+  auto* child = manager->GetChildWebContents();
+  if (!child || child->IsBeingDestroyed() || !child->GetNativeView())
+    return false;
+  const HWND hwnd = views::HWNDForNativeView(child->GetNativeView());
+  return hwnd && GetAncestor(hwnd, GA_ROOT) == GetForegroundWindow();
 }
 
 // A background renderer can only answer a recent request for the exact
@@ -140,8 +275,21 @@ content::PictureInPictureResult EnterPlaybackPicture(
     content::WebContents* page) {
   constexpr auto refused = content::PictureInPictureResult::kNotSupported;
   auto* players = tools::Players::FromWebContents(page);
-  if (!players || !players->request)
+  if (!players)
     return page == active() ? EnterVideoPicture(page) : refused;
+  // The selected page can still be minimized or behind another app.
+  // A meeting dispatch grants no video entry, even after expiry or return.
+  // A later player-specific request uses the usual admission checks below.
+  if (!players->request) {
+    if (players->visit.sent) {
+      if (!PlaybackSource(page) ||
+          !FreshPictureInteraction(page, *players->visit.sent))
+        return refused;
+      players->visit.Cancel(page);
+      players->visit.sent.reset();
+    }
+    return page == active() ? EnterVideoPicture(page) : refused;
+  }
   if (!PlaybackSource(page)) {
     players->request->Cancel();
     return refused;
@@ -149,10 +297,8 @@ content::PictureInPictureResult EnterPlaybackPicture(
   // A renderer can silently decline. Retain the dispatch time as a fence
   // against a late reply, but never let it consume a fresh foreground click.
   // Chromium supplies no request ID for a site's Media Session handler.
-  if (page == active() && RegularWindowHasForeground() &&
-      page->GetLastInteractionTimeTicks() >
-          players->request->cancelled.value_or(players->request->sent) &&
-      page->HasRecentInteraction()) {
+  if (FreshPictureInteraction(
+          page, players->request->cancelled.value_or(players->request->sent))) {
     players->request.reset();
     return EnterVideoPicture(page);
   }
@@ -196,7 +342,8 @@ bool CanActOnPlayback() const {
 
 bool ActivatePlayback(content::WebContents* page) override {
   auto* players = tools::Players::FromWebContents(page);
-  if (!players || !std::exchange(players->returning, false))
+  if (!players || (!std::exchange(players->returning, false) &&
+                   !ReturningFromDocument(page)))
     return false;
   if (!PlaybackSource(page))
     return true;
@@ -333,7 +480,7 @@ void PublishPlayback() {
   };
   struct Candidate {
     base::WeakPtr<content::WebContents> tab;
-    content::MediaPlayerId video;
+    std::optional<content::MediaPlayerId> video;
   };
   const auto pages = playback_pages_;
   std::vector<Candidate> departures;
@@ -351,12 +498,16 @@ void PublishPlayback() {
     if (!PlaybackSource(page)) {
       players->token = 0;
       players->away = true;
+      players->visit.Cancel(page);
+      players->meeting_timer.Stop();
       if (players->request)
         players->request->Cancel();
       continue;
     }
-    const bool away = playback_background_ || !PlaybackMounted(page);
-    const bool floating = page->HasPictureInPictureVideo();
+    const bool mounted = PlaybackMounted(page);
+    const bool away = playback_background_ || !mounted;
+    const bool floating =
+        page->HasPictureInPictureVideo() || page->HasPictureInPictureDocument();
     const bool owned = players->automatic && players->automatic->Current(page);
     if (!owned)
       players->automatic.reset();
@@ -366,6 +517,25 @@ void PublishPlayback() {
     players->away = away;
     if (!away)
       players->dismissed_picture = false;
+    auto& visit = players->visit;
+    if (!mounted)
+      visit.blurred = false;
+    else if (visit.blurred && !away) {
+      UpdateMeetingFocus(page, visit, false);
+      if (!self || !weak || page->GetDelegate() != this ||
+          !PlaybackSource(page))
+        return;
+    }
+    if (visit.Active()) {
+      if (!away || (visit.pending && (!visit.Live() || !AutomaticMeetingHandler(
+                                                           page, *players)))) {
+        visit.Cancel(page);
+        players->meeting_timer.Stop();
+      } else if (visit.background) {
+        visit.SetBackground(
+            page, mounted && (owned || visit.Live() || visit.waiting_until));
+      }
+    }
     if (change == PictureTransition::kExit) {
       const auto session = std::exchange(players->automatic, std::nullopt);
       session->Exit();
@@ -373,6 +543,13 @@ void PublishPlayback() {
         return;
       QueuePlayback();
       return;
+    }
+    if (visit.waiting_until ||
+        (change == PictureTransition::kEnter && players->meeting())) {
+      if (away && AutomaticMeetingHandler(page, *players))
+        departures.push_back({weak, std::nullopt});
+      else
+        visit.Cancel(page);
     }
     if (!eligible) {
       players->token = 0;
@@ -409,8 +586,19 @@ void PublishPlayback() {
   if (departures.size() == 1 && departures.front().tab) {
     const auto& source = departures.front();
     auto* page = source.tab.get();
-    if (auto* players = tools::Players::FromWebContents(page))
-      RequestPlaybackPicture(page, *players, source.video, true);
+    if (auto* players = tools::Players::FromWebContents(page)) {
+      if (source.video)
+        RequestPlaybackPicture(page, *players, *source.video, true);
+      else
+        RequestMeeting(page, *players);
+    }
+  } else if (departures.size() > 1) {
+    for (const auto& source : departures) {
+      if (source.tab && !source.video) {
+        if (auto* players = tools::Players::FromWebContents(source.tab.get()))
+          players->visit.Cancel(source.tab.get());
+      }
+    }
   }
   if (!self || minimized || IsIconic(host_) ||
       (!playback_shown_ && rows.empty()))

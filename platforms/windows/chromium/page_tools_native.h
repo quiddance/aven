@@ -398,7 +398,7 @@ bool PerformPageTool(uint64_t token,
   if (command == PageTool::kCounts || command == PageTool::kRead) {
     if (!visitor)
       return false;
-    picture = tools::Media(page, state, token);
+    picture = tools::Media(page, state, token, !priv);
     const auto counts = BlockCounts(page);
     state.ads = counts.ads;
     state.trackers = counts.trackers;
