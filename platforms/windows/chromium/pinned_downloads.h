@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "aven_desktop/automatic_downloads.h"
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/ui_bridge.h"
 #include "base/functional/callback.h"
@@ -96,10 +97,12 @@ inline bool PinnedDownloads::SetProfile(Profile* profile) {
   publish_timer_.Stop();
   visible_tokens_.clear();
   notifier_.reset();
-  if (manager)
+  if (manager) {
     notifier_.emplace(
         manager,
         static_cast<download::AllDownloadItemNotifier::Observer*>(this));
+    ApplyAutomaticDownloadDefault(profile, manager);
+  }
   return true;
 }
 

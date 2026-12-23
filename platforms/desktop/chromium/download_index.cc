@@ -13,6 +13,7 @@
 
 #include "aven_desktop/aven_download_repository_bridge.h"
 #if BUILDFLAG(IS_WIN)
+#include "aven_desktop/automatic_downloads.h"
 #include "aven_desktop/vault.h"
 #endif
 #include "base/check.h"
@@ -1318,6 +1319,21 @@ class DesktopDownloadIndex::State {
         observers_.contains(profile_id)) {
       return;
     }
+#if BUILDFLAG(IS_WIN)
+    // The workspace has admitted this profile, even when its download
+    // history is unavailable. Creating a manager here would require history.
+    if (closing_private_.contains(profile_id))
+      return;
+    if (const auto pending = waiting_profiles_.find(profile_id);
+        pending != waiting_profiles_.end() && pending->second != profile)
+      return;
+    const auto alive = weak_.GetWeakPtr();
+    ApplyAutomaticDownloadDefault(profile->GetPrefs());
+    // Preference changes can synchronously notify another observer.
+    if (!alive || closing_private_.contains(profile_id) ||
+        observers_.contains(profile_id))
+      return;
+#endif
     if (!backend_ready_) {
       // Desktop retains registered profiles until this state detaches.
       waiting_profiles_.try_emplace(std::move(profile_id), profile);
@@ -1391,7 +1407,8 @@ class DesktopDownloadIndex::State {
               }
               if (attached && !owner->closing_private_.contains(id))
                 owner->Observe(id, profile);
-              std::move(done).Run(attached && owner->observers_.contains(id));
+              std::move(done).Run(attached && owner &&
+                                  owner->observers_.contains(id));
             },
             weak_.GetWeakPtr(), profile_id, base::Unretained(profile),
             std::move(done)));
@@ -1632,8 +1649,12 @@ class DesktopDownloadIndex::State {
   void BackendReady(bool available) {
     backend_ready_ = available;
     auto profiles = std::move(waiting_profiles_);
-    for (const auto& [id, profile] : profiles)
-      Observe(id, profile);
+    const auto owner = weak_.GetWeakPtr();
+    for (const auto& [id, profile] : profiles) {
+      if (!owner)
+        return;
+      owner->Observe(id, profile);
+    }
   }
 
   class Observer final : public download::AllDownloadItemNotifier::Observer {

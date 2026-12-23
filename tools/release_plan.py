@@ -38,6 +38,7 @@ MAC = Target(
     (
         "platforms/macos/chromium",
         "chromium/adblock",
+        "platforms/desktop/chromium/automatic_downloads.h",
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
         "platforms/desktop/chromium/picture_in_picture.h",
         "platforms/desktop/chromium/reader_article.h",
