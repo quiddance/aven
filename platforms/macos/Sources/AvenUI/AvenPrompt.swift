@@ -77,6 +77,14 @@ struct AvenPrompt {
     var accessory: AnyView?
     var alternate: (title: String, action: () -> Void)?
 
+    static func unsavedFolios(_ count: Int, restarting: Bool) -> Self {
+        let action = restarting ? "restart" : "quit"
+        return Self(
+            title: count == 1 ? "Couldn’t save a Folio" : "Couldn’t save \(count) Folios",
+            message: "If you \(action) now, you’ll lose unsaved changes. Try saving again or cancel to keep working.",
+            accept: restarting ? "Restart Anyway" : "Quit Anyway", destructive: true)
+    }
+
     static func resetSite(_ host: String) -> Self {
         Self(
             title: "Reset appearance for \(host)?",
@@ -94,8 +102,20 @@ struct AvenPrompt {
 
     @discardableResult
     func present(in parent: NSWindow?, completion: @escaping (String?) -> Void) -> NSWindow? {
+        presentChoice(in: parent, alternateTitle: alternate?.title) { outcome in
+            outcome.complete(completion) {
+                if let alternate { DispatchQueue.main.async { alternate.action() } }
+            }
+        }
+    }
+
+    /// Return one decision even when the alternate button is chosen.
+    @discardableResult
+    func presentChoice(
+        in parent: NSWindow?, alternateTitle: String?, completion: @escaping (PromptOutcome) -> Void
+    ) -> NSWindow? {
         guard let parent, parent.attachedSheet == nil, let parentView = parent.contentView else {
-            completion(nil)
+            completion(.cancel)
             return nil
         }
         let width = min(408, max(280, parentView.bounds.width - 40))
@@ -103,7 +123,7 @@ struct AvenPrompt {
         return Self.presentSheet(in: parent, title: title, permissionRequest: permissionRequest) { panel in
             AnyView(
                 AvenPromptCard(
-                    prompt: self, width: width,
+                    prompt: self, width: width, alternateTitle: alternateTitle,
                     chooseAlternate: { [weak panel] in
                         guard let panel else { return }
                         panel.sheetParent?.endSheet(panel, returnCode: .alertThirdButtonReturn)
@@ -116,13 +136,11 @@ struct AvenPrompt {
         } completion: { result in
             let outcome: PromptOutcome
             switch result {
-            case .OK: outcome = .accept(response)
+            case .OK where response != nil: outcome = .accept(response)
             case .alertThirdButtonReturn: outcome = .alternate
             default: outcome = .cancel
             }
-            outcome.complete(completion) {
-                if let alternate { DispatchQueue.main.async { alternate.action() } }
-            }
+            completion(outcome)
         }
     }
 
@@ -193,6 +211,7 @@ private final class AvenPromptPanel: NSPanel {
 private struct AvenPromptCard: View {
     let prompt: AvenPrompt
     let width: CGFloat
+    let alternateTitle: String?
     let chooseAlternate: () -> Void
     let respond: (String?) -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -201,10 +220,12 @@ private struct AvenPromptCard: View {
     @FocusState private var editing: Bool
 
     init(
-        prompt: AvenPrompt, width: CGFloat, chooseAlternate: @escaping () -> Void, respond: @escaping (String?) -> Void
+        prompt: AvenPrompt, width: CGFloat, alternateTitle: String?,
+        chooseAlternate: @escaping () -> Void, respond: @escaping (String?) -> Void
     ) {
         self.prompt = prompt
         self.width = width
+        self.alternateTitle = alternateTitle
         self.chooseAlternate = chooseAlternate
         self.respond = respond
         _text = State(initialValue: prompt.input ?? "")
@@ -247,8 +268,8 @@ private struct AvenPromptCard: View {
                         cancelButton.keyboardShortcut(.cancelAction)
                     }
                 }
-                if let alternate = prompt.alternate {
-                    button(alternate.title, hint: nil, primary: false, action: chooseAlternate)
+                if let alternateTitle {
+                    button(alternateTitle, hint: nil, primary: false, action: chooseAlternate)
                 }
                 let acceptButton = button(
                     prompt.accept, hint: prompt.destructive || prompt.permissionRequest ? nil : "↵", primary: true
