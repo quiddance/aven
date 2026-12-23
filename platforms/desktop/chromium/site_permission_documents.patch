@@ -1,0 +1,104 @@
+--- a/components/permissions/permission_request.h
++++ b/components/permissions/permission_request.h
+@@ -25,4 +25,5 @@
+ #include "components/permissions/resolvers/permission_prompt_options.h"
+ #include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "url/gurl.h"
+@@ -232,4 +233,19 @@
+       content::PermissionController* controller) const;
+
++  void BindAvenDocument(const content::WeakDocumentPtr& document,
++                        uint64_t owner) {
++    aven_owner_ = owner;
++    aven_document_ = document;
++  }
++
++  content::RenderFrameHost* AvenDocument(uint64_t owner) const {
++    return owner == aven_owner_ ? aven_document_.AsRenderFrameHostIfValid()
++                                : nullptr;
++  }
++
++  base::WeakPtr<PermissionRequest> GetAvenWeakPtr() {
++    return weak_factory_.GetWeakPtr();
++  }
++
+   void set_requesting_frame_id(content::GlobalRenderFrameHostId id) {
+     data_->id.set_global_render_frame_host_id(id);
+@@ -277,4 +293,6 @@
+   ukm::SourceId ukm_source_id_ = ukm::kInvalidSourceId;
+
++  uint64_t aven_owner_ = 0;
++  content::WeakDocumentPtr aven_document_;
+   base::WeakPtrFactory<PermissionRequest> weak_factory_{this};
+ };
+--- a/components/permissions/permission_request_manager.h
++++ b/components/permissions/permission_request_manager.h
+@@ -134,4 +134,7 @@
+   ~PermissionRequestManager() override;
+
++  void SetAvenPermissionOwner(uint64_t owner) { aven_owner_ = owner; }
++  void CancelStaleAvenPrompt(const PermissionPrompt* expected);
++
+   // Takes ownership of a new request and adds it to the permission bubble. The
+   // PermissionRequestManager will destroy the request after handling it.
+@@ -591,4 +594,5 @@
+   };
+
++  uint64_t aven_owner_ = 0;
+   PermissionRequestQueue pending_permission_requests_;
+
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -331,6 +331,18 @@
+   }
+
++  // Retain the original document while queued or waiting for tab activation.
++  if (aven_owner_) {
++    request->BindAvenDocument(source_frame->GetWeakDocumentPtr(), aven_owner_);
++  }
++
+   // Don't re-add an existing request or one with a duplicate text request.
+   if (auto* existing_request = GetExistingRequest(request.get())) {
++    // Delegated requests can share a permission origin across documents.
++    // Never fan an existing prompt decision out to a different document.
++    if (aven_owner_ &&
++        existing_request->AvenDocument(aven_owner_) != source_frame) {
++      request->Cancelled();
++      return;
++    }
+     // |request| is a duplicate. Add it to |duplicate_requests_| unless it's the
+     // same object as |existing_request| or an existing duplicate.
+@@ -841,4 +853,21 @@
+ }
+
++void PermissionRequestManager::CancelStaleAvenPrompt(
++    const PermissionPrompt* expected) {
++  if (!aven_owner_ || !expected || view_.get() != expected ||
++      requests_.empty() || ignore_callbacks_from_prompt_ ||
++      !can_preempt_current_request_) {
++    return;
++  }
++
++  // Losing a document or its window is not a user action. Ignore() records
++  // an ignored prompt and can suppress future requests from this origin.
++  base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
++  for (const auto& request : requests_) {
++    CancelRequestIncludingDuplicates(request.get());
++  }
++  FinalizeCurrentRequests();
++}
++
+ void PermissionRequestManager::Ignore(const PromptOptions& prompt_options) {
+   CHECK(requests_[0]->GetContentSettingsType() ==
+@@ -1153,5 +1182,8 @@
+     validated_requests_.push_back(
+         base::raw_ref<PermissionRequest>::from_ptr(front));
+-    if (!ShouldGroupRequests(requests_.front().get(), front)) {
++    if ((aven_owner_ &&
++         requests_.front()->AvenDocument(aven_owner_) !=
++             front->AvenDocument(aven_owner_)) ||
++        !ShouldGroupRequests(requests_.front().get(), front)) {
+       break;
+     }

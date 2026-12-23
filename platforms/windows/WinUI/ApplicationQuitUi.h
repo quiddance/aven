@@ -215,7 +215,7 @@ bool ConfirmApplicationQuit(ShortcutRouteKey source,
         !ApplicationQuitUi(source, ticket,
                            int32_t(ApplicationQuitUiAction::kActivate)))
       return false;
-    winui::QuitConfirmation prompt(root, restore, can_close);
+    winui::QuitConfirmation prompt(root, restore, can_close, !!private_window);
     auto presentation = std::make_shared<ApplicationQuitDialog>(
         ticket, prompt.dialog, source.scope == 7 ? source.parent : source.window,
         root);

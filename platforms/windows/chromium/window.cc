@@ -385,6 +385,16 @@ GlobalGlanceHotKey::~GlobalGlanceHotKey() {
     DestroyWindow(window_);
 }
 
+SitePermissionDocuments::SitePermissionDocuments(content::WebContents* page,
+                                                 Delegate* delegate)
+    : main_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      principal_(url::Origin::Create(delegate->GetRequestingOrigin())) {
+  for (const auto& request : delegate->Requests())
+    requests_.push_back(request->GetAvenWeakPtr());
+}
+
+SitePermissionDocuments::~SitePermissionDocuments() = default;
+
 uint64_t NextSitePermissionToken() {
   static uint64_t next_token = 0;
   CHECK_NE(++next_token, 0u);
@@ -889,6 +899,7 @@ class WindowsWindow final : public Desktop,
     native_private_media_.page_close.reset();
     RetireNativeSpaces();
     native_media_timer_.Stop();
+    native_clipboard_expiry_.Stop();
     RetireNativeMedia(false);
     RetireNativeMedia(true);
     ReleaseNativePrivateClipboardBarrier();
@@ -1085,7 +1096,7 @@ class WindowsWindow final : public Desktop,
     bool CommitPreparedClose(PreparedCloseKey, base::OnceCallback<void(bool)>);
     static std::vector<std::shared_ptr<PinnedGlanceController>>
     CloseParticipants();
-    static void CollectApplicationQuitParticipants(
+    static bool CollectApplicationQuitParticipants(
         std::vector<ApplicationQuitParticipant>&,
         void* canonical_workspace);
     static bool ValidateApplicationQuitSource(const ShortcutRouteKey&,
@@ -1425,9 +1436,13 @@ class WindowsWindow final : public Desktop,
                          bool* proceed_to_fire_unload) override {
     if (PinnedSplitBeforeUnload(page, proceed, proceed_to_fire_unload))
       return;
-    const bool child_cancel =
-        page && !proceed && IsRegularChild() && IsPendingWindowCloseCheck(page);
-    const auto selected = child_cancel && active()
+    const bool quitting = ApplicationQuitPending();
+    // A global quit may have inspected a background draft. Only restore
+    // keyboard focus when the refusing page itself is still selected.
+    const bool restore_focus = page && !proceed &&
+                               IsPendingWindowCloseCheck(page) &&
+                               (quitting ? active() == page : IsRegularChild());
+    const auto selected = restore_focus && active()
                               ? active()->GetWeakPtr()
                               : base::WeakPtr<content::WebContents>();
     auto* frame = selected ? selected->GetPrimaryMainFrame() : nullptr;
@@ -1435,23 +1450,22 @@ class WindowsWindow final : public Desktop,
         frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr();
     const auto window = weak_factory_.GetWeakPtr();
     const HWND owner = host_;
-    if (child_cancel)
+    if (restore_focus)
       TraceChildCancelFocus(owner, 1);
-    if (!ApplicationQuitPending() && !proceed &&
-        IsPendingWindowCloseCheck(page)) {
+    if (!quitting && !proceed && IsPendingWindowCloseCheck(page)) {
       if (auto* updates = BrowserUpdates(); updates && updates->restarting())
         updates->CancelRestart();
     }
     Desktop::BeforeUnloadFired(page, proceed, proceed_to_fire_unload);
-    if (window && !ApplicationQuitPending() && !WindowClosePending() &&
-        !pinned_close_queued_) {
+    if (window && !quitting && !ApplicationQuitPending() &&
+        !WindowClosePending() && !pinned_close_queued_) {
       if (auto* updates = BrowserUpdates(); updates && updates->restarting())
         updates->CancelRestart();
     }
-    if (child_cancel)
+    if (restore_focus)
       TraceChildCancelFocus(owner, 2);
     const auto* current_frame = document.AsRenderFrameHostIfValid();
-    if (window && selected && current_frame && window->IsRegularChild() &&
+    if (window && selected && current_frame && !ApplicationQuitPending() &&
         window->host_ == owner && window->active() == selected.get() &&
         selected->GetPrimaryMainFrame() == current_frame) {
       // The native modal may still own focus at the renderer acknowledgement.
@@ -1464,7 +1478,7 @@ class WindowsWindow final : public Desktop,
             const auto* return_frame =
                 return_document.AsRenderFrameHostIfValid();
             if (!return_window || !return_page || !return_frame ||
-                !return_window->IsRegularChild() ||
+                ApplicationQuitPending() ||
                 return_window->host_ != return_owner ||
                 return_window->active() != return_page.get() ||
                 return_page->GetPrimaryMainFrame() != return_frame) {
@@ -1476,7 +1490,7 @@ class WindowsWindow final : public Desktop,
           window, selected, document, owner));
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, window->page_focus_handoff_.callback());
-    } else if (child_cancel) {
+    } else if (restore_focus) {
       TraceChildCancelFocus(owner, 4, 1);
     }
   }
@@ -8533,16 +8547,17 @@ class WindowsWindow final : public Desktop,
     auto update_status = updates ? updates->status()
                                  : L"Updates are unavailable for this session.";
     const bool ready = updates && updates->Ready();
-    const bool can_restart = ready && ApplicationPrimaryOwner() == this &&
-                             !private_key_.window && ClosingExitsApplication();
+    const bool can_restart =
+        ready && !updates->restarting() && CanHostUpdateRestart();
     if (ready && !can_restart)
-      update_status +=
-          L"\nClose other Aven windows and use the main window to restart.";
+      update_status += ApplicationPrimaryOwner() != this
+                           ? L"\nUse the main Aven window to restart."
+                           : L"\nRestart is temporarily unavailable.";
     const GeneralSettingsDisplay values{
         restore.value_or(false),
         restore.has_value(),
         true,
-        warning.value_or(false),
+        ShouldWarnBeforeQuitting(warning),
         warning.has_value(),
         restore && warning
             ? L""
@@ -8625,15 +8640,19 @@ class WindowsWindow final : public Desktop,
     return accepted;
   }
 
-  void StartPinnedUpdateRestart() {
-    // Restart enters the same all-owner consent path; Settings stays mounted
-    // until that path reaches its normal close/retirement barrier.
-    if (auto* updates = BrowserUpdates(); updates && updates->restarting()) {
-      if (!BeginScopedApplicationQuit(
-              {shortcut_settings_window_, host_, PinnedSettingsContext(), 0, 4},
-              true))
-        updates->CancelRestart();
-    }
+  bool CanHostUpdateRestart() const {
+    // Aven windows and previews participate in the shared quit request.
+    // Other Chromium browsers and unrelated leases cannot be retired by it.
+    return ApplicationPrimaryOwner() == this && IsPinnedRegularOwner() &&
+           pinned_settings_shortcut_icon_ &&
+           GlobalBrowserCollection::GetInstance()->IsEmpty() &&
+           KeepAliveRegistry::GetInstance()
+               ->IsKeepingAliveOnlyByBrowserOrigin();
+  }
+
+  bool ApplicationRestartReady() const override {
+    return CanHostUpdateRestart() && browser_updates_ &&
+           browser_updates_->restarting() && browser_updates_->Ready();
   }
 
   bool RestartPinnedUpdate(HWND settings,
@@ -8641,9 +8660,8 @@ class WindowsWindow final : public Desktop,
                            void (*report)(void*, const wchar_t*)) {
     auto* updates = BrowserUpdates();
     if (ApplicationQuitPending() || !OwnsPinnedGeneralSettings(settings) ||
-        GetForegroundWindow() != settings ||
-        ApplicationPrimaryOwner() != this || private_key_.window ||
-        !ClosingExitsApplication() || !updates || !updates->Ready())
+        GetForegroundWindow() != settings || !CanHostUpdateRestart() ||
+        !updates || updates->restarting() || !updates->Ready())
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
     update_application_quit_serial_ = 0;
@@ -16448,6 +16466,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void PinnedLibraryActivationChanged(bool active) {
+    if (active && native_media_.bound)
+      UpdateNativeClipboardOwner(NativeClipboardSequence());
     if (!active && NativeMediaOpen() && !OwnsPinnedLibraryForeground())
       native_media_.focus_return.reset();
     if (!active && pinned_library_ && !NativeMediaOpen()) {
@@ -18087,8 +18107,11 @@ class WindowsWindow final : public Desktop,
   base::WeakPtr<SitePermissionPrompt> CurrentSitePermission(
       content::WebContents* page) const {
     const auto* state = SitePermissionPage::Get(page);
-    return state && state->prompt && state->prompt->Current() ? state->prompt
-                                                              : nullptr;
+    if (!state || !state->prompt || !state->prompt->Current() ||
+        !InActiveSpace(page) || !RegularPageMounted(page) ||
+        !IsWorkspacePageAccessible(page))
+      return nullptr;
+    return state->prompt;
   }
 
   void PublishSitePermission(const PinnedPageActionTarget& target) {
@@ -18096,7 +18119,10 @@ class WindowsWindow final : public Desktop,
       return;
     const auto prompt = CurrentSitePermission(target.page.get());
     if (pinned_permission_.get() != prompt.get()) {
+      const auto window = weak_factory_.GetWeakPtr();
       ClosePinnedPageActions(false);
+      if (!window)
+        return;
       pinned_permission_ = prompt;
     }
     if (!prompt) {
@@ -18107,14 +18133,17 @@ class WindowsWindow final : public Desktop,
     auto* delegate = prompt->delegate();
     if (!delegate)
       return;
-    const auto origin = base::UTF8ToWide(
-        delegate->GetRequestingOrigin().GetWithEmptyPath().spec());
-    const auto embedding =
-        delegate->GetEmbeddingOrigin() == delegate->GetRequestingOrigin()
-            ? std::wstring{}
-            : L"Embedded in " +
-                  base::UTF8ToWide(
-                      delegate->GetEmbeddingOrigin().GetWithEmptyPath().spec());
+    const auto requester = prompt->RequestingOrigin();
+    const auto origin = base::UTF8ToWide(requester.spec());
+    const auto embedding_origin = delegate->GetEmbeddingOrigin();
+    std::wstring embedding;
+    if (embedding_origin != requester) {
+      const auto site =
+          base::UTF8ToWide(embedding_origin.GetWithEmptyPath().spec());
+      embedding = L"Embedded in " + site;
+      if (delegate->GetRequestingOrigin() == embedding_origin)
+        embedding += L"\nPermission applies to " + site;
+    }
     std::wstring message;
     for (const auto& request : delegate->Requests()) {
       if (!message.empty())
@@ -18139,19 +18168,31 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunSitePermission(uint64_t token, SitePermissionDecision decision) {
+    const auto window = weak_factory_.GetWeakPtr();
+    const HWND owner = host_;
     const auto target = CurrentPinnedPageActionTarget();
     const auto prompt =
         target ? CurrentSitePermission(target->page.get()) : nullptr;
-    if (!prompt || prompt.get() != pinned_permission_.get() ||
-        token != prompt->token() || !pinned_page_action_target_ ||
+    if (!prompt || token != prompt->token() ||
+        !pinned_page_actions_->can_act(owner, PresentationContext()) ||
+        !window || !prompt || host_ != owner ||
+        prompt.get() != pinned_permission_.get() ||
+        !pinned_page_action_target_ ||
         !SamePinnedPageActionTarget(*target, *pinned_page_action_target_) ||
-        !pinned_page_actions_->can_act(host_, PresentationContext()) ||
         (decision != SitePermissionDecision::kDismiss && !prompt->CanDecide()))
       return;
-    const auto window = weak_factory_.GetWeakPtr();
     ClosePinnedPageActions(true);
-    if (window && prompt)
-      prompt->Respond(static_cast<int>(decision));
+    // Closing WinUI can synchronously move focus, mount another page, or
+    // replace the pending request. Never deliver a choice to its successor.
+    if (window && can_use_page_history_ && can_use_page_history_(owner) &&
+        window && prompt && host_ == owner && GetForegroundWindow() == owner &&
+        !pinned_page_action_target_ &&
+        pinned_permission_.get() == prompt.get()) {
+      const auto current = CurrentPinnedPageActionTarget();
+      if (current && SamePinnedPageActionTarget(*target, *current) &&
+          CurrentSitePermission(current->page.get()).get() == prompt.get())
+        prompt->Respond(static_cast<int>(decision));
+    }
     if (window)
       UpdatePinnedPageActions();
   }
@@ -18656,6 +18697,9 @@ class WindowsWindow final : public Desktop,
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame())
       Update();
+    else if (pinned_permission_ && navigation->HasCommitted() &&
+             !navigation->IsSameDocument() && !pinned_permission_->Current())
+      ClosePinnedPageActions(false);
   }
 
   void DocumentOnLoadCompletedInPrimaryMainFrame() override {
@@ -21176,7 +21220,8 @@ class WindowsWindow final : public Desktop,
     if (FinishPinnedSpaceEdit()) {
       if (!window)
         return;
-      if (pinned_settings_general_ && GetWarnBeforeQuitting().value_or(false) &&
+      if (pinned_settings_general_ &&
+          ShouldWarnBeforeQuitting(GetWarnBeforeQuitting()) &&
           ClosingExitsApplication()) {
         if (!ConfirmApplicationQuit() && window)
           window->CancelRegularRestoreCloseIntent();
@@ -25227,23 +25272,29 @@ bool WindowsWindow::PinnedGlanceController::ValidateApplicationQuitSource(
                                             : self->key_.generation) &&
          key.scope == (self->Preview() ? 5 : 2);
 }
-void WindowsWindow::PinnedGlanceController::CollectApplicationQuitParticipants(
+bool WindowsWindow::PinnedGlanceController::CollectApplicationQuitParticipants(
     std::vector<ApplicationQuitParticipant>& result,
     void* workspace) {
   for (const auto& owner : CloseParticipants()) {
-    if (!workspace || owner->session_->workspace_identity != workspace ||
+    // Every live Glance must be able to veto this request.
+    if (!workspace || !owner->session_ ||
+        owner->session_->workspace_identity != workspace ||
         !owner->Current(true))
-      continue;
+      return false;
     const auto weak = owner->weak_from_this();
     ApplicationQuitParticipant item;
     item.key = {reinterpret_cast<uintptr_t>(owner->ContextToken()),
                 owner->Preview() ? owner->preview_key_.view.generation
                                  : owner->key_.generation,
                 owner->Preview() ? 4u : 2u};
-    const auto parent =
-        owner->Preview() ? owner->preview_parent_.lock() : nullptr;
-    item.parent =
-        parent ? reinterpret_cast<uintptr_t>(parent->ContextToken()) : 0;
+    if (owner->Preview()) {
+      const auto parent = owner->preview_parent_.lock();
+      if (!parent)
+        return false;
+      item.parent = ApplicationQuitOwnerKey{
+          reinterpret_cast<uintptr_t>(parent->ContextToken()),
+          parent->key_.generation, 2};
+    }
     item.order = owner->Preview() ? 0 : 1;
     item.prepare = base::BindRepeating(
         [](std::weak_ptr<PinnedGlanceController> weak, PreparedCloseKey key,
@@ -25273,6 +25324,7 @@ void WindowsWindow::PinnedGlanceController::CollectApplicationQuitParticipants(
         weak);
     result.push_back(std::move(item));
   }
+  return true;
 }
 
 std::vector<std::shared_ptr<WindowsWindow::PinnedGlanceController>>

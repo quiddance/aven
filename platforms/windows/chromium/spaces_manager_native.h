@@ -82,6 +82,20 @@ void ReadNativeSpaceAuthentication(const std::string& space,
           weak_factory_.GetWeakPtr(), *identity, serial));
 }
 
+// Two accessible Spaces can use different profiles even while the HWND
+// stays active. Re-baseline both transitions before a delayed poll or read.
+void SyncClipboardSpace(bool accessible) {
+  if (!native_media_.bound || native_clipboard_->active_owner != host_ ||
+      native_clipboard_->private_active)
+    return;
+  auto profile = accessible && !primary_ready_ && !regular_child_ready_
+                     ? PinnedLibraryProfileID()
+                     : std::string();
+  if (profile != native_clipboard_->active_profile)
+    native_clipboard_->ActivateRegular(host_, std::move(profile),
+                                       NativeClipboardSequence());
+}
+
 void UpdateNativeSpaceAccess() {
   if (native_space_access_update_)
     return;
@@ -161,6 +175,7 @@ void UpdateNativeSpaceAccess() {
   if (!lifetime)
     return;
   const bool accessible = IsWorkspaceSpaceAccessible(Sidebar().space_id);
+  SyncClipboardSpace(accessible);
   if (!accessible && !native_space_locked_) {
     native_space_locked_ = true;
     CloseNativeMediaPreview(false, true);
