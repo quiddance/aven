@@ -5,10 +5,125 @@
 
 namespace aven {
 
-inline bool PinnedPrivatePage::SplitAvailable() const {
-  return split_ui_ && tabs_ && !tabs_->busy() && CanAcceptTabInput() &&
+inline bool PinnedPrivatePage::SplitAvailable(bool resize) const {
+  return split_ui_ && tabs_ && !tabs_->busy() &&
+         (resize ? CanAcceptTabCommandInput() : CanAcceptTabInput()) &&
          !command_open_ && !tab_command_ && !recent_presented_ &&
          !page_library_ && (!split_board_ || !split_board_->blocked());
+}
+
+// A split has multiple visible renderer HWNDs. Only the live frame can name
+// the native keyboard endpoint for this particular mounted WebContents.
+inline HWND PinnedPrivatePage::MountedPrivateRenderer(
+    content::WebContents* page) const {
+  if (!page || !tabs_ || !tabs_->OwnsPage(page) || !split_board_ ||
+      split_board_->blocked() || !page_visible_ || page_library_ ||
+      !library_page_fade_.ready() || split_board_->WebFrame(page).IsEmpty() ||
+      !widget_ || widget_->IsClosed() || page->IsBeingDestroyed() ||
+      page->IsCrashed() ||
+      page->GetVisibility() != content::Visibility::VISIBLE ||
+      page->GetController().GetPendingEntry())
+    return nullptr;
+  // The live Media panel can leave WinUI search focused next to one page.
+  // A single-page click never selects a background or retained tab.
+  if (!split_board_->split() &&
+      (page != CurrentPage() || !web_ || web_->web_contents() != page ||
+       split_board_->selected_view() != web_.get()))
+    return nullptr;
+  auto* frame = page->GetPrimaryMainFrame();
+  auto* view = page->GetRenderWidgetHostView();
+  auto* root = widget_->GetNativeWindow();
+  if (!frame || !frame->IsRenderFrameLive() || !view ||
+      frame->GetView() != view || !view->IsShowing() || !root ||
+      !view->GetNativeView() || !root->Contains(view->GetNativeView()))
+    return nullptr;
+  const HWND viewport = views::HWNDForWidget(widget_.get());
+  const HWND endpoint = static_cast<content::RenderWidgetHostViewBase*>(view)
+                            ->AccessibilityGetAcceleratedWidget();
+  return IsOwnWindowClass(viewport, L"Chrome_WidgetWin_1") &&
+                 GetParent(viewport) == key_.window &&
+                 IsWindowVisible(viewport) && IsWindowEnabled(viewport) &&
+                 IsOwnWindowClass(endpoint, L"Chrome_RenderWidgetHostHWND") &&
+                 GetParent(endpoint) == viewport && IsWindowVisible(endpoint) &&
+                 IsWindowEnabled(endpoint)
+             ? endpoint
+             : nullptr;
+}
+
+inline void PinnedPrivatePage::ContentsMouseEvent(content::WebContents* source,
+                                                  const ui::Event& event) {
+  if (event.type() != ui::EventType::kMousePressed || event.IsSynthesized() ||
+      !event.HasNativeEvent() ||
+      event.AsMouseEvent()->changed_button_flags() !=
+          ui::EF_LEFT_MOUSE_BUTTON ||
+      !SplitAvailable() || split_resize_ || split_gesture_ || !split_board_ ||
+      split_board_->rearranging())
+    return;
+  const HWND endpoint = MountedPrivateRenderer(source);
+  const HWND origin = GetFocus();
+  if (!endpoint || !origin || origin == endpoint)
+    return;
+  const HWND viewport = views::HWNDForWidget(widget_.get());
+  const HWND capture = GetCapture();
+  const auto& message = event.native_event();
+  if (message.message != WM_LBUTTONDOWN || (capture && capture != viewport) ||
+      (message.hwnd != endpoint && message.hwnd != viewport))
+    return;
+  POINT point{GET_X_LPARAM(message.lParam), GET_Y_LPARAM(message.lParam)};
+  if (!ClientToScreen(message.hwnd, &point))
+    return;
+  const auto row = std::ranges::find_if(tabs_->rows(), [&](const auto& tab) {
+    return tabs_->Page(tab.id) == source;
+  });
+  if (row == tabs_->rows().end())
+    return;
+  const auto id = row->id;
+  const auto weak = weak_.GetWeakPtr();
+  const auto page = source->GetWeakPtr();
+  const auto widget = widget_->GetWeakPtr();
+  const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  const auto input = split_resize_input_;
+  const bool split = split_board_->split();
+  const auto valid = [&] {
+    if (!weak || !page || !widget || widget.get() != widget_.get() ||
+        !SplitAvailable() || split_resize_ || split_gesture_ || !split_board_ ||
+        split_board_->rearranging() || split_board_->split() != split ||
+        split_resize_input_ != input || tabs_->Page(id) != page.get() ||
+        !document.AsRenderFrameHostIfValid() ||
+        document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
+        MountedPrivateRenderer(page.get()) != endpoint ||
+        GetCapture() != capture || WindowFromPoint(point) != endpoint ||
+        !PrivateRowCanTransferFocus())
+      return false;
+    const HWND focus = GetFocus();
+    if (focus == viewport || focus == endpoint)
+      return true;
+    if (focus != origin)
+      return false;
+    return origin == key_.window || IsPrivateRowSite(origin) ||
+           std::ranges::any_of(tabs_->rows(), [&](const auto& tab) {
+             return MountedPrivateRenderer(tabs_->Page(tab.id)) == origin;
+           });
+  };
+  if (!valid() ||
+      (CurrentPage() != source && (!split || !tabs_->Select(key_, id))))
+    return;
+  const auto selected = [&] {
+    return valid() && CurrentPage() == page.get() && web_ &&
+           split_board_->selected_view() == web_.get() &&
+           web_->web_contents() == page.get();
+  };
+  if (!selected())
+    return;
+  // Aura and the DOM can report focus while keys still go to the WinUI
+  // island. Preserve Chromium's capture and dispatch the press normally.
+  page->Focus();
+  if (!selected() || GetFocus() == endpoint)
+    return;
+  auto* client = aura::client::GetFocusClient(widget->GetNativeWindow());
+  if (client && client->GetFocusedWindow() ==
+                    page->GetRenderWidgetHostView()->GetNativeView())
+    ::SetFocus(endpoint);
 }
 
 inline bool PinnedPrivatePage::SplitRow(const base::Uuid& id,
@@ -215,7 +330,8 @@ inline bool PinnedPrivatePage::PublishSplit() {
     }
   }
   std::vector<PinnedSplitPaneDisplay> panes;
-  if (split_board_ && widget_ && !widget_->IsClosed()) {
+  if (split_board_ && !split_board_->rearranging() && widget_ &&
+      !widget_->IsClosed()) {
     const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
       return tabs_->selected_id() &&
              std::ranges::find(item.panes, *tabs_->selected_id()) !=
@@ -579,7 +695,9 @@ inline bool PinnedPrivatePage::RunSplitShortcut(int32_t action) {
 inline bool PinnedPrivatePage::ObserveSplit(const MSG& message) {
   const auto resize_weak = weak_.GetWeakPtr();
   const bool resized = ObserveSplitResize(message);
-  if (!resize_weak || resized)
+  // An owned slider popup can be foreground throughout capture. The
+  // ordinary pane cancellation path must not discard its sizing intent.
+  if (!resize_weak || resized || split_resize_)
     return resized;
   if (!SplitAvailable()) {
     CancelSplit(0);
@@ -589,11 +707,10 @@ inline bool PinnedPrivatePage::ObserveSplit(const MSG& message) {
     CancelSplit(0);
   if (message.message != WM_MOUSEMOVE && message.message != WM_NCMOUSEMOVE)
     return false;
-  if (split_gesture_ || split_resize_)
+  if (split_gesture_ || !split_board_ || split_board_->rearranging())
     return false;
   POINT screen = message.pt;
-  if (!widget_ || !split_board_ ||
-      !ScreenToClient(views::HWNDForWidget(widget_.get()), &screen))
+  if (!widget_ || !ScreenToClient(views::HWNDForWidget(widget_.get()), &screen))
     return false;
   const auto dpi = GetDpiForWindow(key_.window);
   if (!dpi)
@@ -612,7 +729,9 @@ inline bool PinnedPrivatePage::ObserveSplit(const MSG& message) {
       if (split_board_->Frame(tabs_->Page(id)).Contains(point))
         hovered = id.AsLowercaseString();
   }
-  PublishSplit();
+  if (!PublishSplit() || !resize_weak || !split_board_ ||
+      split_board_->rearranging() || !SplitAvailable())
+    return false;
   split_ui_->private_hover(key_.window, key_.generation, split_ui_context_,
                            hovered.c_str());
   return false;

@@ -207,6 +207,18 @@ struct SplitResize {
     if (layout == SplitLayout::kGrid && !this->sizing.axis)
       this->sizing.axis = divider.horizontal ? 1 : 2;
   }
+  // An accessibility range value is an absolute position. Applying drag
+  // hysteresis here would swallow small steps around the midpoint.
+  bool SetFraction(double value) {
+    // Permit the rounding error of a fraction -> percent -> fraction trip.
+    if (!std::isfinite(value) || value <= 0 || value >= 1 ||
+        value < std::nextafter(std::min(divider.minimum, initial), 0.) ||
+        value > std::nextafter(std::max(divider.maximum, initial), 1.))
+      return false;
+    sizing.*divider.fraction =
+        std::clamp(value, divider.minimum, divider.maximum);
+    return true;
+  }
   bool Update(double translation) {
     if (!std::isfinite(translation))
       return false;

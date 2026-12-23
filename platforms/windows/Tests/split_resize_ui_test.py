@@ -195,7 +195,7 @@ int main(){
             PEER.method(text, name)
             for name in (
                 "UIElement CaptureTarget(",
-                "static void ReleaseCapture(",
+                "static bool ReleaseCapture(",
                 "void RevokeCaptureHandlers(",
                 "bool CaptureEvents(",
                 "bool Captured(",
@@ -333,7 +333,7 @@ using PointerRoutedEventArgs=Args;
 }
 enum class SplitResizeKind{Divider};
 struct Display{SplitResizeKind kind{};bool horizontal=true;};
-struct Handle{UIElement input{std::make_shared<State>()};Display display;};
+struct Handle{UIElement input{std::make_shared<State>()};Display display;uint64_t generation=1;};
 struct Result{bool accepted=true,snapped=false;};
 struct Callbacks{
  void*context=nullptr;
@@ -483,6 +483,35 @@ int main(){
   Controls c;auto target=c.root_.content;auto s=target.state;
   c.Begin(std::make_shared<Handle>(),down);c.callbacks_.end=[](void*,HWND,uint64_t,uint64_t,POINT,HWND){return false;};
   target.emit(1,up);assert(!c.gesture_&&c.native->canceled==1&&s->listeners()==0&&!s->has(9));
+  assert(s->releases==1);
+ }
+ for(int reason:{0,1,2}){
+  Controls c;auto target=c.root_.content;auto s=target.state;
+  bool foreground=true;
+  c.available_=[&]{return foreground;};
+  c.Begin(std::make_shared<Handle>(),down);
+  s->on_release=[&]{
+   // Dispatching ReleasePointerCapture can show an unrelated owned popup,
+   // move capture to another control, or replace the split.
+   if(reason==0)foreground=false;
+   if(reason==1)os_capture=7;
+   if(reason==2)++c.generation_;
+  };
+  target.emit(1,up);
+  assert(!c.gesture_&&c.native->canceled==1&&!c.ends&&!s->has(9)&&s->releases==1);
+  os_capture=0;
+ }
+ for(bool during_release:{false,true}){
+  Controls c;auto target=c.root_.content;auto s=target.state;
+  c.Begin(std::make_shared<Handle>(),down);
+  s->on_release=[&]{
+   // The capture target is shared. A later gesture may already own this ID.
+   assert(target.CapturePointer(down.Pointer()));
+   if(during_release)c.Cancel();
+  };
+  c.available_=[] {return false;};
+  target.emit(1,up);
+  assert(!c.gesture_&&c.native->canceled==1&&!c.ends&&s->has(9)&&s->releases==1);
  }
  {
   Controls c;auto target=c.root_.content;

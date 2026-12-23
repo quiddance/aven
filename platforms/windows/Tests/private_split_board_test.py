@@ -117,7 +117,9 @@ struct WebView : View {
     harness += frames
     harness += r"""
 namespace aven {
+struct SplitSizing {double primary=.5;};
 struct Board {
+  SplitSizing sizing_;
   struct ProfileRef { Profile* value; Profile& operator*()const{return *value;} } profile_;
   struct Slot {
     views::View* frame; views::WebView* web; views::View* selection;
@@ -141,7 +143,9 @@ struct Board {
   Board(Profile& profile):profile_{&profile}{
     for(size_t i=0;i<4;++i){slots_[i].frame=&frame_storage[i];slots_[i].web=&web_storage[i];slots_[i].selection=&selection_storage[i];}
   }
-  void Arrange(bool){++arrangements;}
+  struct{int stops=0;void Stop(){++stops;}}motion_;
+  bool animated=false;
+  void Arrange(bool animate){++arrangements;animated=animate;}
   void Animate(const std::array<gfx::Rect,kSplitLimit>& frames,bool){target=frames;}
   gfx::Rect GetLocalBounds()const{return {900,600};}
 """
@@ -276,7 +280,15 @@ int main(){
   content::WebContents a{&profile},b{&profile},c{&profile},d{&profile},foreign{&other};
   Board board(profile);
   std::array<content::WebContents*,2> pair{&a,&b};
-  assert(board.Present(pair,SplitLayout::kSideBySide,&a,true));
+  assert(board.Present(pair,SplitLayout::kSideBySide,&a,true,{.37}));
+  assert(board.sizing_.primary==.37&&!board.animated);
+  Board other_board(profile);
+  std::array<content::WebContents*,2> alternate{&c,&d};
+  assert(other_board.Present(alternate,SplitLayout::kStacked,&c,true,{.74}));
+  assert(other_board.Present(pair,SplitLayout::kSideBySide,&b,true,{.39}));
+  assert(other_board.motion_.stops==2&&!other_board.animated&&other_board.sizing_.primary==.39);
+  assert(board.Present(pair,SplitLayout::kSideBySide,&a,true,{.51}));
+  assert(board.sizing_.primary==.51&&!board.animated);
   auto* first=board.selected_view();
   assert(first==board.slots_[0].web);
   const auto layout=SplitFrames(board.GetLocalBounds(),SplitLayout::kSideBySide);
@@ -285,18 +297,19 @@ int main(){
   assert(board.slots_[0].selection->GetVisible()&&!board.slots_[1].selection->GetVisible());
   const auto original_bounds=first->bounds;
   assert(original_bounds==board.slots_[0].frame->GetLocalBounds());
-  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false));board.Apply(frames);
+  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false,{}));board.Apply(frames);
   assert(first->bounds==original_bounds&&!board.slots_[0].selection->GetVisible()&&board.slots_[1].selection->GetVisible());
   assert(board.slots_[1].web->bounds==board.slots_[1].frame->GetLocalBounds());
   const auto changes=first->changes;
   std::array<content::WebContents*,2> reversed{&b,&a};
-  assert(board.Present(reversed,SplitLayout::kStacked,&a,true));
+  assert(board.Present(reversed,SplitLayout::kStacked,&a,true,{}));
+  assert(board.sizing_.primary==.5&&board.animated);
   assert(board.selected_view()==first && first->changes==changes);
   assert(board.slots_[1].web->web_contents()==&b && board.order_[0]==1);
   std::array<content::WebContents*,2> duplicate{&a,&a};
-  assert(!board.Present(duplicate,SplitLayout::kSideBySide,&a,true));
+  assert(!board.Present(duplicate,SplitLayout::kSideBySide,&a,true,{}));
   std::array<content::WebContents*,2> wrong{&a,&foreign};
-  assert(!board.Present(wrong,SplitLayout::kSideBySide,&a,true));
+  assert(!board.Present(wrong,SplitLayout::kSideBySide,&a,true,{}));
   assert(board.selected_view()==first && first->changes==changes);
   std::array<content::WebContents*,3> incoming{&b,&c,&a};
   assert(board.Preview(incoming,SplitLayout::kColumns,&c));
@@ -310,9 +323,9 @@ int main(){
   assert(!board.placeholder_->GetVisible());
   board.selected_.reset();
   assert(board.selected_view()==nullptr); // Never borrow a sibling's source.
-  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false));
+  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false,{}));
   std::array<content::WebContents*,4> four{&a,&b,&c,&d};
-  assert(board.Present(four,SplitLayout::kGrid,&b,false));
+  assert(board.Present(four,SplitLayout::kGrid,&b,false,{}));
   {
     auto input=board.HoldInput();auto ax=board.HoldAccessibility();
     assert(input.size()==4&&ax.size()==4);
@@ -338,7 +351,7 @@ int main(){
   board.Block(false);
   for(size_t i=0;i<4;++i)assert(four[i]->input==0&&board.slots_[i].web->ax_count==0);
   const std::vector<content::WebContents*> empty;
-  assert(board.Present(empty,std::nullopt,nullptr,false));
+  assert(board.Present(empty,std::nullopt,nullptr,false,{}));
   assert(board.HoldInput().empty()&&board.HoldAccessibility().empty());
   board.Block(true);board.Block(false);
   for(size_t i=0;i<4;++i)assert(four[i]->input==0&&board.slots_[i].web->ax_count==0);

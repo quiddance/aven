@@ -30,6 +30,7 @@
 #include "aven_desktop/private_split_board.h"
 #include "aven_desktop/split_drop.h"
 #include "aven_desktop/split_resize_bridge.h"
+#include "aven_desktop/split_resize_native.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
 #include "aven_desktop/sidebar_favicon_bridge.h"
 #include "base/functional/bind.h"
@@ -39,8 +40,10 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/win/windowsx_shim.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -53,6 +56,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/aura/client/focus_client.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
 #include "ui/aura/window_tree_host.h"
@@ -63,6 +67,7 @@
 #include "ui/color/color_provider.h"
 #include "ui/color/color_provider_key.h"
 #include "ui/compositor/layer.h"
+#include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/native_theme/native_theme.h"
@@ -983,6 +988,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
            !tabs_presentation_failed_ && !tabs_close_dispatched_;
   }
 
+  HWND MountedPrivateRenderer(content::WebContents* page) const;
+  void ContentsMouseEvent(content::WebContents* source,
+                          const ui::Event& event) override;
+
   bool CanAcceptCommandInput() const {
     if (recent_presented_ || !IsOwnedWindow() ||
         !IsWindowVisible(key_.window) || !IsWindowEnabled(key_.window) ||
@@ -1290,6 +1299,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       return nullptr;
     }
 
+    if (split_board_ && split_board_->split())
+      return MountedPrivateRenderer(page);
     HWND renderer = nullptr;
     for (HWND child = GetWindow(viewport, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
@@ -1703,6 +1714,11 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     base::WeakPtr<views::Widget> widget;
   };
   std::optional<PrivateResize> split_resize_;
+  struct ResizePane {
+    base::WeakPtr<content::WebContents> page;
+    content::WeakDocumentPtr document;
+  };
+  std::vector<ResizePane> split_resize_panes_;
   std::optional<PinnedPrivateSplit> split_resize_group_;
   base::Uuid split_resize_selected_;
   uint64_t split_resize_generation_ = 0, split_resize_revision_ = 0,
@@ -1711,6 +1727,9 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   UINT split_resize_dpi_ = 0;
   std::optional<PinnedPrivateSplit> ReadResizeGroup(uint64_t* revision);
   bool PublishSplitResize();
+  bool MatchesResizePublication(const PinnedPrivateSplit& group,
+                                uint64_t revision,
+                                bool sizing_refresh = false) const;
   bool CurrentSplitResize();
   void RestoreSplitResize(const PrivateResize&);
   void CancelSplitResize(uint64_t serial = 0, bool restore = true);
@@ -1749,7 +1768,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   std::optional<SplitGesture> split_gesture_;
   bool split_command_ = false;
   bool PublishSplit();
-  bool SplitAvailable() const;
+  bool SplitAvailable(bool resize = false) const;
   bool SplitRow(const base::Uuid&, uint64_t) const;
   uint64_t PrepareSplitAction(const char*,
                               uint64_t,
@@ -1911,22 +1930,39 @@ inline std::unique_ptr<views::Widget> PinnedPrivatePage::MakeViewport(
             if (id == owner->tabs_->rows().end())
               return;
             const auto target = id->id;
+            auto* frame = page->GetPrimaryMainFrame();
+            if (!frame)
+              return;
             base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
                 FROM_HERE,
                 base::BindOnce(
                     [](base::WeakPtr<PinnedPrivatePage> owner, base::Uuid id,
-                       base::WeakPtr<content::WebContents> page) {
-                      if (owner && page && owner->tabs_ &&
-                          owner->tabs_->Page(id) == page.get() &&
-                          owner->CanAcceptTabInput())
+                       base::WeakPtr<content::WebContents> page,
+                       content::WeakDocumentPtr document) {
+                      if (!owner || !page || !owner->SplitAvailable() ||
+                          owner->split_resize_ || owner->split_gesture_ ||
+                          owner->CurrentPage() == page.get() ||
+                          owner->tabs_->Page(id) != page.get() ||
+                          !document.AsRenderFrameHostIfValid() ||
+                          document.AsRenderFrameHostIfValid() !=
+                              page->GetPrimaryMainFrame())
+                        return;
+                      const HWND endpoint =
+                          owner->MountedPrivateRenderer(page.get());
+                      if (endpoint && GetFocus() == endpoint)
                         owner->tabs_->Select(owner->key_, id);
                     },
-                    owner, target, page->GetWeakPtr()));
+                    owner, target, page->GetWeakPtr(),
+                    frame->GetWeakDocumentPtr()));
           },
           weak_.GetWeakPtr()),
       base::BindRepeating(
-          [](base::WeakPtr<PinnedPrivatePage> owner) {
-            if (owner)
+          [](base::WeakPtr<PinnedPrivatePage> owner, bool settled) {
+            if (!owner)
+              return;
+            if (settled && !owner->split_gesture_ && !owner->command_open_)
+              owner->PublishSplit();
+            else
               owner->PublishSplitResize();
           },
           weak_.GetWeakPtr()));
@@ -1994,16 +2030,23 @@ inline bool PinnedPrivatePage::BindTabs(
       },
       weak);
   if (callbacks.read_splits && callbacks.split) {
+    callbacks.split_document_changed = base::BindRepeating(
+        [](base::WeakPtr<PinnedPrivatePage> owner) {
+          if (owner && owner->split_resize_group_ && owner->IsOwnedWindow())
+            owner->PublishSplitResize();
+        },
+        weak);
     callbacks.mount = base::BindRepeating(
         [](base::WeakPtr<PinnedPrivatePage> owner,
            std::span<content::WebContents* const> pages,
            std::optional<SplitLayout> layout, content::WebContents* selected,
-           bool animate) -> views::WebView* {
+           SplitSizing sizing, bool animate) -> views::WebView* {
           if (!owner || !owner->IsOwnedWindow() ||
               (!owner->widget_ && !owner->EnsureTabbedViewport()) ||
               !owner->split_board_)
             return nullptr;
-          if (!owner->split_board_->Present(pages, layout, selected, animate) ||
+          if (!owner->split_board_->Present(pages, layout, selected, animate,
+                                            sizing) ||
               !owner)
             return nullptr;
           owner->web_ = owner->split_board_->selected_view();
@@ -2458,8 +2501,11 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
     const bool saved = accepted && commit && tabs_->CommitCommandSplit();
     if (weak && !saved)
       tabs_->CancelCommand();
-    if (weak && saved && restore_focus)
+    if (weak && saved && restore_focus) {
+      if (split_board_ && split_board_->split())
+        QueuePrivateRowFocus(input_site);
       Focus();
+    }
     if (weak && !saved)
       tabs_->RestoreSplit();
     if (weak && !accepted && restore_origin)
@@ -2840,6 +2886,8 @@ inline void PinnedPrivatePage::ResetTabbedWindow() {
       return;
     split_resize_ui_ = nullptr;
     split_resize_context_ = nullptr;
+    split_resize_group_.reset();
+    split_resize_panes_.clear();
   }
   private_command_.reset();
   command_presentation_.Clear();
@@ -3023,6 +3071,8 @@ inline void PinnedPrivatePage::OnWidgetDestroying(views::Widget* widget) {
   if (!resize_weak)
     return;
   if (split_resize_ui_) {
+    split_resize_group_.reset();
+    split_resize_panes_.clear();
     split_resize_ui_->update(key_.window, split_resize_context_,
                              split_resize_generation_, nullptr, 0);
     if (!resize_weak)

@@ -16,6 +16,22 @@ int main() {
       assert(board.Contains(divider.frame) && !divider.frame.IsEmpty());
       for (const auto& pane : panes)
         assert(!pane.Intersects(divider.frame));
+      SplitResize adjustment(layout, divider, sizing);
+      const double value = (sizing.*divider.fraction) + .01;
+      assert(adjustment.SetFraction(value));
+      assert(adjustment.sizing.*divider.fraction == value);
+      assert(adjustment.sizing.Valid(layout));
+      assert(!adjustment.SetFraction(0));
+      assert(!adjustment.SetFraction(1));
+      assert(!adjustment.SetFraction(std::numeric_limits<double>::quiet_NaN()));
+      assert(!adjustment.SetFraction(divider.minimum - .001));
+      assert(!adjustment.SetFraction(divider.maximum + .001));
+      assert(adjustment.sizing.*divider.fraction == value);
+      assert(adjustment.SetFraction(divider.minimum * 100 / 100));
+      assert(adjustment.SetFraction(divider.maximum * 100 / 100));
+      assert(adjustment.SetFraction(sizing.*divider.fraction));
+      adjustment.sizing.Normalize(layout);
+      assert(adjustment.sizing == sizing);
       for (double distance : {-10000., 10000.}) {
         SplitResize drag(layout, divider, sizing);
         drag.Update(distance);
@@ -28,14 +44,19 @@ int main() {
       }
     }
   }
-  for (const auto id : {SplitDivider::kTop, SplitDivider::kLeft}) {
+  for (const auto id : {SplitDivider::kTop, SplitDivider::kBottom,
+                        SplitDivider::kLeft, SplitDivider::kRight}) {
+    const bool rows = id == SplitDivider::kTop || id == SplitDivider::kBottom;
+    const bool first = id == SplitDivider::kTop || id == SplitDivider::kLeft;
     auto dividers = SplitDividers(board, SplitLayout::kGrid, {});
     auto divider =
         *std::find_if(dividers.begin(), dividers.end(),
                       [id](const auto& value) { return value.id == id; });
     SplitResize drag(SplitLayout::kGrid, divider, {});
     assert(!drag.Update(90));
-    assert(drag.sizing.axis == (id == SplitDivider::kTop ? 1 : 2));
+    assert(drag.sizing.axis == (rows ? 1 : 2));
+    assert((first ? drag.sizing.secondary : drag.sizing.tertiary) > .5);
+    assert((first ? drag.sizing.tertiary : drag.sizing.secondary) == .5);
     dividers = SplitDividers(board, SplitLayout::kGrid, drag.sizing);
     assert(dividers.size() == 3);
     const auto group = *std::find_if(
@@ -45,7 +66,7 @@ int main() {
     grouped.Update(70);
     const auto panes =
         ResizedSplitFrames(board, SplitLayout::kGrid, grouped.sizing);
-    if (id == SplitDivider::kTop) {
+    if (rows) {
       assert(panes[0].height() == panes[1].height());
       assert(panes[2].height() == panes[3].height());
       assert(group.frame.width() == board.width());

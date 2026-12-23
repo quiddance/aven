@@ -75,6 +75,7 @@
 #include "aven_desktop/split_drop.h"
 #include "aven_desktop/split_selection_overlay.h"
 #include "aven_desktop/split_resize_bridge.h"
+#include "aven_desktop/split_resize_native.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "aven_desktop/command_presentation_bridge.h"
@@ -246,7 +247,7 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(SiteStylePage);
 PrivateSplitBoard::PrivateSplitBoard(
     Profile& profile,
     base::RepeatingCallback<void(content::WebContents*)> focused,
-    base::RepeatingClosure geometry_changed)
+    base::RepeatingCallback<void(bool)> geometry_changed)
     : profile_(profile),
       focused_(std::move(focused)),
       geometry_changed_(std::move(geometry_changed)) {
@@ -293,7 +294,7 @@ void PrivateSplitBoard::Layout(PassKey) {
   }
   LayoutSuperclass<views::View>(this);
   if (geometry_changed_)
-    geometry_changed_.Run();
+    geometry_changed_.Run(false);
 }
 
 WindowsBrowserUpdates::WindowsBrowserUpdates(base::FilePath support,
@@ -10577,6 +10578,61 @@ class WindowsWindow final : public Desktop,
             backdrop.gradient ? backdrop.gradient->saturation : 0);
   }
 
+  // Animate only a rearrangement of the very same live pages. Selecting a
+  // different group or switching tabs must present the destination at once.
+  using PaneFrames = std::array<gfx::Rect, kSplitLimit>;
+  std::optional<PaneFrames> PreviousSplitFrames(const SplitGroup* next) {
+    if (!next || !split_layout_ || !board_ || pinned_split_resize_ ||
+        pinned_split_drop_ || pinned_split_preview_ ||
+        !gfx::Animation::ShouldRenderRichAnimation() ||
+        next->pages.size() != static_cast<size_t>(std::ranges::count_if(
+                                  panes_, [](const auto& pane) {
+                                    return pane.web->web_contents() != nullptr;
+                                  })))
+      return std::nullopt;
+    PaneFrames from{};
+    bool changed = next->layout != *split_layout_;
+    for (size_t i = 0; i < next->pages.size(); ++i) {
+      const auto* page = next->pages[i].get();
+      const auto old = std::ranges::find_if(panes_, [page](const auto& pane) {
+        return pane.web->web_contents() == page;
+      });
+      if (!page || old == panes_.end() || !old->frame->IsDrawn() ||
+          old->frame->bounds().IsEmpty())
+        return std::nullopt;
+      changed |= &*old != &panes_[i];
+      from[i] = old->frame->bounds();
+    }
+    if (!changed && !pinned_split_motion_.IsRunning())
+      return std::nullopt;
+    return from;
+  }
+
+  void StartSplitRearrangement(const SplitGroup& split,
+                               const PaneFrames& from) {
+    if (!board_ || pinned_split_drop_ || pinned_split_preview_ ||
+        pinned_split_resize_ || !CanPresentPinnedSplit())
+      return;
+    const auto frames = ResizedSplitFrames(board_->GetLocalBounds(),
+                                           split.layout, split.sizing);
+    if (frames.size() != split.pages.size())
+      return;
+    PaneFrames target{};
+    for (size_t i = 0; i < frames.size(); ++i) {
+      if (panes_[i].web->web_contents() != split.pages[i].get() ||
+          !panes_[i].frame->IsDrawn())
+        return;
+      target[i] = frames[i];
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    AnimatePinnedSplitFrames(target, true, std::nullopt, &from);
+    if (window && pinned_split_motion_.IsRunning()) {
+      HidePinnedSplitControls();
+      if (window)
+        PublishPinnedSplitResize();
+    }
+  }
+
   void UpdatePanes(const SplitGroup* split) {
     const auto resize_window = weak_factory_.GetWeakPtr();
     ValidatePinnedSplitResize();
@@ -10635,7 +10691,9 @@ class WindowsWindow final : public Desktop,
       UpdatePanes(current_group ? &*current_group : nullptr);
       return;
     }
-    pinned_split_motion_.Stop();
+    const auto from = PreviousSplitFrames(split);
+    if (!from)
+      pinned_split_motion_.Stop();
     split_layout_ = next_layout;
     // A retained WebContents can move slots when the active group changes.
     for (size_t index = 0; index < panes_.size(); ++index) {
@@ -10683,6 +10741,21 @@ class WindowsWindow final : public Desktop,
       }
     }
     board_->InvalidateLayout();
+    if (lifetime && from && split)
+      StartSplitRearrangement(*split, *from);
+  }
+
+  bool HoldSplitRearrangement(const std::vector<gfx::Rect>& target) const {
+    if (!pinned_split_motion_.IsRunning() || pinned_split_resize_ ||
+        !gfx::Animation::ShouldRenderRichAnimation())
+      return false;
+    for (size_t i = 0; i < panes_.size(); ++i) {
+      if (panes_[i].web->web_contents() !=
+              pinned_split_motion_pages_[i].get() ||
+          (i < target.size() && target[i] != pinned_split_motion_to_[i]))
+        return false;
+    }
+    return true;
   }
 
   void LayoutPanes() {
@@ -10704,13 +10777,15 @@ class WindowsWindow final : public Desktop,
       pinned_split_reconcile_ = true;
       return;
     }
-    pinned_split_motion_.Stop();
     const bool resizing = pinned_split_resize_.has_value();
     const auto sizing =
         resizing ? pinned_split_resize_->draft.sizing : split_sizing_;
     const auto frames = split_layout_
                             ? ResizedSplitFrames(bounds, *split_layout_, sizing)
                             : std::vector<gfx::Rect>{bounds};
+    if (HoldSplitRearrangement(frames))
+      return;
+    pinned_split_motion_.Stop();
     for (size_t index = 0; index < frames.size(); ++index) {
       auto& pane = panes_[index];
       pane.frame->SetBoundsRect(frames[index]);
@@ -10921,10 +10996,14 @@ class WindowsWindow final : public Desktop,
   };
 
   static bool SamePinnedSplitResize(const RegularSplitIntent& a,
-                                    const RegularSplitIntent& b) {
+                                    const RegularSplitIntent& b,
+                                    bool sizing_refresh = false) {
+    const bool resized = sizing_refresh && a.sizing != b.sizing;
     if (a.space != b.space || a.selected != b.selected ||
-        a.target != b.target || a.workspace_revision != b.workspace_revision ||
-        a.rows_revision != b.rows_revision || a.sizing != b.sizing ||
+        a.target != b.target ||
+        (!resized &&
+         (a.workspace_revision != b.workspace_revision ||
+          a.rows_revision != b.rows_revision || a.sizing != b.sizing)) ||
         a.profiles != b.profiles || a.sources.size() != b.sources.size())
       return false;
     for (size_t index = 0; index < a.sources.size(); ++index) {
@@ -10945,7 +11024,7 @@ class WindowsWindow final : public Desktop,
   std::optional<RegularSplitIntent> ReadPinnedSplitResize() {
     if (!pinned_split_resize_bound_ || !CanPresentPinnedSplit() ||
         pinned_split_drop_ || pinned_split_preview_ || tab_window_drag_ ||
-        !board_ || !split_layout_)
+        pinned_split_motion_.IsRunning() || !board_ || !split_layout_)
       return std::nullopt;
     const auto window = weak_factory_.GetWeakPtr();
     const bool armed = OwnsArmedSplitCapture();
@@ -11072,42 +11151,39 @@ class WindowsWindow final : public Desktop,
         GetParent(viewport) != host_)
       return;
     const gfx::Rect physical(area->x, area->y, area->width, area->height);
+    // Retain the slider through a committed sizing change. A different group,
+    // pane, document or layout must instead receive a fresh automation peer.
     if (!pinned_split_resize_subject_ ||
-        !SamePinnedSplitResize(*pinned_split_resize_subject_, *intent) ||
+        !SamePinnedSplitResize(*pinned_split_resize_subject_, *intent,
+                               !pinned_split_resize_) ||
+        split_layout_ != pinned_split_resize_layout_ ||
         physical != pinned_split_resize_area_ ||
         dpi != pinned_split_resize_dpi_) {
       if (pinned_split_resize_generation_ ==
           std::numeric_limits<uint64_t>::max())
         return;
       ++pinned_split_resize_generation_;
-      pinned_split_resize_subject_ = intent;
+      pinned_split_resize_layout_ = split_layout_;
       pinned_split_resize_area_ = physical;
       pinned_split_resize_dpi_ = dpi;
     }
+    pinned_split_resize_subject_ = intent;
     const auto sizing = pinned_split_resize_
                             ? pinned_split_resize_->draft.sizing
                             : split_sizing_;
     const auto dividers =
         SplitDividers(board_->GetLocalBounds(), *split_layout_, sizing);
     std::vector<SplitResizeDisplay> display;
-    const double scale = dpi / 96.0;
     for (const auto& divider : dividers) {
-      const auto& rect = divider.frame;
-      // Integer DIP bounds can round past an odd physical viewport extent.
-      display.push_back(
-          {static_cast<SplitResizeKind>(divider.id),
-           {area->x +
-                std::clamp(base::ClampRound(rect.x() * scale), 0, area->width),
-            area->y +
-                std::clamp(base::ClampRound(rect.y() * scale), 0, area->height),
-            area->x + std::clamp(base::ClampRound(rect.right() * scale), 0,
-                                 area->width),
-            area->y + std::clamp(base::ClampRound(rect.bottom() * scale), 0,
-                                 area->height)},
-           divider.horizontal,
-           sizing.*divider.fraction,
-           divider.minimum,
-           divider.maximum});
+      const auto rect =
+          PhysicalSplitGap(divider.frame, dpi, area->width, area->height);
+      display.push_back({static_cast<SplitResizeKind>(divider.id),
+                         {area->x + rect.x(), area->y + rect.y(),
+                          area->x + rect.right(), area->y + rect.bottom()},
+                         divider.horizontal,
+                         sizing.*divider.fraction,
+                         divider.minimum,
+                         divider.maximum});
     }
     pinned_split_resize_api_->update(host_, PinnedSettingsContext(),
                                      pinned_split_resize_generation_,
@@ -11141,14 +11217,15 @@ class WindowsWindow final : public Desktop,
         dividers, static_cast<SplitDivider::ID>(kind), &SplitDivider::id);
     const HWND viewport = views::HWNDForWidget(renderer_.get());
     const UINT dpi = GetDpiForWindow(host_);
-    RECT client{}, frame{};
+    RECT client{}, frame{}, viewport_bounds{};
     POINT point = screen;
     if (divider == dividers.end() || divider->length <= 0 || !dpi ||
-        GetDpiForWindow(viewport) != dpi || GetParent(viewport) != host_ ||
-        !ScreenToClient(viewport, &point) ||
-        !divider->frame.Contains(
-            gfx::Point(static_cast<int>(std::floor(point.x * 96.0 / dpi)),
-                       static_cast<int>(std::floor(point.y * 96.0 / dpi)))) ||
+        dpi != pinned_split_resize_dpi_ || GetDpiForWindow(viewport) != dpi ||
+        GetParent(viewport) != host_ || !ScreenToClient(viewport, &point) ||
+        !GetClientRect(viewport, &viewport_bounds) ||
+        !PhysicalSplitGap(divider->frame, dpi, viewport_bounds.right,
+                          viewport_bounds.bottom)
+             .Contains(gfx::Point(point.x, point.y)) ||
         !GetClientRect(host_, &client) || !GetWindowRect(viewport, &frame))
       return 0;
     pinned_split_motion_.Stop();
@@ -11278,29 +11355,18 @@ class WindowsWindow final : public Desktop,
         SplitDividers(board_->GetLocalBounds(), *split_layout_, split_sizing_);
     const auto divider = std::ranges::find(
         dividers, static_cast<SplitDivider::ID>(kind), &SplitDivider::id);
-    if (divider == dividers.end() || divider->length <= 0)
+    if (divider == dividers.end() ||
+        GetDpiForWindow(host_) != pinned_split_resize_dpi_ ||
+        GetDpiForWindow(views::HWNDForWidget(renderer_.get())) !=
+            pinned_split_resize_dpi_)
       return false;
-    double translation;
-    if (action == SplitResizeAdjustment::kIncrement)
-      translation = 20;
-    else if (action == SplitResizeAdjustment::kDecrement)
-      translation = -20;
-    else if (action == SplitResizeAdjustment::kSetValue && value > 0 &&
-             value < 1 &&
-             value >=
-                 std::min(divider->minimum, split_sizing_.*divider->fraction) &&
-             value <=
-                 std::max(divider->maximum, split_sizing_.*divider->fraction))
-      translation =
-          (value - split_sizing_.*divider->fraction) * divider->length;
-    else
+    const auto sizing = AdjustSplitDivider(*split_layout_, *divider,
+                                           split_sizing_, action, value);
+    if (!sizing)
       return false;
-    SplitResize resize(*split_layout_, *divider, split_sizing_);
-    resize.Update(translation);
-    resize.sizing.Normalize(*split_layout_);
-    intent->sizing = resize.sizing;
+    intent->sizing = *sizing;
     const auto remaining =
-        SplitDividers(board_->GetLocalBounds(), *split_layout_, resize.sizing);
+        SplitDividers(board_->GetLocalBounds(), *split_layout_, *sizing);
     const bool removed =
         std::ranges::find(remaining, divider->id, &SplitDivider::id) ==
         remaining.end();
@@ -12646,6 +12712,8 @@ class WindowsWindow final : public Desktop,
         return;
       auto page = pane.frame->GetLocalBounds();
       pane.web->SetBoundsRect(page);
+      if (!lifetime)
+        return;
       pane.selection->SetBoundsRect(page);
       if (!lifetime)
         return;
@@ -12654,9 +12722,15 @@ class WindowsWindow final : public Desktop,
 
   void AnimatePinnedSplitFrames(std::array<gfx::Rect, kSplitLimit> target,
                                 bool animate,
-                                std::optional<gfx::Rect> slot = std::nullopt) {
+                                std::optional<gfx::Rect> slot = std::nullopt,
+                                const PaneFrames* from = nullptr) {
     if (pinned_split_motion_.IsRunning() && target == pinned_split_motion_to_ &&
-        (!slot || *slot == pinned_split_slot_to_))
+        (!slot || *slot == pinned_split_slot_to_) &&
+        (!from ||
+         std::ranges::equal(
+             panes_, pinned_split_motion_pages_, std::ranges::equal_to{},
+             [](const auto& pane) { return pane.web->web_contents(); },
+             [](const auto& page) { return page.get(); })))
       return;  // Repeated drag-over points never restart an unchanged
                // transition.
     const auto window = weak_factory_.GetWeakPtr();
@@ -12677,7 +12751,8 @@ class WindowsWindow final : public Desktop,
       pinned_split_motion_from_[index] =
           pinned_split_preview_ && pinned_split_preview_->pane == index
               ? target[index]
-              : panes_[index].frame->bounds();
+          : from ? (*from)[index]
+                 : panes_[index].frame->bounds();
       changed |= pinned_split_motion_from_[index] != target[index];
       auto* page = panes_[index].web->web_contents();
       pinned_split_motion_pages_[index] = page ? page->GetWeakPtr() : nullptr;
@@ -12697,6 +12772,10 @@ class WindowsWindow final : public Desktop,
         FROM_HERE, base::Milliseconds(16),
         base::BindRepeating(&WindowsWindow::AdvancePinnedSplitFrames,
                             weak_factory_.GetWeakPtr()));
+    // A swap has already rebound the WebViews. Paint each page at its own
+    // previous position before the first tick, not the destination slot.
+    if (from)
+      ApplyPinnedSplitFrames(*from);
   }
 
   void AdvancePinnedSplitFrames() {
@@ -12756,8 +12835,11 @@ class WindowsWindow final : public Desktop,
       if (!PositionPinnedSplitDragPreview(size) && lifetime)
         CancelPinnedSplitDrop(0, false);
     }
-    if (lifetime && progress == 1)
+    if (lifetime && progress == 1) {
       pinned_split_motion_.Stop();
+      if (!pinned_split_drop_ && !pinned_split_preview_)
+        LayoutPanes();
+    }
   }
 
   void CancelPinnedSplitDrop(uint64_t serial, bool animate) {
@@ -13444,7 +13526,8 @@ class WindowsWindow final : public Desktop,
 
   void PublishPinnedSplitControls() {
     TracePinnedSplitHover(1, 0);
-    if (pinned_split_drop_ || OwnsArmedSplitCapture()) {
+    if (pinned_split_motion_.IsRunning() || pinned_split_drop_ ||
+        OwnsArmedSplitCapture()) {
       TracePinnedSplitHover(2, 1);
       return;
     }
@@ -13527,7 +13610,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void ObservePinnedSplitPointer(const MSG& message) {
-    if (pinned_split_drop_ || OwnsArmedSplitCapture())
+    if (pinned_split_motion_.IsRunning() || pinned_split_drop_ ||
+        OwnsArmedSplitCapture())
       return;
     if (!pinned_split_bound_ || !pinned_split_api_ ||
         (message.hwnd != host_ && !IsChild(host_, message.hwnd)))
@@ -13588,7 +13672,7 @@ class WindowsWindow final : public Desktop,
     if (window && !shown && !hovered.empty()) {
       // A background layout can clear the controls before activation.
       PublishPinnedSplitControls();
-      if (window && CanRunPinnedSplit())
+      if (window && !pinned_split_motion_.IsRunning() && CanRunPinnedSplit())
         shown = pinned_split_api_->hover(host_, PinnedSettingsContext(),
                                          hovered.c_str());
     }
@@ -18093,6 +18177,21 @@ class WindowsWindow final : public Desktop,
     return CurrentPinnedPanelTarget();
   }
 
+  bool SelectedSplitPaneMounted(content::WebContents* page) const {
+    // A pane can remain drawn while the live pages change slots. Route
+    // panel actions only when the selected slot and model agree.
+    const auto split = GetActiveSplit();
+    if (!page || !split || split->selected != page ||
+        split->layout != split_layout_ || split->pages.size() > panes_.size())
+      return false;
+    for (size_t i = 0; i < split->pages.size(); ++i) {
+      if (split->pages[i].get() == page)
+        return panes_[i].selected && panes_[i].frame->IsDrawn() &&
+               panes_[i].web->web_contents() == page;
+    }
+    return false;
+  }
+
   std::optional<PinnedPageActionTarget> CurrentPinnedPanelTarget(
       bool allow_information = false) const {
     auto* page = active();
@@ -18102,7 +18201,9 @@ class WindowsWindow final : public Desktop,
         renderer_->IsClosed() || !IsPinnedRegularOwner() ||
         !IsWindowVisible(host_) || !IsWindowEnabled(host_) || !page ||
         !InActiveSpace(page) || !IsWorkspacePageAccessible(page) ||
-        !RegularPageMounted(page) || page->IsCrashed() || page->IsLoading() ||
+        !RegularPageMounted(page) ||
+        (split_layout_ && !SelectedSplitPaneMounted(page)) ||
+        page->IsCrashed() || page->IsLoading() ||
         page->GetVisibility() == content::Visibility::HIDDEN ||
         !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
         !page->GetRenderWidgetHostView() ||
@@ -24397,6 +24498,7 @@ class WindowsWindow final : public Desktop,
   bool pinned_split_resize_bound_ = false;
   uint64_t pinned_split_resize_generation_ = 0, pinned_split_resize_ticket_ = 0;
   std::optional<RegularSplitIntent> pinned_split_resize_subject_;
+  std::optional<SplitLayout> pinned_split_resize_layout_;
   std::optional<PinnedSplitResize> pinned_split_resize_;
   gfx::Rect pinned_split_resize_area_;
   UINT pinned_split_resize_dpi_ = 0;

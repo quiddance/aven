@@ -163,6 +163,7 @@ int main(){
  refuse([](Owner&o){++o.pinned_reorder_generation_;});
  refuse([](Owner&o){++o.moving.frame.epoch;});
  refuse([](Owner&o){o.ReorderFresh();});
+ refuse([](Owner&o){o.fresh.targets.at("A:1").saved_tab=4;});
  refuse([](Owner&o){o.AddFresh();});
  refuse([](Owner&o){o.fresh.targets.at("A:1").page=&o.b;});
  refuse([](Owner&o){o.pinned_sidebar_.rows[1].id="B";});

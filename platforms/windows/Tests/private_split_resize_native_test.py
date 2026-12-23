@@ -15,6 +15,55 @@ SPEC.loader.exec_module(PEER)
 
 
 class PrivateSplitResizeNativeTests(unittest.TestCase):
+    def test_new_private_document_queues_divider_refresh_without_row_mutation(self):
+        pages = (ROOT / "platforms/windows/chromium/pinned_private_tab_pages.h").read_text()
+        actual = PEER.method(pages, "inline void PinnedPrivateTabPages::Tab::DidFinishNavigation(").replace(
+            "inline void PinnedPrivateTabPages::Tab::", "void "
+        )
+        source = r"""
+#include <cassert>
+#include <functional>
+#define FROM_HERE 1
+namespace content{
+struct NavigationHandle{
+ bool main=true,committed=true,error=false,same_document=false;
+ bool IsInPrimaryMainFrame(){return main;}bool HasCommitted(){return committed;}
+ bool IsErrorPage(){return error;}bool IsSameDocument(){return same_document;}
+};
+}
+namespace base{
+struct SingleThreadTaskRunner{
+ std::function<void()> pending;
+ static SingleThreadTaskRunner*GetCurrentDefault(){static SingleThreadTaskRunner runner;return &runner;}
+ void PostTask(int,std::function<void()> task){assert(!pending);pending=task;}
+};
+}
+struct Tab{
+ struct Owner{
+  struct Callbacks{std::function<void()> split_document_changed;}callbacks_;
+  void QueueCommit(Tab&){} // Same URL and title keep the row revision unchanged.
+ }owner,*owner_=&owner;
+ void DidChangeVisibleSecurityState(){} // An unselected pane cannot update the active page.
+ACTUAL
+};
+int main(){
+ auto* runner=base::SingleThreadTaskRunner::GetCurrentDefault();
+ for(int scenario=0;scenario<6;++scenario){
+  int refreshes=0;Tab tab;content::NavigationHandle navigation;
+  if(scenario!=5)tab.owner.callbacks_.split_document_changed=[&]{++refreshes;};
+  if(scenario==1)navigation.error=true;
+  if(scenario==2)navigation.same_document=true;
+  if(scenario==3)navigation.committed=false;
+  if(scenario==4)navigation.main=false;
+  tab.DidFinishNavigation(&navigation);
+  assert(!refreshes);
+  if(runner->pending)runner->pending();
+  assert(refreshes==(scenario<2));runner->pending=nullptr;
+ }
+}
+""".replace("ACTUAL", actual)
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_actual_no_motion_cancel_republishes_idle_grips_without_save_or_newer_gesture_loss(self):
         native = (ROOT / "platforms/windows/chromium/pinned_private_split_resize.h").read_text()
         actual = PEER.method(native, "inline void PinnedPrivatePage::CancelSplitResize(").replace(
@@ -86,7 +135,7 @@ struct SplitCallback{bool present=true,accepted=true;uint64_t revision=3;Factory
 struct Owner{Factory weak_;struct Callbacks{mutable SplitCallback split;}callbacks_;
  std::optional<Saved>split_intent_=Saved{};std::optional<UUID>selected_=UUID{};bool eligible=true;
  Owner(){callbacks_.split.factory=&weak_;split_intent_->request.sizing=SplitSizing{};}
- bool CanInteract()const{return eligible;}bool CloseTargetMatches(bool valid)const{return valid;}
+ bool CanInteractWithCommand()const{return eligible;}bool CloseTargetMatches(bool valid)const{return valid;}
 ACTUAL
 };
 int main(){Owner o;PrivateSplitRequest read;read.sizing=SplitSizing{};assert(o.PrepareResizeSplit(read)&&read.revision==3&&o.callbacks_.split.calls==1);

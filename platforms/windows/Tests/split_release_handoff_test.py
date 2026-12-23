@@ -1,11 +1,10 @@
 """Actual ticket/current-preview methods with controlled release-proof callbacks.
 
 No routed WinUI event, real capture, compositor, final point or Native commit is
-created. The old-method control reproduces the narrow source counterexample.
+created. A disabled callback models the earlier lack of routed release proof.
 """
 
 import importlib.util
-import json
 import unittest
 from pathlib import Path
 
@@ -18,9 +17,6 @@ SPEC.loader.exec_module(PEER)
 class SplitReleaseHandoffTests(unittest.TestCase):
     def test_actual_ui_release_proof_revalidates_ticket_and_owner(self):
         source = (ROOT / "platforms/windows/chromium/window.cc").read_text()
-        packet = json.loads(
-            (ROOT / ".local/windows-split-resize/release-handoff/source-operations-final.json").read_text()
-        )
         ticket = PEER.method(source, "bool PinnedSplitDragTicketCurrent(")
         current = PEER.method(source, "bool CurrentPinnedSplitDragPreview(")
         actual = "\n".join(
@@ -29,9 +25,6 @@ class SplitReleaseHandoffTests(unittest.TestCase):
                 "bool OwnsPinnedSplitDragPreview(",
                 "bool PinnedSplitDragPageCurrent(",
             )
-        )
-        old = packet["operations"][0]["before"].replace(
-            "PinnedSplitDragTicketCurrent(", "OldPinnedSplitDragTicketCurrent(", 1
         )
         cpp = (
             r"""
@@ -76,17 +69,17 @@ struct WindowsWindow{
 ACTUAL
 TICKET
 CURRENT
-OLD
 };
 int main(){
- // RED old/GREEN new: routed UI release, final Native release still pending.
+ // Routed UI release, final Native release still pending.
  {Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);capture=nullptr;ui_released=true;
-  assert(!owner.OldPinnedSplitDragTicketCurrent(saved,11));assert(owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==1);assert(!owner.pinned_split_drop_->released);assert(owner.CurrentPinnedSplitDragPreview());}
+  owner.pinned_split_drop_bound_=false;assert(!owner.PinnedSplitDragTicketCurrent(saved,11));
+  owner.pinned_split_drop_bound_=true;assert(owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==1);assert(!owner.pinned_split_drop_->released);assert(owner.CurrentPinnedSplitDragPreview());}
  // Zero capture alone and genuine capture loss are never authoritative.
  {Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);capture=nullptr;assert(!owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==1);}
  {Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);capture=H(99);ui_released=true;assert(!owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==0);}
  // Preserve original held, Native-released and logical-zero paths without querying UI.
- for(int path=0;path<3;++path){Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);if(path==1){capture=nullptr;owner.pinned_split_drop_->released=true;}if(path==2){capture=nullptr;saved->capture=nullptr;}assert(owner.OldPinnedSplitDragTicketCurrent(saved,11)&&owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==0);}
+ for(int path=0;path<3;++path){Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);if(path==1){capture=nullptr;owner.pinned_split_drop_->released=true;}if(path==2){capture=nullptr;saved->capture=nullptr;}assert(owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==0);}
  {Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);capture=nullptr;ui_released=true;ui_serial=8;assert(!owner.PinnedSplitDragTicketCurrent(saved,11));}
  {Reset();Page page;WindowsWindow owner;auto saved=owner.Make(page);capture=nullptr;ui_released=true;++saved->serial;assert(!owner.PinnedSplitDragTicketCurrent(saved,11)&&ui_calls==0);}
  // Every original predicate is evaluated against state after the reentrant callback.
@@ -115,7 +108,6 @@ int main(){
 """.replace("ACTUAL", actual)
             .replace("TICKET", ticket)
             .replace("CURRENT", current)
-            .replace("OLD", old)
         )
         PEER.BASE.LinksSettingsTests.compile_run(self, cpp)
 

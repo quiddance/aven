@@ -11,7 +11,219 @@ PEER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PEER)
 
 
+def private_press_checks():
+    owner = (ROOT / "platforms/windows/chromium/pinned_private_page.h").read_text()
+    split = (ROOT / "platforms/windows/chromium/pinned_private_split.h").read_text()
+    split = re.sub(r"//[^\n]*", "", split)
+    methods = "\n".join(
+        PEER.method(owner, signature)
+        for signature in ("static bool IsOwnWindowClass(", "bool IsPrivateDialogSite(", "bool IsPrivateRowSite(")
+    )
+    methods += "\n".join(
+        PEER.method(split, signature).replace("inline ", "").replace("PinnedPrivatePage::", "")
+        for signature in (
+            "inline HWND PinnedPrivatePage::MountedPrivateRenderer(",
+            "inline void PinnedPrivatePage::ContentsMouseEvent(",
+        )
+    )
+    return r"""
+struct PrivateOwner{
+ struct Key{HWND window=1;}key_;
+ std::shared_ptr<int>life=std::make_shared<int>(0);
+ struct Factory{PrivateOwner*self;auto GetWeakPtr(){return base::WeakPtr<PrivateOwner>(self,self->life);}}weak_{this};
+ std::unique_ptr<views::Widget>widget_=std::make_unique<views::Widget>();
+ bool page_visible_=true,split_resize_=false,split_gesture_=false,menu=false;
+ bool page_library_=false;struct{bool presented=true;bool ready()const{return presented;}}library_page_fade_;
+ uint64_t split_resize_input_=0;
+ content::WebContents page,other; aura::Window page_window,other_window;
+ std::unique_ptr<WebView>web_=std::make_unique<WebView>(&page);
+ struct Board{
+  WebView*selected;bool moving=false,blocked_=false,split_=true,hidden=false;
+  bool split(){return split_;}bool blocked(){return blocked_;}
+  bool rearranging(){return moving;}WebView*selected_view(){return selected;}
+  Board&WebFrame(content::WebContents*){return *this;}bool IsEmpty(){return hidden;}
+ }board{web_.get()},*split_board_=&board;
+ struct Tabs{
+  PrivateOwner*owner;
+  struct Row{int id;};std::array<Row,2>list{Row{1},Row{2}};
+  int selections=0;bool refuse=false;std::function<void()>on_select{};
+  auto&rows(){return list;}
+  content::WebContents*Page(int id){return id==1?&owner->page:&owner->other;}
+  bool OwnsPage(content::WebContents*p){return p->GetDelegate()==owner;}
+  bool Select(Key,int id){
+   ++selections;if(refuse)return false;
+   owner->web_->page=Page(id);
+   auto f=std::exchange(on_select,{});if(f)f();return true;
+  }
+ }tabs{this},*tabs_=&tabs;
+ PrivateOwner(){
+  native[2].name=L"Chrome_WidgetWin_1";
+  page.delegate=other.delegate=this;page.view.window=&page_window;other.view.window=&other_window;
+  page.frame.view=&page.view;other.frame.view=&other.view;other.view.override_endpoint=9;
+  widget_->root.child=&page_window;widget_->root.sibling=&other_window;
+ }
+ bool PrivateRowCanTransferFocus(){return !menu;}
+ bool SplitAvailable(){return foreground==key_.window&&!board.blocked_;}
+ content::WebContents*CurrentPage()const{return web_->page;}
+ACTUAL
+};
+void PrivatePress(){
+ ui::MouseEvent press;
+ for(const HWND receiver:{2,4})for(const HWND held:{0,2})for(const HWND origin:{1,2,3,9}){
+  Reset();PrivateOwner owner;capture=held;focus=origin;
+  auto event=press;event.message.hwnd=receiver;
+  owner.ContentsMouseEvent(&owner.page,event);
+  assert(!owner.tabs.selections&&owner.page.focuses==1&&focus==4&&native_focus_calls==1);
+  assert(capture==held&&!event.handled);
+  owner.ContentsMouseEvent(&owner.page,event);assert(native_focus_calls==1);
+  // Switch to an unselected private sibling without losing the field press.
+  event.message.hwnd=hit=9;
+  owner.ContentsMouseEvent(&owner.other,event);
+  assert(owner.tabs.selections==1&&owner.CurrentPage()==&owner.other&&focus==9);
+  assert(owner.other.focuses==1&&native_focus_calls==2&&capture==held&&!event.handled);
+ }
+ // An unrelated island, capture, menu, pending navigation or covered page cannot take keys.
+ for(int failure=0;failure<21;++failure){
+  Reset();PrivateOwner owner;auto event=press;
+  if(failure==0)foreground=8;
+  if(failure==1)focus=6;
+  if(failure==2)capture=9;
+  if(failure==3)owner.menu=true;
+  if(failure==4)owner.page.controller.pending=true;
+  if(failure==5)owner.page.frame.view=&owner.other.view;
+  if(failure==6)owner.board.moving=true;
+  if(failure==7)owner.board.blocked_=true;
+  if(failure==8)owner.board.selected=nullptr;
+  if(failure==9)owner.board.hidden=true;
+  if(failure==10)owner.split_gesture_=true;
+  if(failure==11)owner.split_resize_=true;
+  if(failure==12)native[4].thread=9;
+  if(failure==13)native[4].parent=8;
+  if(failure==14)native[7].enabled=false;
+  if(failure==15)hit=9;
+  if(failure==16)event.synthesized=true;
+  if(failure==17)event.message.hwnd=9;
+  if(failure==18)event.kind=ui::EventType::kMouseReleased;
+  if(failure==19)event.changed=2;
+  if(failure==20)owner.page.delegate=nullptr;
+  owner.ContentsMouseEvent(&owner.page,event);
+  assert(!native_focus_calls&&!owner.page.focuses&&!owner.tabs.selections);
+ }
+ // A real press can leave search for the live page beside Media, but
+ // never select a retained sibling, hidden page or blocked preview.
+ for(int state=0;state<10;++state){
+  Reset();PrivateOwner owner;owner.board.split_=false;auto event=press;
+  auto*target=&owner.page;
+  if(state==1){target=&owner.other;event.message.hwnd=hit=9;}
+  if(state==2)owner.page_library_=true;
+  if(state==3)owner.page_visible_=false;
+  if(state==4)owner.board.blocked_=true;
+  if(state==5)owner.library_page_fade_.presented=false;
+  if(state==6)owner.board.selected=nullptr;
+  if(state==7)foreground=8;
+  if(state==8)owner.page.visibility=content::Visibility::HIDDEN;
+  if(state==9)owner.page.on_focus=[&]{owner.board.split_=true;};
+  owner.ContentsMouseEvent(target,event);
+  assert(!owner.tabs.selections&&native_focus_calls==(state==0)&&focus==(state==0?4:3));
+ }
+ for(int boundary=0;boundary<2;++boundary)for(int change=0;change<10;++change){
+  Reset();auto*owner=new PrivateOwner;auto event=press;event.message.hwnd=hit=9;
+  auto mutation=[&]{
+   if(change==0)owner->other.frame.valid=false;
+   if(change==1)owner->other.view.override_endpoint=4;
+   if(change==2)++owner->split_resize_input_;
+   if(change==3)focus=8;
+   if(change==4)capture=2;
+   if(change==5)owner->board.selected=nullptr;
+   if(change==6)owner->widget_=std::make_unique<views::Widget>();
+   if(change==7)owner->web_->page=&owner->page;
+   if(change==8)owner->other.life.reset();
+   if(change==9){delete owner;owner=nullptr;}
+  };
+  if(boundary==0)owner->tabs.on_select=mutation;else owner->other.on_focus=mutation;
+  owner->ContentsMouseEvent(&owner->other,event);
+  assert(!native_focus_calls);delete owner;
+ }
+ Reset();PrivateOwner refused;refused.tabs.refuse=true;press.message.hwnd=hit=9;
+ refused.ContentsMouseEvent(&refused.other,press);
+ assert(refused.tabs.selections==1&&!refused.other.focuses&&!native_focus_calls);
+ Reset();PrivateOwner lost;press.message.hwnd=4;
+ lost.page.on_focus=[] {aura::focus_client.focused=nullptr;};
+ lost.ContentsMouseEvent(&lost.page,press);assert(!native_focus_calls);
+}
+""".replace("ACTUAL", methods)
+
+
 class SplitPageFocusTests(unittest.TestCase):
+    def test_page_actions_require_the_model_selection_in_its_drawn_slot(self):
+        native = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        method = PEER.method(native, "bool SelectedSplitPaneMounted(")
+        source = (
+            r"""
+#include <array>
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <vector>
+namespace content {struct WebContents{};}
+using Page=content::WebContents;
+struct Pane {
+ bool drawn=true,selected=false;
+ Page* mounted=nullptr;
+ const Pane* frame=this;
+ const Pane* web=this;
+ bool IsDrawn()const{return drawn;}
+ Page* web_contents()const{return mounted;}
+};
+struct Split {
+ int layout=1;
+ Page* selected=nullptr;
+ std::vector<std::shared_ptr<Page>> pages;
+};
+struct Owner {
+ std::optional<int>split_layout_=1;
+ std::optional<Split>group=Split{};
+ std::array<Pane,4>panes_{};
+ auto GetActiveSplit()const{return group;}
+"""
+            + method
+            + r"""
+};
+int main(){
+ for(size_t count=2;count<=4;++count){
+  Owner owner;auto&group=*owner.group;
+  for(size_t i=0;i<count;++i){
+   group.pages.push_back(std::make_shared<Page>());
+   owner.panes_[i].mounted=group.pages.back().get();
+  }
+  for(size_t i=0;i<count;++i){
+   auto&slot=owner.panes_[i];
+   auto&other=owner.panes_[(i+1)%count];
+   group.selected=slot.mounted;
+   assert(!owner.SelectedSplitPaneMounted(group.selected));
+   slot.selected=true;
+   assert(owner.SelectedSplitPaneMounted(group.selected));
+   assert(!owner.SelectedSplitPaneMounted(other.mounted));
+   slot.drawn=false;assert(!owner.SelectedSplitPaneMounted(group.selected));slot.drawn=true;
+   // Model order changes before the mounted WebViews finish swapping.
+   std::swap(group.pages[i],group.pages[(i+1)%count]);
+   assert(!owner.SelectedSplitPaneMounted(group.selected));
+   std::swap(slot.mounted,other.mounted);
+   assert(!owner.SelectedSplitPaneMounted(group.selected));
+   slot.selected=false;other.selected=true;
+   assert(owner.SelectedSplitPaneMounted(group.selected));
+   owner.split_layout_=2;assert(!owner.SelectedSplitPaneMounted(group.selected));owner.split_layout_=1;
+   other.selected=false;
+  }
+  Page* mounted=owner.panes_[0].mounted;
+  owner.panes_[0].selected=true;
+  owner.group.reset();assert(!owner.SelectedSplitPaneMounted(mounted));
+ }
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_actual_press_handoff_preserves_capture_selection_and_refusal_guards(self):
         text = (ROOT / "platforms/windows/chromium/window.cc").read_text()
         # Keep source offsets while ignoring comments/strings, including dismissal's apostrophe.
@@ -107,7 +319,7 @@ struct SingleThreadTaskRunner{unsigned queued=0;static auto GetCurrentDefault(){
 }
 #define FROM_HERE 0
 namespace aura{
-struct Window{Window*child=nullptr;bool Contains(Window*w)const{return child==w;}};
+struct Window{Window*child=nullptr,*sibling=nullptr;bool Contains(Window*w)const{return child==w||sibling==w;}};
 struct FocusClient{Window*focused=nullptr;unsigned resets=0;Window*GetFocusedWindow(){return focused;}
  void ResetFocusWithinActiveWindow(Window*){++resets;focused=nullptr;}};
 FocusClient focus_client;
@@ -115,17 +327,20 @@ namespace client{FocusClient*GetFocusClient(Window*){return &aura::focus_client;
 }
 namespace content{
 struct BrowserContext{};struct WeakDocumentPtr;
-struct Frame{bool valid=true;bool IsRenderFrameLive()const{return valid;}WeakDocumentPtr GetWeakDocumentPtr();};
+struct Frame{bool valid=true;bool IsRenderFrameLive()const{return valid;}WeakDocumentPtr GetWeakDocumentPtr();
+ void*view=nullptr;void*GetView(){return view;}};
 struct WeakDocumentPtr{Frame*frame=nullptr;Frame*AsRenderFrameHostIfValid()const{return frame&&frame->valid?frame:nullptr;}};
 WeakDocumentPtr Frame::GetWeakDocumentPtr(){return {this};}
 enum class Visibility{VISIBLE,HIDDEN};
 struct RenderWidgetHostViewBase{
  aura::Window*window=nullptr;aura::Window*GetNativeView(){return window;}
+ bool IsShowing(){return true;}
  HWND override_endpoint=0;
  HWND AccessibilityGetAcceleratedWidget(){return override_endpoint?override_endpoint:endpoint;}
 };
 struct Controller{bool pending=false;void*GetPendingEntry(){return pending?this:nullptr;}};
 struct WebContents{
+ Controller controller;Controller&GetController(){return controller;}
  std::shared_ptr<int>life=std::make_shared<int>(0);void*delegate=nullptr;Frame frame;BrowserContext profile;
  RenderWidgetHostViewBase view;bool destroyed=false,crashed=false;Visibility visibility=Visibility::VISIBLE;
  unsigned focuses=0;std::function<void()>on_focus;
@@ -211,7 +426,11 @@ void Reset(){foreground=1;focus=3;capture=0;hit=4;parent=1;endpoint=4;native_foc
  native[7].name=L"Microsoft.UI.Content.DesktopChildSiteBridge";native[7].parent=1;
  convert=true;conversions=0;expected_screen={2358,867};last_screen={};
  aura::focus_client.resets=0;on_native_focus={};base::SingleThreadTaskRunner::GetCurrentDefault()->queued=0;}
+"""
+            + private_press_checks()
+            + r"""
 int main(){
+ PrivatePress();
  for(bool child:{false,true})for(int change=0;change<7;++change){
   Reset();WindowsWindow c;c.child=child;Desktop::quitting=true;
   bool fire=true;

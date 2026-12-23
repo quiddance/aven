@@ -46,8 +46,9 @@ inline bool PinnedPrivatePage::BindSplitResize(const SplitResizeApi* api,
 
 inline std::optional<PinnedPrivateSplit> PinnedPrivatePage::ReadResizeGroup(
     uint64_t* revision) {
-  if (!SplitAvailable() || split_gesture_ || !widget_ || widget_->IsClosed() ||
-      !split_board_ || !tabs_->selected_id())
+  if (!SplitAvailable(true) || split_gesture_ || !widget_ ||
+      widget_->IsClosed() || !split_board_ || split_board_->rearranging() ||
+      !tabs_->selected_id())
     return std::nullopt;
   const auto weak = weak_.GetWeakPtr();
   const auto groups = tabs_->splits();
@@ -61,7 +62,8 @@ inline std::optional<PinnedPrivateSplit> PinnedPrivatePage::ReadResizeGroup(
     return std::nullopt;
   for (const auto& id : group->panes) {
     auto* page = tabs_->Page(id);
-    if (!page || !tabs_->OwnsPage(page) || split_board_->Frame(page).IsEmpty())
+    if (!page || !page->GetPrimaryMainFrame() || !tabs_->OwnsPage(page) ||
+        split_board_->Frame(page).IsEmpty())
       return std::nullopt;
   }
   PrivateSplitRequest request;
@@ -86,6 +88,37 @@ inline bool PinnedPrivatePage::OwnsSplitResizeCapture(uint64_t serial,
                                     capture, released);
 }
 
+inline bool PinnedPrivatePage::MatchesResizePublication(
+    const PinnedPrivateSplit& group,
+    uint64_t revision,
+    bool sizing_refresh) const {
+  if (!widget_ || widget_->IsClosed() || !split_board_ || !tabs_ ||
+      split_resize_panes_.size() != group.panes.size())
+    return false;
+  for (size_t i = 0; i < group.panes.size(); ++i) {
+    const auto& saved = split_resize_panes_[i];
+    auto* page = tabs_->Page(group.panes[i]);
+    auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+    if (!frame || saved.page.get() != page ||
+        saved.document.AsRenderFrameHostIfValid() != frame)
+      return false;
+  }
+  const HWND viewport = views::HWNDForWidget(widget_.get());
+  return split_resize_group_ &&
+         (group.sizing == split_resize_group_->sizing
+              ? split_resize_revision_ == revision
+              : sizing_refresh) &&
+         group.id == split_resize_group_->id &&
+         group.layout == split_resize_group_->layout &&
+         group.panes == split_resize_group_->panes &&
+         tabs_->selected_id() == split_resize_selected_ &&
+         split_board_->GetLocalBounds() == split_resize_bounds_ &&
+         split_resize_dpi_ &&
+         GetDpiForWindow(key_.window) == split_resize_dpi_ &&
+         GetDpiForWindow(viewport) == split_resize_dpi_ &&
+         GetParent(viewport) == key_.window;
+}
+
 inline bool PinnedPrivatePage::CurrentSplitResize() {
   if (!split_resize_ || !IsOwnedWindow())
     return false;
@@ -95,6 +128,8 @@ inline bool PinnedPrivatePage::CurrentSplitResize() {
       saved.widget.get() != widget_.get() || !split_board_ ||
       saved.bounds != split_board_->GetLocalBounds() ||
       GetDpiForWindow(key_.window) != saved.dpi ||
+      GetDpiForWindow(views::HWNDForWidget(widget_.get())) != saved.dpi ||
+      GetParent(views::HWNDForWidget(widget_.get())) != key_.window ||
       !GetClientRect(key_.window, &client) ||
       !EqualRect(&client, &saved.client) ||
       !GetWindowRect(views::HWNDForWidget(widget_.get()), &frame) ||
@@ -201,43 +236,52 @@ inline bool PinnedPrivatePage::PublishSplitResize() {
     return false;
   if (!group) {
     split_resize_group_.reset();
+    split_resize_panes_.clear();
     return split_resize_ui_->update(key_.window, split_resize_context_,
                                     split_resize_generation_, nullptr, 0);
   }
   const auto bounds = split_board_->GetLocalBounds();
   const UINT dpi = GetDpiForWindow(key_.window);
   const HWND viewport = views::HWNDForWidget(widget_.get());
+  RECT viewport_bounds{};
   if (!dpi || GetDpiForWindow(viewport) != dpi ||
-      GetParent(viewport) != key_.window)
+      GetParent(viewport) != key_.window ||
+      !GetClientRect(viewport, &viewport_bounds))
     return false;
-  if (!split_resize_group_ || split_resize_group_->id != group->id ||
-      split_resize_group_->layout != group->layout ||
-      split_resize_group_->panes != group->panes ||
-      split_resize_group_->sizing != group->sizing ||
-      split_resize_revision_ != revision ||
-      split_resize_selected_ != *tabs_->selected_id() ||
-      split_resize_bounds_ != bounds || split_resize_dpi_ != dpi) {
+  if (!MatchesResizePublication(*group, revision, !split_resize_)) {
     if (split_resize_generation_ == std::numeric_limits<uint64_t>::max())
       return false;
+    std::vector<ResizePane> panes;
+    for (const auto& id : group->panes) {
+      auto* page = tabs_->Page(id);
+      auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+      if (!frame)
+        return false;
+      panes.push_back({page->GetWeakPtr(), frame->GetWeakDocumentPtr()});
+    }
     ++split_resize_generation_;
-    split_resize_group_ = group;
-    split_resize_revision_ = revision;
+    split_resize_panes_ = std::move(panes);
     split_resize_selected_ = *tabs_->selected_id();
     split_resize_bounds_ = bounds;
     split_resize_dpi_ = dpi;
   }
+  // The current revision and size still gate every new drag or adjustment.
+  split_resize_group_ = group;
+  split_resize_revision_ = revision;
   const auto sizing =
       split_resize_ ? split_resize_->draft.sizing : group->sizing;
+  const auto generation = split_resize_generation_;
   split_board_->SetSizing(sizing);
-  if (!weak)
+  if (!weak || generation != split_resize_generation_ ||
+      !MatchesResizePublication(*group, revision))
     return false;
   const auto dividers = SplitDividers(bounds, group->layout, sizing);
   std::vector<SplitResizeDisplay> display;
   for (const auto& divider : dividers) {
-    POINT a{MulDiv(divider.frame.x(), dpi, 96),
-            MulDiv(divider.frame.y(), dpi, 96)};
-    POINT b{MulDiv(divider.frame.right(), dpi, 96),
-            MulDiv(divider.frame.bottom(), dpi, 96)};
+    const auto rect = PhysicalSplitGap(
+        divider.frame, dpi, viewport_bounds.right, viewport_bounds.bottom);
+    POINT a{rect.x(), rect.y()};
+    POINT b{rect.right(), rect.bottom()};
     if (!ClientToScreen(viewport, &a) || !ClientToScreen(viewport, &b) ||
         !ScreenToClient(key_.window, &a) || !ScreenToClient(key_.window, &b))
       return false;
@@ -260,7 +304,8 @@ inline uint64_t PinnedPrivatePage::BeginSplitResize(HWND owner,
                                                     POINT point,
                                                     HWND capture) {
   if (owner != key_.window || split_resize_ || !split_resize_group_ ||
-      generation != split_resize_generation_)
+      generation != split_resize_generation_ ||
+      !MatchesResizePublication(*split_resize_group_, split_resize_revision_))
     return 0;
   const auto weak = weak_.GetWeakPtr();
   const bool captured = OwnsSplitResizeCapture(serial, capture, false);
@@ -269,12 +314,7 @@ inline uint64_t PinnedPrivatePage::BeginSplitResize(HWND owner,
   uint64_t revision = 0;
   const auto group = ReadResizeGroup(&revision);
   if (!weak || !group || generation != split_resize_generation_ ||
-      revision != split_resize_revision_ || !split_resize_group_ ||
-      group->id != split_resize_group_->id ||
-      group->layout != split_resize_group_->layout ||
-      group->panes != split_resize_group_->panes ||
-      group->sizing != split_resize_group_->sizing ||
-      tabs_->selected_id() != split_resize_selected_)
+      !MatchesResizePublication(*group, revision))
     return 0;
   const auto bounds = split_board_->GetLocalBounds();
   const auto dividers = SplitDividers(bounds, group->layout, group->sizing);
@@ -283,13 +323,14 @@ inline uint64_t PinnedPrivatePage::BeginSplitResize(HWND owner,
   const HWND viewport = views::HWNDForWidget(widget_.get());
   const UINT dpi = GetDpiForWindow(key_.window);
   POINT client_point = point;
-  RECT client{}, frame{};
+  RECT client{}, frame{}, viewport_bounds{};
   if (divider == dividers.end() || divider->length <= 0 || !dpi ||
       GetDpiForWindow(viewport) != dpi || GetParent(viewport) != owner ||
       !ScreenToClient(viewport, &client_point) ||
-      !divider->frame.Contains(gfx::Point(
-          static_cast<int>(std::floor(client_point.x * 96.0 / dpi)),
-          static_cast<int>(std::floor(client_point.y * 96.0 / dpi)))) ||
+      !GetClientRect(viewport, &viewport_bounds) ||
+      !PhysicalSplitGap(divider->frame, dpi, viewport_bounds.right,
+                        viewport_bounds.bottom)
+           .Contains(gfx::Point(client_point.x, client_point.y)) ||
       !GetClientRect(owner, &client) || !GetWindowRect(viewport, &frame))
     return 0;
   PrivateSplitRequest request;
@@ -299,6 +340,11 @@ inline uint64_t PinnedPrivatePage::BeginSplitResize(HWND owner,
   const auto ticket = tabs_->PrepareSplit(request);
   if (!weak || !ticket)
     return 0;
+  if (split_resize_ || generation != split_resize_generation_ ||
+      !MatchesResizePublication(*group, revision)) {
+    tabs_->CancelResizeSplit(ticket);
+    return 0;
+  }
   split_resize_.emplace(
       PrivateResize{ticket, serial, *group,
                     SplitResize(group->layout, *divider, group->sizing), bounds,
@@ -376,9 +422,12 @@ inline bool PinnedPrivatePage::EndSplitResize(HWND owner,
   const bool committed = tabs_->CommitSplit(ticket);
   if (!weak)
     return committed;
-  if (!committed)
+  if (!committed) {
+    tabs_->CancelResizeSplit(ticket);
     RestoreSplitResize(*saved);
-  PublishSplitResize();
+  }
+  if (weak)
+    PublishSplitResize();
   if (weak && committed && split_resize_input_ == input &&
       (GetFocus() == key_.window || IsPrivateDialogSite(GetFocus())))
     FocusAfterRecentTabs(page, document);
@@ -391,51 +440,49 @@ inline bool PinnedPrivatePage::AdjustSplitResize(HWND owner,
                                                  SplitResizeAdjustment action,
                                                  double value) {
   if (owner != key_.window || split_resize_ || GetCapture() ||
-      generation != split_resize_generation_ || !std::isfinite(value))
+      generation != split_resize_generation_ || !std::isfinite(value) ||
+      !split_resize_group_ ||
+      !MatchesResizePublication(*split_resize_group_, split_resize_revision_))
     return false;
   const auto weak = weak_.GetWeakPtr();
   uint64_t revision = 0;
   const auto group = ReadResizeGroup(&revision);
-  if (!weak || !group || revision != split_resize_revision_)
+  if (!weak || !group || split_resize_ ||
+      generation != split_resize_generation_ ||
+      !MatchesResizePublication(*group, revision))
     return false;
   const auto bounds = split_board_->GetLocalBounds();
   const auto dividers = SplitDividers(bounds, group->layout, group->sizing);
   const auto divider = std::ranges::find(
       dividers, static_cast<SplitDivider::ID>(kind), &SplitDivider::id);
-  if (divider == dividers.end() || divider->length <= 0)
+  if (divider == dividers.end())
     return false;
-  double translation;
-  if (action == SplitResizeAdjustment::kIncrement)
-    translation = 20;
-  else if (action == SplitResizeAdjustment::kDecrement)
-    translation = -20;
-  else if (action == SplitResizeAdjustment::kSetValue && value > 0 &&
-           value < 1 &&
-           value >=
-               std::min(divider->minimum, group->sizing.*divider->fraction) &&
-           value <=
-               std::max(divider->maximum, group->sizing.*divider->fraction))
-    translation = (value - group->sizing.*divider->fraction) * divider->length;
-  else
+  const auto sizing =
+      AdjustSplitDivider(group->layout, *divider, group->sizing, action, value);
+  if (!sizing)
     return false;
-  SplitResize resize(group->layout, *divider, group->sizing);
-  resize.Update(translation);
-  resize.sizing.Normalize(group->layout);
   PrivateSplitRequest request;
   request.target = group->id;
-  request.sizing = resize.sizing;
+  request.sizing = *sizing;
   request.revision = revision;
   const auto ticket = tabs_->PrepareSplit(request);
   if (!weak || !ticket)
     return false;
+  if (split_resize_ || generation != split_resize_generation_ ||
+      !MatchesResizePublication(*group, revision)) {
+    tabs_->CancelResizeSplit(ticket);
+    return false;
+  }
   const auto page = CurrentPage() ? CurrentPage()->GetWeakPtr() : nullptr;
   const auto document = page && page->GetPrimaryMainFrame()
                             ? page->GetPrimaryMainFrame()->GetWeakDocumentPtr()
                             : content::WeakDocumentPtr();
   const auto input = split_resize_input_;
   const bool committed = tabs_->CommitSplit(ticket);
+  if (weak && !committed)
+    tabs_->CancelResizeSplit(ticket);
   if (weak && committed && split_resize_input_ == input) {
-    const auto remaining = SplitDividers(bounds, group->layout, resize.sizing);
+    const auto remaining = SplitDividers(bounds, group->layout, *sizing);
     if (std::ranges::find(remaining, divider->id, &SplitDivider::id) ==
         remaining.end())
       FocusAfterRecentTabs(page, document);
