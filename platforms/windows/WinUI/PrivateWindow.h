@@ -343,6 +343,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         !IsWindowEnabled(key_.window) || GetCapture() ||
         (command_ && command_->composing()) || find_bar_.composing())
       return false;
+    if (command == "reload" &&
+        (command_open_ || find_open_ || (library_ && library_->open()) ||
+         ShortcutMenuOpen(root_) || ShortcutHasTextFocus(root_)))
+      return false;
     if (IsShortcutEditing(command))
       return true;
     if (quick_view_)

@@ -869,6 +869,13 @@ class AvenView {
 
   bool CanRestorePageFocus() const { return PageFocusAvailable(false); }
 
+  bool SidebarTabFocused() const {
+    if (!store_.sidebar_visible() && !store_.sidebar_revealed())
+      return false;
+    const auto focus = ShortcutFocusedElement(root_);
+    return focus && spaces_.IsFocusedTab(focus.try_as<Button>());
+  }
+
   bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
            has_page_ &&

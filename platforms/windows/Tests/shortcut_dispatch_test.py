@@ -118,7 +118,7 @@ int main(){
         source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
         start = source.index("static bool IsQuickViewTabShortcut(")
         helper = source[start : source.index("\n}", start) + 2]
-        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const MSG& message)") :]
+        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const CHROME_MSG& message)") :]
         peer = (
             WINDOWS_PEER
             + r"""
@@ -127,6 +127,8 @@ constexpr unsigned WM_KEYDOWN=256,WM_SYSKEYDOWN=260,WM_KILLFOCUS=8,WM_ACTIVATE=6
 WM_IME_STARTCOMPOSITION=269,WM_IME_ENDCOMPOSITION=270,WA_INACTIVE=0;
 inline unsigned LOWORD(uintptr_t value){return value&65535;}
 inline bool IsChild(HWND parent,HWND child){return parent&&child==reinterpret_cast<HWND>(3);}
+struct CHROME_MSG {MSG input;};
+inline MSG* ChromeToWindowsType(CHROME_MSG* native){return &native->input;}
 """
         )
         harness = r"""
@@ -151,10 +153,14 @@ class WindowsWindow {
       defaults{{"reload","r",aven::windows::kShortcutControl}};
   std::vector<int32_t> scopes;
   std::vector<std::string> effects;
+  uint64_t generation=1;
+  bool rebind=false, native=false;
+  uint64_t ShortcutGeneration()const{return generation;}
   std::optional<Route> CurrentShortcutRoute(){return route;}
   bool RecentTabsComposition(bool)const{return composition;}
   std::optional<std::vector<Binding>> BrowserShortcuts(int32_t scope){
     scopes.push_back(scope);if(retire){life.reset();return std::nullopt;}
+    if(rebind)++generation;
     return scope<4?effective:defaults;
   }
   static bool MatchesDesktopShortcut(const std::u16string& key,uint64_t modifiers,const MSG& message){
@@ -162,7 +168,8 @@ class WindowsWindow {
         aven::windows::ShortcutModifiers()==modifiers;
   }
   static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy";}
-  bool RunBrowserShortcut(Route,const std::string& command){
+  bool RunBrowserShortcut(Route,const std::string& command,uint64_t token,const MSG* input){
+    assert(token==0);native=input!=nullptr;
     if(!admitted)return false;effects.push_back(command);return true;
   }
 ACTUAL_METHOD
@@ -170,7 +177,15 @@ ACTUAL_METHOD
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
+  WindowsWindow renderer;
+  assert(renderer.PreTranslateBrowserShortcut(CHROME_MSG{key('K')}) && !renderer.native);
+  assert(renderer.effects==std::vector<std::string>{"reload"});
+  renderer.rebind=true;
+  assert(!renderer.PreTranslateBrowserShortcut(key('K')) && renderer.effects.size()==1);
+  renderer.rebind=false;renderer.effective.clear();
+  assert(renderer.PreTranslateBrowserShortcut(key('R')) && renderer.effects.size()==1);
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects==std::vector<std::string>{"reload"});
+  assert(owner.native);
   assert(owner.PreTranslateBrowserShortcut(key('R'))&&owner.effects.size()==1);
   assert(!owner.PreTranslateBrowserShortcut(key('Q'))&&owner.effects.size()==1);
   assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.size()==1);

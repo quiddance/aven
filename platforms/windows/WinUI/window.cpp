@@ -2448,6 +2448,15 @@ class AvenWindow {
                 ? settings_.CanSelectCommandSection(key.window, key.context)
                 : view_->CanBrowserShortcut(command));
   }
+  bool CanReloadSidebar(ShortcutRouteKey key, HWND input) const {
+    if (key.scope != 0 || !input || GetFocus() != input || !island_ || !site_ ||
+        !CanShortcutRoute(key, "reload") || !CanUsePageHistory(key.window))
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    return site && GetParent(site) == key.window && IsIslandTabFocused(site) &&
+           view_->SidebarTabFocused() && GetFocus() == input;
+  }
+
   bool PerformShortcutRoute(ShortcutRouteKey key, const char* command) {
     if (!CanShortcutRoute(key, command))
       return false;
@@ -8904,6 +8913,17 @@ extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
     return;
   }
   target->ConfirmUnload(is_reload, context, resolved, page_origin);
+}
+
+extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(
+    aven::ShortcutRouteKey key,
+    HWND input) {
+  try {
+    const auto owner = aven::FindPinnedRegularOwner(key.window, key.context);
+    return owner && owner->CanReloadSidebar(key, input);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) bool AvenCanUsePageHistory1(HWND owner) {

@@ -399,9 +399,74 @@ void FinishPasteAsNewTab(ShortcutRouteKey key,
     Submit(url, true);
 }
 
+// Only a message taken directly from the native input queue can authorize
+// sidebar focus. Capture the original document before calling into WinUI.
+struct SidebarReloadInput {
+  ShortcutRouteKey route;
+  HWND input;
+  uint64_t generation;
+  std::string space;
+  std::string tab;
+  content::WeakDocumentPtr document;
+};
+
+bool CaptureReloadInput(ShortcutRouteKey key,
+                        HWND input,
+                        std::optional<SidebarReloadInput>& sidebar) {
+  const HWND viewport =
+      renderer_ ? views::HWNDForWidget(renderer_.get()) : nullptr;
+  if (key.scope != 0 || !input || !viewport ||
+      GetParent(viewport) != key.window)
+    return false;
+  if (input == viewport || IsChild(viewport, input))
+    return true;
+
+  if (input != GetFocus() || !can_reload_sidebar_ || !active())
+    return false;
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto generation = ShortcutGeneration();
+  const auto page = active()->GetWeakPtr();
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!frame || !frame->IsRenderFrameLive() ||
+      page->GetController().GetPendingEntry())
+    return false;
+  const auto document = frame->GetWeakDocumentPtr();
+  const auto state = Sidebar();
+  if (!weak || !page || page.get() != active() ||
+      document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
+      state.space_id.empty() || state.selected_tab_id.empty() ||
+      !can_reload_sidebar_)
+    return false;
+  sidebar = SidebarReloadInput{
+      key, input, generation, state.space_id, state.selected_tab_id, document};
+  return can_reload_sidebar_(key, input) && weak;
+}
+
+bool SidebarReloadCurrent(const SidebarReloadInput& source) {
+  const auto weak = weak_factory_.GetWeakPtr();
+  if (!can_reload_sidebar_ ||
+      !can_reload_sidebar_(source.route, source.input) || !weak ||
+      CurrentShortcutRoute() != std::optional(source.route) || !weak)
+    return false;
+  const auto state = Sidebar();
+  if (!weak || state.space_id != source.space ||
+      state.selected_tab_id != source.tab)
+    return false;
+  const auto page = ShortcutPage(source.route);
+  auto* frame = source.document.AsRenderFrameHostIfValid();
+  return weak && page && frame && frame == page->GetPrimaryMainFrame() &&
+         frame->IsRenderFrameLive() &&
+         !page->GetController().GetPendingEntry() && !pinned_library_ &&
+         !pinned_recent_ && !ApplicationQuitPending() && !shortcut_composing_ &&
+         !RecentTabsComposition(false) && !ShortcutRecording() &&
+         ShortcutGeneration() == source.generation &&
+         GetFocus() == source.input;
+}
+
 bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
-                        uint64_t share_token = 0) {
+                        uint64_t share_token = 0,
+                        const MSG* native_input = nullptr) {
   if (ApplicationQuitPending())
     return false;
   if (command == "quit")
@@ -409,6 +474,10 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
   if (key.scope == 7)
     return RunQuickViewTabShortcut(key, command);
   const auto weak = weak_factory_.GetWeakPtr();
+  std::optional<SidebarReloadInput> sidebar_reload;
+  if (native_input && command == "reload" && key.scope == 0 &&
+      !CaptureReloadInput(key, native_input->hwnd, sidebar_reload))
+    return false;
   const auto* ui = pinned_settings_shortcut_icon_.get();
   if (!ui || !ui->can_route(key, command.c_str()) || !weak)
     return false;
@@ -486,6 +555,12 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
     return false;
   if (*kind == "none")
     return false;
+  if (sidebar_reload || (key.scope == 1 && command == "reload")) {
+    const auto* planned = plan->FindString("command");
+    if (!planned || *planned != command || *kind != "pageAction" ||
+        (flags & 1) || library != -1)
+      return false;
+  }
   if (*kind == "dismissCommandBar")
     return ui->perform_ui(key, "dismissFeature");
   if (*kind == "selectTab") {
@@ -648,6 +723,11 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
         page->GetPrimaryMainFrame() != document.AsRenderFrameHostIfValid() ||
         ShortcutPage(key).get() != page.get() || !weak || !page)
       return false;
+    if (command == "reload" && key.scope == 1 &&
+        (frame != document.AsRenderFrameHostIfValid() ||
+         page->GetPrimaryMainFrame() != frame ||
+         page->GetController().GetPendingEntry()))
+      return false;
     if ((command == "savePage" || command == "printPage") &&
         ((flags & 1) || library != -1 ||
          frame != document.AsRenderFrameHostIfValid()))
@@ -659,7 +739,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
       return true;
     }
     if (command == "reload" && key.scope == 0)
-      return ReloadPinnedSelectedPage(page.get());
+      return ReloadPinnedSelectedPage(
+          page.get(), sidebar_reload ? &*sidebar_reload : nullptr);
     if (command == "developerTools" && key.scope == 0)
       return HandlePinnedInspectorShortcut(page.get(), true);
     return windows::PerformShortcutPageAction(*page, command);
@@ -673,9 +754,11 @@ static bool IsBrowserShortcutEditing(const std::string& command) {
 }
 bool PreTranslateBrowserShortcut(const CHROME_MSG& message) {
   auto native = message;
-  return PreTranslateBrowserShortcut(*ChromeToWindowsType(&native));
+  return PreTranslateBrowserShortcut(*ChromeToWindowsType(&native),
+                                     /*from_renderer=*/true);
 }
-bool PreTranslateBrowserShortcut(const MSG& message) {
+bool PreTranslateBrowserShortcut(const MSG& message,
+                                 bool from_renderer = false) {
   if (message.message == WM_KILLFOCUS ||
       (message.message == WM_ACTIVATE && LOWORD(message.wParam) == WA_INACTIVE))
     shortcut_composing_ = false;
@@ -697,8 +780,9 @@ bool PreTranslateBrowserShortcut(const MSG& message) {
                         : route->scope == 6 ? 1
                         : route->scope == 7 ? 0
                                             : route->scope;
+  const auto generation = ShortcutGeneration();
   const auto effective = BrowserShortcuts(scope);
-  if (!effective || !weak)
+  if (!effective || !weak || generation != ShortcutGeneration())
     return false;
   const bool native_cancel =
       message.wParam == VK_ESCAPE && windows::ShortcutModifiers() == 0;
@@ -713,7 +797,9 @@ bool PreTranslateBrowserShortcut(const MSG& message) {
     if (!(message.lParam & (1L << 30)) ||
         IsBrowserShortcutEditing(binding.command) ||
         binding.command == "zoomIn" || binding.command == "zoomOut")
-      if (!RunBrowserShortcut(*route, binding.command) && native_cancel)
+      if (!RunBrowserShortcut(*route, binding.command, 0,
+                              from_renderer ? nullptr : &message) &&
+          native_cancel)
         return false;
     return true;
   }

@@ -1584,6 +1584,7 @@ class WindowsWindow final : public Desktop,
     pinned_quick_view_api_ = primary.pinned_quick_view_api_;
     pinned_pretranslate_ = primary.pinned_pretranslate_;
     can_use_page_history_ = primary.can_use_page_history_;
+    can_reload_sidebar_ = primary.can_reload_sidebar_;
     settings_ = primary.settings_;
     pinned_settings_ = primary.pinned_settings_;
     pinned_settings_shift_click_ = primary.pinned_settings_shift_click_;
@@ -3018,6 +3019,9 @@ class WindowsWindow final : public Desktop,
     show_pinned_tab_toast_ = reinterpret_cast<ShowPinnedTabToast>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kShowPinnedTabToastSymbol));
+    can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kCanReloadSidebarSymbol));
     can_use_page_history_ = reinterpret_cast<CanUsePageHistory>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanUsePageHistorySymbol));
@@ -23690,10 +23694,13 @@ class WindowsWindow final : public Desktop,
            bounds.right - bounds.left >= right - left - 2 * scale;
   }
 
-  bool ReloadPinnedSelectedPage(content::WebContents* source = nullptr) {
+  bool ReloadPinnedSelectedPage(content::WebContents* source = nullptr,
+                                const SidebarReloadInput* sidebar = nullptr) {
     auto* page = active();
     auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
     if (!page || !frame || (source && source != page) ||
+        (sidebar &&
+         (!source || sidebar->document.AsRenderFrameHostIfValid() != frame)) ||
         !can_use_page_history_ || !InActiveSpace(page)) {
       return false;
     }
@@ -23709,8 +23716,10 @@ class WindowsWindow final : public Desktop,
       return selected && selected.get() == active() && live &&
              selected->GetPrimaryMainFrame() == live && host_ == owner &&
              renderer_ && views::HWNDForWidget(renderer_.get()) == viewport &&
-             (!source || (input && GetFocus() == input &&
-                          (input == viewport || IsChild(viewport, input)))) &&
+             (!source ||
+              (input && GetFocus() == input &&
+               (sidebar ? input == sidebar->input
+                        : input == viewport || IsChild(viewport, input)))) &&
              IsPinnedRegularOwner() && RegularBrowsingContainerAvailable() &&
              CanTraversePageFocus() && !command_open_ &&
              IsWindowEnabled(owner) && GetForegroundWindow() == owner &&
@@ -23719,6 +23728,8 @@ class WindowsWindow final : public Desktop,
                   ->HasActiveDialog();
     };
     if (!current() || !can_use_page_history_(owner) || !window || !current())
+      return false;
+    if (sidebar && (!SidebarReloadCurrent(*sidebar) || !window || !current()))
       return false;
     Run(Command::kExplicitReload);
     return true;
@@ -24315,6 +24326,7 @@ class WindowsWindow final : public Desktop,
   FocusEmptyPageControl focus_empty_page_ = nullptr;
   PinnedFileInput file_input_;
   CanUsePageHistory can_use_page_history_ = nullptr;
+  CanReloadSidebar can_reload_sidebar_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;
   std::map<uintptr_t, base::WeakPtr<content::WebContents>> sidebar_tabs_;
