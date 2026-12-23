@@ -136,6 +136,10 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         if sys.platform == "darwin":
             patches.append(client / "chromium/mac_host_gperf.patch")
     apply_patch_series(chromium, patches)
+    if platform == "windows":
+        # Independent permissions component files can upgrade an existing
+        # desktop overlay without reapplying the browser patch series.
+        apply_patch_series(chromium, [DESKTOP / "chromium/site_permission_documents.patch"])
 
     overlay.mkdir(exist_ok=True)
     if not marker.exists():
