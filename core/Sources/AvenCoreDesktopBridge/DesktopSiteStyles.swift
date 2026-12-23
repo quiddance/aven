@@ -412,3 +412,42 @@ public func desktopSiteStyleRedirectAllowed(_ previous: UnsafePointer<CChar>?, _
     else { return 0 }
     return SiteStyleUpdatePolicy.permitsRedirect(from: URL(string: previous), to: URL(string: next)) ? 1 : 0
 }
+
+public typealias DesktopCleanupVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int32
+    ) -> Void
+
+// Read the draft's own catalog. Never accept CSS or feature keys from another site.
+@c(aven_core_site_style_cleanup)
+public func desktopSiteStyleCleanup(
+    _ handle: UnsafeMutableRawPointer?, _ key: UnsafePointer<CChar>?, _ enabled: Int32,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DesktopCleanupVisitor?
+) -> Int32 {
+    guard let handle else { return 0 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, let workspace = owner.snapshot,
+        let host = SiteTransparencyRule.normalizedHost(draft.rule.host)
+    else { return 0 }
+    let features = styles.catalog.cleanupFeatures(for: host)
+    if let key {
+        guard let id = String(validatingCString: key), enabled == 0 || enabled == 1,
+            features.contains(where: { $0.preferenceID == id })
+        else { return 0 }
+        draft.rule.cleanup[id] = enabled == 1
+    }
+    guard let visitor else { return 1 }
+    let defaultOn = (workspace.preferences ?? BrowserPreferences()).transparentWebContent
+    draft.visiting = true
+    defer { draft.visiting = false }
+    for feature in features {
+        let on = draft.rule.cleanupEnabled(feature, defaultEnabled: defaultOn)
+        feature.preferenceID.withCString { id in
+            feature.title.withCString { title in
+                (feature.detail ?? "").withCString { visitor(context, id, title, $0, on ? 1 : 0) }
+            }
+        }
+    }
+    return 1
+}

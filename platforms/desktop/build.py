@@ -142,6 +142,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [DESKTOP / "chromium/site_permission_documents.patch"])
         # Prompt handlers can be added to an already staged desktop checkout.
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
+        apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
 
     overlay.mkdir(exist_ok=True)
     if not marker.exists():

@@ -239,9 +239,11 @@ public func closeDesktopProfileSettingsDraft(_ handle: UnsafeMutableRawPointer?)
 
 package enum DesktopProfileSettingsPage: Int32 {
     case search, privacy, cookies, passwords, payments, notifications, clearData, addresses, newDocument, settings
+    case extensions
     func url(in workspace: Workspace, profile: UUID) -> URL? {
         switch self {
         case .settings: return URL(string: "chrome://settings/")
+        case .extensions: return URL(string: "chrome://extensions/")
         case .search: return URL(string: "chrome://settings/searchEngines")
         case .privacy: return URL(string: "chrome://settings/privacy")
         case .cookies: return URL(string: "chrome://settings/cookies")
@@ -313,7 +315,7 @@ extension DesktopWorkspace {
             let space: UUID
             if let commandURL {
                 let source = workspace.spaces[current]
-                guard page == .settings, source.profileID == profile,
+                guard page == .settings,
                     DesktopCommandCatalog.permitsSettings(commandURL)
                 else { throw WorkspaceStatus.invalid }
                 if commandURL.path == "/content/siteDetails" {
@@ -321,6 +323,13 @@ extension DesktopWorkspace {
                         let tab = source.tabs.first(where: { $0.id == expectedTab }),
                         PageActionPresentation.siteSettingsURL(for: tab.url) == commandURL
                     else { throw WorkspaceStatus.invalid }
+                } else if source.profileID != profile {
+                    throw WorkspaceStatus.invalid
+                }
+                space = expectedSpace
+            } else if page == .extensions {
+                guard let expectedTab, workspace.profile(forTab: expectedTab) == profile else {
+                    throw WorkspaceStatus.invalid
                 }
                 space = expectedSpace
             } else if let existing = workspace.spaces.first(where: { $0.profileID == profile }) {
@@ -334,7 +343,8 @@ extension DesktopWorkspace {
                 let url = commandURL ?? page.url(in: workspace, profile: profile),
                 workspace.canUseProfile(profile, inSpace: space)
             else { throw WorkspaceStatus.invalid }
-            let tab = workspace.appendNavigationTab(url, profileID: nil, inSpace: index)
+            let binding = workspace.spaces[index].profileID == profile ? nil : profile
+            let tab = workspace.appendNavigationTab(url, profileID: binding, inSpace: index)
             guard workspace.selectTab(tab, visitedAt: Date()) else { throw WorkspaceStatus.invalid }
             return tab
         }
@@ -457,4 +467,64 @@ public func archiveDesktopSettingsCandidate(
         }
         return WorkspaceStatus.ok.rawValue
     } catch let failure { return settingsStatus(failure, error) }
+}
+
+public typealias DesktopPinVisitor = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
+
+// Only enabled extension actions from this profile may be pinned to its Space.
+@c(aven_core_space_extension_pins)
+public func desktopSpaceExtensionPins(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ space: UnsafePointer<CChar>?,
+    _ available: UnsafePointer<CChar>?, _ toggle: UnsafePointer<CChar>?,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DesktopPinVisitor?
+) -> Int32 {
+    guard let owner = settingsOwner(handle), !owner.visiting,
+        let id = settingsUUID(profile), let spaceID = settingsUUID(space),
+        owner.profileIsAccessible(id), owner.spaceIsAccessible(spaceID),
+        let list = settingsString(available, limit: 131_072)
+    else { return 0 }
+    let actions = Set(list.split(separator: ",").map(String.init))
+    guard actions.allSatisfy(ProfilePreferences.isExtensionID) else { return 0 }
+    func matches(_ workspace: Workspace) -> Bool {
+        workspace.spaces.contains { $0.id == spaceID && $0.usesProfile(id) }
+    }
+    if let toggle {
+        guard let item = settingsString(toggle, limit: 32), actions.contains(item) else { return 0 }
+        do {
+            try owner.mutate { workspace in
+                guard matches(workspace) else { throw WorkspaceStatus.invalid }
+                var changed = false
+                let updated = workspace.updateProfilePreferences(id) { preferences in
+                    let before = preferences.extensionPins(in: spaceID)
+                    preferences.toggleExtensionPin(item, in: spaceID, availableIDs: actions)
+                    changed = preferences.extensionPins(in: spaceID) != before
+                }
+                guard updated, changed else { throw WorkspaceStatus.invalid }
+            }
+        } catch { return 0 }
+    }
+    var found = false
+    owner.visitSnapshot { workspace in
+        guard matches(workspace), let profile = workspace.profiles.first(where: { $0.id == id }) else { return }
+        found = true
+        for pin in profile.preferences?.visibleExtensionPins(in: spaceID, availableIDs: actions) ?? [] {
+            pin.withCString { visitor?(context, $0) }
+        }
+    }
+    return found ? 1 : 0
+}
+
+// A new extension tab has no existing tab binding. An opener can be a
+// Website Profile tab or a pinned page that keeps its own profile.
+@c(aven_core_extension_destination_allowed)
+public func desktopExtensionDestinationAllowed(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ address: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let owner = settingsOwner(handle), !owner.visiting, let id = settingsUUID(profile),
+        owner.profileIsAccessible(id), let workspace = owner.snapshot,
+        workspace.profiles.contains(where: { $0.id == id }),
+        let text = settingsString(address), let url = try? browserURL(text), isDesktopPage(url),
+        workspace.redirectProfile(for: url, originatingProfile: id, isPrivate: false) == nil
+    else { return 0 }
+    return 1
 }

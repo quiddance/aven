@@ -57,8 +57,8 @@ char* aven_core_page_action_presentation(const char* committed_url,
                                          int32_t* insecure);
 
 // Optional rich presentation. Strings are borrowed during a single synchronous
-// callback. Same validation as above, plus chrome:// hosts with UNKNOWN for
-// read-only information. Invalid inputs never call the visitor.
+// callback. Same validation as above, plus chrome:// hosts and local files with
+// UNKNOWN for read-only information. Invalid inputs never call the visitor.
 typedef void (*AvenCorePageActionVisitor)(void* context,
                                           const char* title,
                                           const char* detail,

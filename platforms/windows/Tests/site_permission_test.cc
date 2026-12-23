@@ -273,6 +273,7 @@ struct Window : Fixture {
   base::WeakPtr<SitePermissionPrompt> pinned_permission_ = prompt.get();
   bool available = true, mounted = true, space = true, foreground = true;
   bool accessible = true;
+  bool split_layout_ = false;
   HWND host_ = 10;
   std::function<void()> on_close;
   Window* pinned_page_actions_ = this;
@@ -489,6 +490,11 @@ int main() {
     w.RunSitePermission(7, SitePermissionDecision::kAllow);
     assert(!w.d.calls && w.pinned_page_action_target_);
     w.accessible = true;
+    w.split_layout_ = true;
+    assert(!w.CurrentSitePermission(&w.page));
+    w.RunSitePermission(7, SitePermissionDecision::kAllow);
+    assert(!w.d.calls);
+    w.split_layout_ = false;
     w.RunSitePermission(8, SitePermissionDecision::kAllow);
     assert(!w.d.calls);
     w.foreground = false;

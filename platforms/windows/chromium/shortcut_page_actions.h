@@ -5,7 +5,17 @@
 #include "private_devtools.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/printing/print_view_manager.h"
+#include "chrome/browser/printing/printing_init.h"
+#include "chrome/browser/ui/tab_contents/core_tab_helper.h"
+#include "chrome/common/content_restriction.h"
+#include "chrome/common/pref_names.h"
+#include "components/policy/core/common/policy_pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
+#include "content/public/common/url_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
@@ -15,6 +25,29 @@
 #include "content/public/common/page_zoom.h"
 
 namespace aven::windows {
+// These embedded WebContents do not have a BrowserWindowInterface for
+// chrome::CanSavePage/CanPrint. Respect the same policy and document gates.
+inline bool CanExportPage(content::WebContents& page, bool print) {
+  auto* profile = Profile::FromBrowserContext(page.GetBrowserContext());
+  auto* prefs_service = profile ? profile->GetPrefs() : nullptr;
+  auto* tab = CoreTabHelper::FromWebContents(&page);
+  auto* modal =
+      web_modal::WebContentsModalDialogManager::FromWebContents(&page);
+  if (!prefs_service || (modal && modal->IsDialogActive()) ||
+      (tab && (tab->content_restrictions() &
+               (print ? CONTENT_RESTRICTION_PRINT : CONTENT_RESTRICTION_SAVE))))
+    return false;
+  if (print)
+    return prefs_service->GetBoolean(prefs::kPrintingEnabled) &&
+           printing::PrintPreviewDialogController::GetInstance();
+  auto* local = g_browser_process ? g_browser_process->local_state() : nullptr;
+  return local && local->GetBoolean(prefs::kAllowFileSelectionDialogs) &&
+         prefs_service->GetInteger(
+             policy::policy_prefs::kDownloadRestrictions) !=
+             static_cast<int>(policy::DownloadRestriction::ALL_FILES) &&
+         content::IsSavableURL(page.GetLastCommittedURL());
+}
+
 // Admission, exact selected-page/document identity, scope and actual focus are
 // checked by the owning window/controller immediately before this call.
 inline bool PerformShortcutPageAction(content::WebContents& page,
@@ -52,9 +85,15 @@ inline bool PerformShortcutPageAction(content::WebContents& page,
     page.SelectAll();
   else if (command == "viewSource")
     page.GetPrimaryMainFrame()->ViewSource();
-  else if (command == "savePage")
+  else if (command == "savePage") {
+    if (!CanExportPage(page, false))
+      return false;
     page.OnSavePage();
-  else if (command == "printPage") {
+  } else if (command == "printPage") {
+    if (!CanExportPage(page, true))
+      return false;
+    if (!printing::PrintViewManager::FromWebContents(&page))
+      printing::InitializePrintingForWebContents(&page);
     auto* const manager = printing::PrintViewManager::FromWebContents(&page);
     return manager && manager->BasicPrint(page.GetPrimaryMainFrame());
   } else if (command == "zoomIn" || command == "zoomOut" ||

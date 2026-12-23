@@ -7914,8 +7914,152 @@ struct SidebarSpacesTest {
               panel.origin_.ActualWidth() == width,
           "Losing the certificate moved the host or stranded focus");
     panel.Dismiss();
+    PumpUntil([&] { return actions.size() == 2; });
     Check(actions.size() == 2 && actions.back() == PageAction::kDismiss,
           "Dismissal inspected the certificate");
+    panel.Close();
+
+    struct Site {
+      bool ads = true;
+      bool priv = false;
+      bool pinned = false;
+      std::wstring css = L"body{color:red}";
+    } site;
+    PageToolBinding binding{
+        &site, 7,
+        [](void* ctx, uint64_t generation, PageTool command, const wchar_t* key,
+           bool enabled, void* output, PageToolVisitor visit) {
+          auto& site = *static_cast<Site*>(ctx);
+          if (generation != 7)
+            return false;
+          if (command == PageTool::kAllowAds) {
+            site.ads = enabled;
+            return true;
+          }
+          if (command == PageTool::kCSS) {
+            site.css = key;
+            return true;
+          }
+          if (command == PageTool::kPin) {
+            site.pinned = !site.pinned;
+            return true;
+          }
+          if (command != PageTool::kRead && command != PageTool::kReadPins)
+            return false;
+          PageToolState snapshot{};
+          snapshot.host = L"example.test";
+          snapshot.profile = L"Work";
+          snapshot.css = site.css.c_str();
+          snapshot.status = L"";
+          snapshot.blocking = snapshot.styles = !site.priv;
+          snapshot.private_page = site.priv;
+          snapshot.allow_ads = site.ads;
+          snapshot.ads = 7;
+          snapshot.trackers = 3;
+          PageToolChoice action{L"ext", L"Example", L"2", site.pinned,
+                                true,   nullptr,    0};
+          if (!site.priv) {
+            snapshot.extensions = &action;
+            snapshot.extension_count = 1;
+          }
+          visit(output, &snapshot);
+          return true;
+        },
+        false};
+    PageToolsDisplay tools;
+    tools.can_share = tools.can_save = tools.can_print = true;
+    tools.blocking = tools.block_ads = tools.block_trackers = true;
+    tools.styles = true;
+    tools.allow_ads = true;
+    panel.Update(&display, &connection, &tools);
+    binding.toolbar = true;
+    panel.SetTools(&binding);
+    binding.toolbar = false;
+    panel.SetTools(&binding);
+    panel.PresentTools();
+    panel.panel_.MaxHeight(155);
+    panel.panel_.IsHitTestVisible(true);
+    panel.panel_.Opacity(1);
+    panel.offset_.Y(0);
+    panel.open_ = std::make_shared<int>(0);
+    host.UpdateLayout();
+    Check(
+        panel.scroll_.ScrollableHeight() > 0 &&
+            panel.icon_.Visibility() == Visibility::Visible &&
+            panel.share_.IsEnabled() &&
+            panel.appearance_.Visibility() == Visibility::Visible &&
+            !panel.reader_button_.IsEnabled() && !panel.picture_.IsEnabled() &&
+            !panel.media_.IsEnabled() && panel.ads_switch_.IsOn() &&
+            !panel.trackers_switch_.IsOn() &&
+            panel.counts_.Text() == L"7  Ads blocked       3  Trackers blocked",
+        "A short window lost scrolling, blocking counts or capabilities");
+    panel.ads_switch_.IsOn(false);
+    Check(!site.ads, "The site exception was not revoked");
+    Check(PageActions::PinLabel(panel.model_.extensions.front(),
+                                panel.model_.profile) ==
+              L"Pin Example to this Space (“Work” profile)",
+          "Pin control does not identify the Space and effective profile");
+    panel.RunTool(PageTool::kPin, L"ext");
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Visible &&
+              Properties::GetName(panel.ExtensionPins()[0]) == L"Example",
+          "Pinned action did not appear beside the address");
+    const PageToolBinding different_profile{&site, 8, binding.perform, true};
+    panel.SetTools(&different_profile);
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Collapsed,
+          "An unavailable profile inherited the previous profile’s pin");
+    binding.toolbar = true;
+    panel.SetTools(&binding);
+    binding.toolbar = false;
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Visible,
+          "Returning to the original profile lost its extension pin");
+    panel.SetTools(nullptr);
+    Check(panel.ExtensionPins()[0].Visibility() == Visibility::Collapsed,
+          "A retired toolbar binding retained a pin");
+    panel.appearance_.Focus(FocusState::Programmatic);
+    panel.ShowSection(PageActions::Section::kAppearance);
+    Check(panel.detail_host_.Text() == origin &&
+              panel.back_.FocusState() != FocusState::Unfocused,
+          "Appearance lost the committed origin or keyboard focus");
+    panel.Escape();
+    Check(panel.section_ == PageActions::Section::kOverview &&
+              actions.size() == 2 &&
+              panel.appearance_.FocusState() != FocusState::Unfocused,
+          "Escape during entry dismissed the panel or lost the invoker");
+    PumpUntil([&] { return !panel.slide_; });
+    panel.ShowSection(PageActions::Section::kAppearance);
+    PumpUntil([&] { return !panel.slide_; });
+    Check(panel.overview_.Visibility() == Visibility::Collapsed &&
+              panel.scroll_.ScrollableHeight() > 0 &&
+              !panel.transparent_.IsEnabled() &&
+              panel.enable_.Visibility() == Visibility::Visible,
+          "Appearance lost the global transparency gate or scrolling");
+    panel.ShowSection(PageActions::Section::kCSS);
+    Check(panel.css_.Text() == L"body{color:red}",
+          "The CSS editor lost the stored draft");
+    panel.css_.Text(L"body{color:blue}");
+    panel.RunTool(PageTool::kCSS, std::wstring(panel.css_.Text()));
+    Check(site.css == L"body{color:blue}" &&
+              panel.section_ == PageActions::Section::kAppearance,
+          "Saving CSS did not return to appearance");
+    panel.Escape();
+    panel.Escape();
+    PumpUntil([&] { return actions.size() == 3; });
+    Check(actions.back() == PageAction::kDismiss,
+          "Second Escape did not close the panel");
+    panel.Close();
+    tools = {};
+    tools.is_private = site.priv = true;
+    tools.muted = tools.can_mute = true;
+    panel.Update(&display, &connection, &tools);
+    panel.SetTools(&binding);
+    panel.PresentTools();
+    Check(panel.appearance_.Visibility() == Visibility::Collapsed &&
+              panel.settings_.Visibility() == Visibility::Collapsed &&
+              panel.extensions_.Visibility() == Visibility::Collapsed &&
+              !panel.share_.IsEnabled() && panel.media_.IsEnabled() &&
+              Properties::GetName(panel.media_) == L"Unmute Tab" &&
+              panel.private_note_.Visibility() == Visibility::Visible,
+          "Private restrictions disappeared or media targeted the wrong state");
     panel.Close();
     display.insecure = true;
     display.security = L"Connection is not secure";
@@ -7984,7 +8128,11 @@ struct SidebarSpacesTest {
         title.AttachCopy(actions.CopyAnchor());
         title.AttachAction(actions.Anchor());
       } else {
-        title.AttachPageActions(actions.Anchor(), actions.CopyAnchor());
+        title.AttachPageActions(actions.CopyAnchor(), actions.ExtensionPins(),
+                                actions.ReaderAnchor(), actions.Anchor());
+        for (const auto& pin : actions.ExtensionPins())
+          pin.Visibility(Visibility::Visible);
+        actions.ReaderAnchor().Visibility(Visibility::Visible);
       }
       actions.SetCopy(true);
       address.Update(L"https://example.invalid/long/address/that/must/truncate",
@@ -8005,7 +8153,7 @@ struct SidebarSpacesTest {
             title.Layout(width, left, right, height, 320, width);
             host.UpdateLayout();
             const auto regions = title.ControlRegions(host, 1);
-            Check(regions.size() == 8,
+            Check(regions.size() == (private_window ? 8 : 12),
                   "Compact title lost an interactive control region");
             const auto controls = title.Controls();
             const auto bounds = [&](const FrameworkElement& control) {
@@ -8027,14 +8175,28 @@ struct SidebarSpacesTest {
             const auto field = bounds(controls[6]);
             const auto first = bounds(controls[5]);
             Check(first.X >= reload.X + reload.Width + 12 - rounding &&
-                      field.Width >= 160 && field.Width <= 240 + rounding,
+                      field.Width >= (private_window ? 160 : 40) - rounding &&
+                      field.Width <= 240 + rounding,
                   "Compact address or navigation separation was lost");
             const auto copy = bounds(controls[5]);
-            const auto actions = bounds(controls[7]);
-            Check(
-                std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
-                    std::abs(actions.X - field.X - field.Width - 4) <= rounding,
-                "Copy/address/Page Actions order changed");
+            double edge = field.X + field.Width;
+            if (!private_window) {
+              for (const auto& pin : actions.ExtensionPins()) {
+                const auto rect = bounds(pin);
+                Check(std::abs(rect.X - edge) <= rounding &&
+                          pin.TabIndex() < actions.ReaderAnchor().TabIndex(),
+                      "Extension should precede Reader");
+                edge = rect.X + rect.Width;
+              }
+              const auto reader = bounds(actions.ReaderAnchor());
+              Check(std::abs(reader.X - edge) <= rounding,
+                    "Reader lost its slot beside Page Actions");
+              edge = reader.X + reader.Width;
+            }
+            const auto anchor = bounds(actions.Anchor());
+            Check(std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
+                      std::abs(anchor.X - edge - 4) <= rounding,
+                  "Copy/address/Page Actions order changed");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,
                     "Wide title navigation is not aligned to the page");
@@ -8060,7 +8222,8 @@ struct SidebarSpacesTest {
             host.UpdateLayout();
             Check(bounds(address.Control()).Width == field.Width,
                   "A connection change moved the address field");
-            const auto group = address.Root().Parent().as<Grid>();
+            const auto group =
+                address.Root().Parent().as<Grid>().Parent().as<Grid>();
             Check(group.ColumnDefinitions().Size() == 3 &&
                       group.Children().Size() == 3,
                   "Address group retains an extra private identity slot");

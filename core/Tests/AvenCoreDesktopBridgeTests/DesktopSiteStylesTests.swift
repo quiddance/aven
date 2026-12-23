@@ -115,6 +115,26 @@ final class DesktopSiteStylesTests: XCTestCase {
         }
     }
 
+    func testCleanupOnlyAcceptsFeaturesOfTheDraftHost() throws {
+        try withWorkspace { owner, _ in
+            let service = try open(owner)
+            defer { closeDesktopSiteStyles(service) }
+            let draft = try XCTUnwrap(openDesktopSiteStyleDraft(service, "example.test"))
+            defer { closeDesktopSiteStyleDraft(draft) }
+            XCTAssertEqual(desktopSiteStyleCleanup(draft, "unknown", 1, nil, nil), 0)
+            XCTAssertEqual(desktopSiteStyleCleanup(draft, "no-banner", 1, nil, nil), 1)
+            XCTAssertEqual(saveDesktopSiteStyleDraft(draft, 0, nil), 0)
+            let result = try XCTUnwrap(openDesktopSiteStyleDraft(service, "example.test"))
+            defer { closeDesktopSiteStyleDraft(result) }
+            var seen: Int32 = 0
+            let read: DesktopCleanupVisitor = { context, _, _, _, on in
+                context?.assumingMemoryBound(to: Int32.self).pointee = on
+            }
+            XCTAssertEqual(desktopSiteStyleCleanup(result, nil, 0, &seen, read), 1)
+            XCTAssertEqual(seen, 1)
+        }
+    }
+
     func testDetachedBundleHasNoWorkspaceUntilGuardedUIAttachment() throws {
         try withWorkspace { owner, _ in
             let service = try bundled.withUnsafeBytes { a in

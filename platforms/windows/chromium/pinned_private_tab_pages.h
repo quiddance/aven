@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "aven_desktop/desktop.h"
+#include "aven_desktop/page_tools.h"
 #include "aven_desktop/prepared_close.h"
 #include "aven_desktop/private_window_bridge.h"
 #include "base/functional/bind.h"
@@ -285,6 +286,10 @@ class PinnedPrivateTabPages final {
     void TitleWasSet(content::NavigationEntry*) override;
     void DidChangeVisibleSecurityState() override;
     void OnVisibilityChanged(content::Visibility) override;
+    void OnAudioStateChanged(bool) override;
+    void DidStartLoading() override;
+    void DidStopLoading() override;
+    void DocumentOnLoadCompletedInPrimaryMainFrame() override;
     const base::Uuid id;
     std::unique_ptr<content::WebContents> page;
     std::unique_ptr<content::WebContents> TakePage() {
@@ -293,6 +298,7 @@ class PinnedPrivateTabPages final {
     }
 
    private:
+    void RefreshPageActions();
     const base::WeakPtr<PinnedPrivateTabPages> owner_;
   };
 
@@ -466,6 +472,27 @@ inline void PinnedPrivateTabPages::Tab::TitleWasSet(content::NavigationEntry*) {
 
 inline void PinnedPrivateTabPages::Tab::OnVisibilityChanged(
     content::Visibility) {
+  RefreshPageActions();
+}
+
+inline void PinnedPrivateTabPages::Tab::OnAudioStateChanged(bool) {
+  RefreshPageActions();
+}
+
+inline void PinnedPrivateTabPages::Tab::DidStartLoading() {
+  RefreshPageActions();
+}
+
+inline void PinnedPrivateTabPages::Tab::DidStopLoading() {
+  RefreshPageActions();
+}
+
+inline void
+PinnedPrivateTabPages::Tab::DocumentOnLoadCompletedInPrimaryMainFrame() {
+  RefreshPageActions();
+}
+
+inline void PinnedPrivateTabPages::Tab::RefreshPageActions() {
   if (owner_ && owner_->selected() == page.get() &&
       owner_->callbacks_.page_actions_changed)
     owner_->callbacks_.page_actions_changed.Run();
@@ -661,6 +688,7 @@ inline bool PinnedPrivateTabPages::Submit(
     const auto id = callbacks_.add_tab.Run(url, u"");
     if (!id.is_valid() || Find(id))
       return false;
+    tools::PreparePage(fresh.get());
     fresh->SetDelegate(&*delegate_);
     pages_.emplace(id, std::make_unique<Tab>(weak, id, std::move(fresh)));
     if (!RefreshSelection() || !weak || selected_ != id ||
@@ -824,6 +852,7 @@ inline bool PinnedPrivateTabPages::MaterializeSplitRows() {
                 },
                 weak, live)))
       return false;
+    tools::PreparePage(page.get());
     page->SetDelegate(&*delegate_);
     pages_.emplace(row.id,
                    std::make_unique<Tab>(weak, row.id, std::move(page)));

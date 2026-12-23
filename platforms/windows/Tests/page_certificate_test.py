@@ -17,10 +17,15 @@ def main(source: Path | None = None) -> None:
     method = body(native, "static scoped_refptr<net::X509Certificate> PinnedPageCertificate(")
     address = body(native, "bool IsAddressInsecure(content::WebContents* page) const")
     refresh = body(native, "void RefreshPrivateAddresses()")
+    eligible = body(native, "static bool EligiblePageActionURL(")
+    same = body(native, "static bool SamePinnedPageActionTarget(")
+    commit = body(native, "void CommitPageTool(")
+    single = body(native, "std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget(")
     harness = (
         r"""
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 struct PrivatePage {
@@ -38,9 +43,13 @@ namespace net { struct X509Certificate {}; }
 struct URL {
   std::string value = "https://one.test";
   bool SchemeIs(const char* scheme) const { return value.starts_with(std::string(scheme) + ":"); }
-  bool operator!=(const URL& other) const { return value != other.value; }
-  bool has_host() const { return true; }
-  bool has_username() const { return false; }
+  bool operator==(const URL&) const = default;
+  bool is_valid() const { return !value.empty(); }
+  bool SchemeIsFile() const { return SchemeIs("file"); }
+  bool has_host() const { return !value.starts_with("file:///"); }
+  bool has_username() const { return value.find('@') != std::string::npos; }
+  bool IsSameOriginWith(const URL& other) const { return *this == other; }
+  const auto& spec() const { return value; }
   bool has_password() const { return false; }
   bool SchemeIsHTTPOrHTTPS() const { return SchemeIs("https") || SchemeIs("http"); }
 };
@@ -62,7 +71,10 @@ struct Navigation {
 struct Page {
   Navigation navigation;
   bool live = true, error = false, crashed = false, destroying = false;
-  URL frame_url, visible_url;
+  URL frame_url, visible_url, origin;
+  std::string command;
+  auto GetTitle() { return "Title"; }
+  const URL& GetLastCommittedOrigin() const { return origin; }
   auto& GetController() { return navigation; }
   bool IsBeingDestroyed() const { return destroying; }
   bool IsCrashed() const { return crashed; }
@@ -72,7 +84,8 @@ struct Page {
   const URL& GetLastCommittedURL() const { return frame_url; }
   const URL& GetVisibleURL() const { return visible_url; }
 };
-namespace content { using WebContents = Page; }
+using GURL = URL;
+namespace content { using WebContents = Page; using RenderFrameHost = Page; }
 enum { AVEN_PAGE_SECURITY_WARNING = 2, AVEN_PAGE_SECURITY_DANGEROUS = 3 };
 struct Owner {
   struct Presentation { bool insecure = true; } verdict;
@@ -85,11 +98,123 @@ struct Owner {
   }
   ADDRESS
 };
-struct WeakPage { Page* value; Page* get() const { return value; } };
-struct Document { bool live = true; bool AsRenderFrameHostIfValid() const { return live; } };
-struct PinnedPageActionTarget { WeakPage page; Document document; int entry_id = 1; URL url; };
+struct WeakPage {
+  Page* value;
+  Page* get() const { return value; }
+  explicit operator bool() const { return value; }
+  Page& operator*() const { return *value; }
+};
+struct Document { int live = 1; int AsRenderFrameHostIfValid() const { return live; } };
+struct PinnedPageActionTarget {
+  WeakPage page; Document document; int entry_id = 1; URL url; int viewport = 5;
+};
 ACTUAL
+ELIGIBLE
+SAME
+using HWND = int;
+struct PrivateWindowKey { int window=2, generation=1; bool operator==(const PrivateWindowKey&) const=default; };
+enum class PageAction { kSave, kPrint, kShare, kSiteSettings, kReload };
+enum class PinnedToastSymbol { kLink };
+namespace windows {
+bool PerformShortcutPageAction(Page& page, const char* command) { page.command=command; return true; }
+}
+namespace base {
+auto UTF8ToWide(std::string value) { return value; }
+auto UTF16ToWide(std::string value) { return value; }
+}
+struct ToolOwner {
+  struct Factory { bool GetWeakPtr() { return true; } } weak_factory_;
+  struct ShareService {
+    std::string shared;
+    bool Share(std::string url, std::string) { shared=url; return true; }
+  } share;
+  struct { ShareService* share; } native_spaces_{&share};
+  struct Options { bool site_settings, blocking, can_save, can_print, can_share; };
+  struct Tools { Options display; std::string settings="settings"; };
+  std::optional<PinnedPageActionTarget> selected;
+  bool pinned_permission_=false, pinned_password_=false, pinned_page_action_target_=false;
+  bool private_page_action_target_=false, captured=false, enabled=true, quitting=false;
+  bool exports=true;
+  HWND host_=1, foreground=1;
+  PrivateWindowKey private_key_;
+  std::string catalog;
+  auto CurrentPrivatePageActionTarget() { return selected; }
+  bool split_layout_=false;
+  auto CurrentPinnedPanelTarget() const { return selected; }
+  SINGLE
+  Tools ReadPageTools(const PinnedPageActionTarget&, bool otr) {
+    return {{!otr,!otr,exports,exports,!otr}};
+  }
+  bool IsWindowEnabled(HWND) { return enabled; }
+  bool ApplicationQuitPending() { return quitting; }
+  bool GetCapture() { return captured; }
+  int GetForegroundWindow() { return foreground; }
+  bool (*can_use_page_history_)(HWND) = [](HWND){return true;};
+  void (*show_pinned_toast_)(HWND,int,const wchar_t*,PinnedToastSymbol) = nullptr;
+  int CaptureCatalogOrigin() { return 1; }
+  int PresentationContext() { return 1; }
+  void DispatchCatalogAction(std::string input, int) { catalog=input; }
+  void ReloadPinnedSelectedPage(Page* page) { page->command="reload"; }
+  COMMIT
+};
+void CheckTools() {
+  Page first, second;
+  PinnedPageActionTarget target{{&first}};
+  for (int i=0; i!=14; ++i) {
+    ToolOwner owner;
+    owner.selected=target;
+    assert(owner.CurrentPinnedPageActionTarget());
+    owner.split_layout_=true;
+    assert(!owner.CurrentPinnedPageActionTarget());
+    if (i==1) owner.selected.reset();
+    if (i==2) owner.selected->page.value=&second;
+    if (i==3) owner.selected->document.live=2;
+    if (i==4) owner.selected->url.value="http://one.test";
+    if (i==5) ++owner.selected->entry_id;
+    if (i==6) ++owner.selected->viewport;
+    if (i==7) owner.captured=true;
+    if (i==8) owner.enabled=false;
+    if (i==9) owner.foreground=2;
+    if (i==10) owner.pinned_permission_=true;
+    if (i==11) owner.pinned_page_action_target_=true;
+    if (i==12) owner.exports=false;
+    if (i==13) owner.quitting=true;
+    owner.CommitPageTool(target,PageAction::kSave,1,false,{});
+    assert(first.command==(i==0 ? "savePage" : "") && second.command.empty());
+    first.command.clear();
+  }
+  ToolOwner owner;
+  owner.selected=target;
+  owner.CommitPageTool(target,PageAction::kShare,1,false,{});
+  assert(owner.share.shared==target.url.spec());
+  owner.CommitPageTool(target,PageAction::kSiteSettings,1,false,{});
+  assert(owner.catalog=="settings");
+  owner.share.shared.clear();
+  owner.catalog.clear();
+  owner.foreground=2;
+  owner.CommitPageTool(target,PageAction::kShare,2,true,{});
+  owner.CommitPageTool(target,PageAction::kSiteSettings,2,true,{});
+  assert(owner.share.shared.empty() && owner.catalog.empty());
+  owner.CommitPageTool(target,PageAction::kPrint,2,true,{2,2});
+  assert(first.command.empty());
+  owner.CommitPageTool(target,PageAction::kPrint,2,true,{});
+  assert(first.command=="printPage");
+  target.document.live=0;
+  assert(!SamePinnedPageActionTarget(target,target));
+  for (const auto* url : {"https://one.test","http://one.test","file:///private",
+                          "chrome://settings","file://server/a","https://u@one.test","data:text/plain"}) {
+    first.frame_url=first.visible_url=first.origin=URL{url};
+    const auto& value=first.frame_url;
+    bool web=value.SchemeIsHTTPOrHTTPS() && !value.has_username();
+    bool info=value.SchemeIs("chrome") || (value.SchemeIsFile() && !value.has_host());
+    assert(EligiblePageActionURL(value,first,first,false)==web);
+    assert(EligiblePageActionURL(value,first,first,true)==(web || info));
+    first.visible_url.value="https://other.test";
+    assert(!EligiblePageActionURL(value,first,first,true));
+  }
+}
 int main() {
+  CheckTools();
   WindowsWindow settings;
   PrivatePage private_page;
   auto other = std::make_shared<WindowsWindow>();
@@ -138,6 +263,10 @@ int main() {
   }
 }
 """.replace("ACTUAL", method)
+        .replace("ELIGIBLE", eligible)
+        .replace("SAME", same)
+        .replace("COMMIT", commit)
+        .replace("SINGLE", single)
         .replace("ADDRESS", address)
         .replace("REFRESH", refresh)
     )
@@ -149,6 +278,7 @@ int main() {
             check=True,
         )
         subprocess.run([str(path / "test")], check=True)
+    print("Page tools: selected document, private restrictions, deferred cancellation and dispatch: PASS")
     print("Certificate: same committed HTTPS document only; pending/stale/missing certificate refused: PASS")
 
 

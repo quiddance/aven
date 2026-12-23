@@ -102,6 +102,10 @@ public struct AvenFolder: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
+    package func usesProfile(_ profile: UUID) -> Bool {
+        profileID == profile || tabs.contains { $0.profileID == profile }
+    }
+
     public static let essentialsLimit = 12
     public var id: UUID
     public var name: String
@@ -318,7 +322,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         migrateSmartFeatures()
         for index in profiles.indices where profiles[index].preferences?.pinnedExtensionIDs.isEmpty == false {
             let profile = profiles[index].id
-            let owners = spaces.filter { $0.profileID == profile || $0.tabs.contains { $0.profileID == profile } }
+            let owners = spaces.filter { $0.usesProfile(profile) }
             profiles[index].preferences?.migrateExtensionPins(to: owners.map(\.id))
         }
     }

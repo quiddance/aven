@@ -1,4 +1,6 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/picture_in_picture.h"
+#include "aven_embedder/reader_article.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
 #include "aven_embedder/aven_network_browser.h"
@@ -40,8 +42,6 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
-#include "components/web_distiller/core/distiller_options.h"
-#include "components/web_distiller/core/extraction_utils.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_database.h"
@@ -131,7 +131,6 @@
 #include "content/public/browser/media_session.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "media/base/media_content_type.h"
-#include "content/browser/media/session/media_session_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_mac.h"
 #include "content/browser/renderer_host/browser_compositor_view_mac.h"
@@ -727,16 +726,8 @@ class PageDelegate : public content::WebContentsObserver,
   }
   void CancelDialogsForLock() { dialogs_.CancelDialogs(web_contents(), true); }
   bool IsMeeting() const {
-    auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
-                         ->GetMediaStreamCaptureIndicator();
-    bool active_media = !players_.empty() ||
-                        indicator->IsCapturingUserMedia(web_contents()) ||
-                        indicator->IsCapturingDisplay(web_contents()) ||
-                        indicator->IsCapturingWindow(web_contents()) ||
-                        indicator->IsCapturingTab(web_contents());
-    return active_media &&
-           (HasAction(media_session::mojom::MediaSessionAction::kHangUp) ||
-            !connections_.empty());
+    return aven::IsMediaMeeting(web_contents(), !players_.empty(),
+                                connections_);
   }
   void OnPeerConnectionUpdated(content::GlobalRenderFrameHostId frame,
                                int lid,
@@ -747,14 +738,7 @@ class PageDelegate : public content::WebContentsObserver,
         content::WebContents::FromRenderFrameHost(host) != web_contents())
       return;
     const bool was_meeting = IsMeeting();
-    if (type == "onconnectionstatechange" || type == "connectionstatechange") {
-      if ((value == "connected" || value == "\"connected\""))
-        connections_.insert({frame, lid});
-      else if (value == "closed" || value == "failed" ||
-               value == "\"closed\"" || value == "\"failed\"")
-        connections_.erase({frame, lid});
-    } else if (type == "close")
-      connections_.erase({frame, lid});
+    aven::UpdateMeetingPeer(connections_, frame, lid, type, value);
     if (was_meeting != IsMeeting())
       [page_ notifyChange];
   }
@@ -936,21 +920,7 @@ class PageDelegate : public content::WebContentsObserver,
     }
     if (!candidate)
       return false;
-    // Chromium's default session action can pick a different player. Only
-    // delegate to an explicit site handler in the selected video's frame.
-    auto* session = static_cast<content::MediaSessionImpl*>(
-        content::MediaSession::GetIfExists(web_contents()));
-    constexpr auto action =
-        media_session::mojom::MediaSessionAction::kEnterPictureInPicture;
-    if (session && session->ShouldRouteAction(action) &&
-        session->GetRoutedFrame() ==
-            content::RenderFrameHost::FromID(candidate->frame_routing_id)) {
-      session->EnterPictureInPicture();
-      return true;
-    }
-    media->GetMediaPlayerRemote(*candidate)
-        ->RequestEnterPictureInPicture(std::nullopt);
-    return true;
+    return aven::EnterPlayingVideo(web_contents(), *candidate);
   }
   std::vector<content::MediaPlayerId> ControllableAudioPlayers() const {
     std::vector<content::MediaPlayerId> result;
@@ -983,13 +953,10 @@ class PageDelegate : public content::WebContentsObserver,
       content::WebContents* contents) override {
     if (page_->_linkPreview || page_->_accessLocked)
       return content::PictureInPictureResult::kNotSupported;
-    return PictureInPictureWindowManager::GetInstance()
-        ->EnterVideoPictureInPicture(contents);
+    return aven::EnterVideoPicture(contents);
   }
   void ExitPictureInPicture() override {
-    auto* manager = PictureInPictureWindowManager::GetInstance();
-    if (manager->GetWebContents() == web_contents())
-      PictureInPictureWindowManager::ExitPictureInPictureSoon();
+    aven::DeferPictureExit(web_contents());
   }
   void MediaPictureInPictureChanged(bool active) override {
     if (!active && page_->_pipBackground)
@@ -1490,7 +1457,7 @@ class PageDelegate : public content::WebContentsObserver,
   GURL history_url_;
   PageDialogs dialogs_;
   bool escape_handled_ = false;
-  std::set<std::pair<content::GlobalRenderFrameHostId, int>> connections_;
+  aven::MeetingPeers connections_;
   std::set<content::MediaPlayerId> players_;
   // Retain started players while paused so their controls remain available.
   std::map<content::MediaPlayerId, MediaPlayerInfo> media_players_;
@@ -2095,11 +2062,7 @@ class PageDelegate : public content::WebContentsObserver,
 - (BOOL)canFloatMeeting {
   if (!_contents || _closing || _accessLocked || _linkPreview)
     return NO;
-  auto* session = static_cast<content::MediaSessionImpl*>(
-      content::MediaSession::GetIfExists(_contents.get()));
-  return self.meeting && session &&
-         session->ShouldRouteAction(
-             media_session::mojom::MediaSessionAction::kEnterPictureInPicture);
+  return self.meeting && aven::PictureHandler(_contents.get());
 }
 - (void)setAudioMuted:(BOOL)muted {
   if (!_contents)
@@ -2175,70 +2138,29 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (void)extractReaderArticle:
     (void (^)(NSDictionary<NSString*, id>*))completion {
-  if (_accessLocked || !_contents || _contents->IsLoading() ||
-      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-      _contents->GetController().GetLastCommittedEntry()->GetPageType() !=
-          content::PAGE_TYPE_NORMAL) {
+  if (_accessLocked) {
     completion(nil);
     return;
   }
-  auto* frame = _contents->GetPrimaryMainFrame();
-  const auto document = frame->GetWeakDocumentPtr();
-  const std::string script =
-      "(() => { const article = " + web_distiller::GetDistillerScript({}) +
-      R"JS(
-    if (!article?.content || article.content.length > 2000000) return null;
-    const fragment = document.createElement('template');
-    fragment.innerHTML = article.content;
-    const blocks = [];
-    let remaining = 160000;
-    const selector = 'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote';
-    for (const node of fragment.content.querySelectorAll(selector)) {
-      if (node.querySelector(selector)) continue;
-      const text = node.textContent.trim().slice(0, Math.min(remaining, 4000));
-      if (!text || (node.tagName === 'H1' && text === article.title)) continue;
-      blocks.push({text, heading: /^H[1-6]$/.test(node.tagName)});
-      remaining -= text.length;
-      if (!remaining || blocks.length >= 400) break;
-    }
-    if (!blocks.length && article.textContent?.trim()) {
-      blocks.push({text: article.textContent.trim().slice(0, 4000), heading: false});
-    }
-    return {title: article.title?.slice(0, 512) ?? '', blocks};
-  })()
-  )JS";
-  frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value result) {
-        const auto* article = result.GetIfDict();
-        if (!document.AsRenderFrameHostIfValid() || !article) {
-          completion(nil);
-          return;
-        }
-        const auto* title = article->FindString("title");
-        const auto* blocks = article->FindList("blocks");
-        if (!title || !blocks || title->size() > 2048 || blocks->size() > 400) {
+  aven::ExtractReaderArticle(
+      _contents.get(),
+      base::BindOnce(^(std::optional<aven::ReaderSnapshot> article) {
+        if (!article) {
           completion(nil);
           return;
         }
         NSMutableArray* rows = [NSMutableArray array];
-        size_t total = 0;
-        for (const auto& block : *blocks) {
-          const auto* row = block.GetIfDict();
-          const auto* text = row ? row->FindString("text") : nullptr;
-          if (!text || text->size() > 16000 || (total += text->size()) > 640000)
-            continue;
+        for (const auto& block : article->blocks) {
           [rows addObject:@{
-            @"text" : base::SysUTF8ToNSString(*text),
-            @"heading" : @(row->FindBool("heading").value_or(false)),
+            @"text" : base::SysUTF8ToNSString(block.text),
+            @"heading" : @(block.heading),
           }];
         }
-        completion(rows.count ? @{
-          @"title" : base::SysUTF8ToNSString(*title),
+        completion(@{
+          @"title" : base::SysUTF8ToNSString(article->title),
           @"blocks" : rows
-        }
-                              : nil);
-      }),
-      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+        });
+      }));
 }
 - (void)openEssentialItem:(NSURL*)item
                 onPageURL:(NSURL*)pageURL

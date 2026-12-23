@@ -67,6 +67,15 @@ final class DesktopPageActionsTests: XCTestCase {
         XCTAssertEqual(page.connection.title, "Connection is not secure")
     }
 
+    func testLocalInformationIsReadOnly() {
+        let local = project("file:///Users/me/report.pdf", .unknown, certificate: true)
+        XCTAssertEqual(local.title, "Local file")
+        XCTAssertEqual(local.symbol, "info.circle")
+        XCTAssertFalse(local.inspect)
+        XCTAssertEqual(project("file://server/document", .unknown).title, "")
+        XCTAssertEqual(project("file:///report.pdf", .secure).title, "")
+    }
+
     func testAddressModes() {
         func display(_ address: String, full: Bool = false) -> String? {
             guard let value = desktopDisplayAddress(address, full ? 1 : 0) else { return nil }

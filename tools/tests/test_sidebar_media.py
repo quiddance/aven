@@ -14,6 +14,10 @@ class SidebarMediaTests(unittest.TestCase):
     # shortcut: native duration/type is not content recognition; revisit with a failing service and better native signal.
     def test_actual_player_classification_and_lifecycle(self):
         source = SOURCE.read_text()
+        shared = (ROOT / "platforms/desktop/chromium/picture_in_picture.h").read_text()
+        routing = shared[
+            shared.index("inline content::MediaSessionImpl* PictureHandler") : shared.index("using MeetingPeers")
+        ]
         methods = []
         for signature in (
             "AVMediaKind MediaKind() const",
@@ -86,6 +90,12 @@ struct WebContentsImpl {
   MediaObserver* media_web_contents_observer() { return &observer; }
 };
 MediaSession* MediaSession::GetIfExists(WebContentsImpl* contents) { return &contents->session; }
+}
+namespace content { using WebContents = WebContentsImpl; }
+namespace aven {
+"""
+            + routing
+            + r"""
 }
 enum AVMediaKind { AVMediaKindNone, AVMediaKindAudio, AVMediaKindVideo };
 struct MediaPlayerInfo { bool has_video, has_audio; };

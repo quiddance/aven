@@ -15,6 +15,7 @@ package enum PageSecurity: Int {
         case .dangerous: return "Connection is dangerous"
         case .unknown:
             if isInsecure(for: pageURL ?? tabURL) { return "Connection is not secure" }
+            if (pageURL ?? tabURL)?.isFileURL == true { return "Local file" }
             return (pageURL ?? tabURL)?.scheme?.lowercased() == "chrome"
                 ? "Aven internal page" : "Connection information unavailable"
         }
