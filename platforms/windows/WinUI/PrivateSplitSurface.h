@@ -162,8 +162,10 @@ class PrivateSplitSurface {
   }
   Grid Sidebar() const { return sidebar_.Root(); }
   Canvas Board() const { return board_.Root(); }
+  void InterruptSelectedTabReveal() { sidebar_.InterruptReveal(); }
   void Cancel() {
     const auto life = std::weak_ptr<int>(lifetime_);
+    InterruptSelectedTabReveal();
     sidebar_.CancelSplitGrip();
     if (life.expired())
       return;

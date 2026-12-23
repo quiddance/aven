@@ -154,6 +154,7 @@ class SidebarSpaces {
           if (folder_preview_) {
             RefreshFolderBrushes();
             RefreshClearAvailability();
+            QueueScrollRefresh();
           }
         });
     group_template_ = Markup::XamlReader::Load(
@@ -228,6 +229,11 @@ class SidebarSpaces {
           if (!lifetime.expired())
             RevealSelectedTab();
         });
+    reveal_.LostFocus(
+        [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!lifetime.expired() && reveal_scroll_)
+            reveal_scroll_->focus_site = nullptr;
+        });
     reveal_surface_.Width(26);
     reveal_surface_.Height(26);
     reveal_surface_.Margin({0, 2, 0, 2});
@@ -266,6 +272,15 @@ class SidebarSpaces {
     viewport_.LayoutUpdated(refresh);
     viewport_.SizeChanged(refresh);
     scroll_.SizeChanged(refresh);
+    const auto interrupt = Input::PointerEventHandler(
+        [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!lifetime.expired())
+            InterruptReveal();
+        });
+    viewport_.AddHandler(UIElement::PointerPressedEvent(), box_value(interrupt),
+                         true);
+    viewport_.AddHandler(UIElement::PointerWheelChangedEvent(),
+                         box_value(interrupt), true);
     viewport_.ActualThemeChanged(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (lifetime.expired())
@@ -274,15 +289,7 @@ class SidebarSpaces {
           scroll_below_.Background(style_.divider());
           QueueScrollRefresh();
         });
-    scroll_.ViewChanged(
-        [this, lifetime = std::weak_ptr<int>(lifetime_)](
-            auto&&, const ScrollViewerViewChangedEventArgs& args) {
-          if (lifetime.expired())
-            return;
-          if (!args.IsIntermediate())
-            reveal_scroll_settled_ = true;
-          QueueScrollRefresh();
-        });
+    scroll_.ViewChanged(refresh);
     icons_.OnDecoded([this, lifetime = std::weak_ptr<int>(lifetime_)] {
       if (lifetime.expired())
         return;
@@ -498,6 +505,7 @@ class SidebarSpaces {
     viewport_.Unloaded(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (!lifetime.expired()) {
+            CancelRevealScroll();
             if (committed_preview_)
               HideGhost();
             StopSpaceMotion();
@@ -520,6 +528,8 @@ class SidebarSpaces {
                 SettleFolderIcons();
                 RefreshClear(false);
                 ApplyRowMotion();
+                if (reveal_timer_ && !motion_settings_.AnimationsEnabled())
+                  AdvanceReveal(1);
               }
             });
           });
@@ -529,6 +539,7 @@ class SidebarSpaces {
   }
 
   ~SidebarSpaces() {
+    CancelRevealScroll();
     space_settings_binding_.reset();
     RetireSpaceSettingsMenu();
     can_clear_ = {};
@@ -1198,7 +1209,15 @@ class SidebarSpaces {
                            HasDragPointerCapture(source, drag_->pointer));
   }
 
+  void InterruptReveal() {
+    if (reveal_scroll_) {
+      CancelRevealScroll();
+      QueueScrollRefresh();
+    }
+  }
+
   void CancelMotion() {
+    InterruptReveal();
     folder_preview_->SettleMotion();
     StopReturningMotion();
     for (auto& control : controls_) {
@@ -1939,6 +1958,15 @@ class SidebarSpaces {
              ticket(pane.id) &&
                  ticket(PinnedSidebarQuickViewID(pane.id)) == ticket(pane.id)});
       }
+    }
+    // A transfer, disclosure or changed pane can reuse the same outer row.
+    // Retire the old cue and scroll before publishing its successor, even
+    // if another update restores the old selection before the next frame.
+    if ((reveal_direction_ || reveal_scroll_) &&
+        (!same_owner || mode_changed ||
+         !std::ranges::equal(last_, next, SameDragRows))) {
+      reveal_button_ = {};
+      CancelRevealScroll();
     }
     if (!batch_ids_.empty() &&
         (!same_owner || mode_changed || clear_space == display.end() ||
@@ -4172,16 +4200,26 @@ class SidebarSpaces {
 
   struct RevealTarget {
     std::string id;
+    std::wstring title;
     Grid root;
     Button focus;
   };
 
-  struct RevealFocus {
+  struct RevealScroll {
     std::string id;
     HWND owner;
     weak_ref<Grid> root;
     weak_ref<Button> button;
+    double start, destination, height, maximum;
+    HWND focus_site;
   };
+
+  bool RevealAvailable() const {
+    return manager_space_.empty() && active_ && !drag_ && !inline_rename_ &&
+           !name_dialog_ && folder_preview_ && !FolderEditing() &&
+           viewport_.IsLoaded() &&
+           viewport_.Visibility() == Visibility::Visible;
+  }
 
   std::optional<RevealTarget> SelectedRevealTarget() const {
     if (last_.size() != controls_.size())
@@ -4198,6 +4236,7 @@ class SidebarSpaces {
           row.kind != SidebarRowKind::kRegular)
         continue;
       Button focus = control.button;
+      const auto* title = &row.title;
       bool selected = row.selected;
       if (split) {
         size_t selected_panes = 0;
@@ -4206,6 +4245,7 @@ class SidebarSpaces {
             if (++selected_panes != 1 || pane >= control.pane_buttons.size())
               return std::nullopt;
             selected = true;
+            title = &row.panes[pane].title;
             focus = control.pane_buttons[pane];
           }
         }
@@ -4216,7 +4256,7 @@ class SidebarSpaces {
           !focus.IsEnabled() ||
           control.root.Visibility() != Visibility::Visible)
         return std::nullopt;
-      target = RevealTarget{row.id, control.root, focus};
+      target = RevealTarget{row.id, *title, control.root, focus};
     }
     return target;
   }
@@ -4278,10 +4318,9 @@ class SidebarSpaces {
       const double height = scroll_.ViewportHeight();
       const double offset = scroll_.VerticalOffset();
       const double maximum = scroll_.ScrollableHeight();
-      const bool valid = manager_space_.empty() && active_ && !drag_ && !inline_rename_ &&
-                         std::isfinite(height) && height > 0 &&
-                         std::isfinite(offset) && std::isfinite(maximum) &&
-                         maximum > 0.5;
+      const bool valid = RevealAvailable() && std::isfinite(height) &&
+                         height > 0 && std::isfinite(offset) &&
+                         std::isfinite(maximum) && maximum > 0.5;
       show(scroll_above_, valid && offset > 0.5);
       show(scroll_below_, valid && maximum - offset > 0.5);
       const auto target = valid ? SelectedRevealTarget() : std::nullopt;
@@ -4291,43 +4330,56 @@ class SidebarSpaces {
                         static_cast<float>(target->root.ActualHeight())})
                  : Windows::Foundation::Rect{};
       const int edge = target ? RevealDirection(bounds, height) : 0;
-      if (reveal_focus_ && (!target || target->id != reveal_focus_->id ||
-                            target->root != reveal_focus_->root.get() ||
-                            target->focus != reveal_focus_->button.get()))
-        reveal_focus_.reset();
-      if (reveal_focus_ && reveal_scroll_settled_) {
-        const auto pending = std::exchange(reveal_focus_, std::nullopt);
-        const auto root = pending->root.get();
-        const auto button = pending->button.get();
-        if (!edge && MeasuredRevealBounds(bounds, height) && target &&
-            target->id == pending->id && root && button &&
-            target->root == root && target->focus == button &&
-            pinned_owner_ == pending->owner && IsWindow(pinned_owner_) &&
-            GetForegroundWindow() == pinned_owner_ && viewport_.XamlRoot() &&
+      if (reveal_scroll_ && !CurrentReveal(target))
+        CancelRevealScroll();
+      if (reveal_scroll_ && !reveal_timer_ &&
+          std::abs(offset - reveal_scroll_->destination) <= 1) {
+        const HWND site = reveal_scroll_->focus_site;
+        CancelRevealScroll();
+        if (site && GetFocus() == site && !edge &&
+            MeasuredRevealBounds(bounds, height) && !GetCapture() &&
+            viewport_.XamlRoot() &&
             Input::FocusManager::GetFocusedElement(viewport_.XamlRoot()) ==
                 reveal_) {
-          button.Focus(FocusState::Programmatic);
+          target->focus.Focus(FocusState::Programmatic);
+          if (lifetime.expired())
+            return;
         }
       }
-      if (edge && edge != reveal_direction_) {
+      if (edge &&
+          (edge != reveal_direction_ || target->title != reveal_title_)) {
+        reveal_title_ = target->title;
         reveal_.Content(Glyph(edge < 0 ? L"\uE70E" : L"\uE70D", 12));
         const hstring help(edge < 0 ? L"Scroll up to selected tab"
                                     : L"Scroll down to selected tab");
-        ToolTipService::SetToolTip(reveal_, box_value(help));
+        const auto detail =
+            reveal_title_.empty()
+                ? help
+                : hstring((edge < 0 ? L"Scroll up to " : L"Scroll down to ") +
+                          reveal_title_);
+        ToolTipService::SetToolTip(reveal_, box_value(detail));
         Automation::AutomationProperties::SetHelpText(reveal_, help);
+        Automation::AutomationProperties::SetFullDescription(reveal_, detail);
         const auto alignment =
             edge < 0 ? VerticalAlignment::Top : VerticalAlignment::Bottom;
         reveal_.VerticalAlignment(alignment);
         reveal_surface_.VerticalAlignment(alignment);
+      } else if (!edge && reveal_direction_) {
+        reveal_title_.clear();
+        ToolTipService::SetToolTip(reveal_, nullptr);
+        Automation::AutomationProperties::SetFullDescription(reveal_, L"");
       }
       reveal_direction_ = edge;
-      const bool visible = edge || (reveal_focus_ && !reveal_scroll_settled_);
+      if (edge && target->focus != reveal_button_.get())
+        reveal_button_ = make_weak(target->focus);
+      const bool visible =
+          edge || (reveal_scroll_ && reveal_scroll_->focus_site);
       show(reveal_surface_, visible);
       show(reveal_, visible);
     } catch (const hresult_error&) {
       if (lifetime.expired())
         return;
-      reveal_focus_.reset();
+      CancelRevealScroll();
       reveal_direction_ = 0;
       show(reveal_, false);
       show(reveal_surface_, false);
@@ -4336,8 +4388,58 @@ class SidebarSpaces {
     }
   }
 
+  bool RevealOwnerCurrent() const {
+    return !pinned_owner_ ||
+           (GetForegroundWindow() == pinned_owner_ &&
+            IsWindowVisible(pinned_owner_) && IsWindowEnabled(pinned_owner_) &&
+            !IsIconic(pinned_owner_));
+  }
+
+  bool CurrentReveal(const std::optional<RevealTarget>& target) const {
+    return target && reveal_scroll_ && reveal_scroll_->owner == pinned_owner_ &&
+           RevealOwnerCurrent() && target->id == reveal_scroll_->id &&
+           target->root == reveal_scroll_->root.get() &&
+           target->focus == reveal_scroll_->button.get() &&
+           scroll_.ViewportHeight() == reveal_scroll_->height &&
+           scroll_.ScrollableHeight() == reveal_scroll_->maximum;
+  }
+
+  void CancelRevealScroll() {
+    if (const auto timer = std::exchange(reveal_timer_, nullptr))
+      timer.Stop();
+    reveal_scroll_.reset();
+  }
+
+  void AdvanceReveal(double progress) {
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    try {
+      if (!RevealAvailable() || !CurrentReveal(SelectedRevealTarget())) {
+        CancelRevealScroll();
+      } else {
+        const auto& request = *reveal_scroll_;
+        const double remaining = 1 - progress;
+        const double offset =
+            request.destination +
+            (request.start - request.destination) * remaining * remaining;
+        if (progress >= 1) {
+          if (const auto timer = std::exchange(reveal_timer_, nullptr))
+            timer.Stop();
+        }
+        if (std::abs(offset - scroll_.VerticalOffset()) > 0.5 &&
+            !scroll_.ChangeView(nullptr, offset, nullptr, true) &&
+            !lifetime.expired())
+          CancelRevealScroll();
+      }
+    } catch (const hresult_error&) {
+      if (!lifetime.expired())
+        CancelRevealScroll();
+    }
+    if (!lifetime.expired())
+      QueueScrollRefresh();
+  }
+
   void RevealSelectedTab() {
-    if (!active_ || drag_ || inline_rename_)
+    if (!RevealAvailable() || !RevealOwnerCurrent())
       return;
     try {
       const auto target = SelectedRevealTarget();
@@ -4350,7 +4452,8 @@ class SidebarSpaces {
               {0, 0, static_cast<float>(target->root.ActualWidth()),
                static_cast<float>(target->root.ActualHeight())});
       const int edge = RevealDirection(bounds, height);
-      if (!edge)
+      if (!edge || edge != reveal_direction_ ||
+          target->focus != reveal_button_.get())
         return;
       const double offset = scroll_.VerticalOffset();
       if (!std::isfinite(offset))
@@ -4358,24 +4461,42 @@ class SidebarSpaces {
       const double destination = std::clamp(
           offset + (edge < 0 ? bounds.Y : bounds.Y + bounds.Height - height),
           0.0, maximum);
-      if (pinned_owner_ && GetForegroundWindow() == pinned_owner_ &&
-          viewport_.XamlRoot() &&
-          Input::FocusManager::GetFocusedElement(viewport_.XamlRoot()) ==
-              reveal_) {
-        reveal_focus_ =
-            RevealFocus{target->id, pinned_owner_, make_weak(target->root),
-                        make_weak(target->focus)};
+      CancelRevealScroll();
+      const bool handoff = pinned_owner_ && viewport_.XamlRoot() &&
+                           Input::FocusManager::GetFocusedElement(
+                               viewport_.XamlRoot()) == reveal_;
+      reveal_scroll_ = RevealScroll{target->id,
+                                    pinned_owner_,
+                                    make_weak(target->root),
+                                    make_weak(target->focus),
+                                    offset,
+                                    destination,
+                                    height,
+                                    maximum,
+                                    handoff ? GetFocus() : nullptr};
+      if (!motion_settings_.AnimationsEnabled()) {
+        AdvanceReveal(1);
+        return;
       }
-      reveal_scroll_settled_ = false;
-      const Windows::UI::ViewManagement::UISettings settings;
-      if (!scroll_.ChangeView(nullptr, destination, nullptr,
-                              !settings.AnimationsEnabled())) {
-        reveal_focus_.reset();
-        reveal_scroll_settled_ = true;
-      }
-      QueueScrollRefresh();
+      // Use immediate ScrollViewer steps so a transfer can stop the motion
+      // before another row takes the selected slot.
+      const auto start = std::chrono::steady_clock::now();
+      reveal_timer_ = viewport_.DispatcherQueue().CreateTimer();
+      reveal_timer_.Interval(std::chrono::milliseconds(16));
+      reveal_timer_.Tick(
+          [this, start, lifetime = std::weak_ptr<int>(lifetime_)](
+              const auto& timer, auto&&) {
+            if (lifetime.expired() || timer != reveal_timer_) {
+              timer.Stop();
+              return;
+            }
+            const std::chrono::duration<double> elapsed =
+                std::chrono::steady_clock::now() - start;
+            AdvanceReveal(std::min(1.0, elapsed.count() / 0.22));
+          });
+      reveal_timer_.Start();
     } catch (const hresult_error&) {
-      reveal_focus_.reset();
+      CancelRevealScroll();
       QueueScrollRefresh();
     }
   }
@@ -9646,9 +9767,11 @@ class SidebarSpaces {
   Border scroll_above_, scroll_below_, reveal_surface_;
   Button reveal_{nullptr};
   int reveal_direction_ = 0;
+  std::wstring reveal_title_;
+  weak_ref<Button> reveal_button_;
   bool scroll_refresh_queued_ = false;
-  bool reveal_scroll_settled_ = true;
-  std::optional<RevealFocus> reveal_focus_;
+  std::optional<RevealScroll> reveal_scroll_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer reveal_timer_{nullptr};
   ScrollViewer scroll_;
   Grid viewport_;
   Canvas drag_overlay_;

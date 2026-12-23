@@ -468,6 +468,9 @@ class AvenView {
               [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_),
                queue = sidebar_.DispatcherQueue()](auto&&, auto&&) {
                 queue.TryEnqueue([this, life] {
+                  if (!life.expired() &&
+                      !sidebar_motion_settings_.AnimationsEnabled())
+                    space_picker_.SettleMotion();
                   if (!life.expired())
                     StopSidebarMotion();
                 });
@@ -696,6 +699,7 @@ class AvenView {
 
   void ApplyTheme() {
     background_.Apply(root_, sidebar_, native_ != nullptr);
+    space_picker_.ApplyTheme();
     spaces_.ApplyTheme(background_.command_surface());
     title_bar_.ApplyTheme(CaptionForeground());
     address_.Theme(root_.ActualTheme() == ElementTheme::Dark,
@@ -1902,6 +1906,8 @@ class AvenView {
     LayoutPage();
   }
 
+  void InterruptSelectedTabReveal() { spaces_.InterruptReveal(); }
+
   void Deactivate(bool left_owner = false) {
     if (application_quit_key_)
       return;
@@ -3059,6 +3065,8 @@ class AvenView {
     sidebar_motion_height_ = height_;
     sidebar_motion_dpi_ = dpi;
     const bool first = !sidebar_motion_shown_;
+    if (changed && !shown)
+      InterruptSelectedTabReveal();
     if (changed && !shown && root_.XamlRoot() && native_ &&
         GetForegroundWindow() == native_ && IsWindowEnabled(native_) &&
         GetWindowThreadProcessId(native_, nullptr) == GetCurrentThreadId()) {

@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_WINUI_SPACE_PICKER_H_
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -63,12 +64,65 @@ class SpacePicker {
     strip_.VerticalScrollMode(ScrollMode::Disabled);
     strip_.VerticalScrollBarVisibility(ScrollBarVisibility::Disabled);
     strip_.IsTabStop(false);
+    Name(strip_, L"Spaces");
+    const auto lifetime = std::weak_ptr<int>(strip_lifetime_);
+    const auto measure = [this, lifetime](auto&&, auto&&) {
+      if (!lifetime.expired()) {
+        reveal_pending_ = true;
+        animate_reveal_ = false;
+      }
+    };
+    strip_.Loaded([this, lifetime](auto&&, auto&&) {
+      if (!lifetime.expired()) {
+        reveal_pending_ = true;
+        animate_reveal_ = false;
+        RefreshStrip(true);
+      }
+    });
+    strip_.SizeChanged(measure);
+    space_list_.SizeChanged(measure);
+    strip_.LayoutUpdated([this, lifetime](auto&&, auto&&) {
+      if (!lifetime.expired() && reveal_pending_)
+        RefreshStrip(true);
+    });
+    // Manual input takes ownership of scrolling. A late ViewChanged from an
+    // interrupted shortcut must not retire a newer destination.
+    const auto interrupt =
+        Input::PointerEventHandler([this, lifetime](auto&&, auto&&) {
+          if (lifetime.expired())
+            return;
+          reveal_pending_ = false;
+          animate_reveal_ = false;
+          animated_target_.reset();
+        });
+    strip_.AddHandler(UIElement::PointerPressedEvent(), box_value(interrupt),
+                      true);
+    strip_.AddHandler(UIElement::PointerWheelChangedEvent(),
+                      box_value(interrupt), true);
+    const auto refresh = [this, lifetime](auto&&, auto&&) {
+      if (!lifetime.expired())
+        RefreshStrip(false);
+    };
+    strip_.ViewChanged(
+        [this, lifetime](auto&&, const ScrollViewerViewChangedEventArgs& args) {
+          if (lifetime.expired())
+            return;
+          if (!args.IsIntermediate() && animated_target_ &&
+              std::abs(strip_.HorizontalOffset() - *animated_target_) <= 0.5)
+            animated_target_.reset();
+          RefreshStrip(false);
+        });
+    strip_.GotFocus(refresh);
+    strip_.LostFocus(refresh);
     strip_.Visibility(Visibility::Collapsed);
-    settings_unloaded_ = strip_.Unloaded(
-        auto_revoke, [this](auto&&, auto&&) { RetireSpaceSettingsMenu(); });
+    settings_unloaded_ = strip_.Unloaded(auto_revoke, [this](auto&&, auto&&) {
+      animated_target_.reset();
+      RetireSpaceSettingsMenu();
+    });
   }
 
   ~SpacePicker() {
+    strip_lifetime_.reset();
     settings_unloaded_.revoke();
     menu_lifetime_.reset();
     RetireSpaceSettingsMenu();
@@ -76,6 +130,11 @@ class SpacePicker {
 
   Button Control() const { return button_; }
   ScrollViewer Strip() const { return strip_; }
+  void ApplyTheme() { RefreshStrip(false); }
+  void SettleMotion() {
+    if (const auto target = std::exchange(animated_target_, std::nullopt))
+      strip_.ChangeView(*target, nullptr, nullptr, true);
+  }
   void CloseSpaceSettings() { RetireSpaceSettingsMenu(); }
 
   void SetPageBounds(RECT bounds, bool visible) {
@@ -220,9 +279,9 @@ class SpacePicker {
       }
       buttons.push_back(control.button);
     }
-    menu_dirty_ |= next.size() != controls_.size() ||
-                   !std::ranges::equal(next, controls_, {}, &SpaceControl::id,
-                                       &SpaceControl::id);
+    const bool order_changed = !std::ranges::equal(
+        next, controls_, {}, &SpaceControl::id, &SpaceControl::id);
+    menu_dirty_ |= order_changed;
     for (const auto& old : controls_) {
       if (old.item &&
           std::ranges::find(next, old.id, &SpaceControl::id) == next.end())
@@ -256,11 +315,13 @@ class SpacePicker {
         displayed_title_ = selected->title;
       }
     }
+    const auto selected_id = selected ? selected->id : std::string();
     has_selection_ = selected != nullptr;
     button_.Visibility(has_selection_ ? Visibility::Visible
                                       : Visibility::Collapsed);
-    strip_.Visibility(show_strip && has_selection_ ? Visibility::Visible
-                                                   : Visibility::Collapsed);
+    UpdateStrip(show_strip && has_selection_, selected_id, order_changed);
+    if (admission.expired())
+      return;
     if (settings_anchor_ && !CurrentSource(settings_space_, settings_anchor_))
       RetireSpaceSettingsMenu();
     if (!has_selection_ && menu_)
@@ -278,6 +339,89 @@ class SpacePicker {
     FrameworkElement icon{nullptr};
     MenuFlyoutItem item{nullptr};
   };
+
+  void UpdateStrip(bool showing, const std::string& id, bool order_changed) {
+    const bool changed = id != selected_space_;
+    const bool visible = strip_.Visibility() == Visibility::Visible;
+    if (!showing) {
+      reveal_pending_ = false;
+      animated_target_.reset();
+    } else if (!visible || changed || order_changed) {
+      animate_reveal_ =
+          visible && changed && !order_changed && !reveal_pending_;
+      reveal_pending_ = true;
+    }
+    selected_space_ = id;
+    if (showing != visible)
+      strip_.Visibility(showing ? Visibility::Visible : Visibility::Collapsed);
+    else if (showing && changed && !order_changed)
+      RefreshStrip(true);
+  }
+
+  static double CenterOffset(double center, double width, double maximum) {
+    return std::clamp(center - width / 2, 0.0, maximum);
+  }
+
+  static double EdgeOpacity(double center,
+                            double width,
+                            double offset,
+                            double maximum,
+                            double pitch) {
+    const double distance =
+        std::min(offset > 0.5 ? center - offset : pitch,
+                 maximum - offset > 0.5 ? width - (center - offset) : pitch);
+    return std::clamp(distance / pitch, 0.32, 1.0);
+  }
+
+  void RefreshStrip(bool allow_reveal) {
+    if (controls_.empty() || !strip_.IsLoaded() ||
+        strip_.Visibility() != Visibility::Visible)
+      return;
+    const double width = strip_.ViewportWidth();
+    const double maximum = strip_.ScrollableWidth();
+    const double offset = strip_.HorizontalOffset();
+    const double content = space_list_.ActualWidth();
+    const double button = controls_.front().button.ActualWidth();
+    // The new row can arrive before the scroller publishes its extent.
+    // Compare measured widths so layout rounding cannot accumulate per icon.
+    if (!(width > 0 && content > 0 && button > 0 && maximum >= 0) ||
+        !std::isfinite(width + maximum + offset + content + button) ||
+        std::abs(std::max(0.0, content - width) - maximum) > 1)
+      return;
+    const double pitch = controls_.size() > 1
+                             ? (content - button) / (controls_.size() - 1)
+                             : button + space_list_.Spacing();
+    if (pitch <= 0 || std::abs(pitch - button - space_list_.Spacing()) > 1)
+      return;
+    double center = button / 2;
+    std::optional<double> target;
+    for (const auto& control : controls_) {
+      if (control.selected && allow_reveal && reveal_pending_)
+        target = CenterOffset(center, width, maximum);
+      const double opacity =
+          style_.high_contrast() || control.selected ||
+                  control.button.FocusState() != FocusState::Unfocused
+              ? 1.0
+              : EdgeOpacity(center, width, offset, maximum, pitch);
+      if (std::abs(control.button.Opacity() - opacity) > 0.001)
+        control.button.Opacity(opacity);
+      center += pitch;
+    }
+    if (!target)
+      return;
+    reveal_pending_ = false;
+    const bool move = std::abs(*target - offset) > 0.5;
+    if (!move && !animated_target_ && !animate_reveal_)
+      return;
+    // A second shortcut can return to the starting offset before the first
+    // animation has advanced. Supersede that destination even at zero delta.
+    const bool animate = move && animate_reveal_ && SidebarAnimationsEnabled();
+    animated_target_ = animate ? target : std::nullopt;
+    const auto lifetime = std::weak_ptr<int>(strip_lifetime_);
+    if (!strip_.ChangeView(*target, nullptr, nullptr, !animate) &&
+        !lifetime.expired() && animated_target_ == target)
+      animated_target_.reset();
+  }
 
   void RetireSpaceSettingsMenu() {
     settings_operation_.reset();
@@ -481,6 +625,10 @@ class SpacePicker {
   const SidebarStyle& style_;
   Button button_;
   ScrollViewer strip_;
+  std::shared_ptr<int> strip_lifetime_ = std::make_shared<int>(0);
+  std::string selected_space_;
+  bool reveal_pending_ = false, animate_reveal_ = false;
+  std::optional<double> animated_target_;
   StackPanel space_list_;
   Grid label_;
   TextBlock text_;
