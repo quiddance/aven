@@ -118,3 +118,4 @@ EXPORTS
     AvenUpdateDownloadOpenability1 @116
     AvenUpdatePinnedPageActions2 @117
     AvenSetWebPrompt1 @118
+    AvenGetPinnedDeviceCaptureApi1 @119

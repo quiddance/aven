@@ -128,6 +128,9 @@ int32_t aven_download_repository_check_completed_file(
 // profile_filter is null for all allowed profiles. before_id is a canonical
 // stable record ID returned by this visitor, including capture:<UUID> IDs.
 // No paths, source URLs or file identities cross this presentation boundary.
+// Bits 0...7 are Open, Reveal, Pause, Resume, Cancel, Copy Link, Hide, Copy
+// File. The host must recheck file identity and platform capabilities before
+// use.
 typedef void (*AvenDownloadLibraryVisitor)(void* context,
                                            const char* profile_uuid,
                                            const char* record_id,
@@ -175,6 +178,31 @@ int32_t aven_download_repository_library_record(
     const char* record_id,
     void* context,
     AvenDownloadLibraryRecordVisitor visitor);
+// Optional ABI 1 pair for the native file inspector only. The borrowed
+// reference is a lookup hint, never authority to open a file. A rename
+// requires a held, freshly inspected original file in the same directory.
+// The engine identity remains unchanged. No file on disk is modified.
+typedef void (*AvenDownloadFileReferenceVisitor)(void* context,
+                                                 const char* engine_name,
+                                                 const char* engine_path,
+                                                 const char* path,
+                                                 const char* identity);
+int32_t aven_download_repository_file_reference(
+    AvenDownloadRepositoryHandle handle,
+    const char* profile_uuid,
+    const char* record_id,
+    double started,
+    void* context,
+    AvenDownloadFileReferenceVisitor visitor);
+int32_t aven_download_repository_reconcile_rename(
+    AvenDownloadRepositoryHandle handle,
+    const char* profile_uuid,
+    const char* record_id,
+    double started,
+    const char* expected_path,
+    const char* canonical_path,
+    const char* name,
+    const char* observed_identity);
 int32_t aven_download_repository_check_library_file(
     AvenDownloadRepositoryHandle handle,
     const char* profile_uuid,

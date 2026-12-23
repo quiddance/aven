@@ -95,6 +95,7 @@ enum AvenCoreDownloadFlags {
   AVEN_DOWNLOAD_CAN_PAUSE = 1u << 3,
   AVEN_DOWNLOAD_CAN_CANCEL = 1u << 4,
   AVEN_DOWNLOAD_CAN_RESUME_NOW = 1u << 5,
+  AVEN_DOWNLOAD_CAN_HIDE = 1u << 6,
 };
 
 // Session-only records. Use one handle on the native host's UI thread.
@@ -1000,6 +1001,27 @@ typedef void (*AvenCoreArchiveVisitor)(void* context,
                                        const char* profile_id,
                                        double closed_at,
                                        int32_t restorable);
+
+// Device bits: 1 camera, 2 microphone. Query only the calling window's
+// retained pages. Out strings are borrowed through this synchronous visit.
+// Revisit on every action and require the same ticket before touching a page.
+typedef int32_t (*AvenCoreDeviceCaptureQuery)(void* context,
+                                              const char* tab,
+                                              const char** document,
+                                              const char** url);
+typedef void (*AvenCoreDeviceCaptureVisitor)(void* context,
+                                             const char* tab,
+                                             uint64_t ticket,
+                                             const char* title,
+                                             const char* host,
+                                             const char* devices,
+                                             int32_t bits);
+int32_t aven_core_workspace_visit_device_captures(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    void* context,
+    AvenCoreDeviceCaptureQuery query,
+    AvenCoreDeviceCaptureVisitor visitor);
 
 // Most recently archived first. Null or empty query shows all matches. Null
 // or empty profile ID includes every profile. Timestamp is Unix seconds.

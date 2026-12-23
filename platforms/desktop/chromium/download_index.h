@@ -62,6 +62,9 @@ class DesktopDownloadIndex {
     double started = 0, progress = -1;
     int32_t state = 0;
     uint32_t flags = 0, actions = 0;
+    // The display name can follow a rename. The native engine still reports
+    // the original transfer name and path. Neither path crosses the UI ABI.
+    std::string engine_name, engine_path;
   };
   struct LibraryPage {
     int32_t status;
@@ -97,6 +100,7 @@ class DesktopDownloadIndex {
     std::unique_ptr<ITEMIDLIST, ReleaseShellItem> item;
   };
   struct LibraryFileResult {
+    bool renamed = false;
     bool unavailable = false;
     std::string path, mime, identity;
     // Stream owns the verified leaf and ancestor handles through final Release.
@@ -108,7 +112,8 @@ class DesktopDownloadIndex {
                        std::string expected_path,
                        std::string expected_name,
                        double expected_started,
-                       base::OnceCallback<void(LibraryFileResult)> done);
+                       base::OnceCallback<void(LibraryFileResult)> done,
+                       bool preview_only = false);
   // Session-private callers supply engine-authenticated paths and retain only
   // an in-memory identity. This worker never constructs or accesses an index.
   static void OpenSessionLibraryFile(
@@ -121,6 +126,7 @@ class DesktopDownloadIndex {
       base::RepeatingCallback<base::OnceClosure(const std::string&)> retain);
   void CheckCompletedFile(std::string profile,
                           std::string guid,
+                          double started,
                           std::filesystem::path path,
                           base::OnceCallback<void(RevealResult)> done);
 #endif

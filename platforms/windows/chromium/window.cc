@@ -48,6 +48,8 @@
 #include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
+#include "aven_desktop/device_capture_bridge.h"
+#include "aven_desktop/device_capture_request.h"
 #include "aven_desktop/password_prompt.h"
 #include "aven_desktop/web_prompt.h"
 #include "aven_desktop/web_prompt_text.h"
@@ -144,6 +146,7 @@
 #include "base/win/windowsx_shim.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
@@ -2397,6 +2400,14 @@ class WindowsWindow final : public Desktop,
     api_ = get_api();
     if (!api_)
       return false;
+    const auto get_capture = reinterpret_cast<GetDeviceCaptureApi>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetDeviceCaptureApiSymbol));
+    const auto* capture = get_capture ? get_capture() : nullptr;
+    if (capture && capture->version == 1 &&
+        capture->size == sizeof(DeviceCaptureApi) && capture->update &&
+        capture->prepare_selection)
+      device_capture_ui_ = capture;
     const auto get_favicons = reinterpret_cast<GetSidebarFaviconsApi>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kGetSidebarFaviconsApiSymbol));
@@ -4153,6 +4164,9 @@ class WindowsWindow final : public Desktop,
         !pinned_recent_->suspended)
       PublishPinnedRecentTabs();
     UpdateNativeSpaceAccess();
+    DeviceCaptureChanged();
+    if (!resize_window)
+      return;
     if (hover_preview_)
       hover_preview_->Validate();
     PublishNativeSpaces();
@@ -4253,6 +4267,99 @@ class WindowsWindow final : public Desktop,
                  loading, selected != nullptr);
     PublishSidebarFavicons();
     UpdatePinnedPageActions();
+  }
+
+  void DeviceCaptureUnavailable() override {
+    capture_ui_ready_ = false;
+    if (capture_ui_stopping_)
+      return;
+    capture_ui_stopping_ = true;
+    const auto window = weak_factory_.GetWeakPtr();
+    StopOwnedDeviceCaptures();
+    if (window)
+      capture_ui_stopping_ = false;
+  }
+
+  void DeviceCaptureChanged() override {
+    // A reversible window close can temporarily suspend its controls.
+    // Confirmed unload and Space lock release devices independently.
+    if (capture_ui_stopping_ || capture_ui_updating_ || WindowClosePending())
+      return;
+    if (!device_capture_ui_ || !host_ || primary_ready_ ||
+        regular_child_ready_ || pinned_close_queued_ || pinned_retire_failed_ ||
+        !IsPinnedRegularOwner()) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    const auto sources = DeviceCaptures();
+    if (sources && sources->empty() && capture_ui_ready_ &&
+        !capture_ui_populated_)
+      return;
+    struct Labels {
+      std::wstring title, host, devices;
+    };
+    std::vector<Labels> labels;
+    std::vector<DeviceCaptureDisplay> rows;
+    if (sources) {
+      labels.reserve(sources->size());
+      for (const auto& source : *sources) {
+        const auto& display = labels.emplace_back(Labels{
+            base::UTF16ToWide(source.title), base::UTF16ToWide(source.host),
+            base::UTF16ToWide(source.devices)});
+        rows.push_back({source.ticket, display.title.c_str(),
+                        display.host.c_str(), display.devices.c_str(),
+                        source.bits});
+      }
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    auto* const presentation = PresentationContext();
+    capture_ui_ready_ = false;
+    capture_ui_updating_ = true;
+    const bool ready = device_capture_ui_->update(
+        host_, presentation, rows.data(), rows.size(),
+        [](void* context, uint64_t ticket, DeviceCaptureAction action) {
+          auto* owner = CallbackWindow<WindowPresentationContext>(context);
+          if (owner && owner->PresentationContext() == context)
+            owner->RunDeviceCaptureAction(ticket, action);
+        });
+    if (!window)
+      return;
+    capture_ui_updating_ = false;
+    capture_ui_populated_ = !rows.empty();
+    if (!ready || !sources || PresentationContext() != presentation ||
+        !IsPinnedRegularOwner()) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    capture_ui_ready_ = true;
+  }
+
+  void RunDeviceCaptureAction(uint64_t ticket, DeviceCaptureAction action) {
+    if (!ticket || !capture_ui_ready_ || !device_capture_ui_ ||
+        !IsPinnedRegularOwner() || !IsWindowEnabled(host_) ||
+        GetForegroundWindow() != host_ || pinned_close_queued_ ||
+        pinned_retire_failed_ || WindowClosePending())
+      return;
+    const auto current = DeviceCaptures();
+    if (!current) {
+      DeviceCaptureUnavailable();
+      return;
+    }
+    const auto row =
+        std::ranges::find(*current, ticket, &DeviceCapture::ticket);
+    if (row == current->end() || !row->page)
+      return;
+    if (action == DeviceCaptureAction::kStop) {
+      StopDeviceCapture(row->page.get());
+      return;
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    auto* const context = PresentationContext();
+    if (action == DeviceCaptureAction::kSelect &&
+        device_capture_ui_->prepare_selection(host_, context) && window &&
+        PresentationContext() == context && PrepareSpaceSwitch() && window &&
+        PresentationContext() == context && RegularWindowHasForeground())
+      SelectCapture(ticket);
   }
 
   void QuickViewFaviconChanged() override { PublishSidebarFavicons(); }
@@ -16833,8 +16940,11 @@ class WindowsWindow final : public Desktop,
                                                  base::UTF8ToWide(row.detail),
                                                  base::UTF8ToWide(row.kind)});
       uint32_t actions = row.actions;
-      if (!PinnedMediaDownloadItem(row))
+      const auto* item = PinnedMediaDownloadItem(row);
+      if (!item)
         actions &= ~(4u | 8u | 16u | 32u);
+      if (!CanHideDownloadTransfer(item, row))
+        actions &= ~64u;
       rows.push_back({entry.token, label.name.c_str(), label.detail.c_str(),
                       label.kind.c_str(), row.started, row.progress, row.state,
                       actions, entry.token == state.selected});
@@ -16957,6 +17067,8 @@ class WindowsWindow final : public Desktop,
                     state.selected &&
                     (before == state.media_rows.end() ||
                      after == state.refresh_rows.end() ||
+                     before->row.name != after->row.name ||
+                     before->row.started != after->row.started ||
                      before->row.state != after->row.state ||
                      before->row.flags != after->row.flags ||
                      before->row.detail != after->row.detail ||
@@ -17057,6 +17169,29 @@ class WindowsWindow final : public Desktop,
       RequestPinnedMediaLibrary();
   }
 
+  static bool MatchesDownloadTransfer(
+      const download::DownloadItem& item,
+      const DesktopDownloadIndex::LibraryRow& row) {
+    const auto& name = row.engine_name.empty() ? row.name : row.engine_name;
+    return item.GetFileNameToReportUser().BaseName().AsUTF8Unsafe() == name &&
+           item.GetStartTime().InSecondsFSinceUnixEpoch() == row.started &&
+           (row.engine_path.empty() ||
+            item.GetTargetFilePath().AsUTF8Unsafe() == row.engine_path);
+  }
+
+  static bool CanHideDownloadTransfer(
+      const download::DownloadItem* item,
+      const DesktopDownloadIndex::LibraryRow& row) {
+    // Only captures are owned exclusively by the index. Forgetting a
+    // transfer without removing its live item lets Chromium re-import it.
+    if (!(row.actions & 64) || row.state == 0)
+      return false;
+    if (row.id.starts_with("capture:"))
+      return true;
+    return item && item->GetState() != download::DownloadItem::IN_PROGRESS &&
+           MatchesDownloadTransfer(*item, row);
+  }
+
   bool OpenPinnedMediaFile(uint64_t token, MediaLibraryAction action) {
     if (!PinnedLibraryCurrent() || !PinnedMediaProfilesCurrent() ||
         GetCapture())
@@ -17069,12 +17204,9 @@ class WindowsWindow final : public Desktop,
       return false;
     const auto row = found->row;
     auto* item = PinnedMediaDownloadItem(row);
-    if (item &&
-        (item->GetState() != download::DownloadItem::COMPLETE ||
-         item->IsDangerous() || item->IsInsecure() ||
-         item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-             row.name ||
-         item->GetStartTime().InSecondsFSinceUnixEpoch() != row.started))
+    if (item && (item->GetState() != download::DownloadItem::COMPLETE ||
+                 item->IsDangerous() || item->IsInsecure() ||
+                 !MatchesDownloadTransfer(*item, row)))
       return false;
     if (!std::ranges::contains(state.filter.profiles, row.profile))
       return false;
@@ -17113,6 +17245,11 @@ class WindowsWindow final : public Desktop,
                   found->row.id != original.id ||
                   found->row.profile != original.profile ||
                   found->row.started != original.started ||
+                  found->row.name != original.name ||
+                  found->row.state != original.state ||
+                  found->row.flags != original.flags ||
+                  found->row.engine_path != original.engine_path ||
+                  found->row.engine_name != original.engine_name ||
                   !std::ranges::contains(state.filter.profiles,
                                          original.profile) ||
                   (!thumbnail && (action == MediaLibraryAction::kSelect
@@ -17120,15 +17257,13 @@ class WindowsWindow final : public Desktop,
                                       : state.reveal != request)))
                 return;
               auto* item = owner->PinnedMediaDownloadItem(found->row);
-              if (item &&
-                  (item->GetState() != download::DownloadItem::COMPLETE ||
-                   item->IsDangerous() || item->IsInsecure() ||
-                   item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-                       original.name ||
-                   item->GetStartTime().InSecondsFSinceUnixEpoch() !=
-                       original.started ||
-                   (!path.empty() &&
-                    item->GetTargetFilePath().AsUTF8Unsafe() != path))) {
+              if ((!item && !path.empty()) ||
+                  (item &&
+                   (item->GetState() != download::DownloadItem::COMPLETE ||
+                    item->IsDangerous() || item->IsInsecure() ||
+                    !MatchesDownloadTransfer(*item, original) ||
+                    (!path.empty() &&
+                     item->GetTargetFilePath().AsUTF8Unsafe() != path)))) {
                 if (action == MediaLibraryAction::kSelect)
                   owner->pinned_media_library_api_->preview(
                       owner->host_, owner->PinnedLibraryContext(), token,
@@ -17138,6 +17273,10 @@ class WindowsWindow final : public Desktop,
                 else if (!thumbnail)
                   owner->ShowPinnedMediaLibrary(
                       L"This download changed. Select it again.");
+                return;
+              }
+              if (file.renamed) {
+                owner->RefreshPinnedMediaLibrary();
                 return;
               }
               const auto name = base::UTF8ToWide(original.name);
@@ -17154,8 +17293,11 @@ class WindowsWindow final : public Desktop,
                 if (!thumbnail)
                   owner->ShowPinnedMediaLibrary(
                       file.unavailable ? L"This download is unavailable."
-                                       : L"Could not show this download in "
-                                         L"File Explorer. Try again.");
+                      : action == MediaLibraryAction::kReveal
+                          ? L"Could not show this download in File Explorer. "
+                            L"Try again."
+                          : L"Could not verify this file. Check access and try "
+                            L"again.");
                 return;
               }
               if (action == MediaLibraryAction::kSelect || thumbnail) {
@@ -17178,7 +17320,20 @@ class WindowsWindow final : public Desktop,
               // The checked stream keeps the leaf and every ancestor locked
               // through the deliberate Shell action. Preview never invokes the
               // Shell.
-              if (action == MediaLibraryAction::kReveal) {
+              if (action == MediaLibraryAction::kCopyFile) {
+                if (!(found->row.actions & 128) ||
+                    owner->PrivateSpaceVault(original.profile))
+                  return;
+                auto data = Microsoft::WRL::Make<windows::MediaDataObject>();
+                const auto native = base::FilePath::FromUTF8Unsafe(file.path);
+                if ((!data || !data->AddFile(native.value()) ||
+                     FAILED(OleSetClipboard(data.Get())) ||
+                     FAILED(OleFlushClipboard())) &&
+                    owner && owner->PinnedLibraryCurrent() &&
+                    owner->pinned_library_->generation == generation)
+                  owner->ShowPinnedMediaLibrary(
+                      L"Could not copy this download. Try again.");
+              } else if (action == MediaLibraryAction::kReveal) {
                 const HRESULT shown = file.item
                                           ? SHOpenFolderAndSelectItems(
                                                 file.item.get(), 0, nullptr, 0)
@@ -17199,7 +17354,8 @@ class WindowsWindow final : public Desktop,
               }
             },
             weak_factory_.GetWeakPtr(), state.generation, token, request,
-            action, row, path));
+            action, row, path),
+        action == MediaLibraryAction::kSelect || thumbnail);
     return true;
   }
 
@@ -17266,6 +17422,8 @@ class WindowsWindow final : public Desktop,
     const auto row = found->row;
     if (action == MediaLibraryAction::kSelect) {
       ++state.action_revision;
+      if (state.selected != token)
+        state.reveal = 0;
       state.selected = token;
       state.preview = 0;
       const auto lifetime = weak_factory_.GetWeakPtr();
@@ -17309,15 +17467,23 @@ class WindowsWindow final : public Desktop,
                     : action == MediaLibraryAction::kCancel   ? 4
                     : action == MediaLibraryAction::kCopyLink ? 5
                     : action == MediaLibraryAction::kRemove   ? 6
+                    : action == MediaLibraryAction::kCopyFile ? 7
                                                               : -1;
     if (bit < 0 || !(row.actions & (1u << bit)))
       return false;
     if (action == MediaLibraryAction::kOpen ||
+        action == MediaLibraryAction::kCopyFile ||
         action == MediaLibraryAction::kReveal)
       return OpenPinnedMediaFile(token, action);
     auto* item = PinnedMediaDownloadItem(row);
     const bool capture = row.id.starts_with("capture:");
-    if (!capture && !item && action != MediaLibraryAction::kRemove) {
+    if (action == MediaLibraryAction::kRemove &&
+        !CanHideDownloadTransfer(item, row)) {
+      ShowPinnedMediaLibrary(
+          L"This download changed or its profile is still loading. Try again.");
+      return false;
+    }
+    if (!capture && !item) {
       if (!allow_profile_load) {
         ShowPinnedMediaLibrary(
             L"This download is unavailable. Try again after its profile "
@@ -17346,10 +17512,7 @@ class WindowsWindow final : public Desktop,
               weak_factory_.GetWeakPtr(), generation, revision, action, token));
       return true;
     }
-    if (item &&
-        (item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
-             row.name ||
-         item->GetStartTime().InSecondsFSinceUnixEpoch() != row.started))
+    if (item && !MatchesDownloadTransfer(*item, row))
       return false;
     if (action == MediaLibraryAction::kCopyLink) {
       if (!item || !item->GetURL().SchemeIsHTTPOrHTTPS() ||
@@ -17371,6 +17534,7 @@ class WindowsWindow final : public Desktop,
         return false;
       item->Cancel(true);
     } else if (action == MediaLibraryAction::kRemove) {
+      state.reveal = 0;
       auto* index = PinnedLibraryDownloadIndex();
       if (!index || !index->ready())
         return false;
@@ -17540,10 +17704,15 @@ class WindowsWindow final : public Desktop,
       return false;
     }
     const auto path = item->GetTargetFilePath();
+    const auto transfer = row->row;
+    const auto lifetime = weak_factory_.GetWeakPtr();
     state.reveal = token;
     ShowPinnedDownloadLibrary(L"Checking download…");
+    if (!lifetime || !PinnedLibraryCurrent() ||
+        pinned_library_->reveal != token)
+      return false;
     index->CheckCompletedFile(
-        state.source.profile, row->row.guid,
+        pinned_library_->source.profile, transfer.guid, transfer.started,
         std::filesystem::path(path.value()),
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, uint64_t token,
@@ -18091,6 +18260,78 @@ class WindowsWindow final : public Desktop,
       retained->Respond(save);
     if (window)
       UpdatePinnedPageActions();
+  }
+
+  bool MayRequestDevices(content::WebContents* page,
+                         content::RenderFrameHost* frame,
+                         const url::Origin& origin) const {
+    return capture_ui_ready_ && SupportsDeviceCaptures() &&
+           set_pinned_site_permission_ && SitePermissionPage::Get(page) &&
+           IsDeviceRequester(page, frame, origin) &&
+           CanRetainDeviceCapture(page) && InActiveSpace(page) &&
+           RegularWindowHasForeground() && RegularPageMounted(page) &&
+           page->GetVisibility() == content::Visibility::VISIBLE;
+  }
+
+  bool CheckMediaAccessPermission(content::RenderFrameHost* frame,
+                                  const url::Origin& origin,
+                                  blink::mojom::MediaStreamType type) override {
+    using Type = blink::mojom::MediaStreamType;
+    const auto target = CurrentPinnedPageActionTarget();
+    return (type == Type::DEVICE_AUDIO_CAPTURE ||
+            type == Type::DEVICE_VIDEO_CAPTURE) &&
+           target && MayRequestDevices(target->page.get(), frame, origin) &&
+           MediaCaptureDevicesDispatcher::GetInstance()
+               ->CheckMediaAccessPermission(frame, origin, type);
+  }
+
+  void RequestMediaAccessPermission(
+      content::WebContents* page,
+      const content::MediaStreamRequest& request,
+      content::MediaResponseCallback callback) override {
+    using Result = blink::mojom::MediaStreamRequestResult;
+    const auto target = CurrentPinnedPageActionTarget();
+    auto* frame = content::RenderFrameHost::FromID(request.render_process_id,
+                                                   request.render_frame_id);
+    if (!IsDeviceRequest(request) || !target || target->page.get() != page ||
+        !MayRequestDevices(page, frame, request.url_origin)) {
+      std::move(callback).Run({}, Result::PERMISSION_DENIED, nullptr);
+      return;
+    }
+    auto ticket = BeginDeviceRequest(page);
+    if (!ticket) {
+      std::move(callback).Run({}, Result::PERMISSION_DENIED, nullptr);
+      return;
+    }
+    MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+        page, request,
+        base::BindOnce(
+            [](std::shared_ptr<const int> /*ticket*/,
+               base::WeakPtr<WindowsWindow> owner,
+               PinnedPageActionTarget target,
+               content::WeakDocumentPtr requester, url::Origin origin,
+               content::MediaResponseCallback callback,
+               const blink::mojom::StreamDevicesSet& devices, Result result,
+               std::unique_ptr<content::MediaStreamUI> ui) {
+              if (result == Result::OK) {
+                const auto current =
+                    owner ? owner->CurrentPinnedPageActionTarget()
+                          : std::nullopt;
+                if (!ui || !current ||
+                    !SamePinnedPageActionTarget(target, *current) ||
+                    !owner->MayRequestDevices(
+                        target.page.get(), requester.AsRenderFrameHostIfValid(),
+                        origin)) {
+                  std::move(callback).Run({}, Result::PERMISSION_DENIED,
+                                          nullptr);
+                  return;
+                }
+              }
+              std::move(callback).Run(devices, result, std::move(ui));
+            },
+            std::move(ticket), weak_factory_.GetWeakPtr(), *target,
+            frame->GetWeakDocumentPtr(), request.url_origin,
+            std::move(callback)));
   }
 
   void ConfigureSitePermissionPage(content::WebContents* page) override {
@@ -20505,7 +20746,9 @@ class WindowsWindow final : public Desktop,
               return;
             found->detail = status;
             found->progress = progress;
-            found->actions = 32 | 64;
+            found->actions = 32;
+            if (flags & AVEN_DOWNLOAD_CAN_HIDE)
+              found->actions |= 64;
             if (found->state != 0 && found->can_resume)
               found->actions |= 8;
             if (found->state == 1 && !found->blocked)
@@ -20643,6 +20886,8 @@ class WindowsWindow final : public Desktop,
     if (!item)
       return false;
     if (action == MediaLibraryAction::kSelect) {
+      if (state.selected != token)
+        ++state.shell;
       state.selected = token;
       ++state.preview;
       const auto generation = state.generation;
@@ -20731,6 +20976,9 @@ class WindowsWindow final : public Desktop,
                 const auto current = std::ranges::find(
                     state.rows, row.token, &PrivateMediaState::Row::token);
                 if (current == state.rows.end() || current->guid != row.guid ||
+                    current->started != row.started ||
+                    current->name != row.name || current->path != row.path ||
+                    current->state != row.state || current->blocked ||
                     (action == MediaLibraryAction::kSelect &&
                      (state.preview != serial ||
                       state.selected != row.token)) ||
@@ -20818,6 +21066,9 @@ class WindowsWindow final : public Desktop,
         return false;
       item->Cancel(true);
     } else if (action == MediaLibraryAction::kRemove) {
+      if (!(row.actions & 64) ||
+          item->GetState() == download::DownloadItem::IN_PROGRESS)
+        return false;
       ++state.preview;
       ++state.shell;
       state.identities.erase(token);
@@ -23262,6 +23513,11 @@ class WindowsWindow final : public Desktop,
   PreTranslatePinnedBrowserMessage pinned_pretranslate_ = nullptr;
   raw_ptr<const PinnedPrivateWindowApi> pinned_private_api_ = nullptr;
   raw_ptr<const SidebarFaviconsApi> sidebar_favicons_ = nullptr;
+  raw_ptr<const DeviceCaptureApi> device_capture_ui_ = nullptr;
+  bool capture_ui_ready_ = false;
+  bool capture_ui_populated_ = false;
+  bool capture_ui_stopping_ = false;
+  bool capture_ui_updating_ = false;
   raw_ptr<const CommandPresentationApi> command_presentation_api_ = nullptr;
   SyncPrivateWindowTabs sync_private_tabs_ = nullptr;
   SyncPinnedPrivateWindowDownloads sync_private_downloads_ = nullptr;

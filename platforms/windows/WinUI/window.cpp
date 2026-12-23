@@ -22,6 +22,7 @@
 #include "../chromium/pinned_folder_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
 #include "../chromium/sidebar_favicon_bridge.h"
+#include "../chromium/device_capture_bridge.h"
 #include "../chromium/command_presentation_bridge.h"
 
 #include <algorithm>
@@ -1348,6 +1349,25 @@ class AvenWindow {
         (callbacks.context && callbacks.context != context))
       return false;
     return view_->BindCommandPresentation(callbacks);
+  }
+
+  bool UpdateCaptures(HWND owner,
+                      void* context,
+                      const DeviceCaptureDisplay* rows,
+                      size_t count,
+                      DeviceCaptureCallback action) {
+    if (!OwnsPinnedTabFocus(context, owner) || !primary_ready_ ||
+        primary_close_queued_ || regular_close_queued_ || !view_ ||
+        (count && !rows) || !action)
+      return false;
+    view_->UpdateCaptures(context, action, {rows, count});
+    return true;
+  }
+
+  bool PrepareCaptureSelection(HWND owner, void* context) {
+    return OwnsPinnedTabFocus(context, owner) && primary_ready_ &&
+           !primary_close_queued_ && !regular_close_queued_ && view_ &&
+           GetForegroundWindow() == owner && view_->PrepareCaptureSelection();
   }
 
   bool UpdateFavicons(HWND owner,
@@ -7923,6 +7943,30 @@ std::shared_ptr<winui::PrivateWindow> FindPinnedPrivateLibraryOwner(
              : nullptr;
 }
 
+const DeviceCaptureApi device_capture_api = {
+    1, sizeof(DeviceCaptureApi),
+    [](HWND owner,
+       void* context,
+       const DeviceCaptureDisplay* rows,
+       size_t count,
+       DeviceCaptureCallback action) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target &&
+               target->UpdateCaptures(owner, context, rows, count, action);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->PrepareCaptureSelection(owner, context);
+      } catch (...) {
+        return false;
+      }
+    }};
+
 const SidebarFaviconsApi sidebar_favicons_api = {
     kSidebarFaviconsVersion, sizeof(SidebarFaviconsApi),
     [](HWND owner,
@@ -9548,6 +9592,11 @@ AvenGetPinnedSplitApi1() {
 extern "C" __declspec(dllexport) const aven::PinnedSplitDropApi*
 AvenGetPinnedSplitDropApi1() {
   return &aven::pinned_split_drop_api;
+}
+
+extern "C" __declspec(dllexport) const aven::DeviceCaptureApi*
+AvenGetPinnedDeviceCaptureApi1() {
+  return &aven::device_capture_api;
 }
 
 extern "C" __declspec(dllexport) const aven::SidebarFaviconsApi*
