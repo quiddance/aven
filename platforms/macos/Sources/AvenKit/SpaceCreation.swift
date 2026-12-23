@@ -21,8 +21,7 @@ extension AvenStore {
         }
         workspace = updated
         if let profile = createdProfile {
-            engine?.observeDownloads(forProfiles: [profile.id.uuidString])
-            refreshProfileSettings(profile.id)
+            engineOwner.observeProfileIfNeeded(profile.id)
         }
         selectSpace(id)
         return true

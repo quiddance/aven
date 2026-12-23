@@ -98,7 +98,7 @@ struct CommandBar: View {
         let input = NavigationInput.resolve(query)
         return workflow.results(
             tabs: store.commandBarTabs(matching: query), providers: store.commandBarProviders(matching: query),
-            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs() + tiles.map(\.url),
+            closed: store.commandBarClosedCandidates(matching: query), excluding: excludedURLs() + tiles.map(\.url),
             suggestions: request, history: store.isPrivate || query.isEmpty ? nil : lookup, ordering: .adaptive(input))
     }
 

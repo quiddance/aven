@@ -28,6 +28,7 @@ public final class DynamicEssentials: ObservableObject {
                 self.refreshDue()
             }
         }
+        timer?.tolerance = 3
         refreshDue()
     }
 

@@ -808,7 +808,7 @@
    return AccountPasswordStoreFactory::GetForProfile(
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -1193,6 +1193,43 @@
+@@ -1193,6 +1193,54 @@
  
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
    crash_reporter::InitializeCrashKeys();
@@ -834,10 +834,21 @@
 +        "AutofillPersonalizationAndTrustPasswordSurvey,"
 +        "AutofillShowGmailOtpSuggestions,GmailOtpRetrievalService,"
 +        "AimEnabled,TranslateRankerQuery,TranslateRankerEnforcement,"
-+        "NetworkServiceInProcess,"
++        "PreemptiveSodaDownload,NetworkServiceInProcess,"
 +        "RestartNetworkServiceUnsandboxedForFailedLaunch";
 +    aven_command_line->AppendSwitchASCII("disable-features",
 +                                         disabled_features);
++    // Bound reuse of empty renderers without discarding open tabs. Respect
++    // explicit feature overrides from the launcher.
++    std::string enabled_features =
++        aven_command_line->GetSwitchValueASCII("enable-features");
++    if (enabled_features.find("TransientKeepAlivePolicy") == std::string::npos &&
++        disabled_features.find("TransientKeepAlivePolicy") == std::string::npos) {
++      if (!enabled_features.empty())
++        enabled_features += ",";
++      enabled_features += "TransientKeepAlivePolicy:duration/3s/count/2";
++      aven_command_line->AppendSwitchASCII("enable-features", enabled_features);
++    }
 +    aven_command_line->AppendSwitch("disable-sync");
 +    aven_command_line->AppendSwitchASCII("profile-directory", "Default");
 +    // Keep component downloads, but omit optional component event pings.
@@ -2834,23 +2845,28 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    GURL GetURL(std::string_view suffix) {
 --- a/content/browser/renderer_host/browser_compositor_view_mac.h
 +++ b/content/browser/renderer_host/browser_compositor_view_mac.h
-@@ -97,6 +97,9 @@
- 
+@@ -97,6 +97,13 @@
+
    // Specify if the ui::Layer should be visible or not.
    void SetViewVisible(bool visible);
 +
 +  // Retain a suspended warm Cocoa surface, subject to normal frame eviction.
 +  void SetPreserveCompositorOnHide(bool preserve);
- 
++  bool HasSuspendedDisplay() const {
++    return compositor_suspended_ && recyclable_compositor_ &&
++           !parent_ui_layer_ && render_widget_host_is_hidden_;
++  }
+
    // Sets or clears the parent ui::Layer and updates state to reflect that
    // we are now using the ui::Compositor from |parent_ui_layer| (if non-nullptr)
-@@ -182,6 +185,8 @@
+@@ -182,6 +189,9 @@
    // |root_layer_| to be under |parent_ui_layer_|, if needed.
    raw_ptr<ui::Layer> parent_ui_layer_ = nullptr;
    bool render_widget_host_is_hidden_ = true;
 +  bool preserve_compositor_on_hide_ = false;
 +  bool compositor_suspended_ = false;
- 
++  bool view_visible_ = true;
+
    raw_ptr<BrowserCompositorMacClient> client_ = nullptr;
    raw_ptr<ui::AcceleratedWidgetMacNSView> accelerated_widget_mac_ns_view_ =
 --- a/content/browser/renderer_host/browser_compositor_view_mac.mm
@@ -2862,10 +2878,10 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +#include "ui/gfx/ca_layer_params.h"
  #include "ui/gfx/geometry/dip_util.h"
  #include "ui/gfx/geometry/size_conversions.h"
- 
+
 @@ -132,6 +133,8 @@
    root_layer_->SetBounds(gfx::Rect(dfh_size_dip_));
- 
+
    if (needs_new_surface_id) {
 +    if (render_widget_host_is_hidden_ && !parent_ui_layer_)
 +      TransitionToState(HasNoCompositor);
@@ -2883,16 +2899,27 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
      if (auto_resize_enabled) {
        client_->SetCurrentDeviceScaleFactor(new_device_scale_factor);
        display::ScreenInfo current = client_->GetCurrentScreenInfo();
-@@ -208,7 +215,19 @@
+@@ -208,7 +215,29 @@
  }
- 
+
  void BrowserCompositorMac::SetViewVisible(bool visible) {
+-  root_layer_->SetVisible(visible);
 +  if (!visible && preserve_compositor_on_hide_ && recyclable_compositor_ &&
 +      !compositor_suspended_) {
 +    recyclable_compositor_->Suspend();
 +    compositor_suspended_ = true;
 +  }
-   root_layer_->SetVisible(visible);
++  view_visible_ = visible;
++  // The native view is hidden and commits are locked. Avoid dirtying the
++  // retained tree twice for a hide/show with no change in content. Real
++  // surface changes, damage and renderer visibility still flow normally.
++  if (!visible && compositor_suspended_ && !parent_ui_layer_ &&
++      preserve_compositor_on_hide_ && delegated_frame_host_->HasSavedFrame()) {
++    return;
++  }
++  if (root_layer_->visible() != visible) {
++    root_layer_->SetVisible(visible);
++  }
 +}
 +
 +void BrowserCompositorMac::SetPreserveCompositorOnHide(bool preserve) {
@@ -2901,9 +2928,9 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +  preserve_compositor_on_hide_ = preserve;
 +  UpdateState();
  }
- 
+
  void BrowserCompositorMac::UpdateState() {
-@@ -221,6 +240,24 @@
+@@ -221,6 +250,25 @@
    // If the host is visible and a compositor is required then create one.
    if (!render_widget_host_is_hidden_) {
      TransitionToState(HasOwnCompositor);
@@ -2912,6 +2939,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +      delegated_frame_host_->WasShown(GetRendererLocalSurfaceId(),
 +                                      dfh_size_dip_,
 +                                      {} /* record_tab_switch_time_request */);
++      recyclable_compositor_->compositor()->ResumeSuspendedDisplay();
 +      recyclable_compositor_->Unsuspend();
 +    }
 +    return;
@@ -2927,44 +2955,47 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +    delegated_frame_host_->WasHidden(DelegatedFrameHost::HiddenCause::kOther);
      return;
    }
- 
-@@ -252,6 +289,7 @@
+
+@@ -251,7 +299,12 @@
+   if (state_ == HasOwnCompositor) {
      recyclable_compositor_->widget()->ResetNSView();
      recyclable_compositor_->compositor()->SetRootLayer(nullptr);
++    // A parent compositor must never inherit deferred visibility.
++    if (root_layer_->visible() != view_visible_) {
++      root_layer_->SetVisible(view_visible_);
++    }
      recyclable_compositor_.reset();
 +    compositor_suspended_ = false;
    }
- 
+
    // The compositor is now detached. If this is the target state, we're done.
-@@ -317,7 +355,7 @@
+@@ -317,7 +370,7 @@
  }
- 
+
  bool BrowserCompositorMac::DelegatedFrameHostIsVisible() const {
 -  return state_ != HasNoCompositor;
 +  return state_ != HasNoCompositor && !compositor_suspended_;
  }
- 
+
  SkColor BrowserCompositorMac::DelegatedFrameHostGetGutterColor() const {
-@@ -336,6 +374,8 @@
- 
+@@ -336,6 +389,8 @@
+
  void BrowserCompositorMac::InvalidateLocalSurfaceIdOnEviction() {
    dfh_local_surface_id_allocator_.Invalidate();
 +  if (render_widget_host_is_hidden_ && !parent_ui_layer_)
 +    TransitionToState(HasNoCompositor);
  }
- 
+
  viz::FrameEvictorClient::EvictIds
-@@ -365,6 +405,8 @@
+@@ -365,6 +420,8 @@
  }
- 
+
  void BrowserCompositorMac::DidNavigateMainFramePreCommit() {
 +  if (render_widget_host_is_hidden_ && !parent_ui_layer_)
 +    TransitionToState(HasNoCompositor);
    delegated_frame_host_->DidNavigateMainFramePreCommit();
  }
- 
 
-diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 --- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 +++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 @@ -133,6 +133,7 @@ FullscreenController::FullscreenController(WebViewImpl* web_view_base)
@@ -5023,6 +5054,588 @@ diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
      // We reraster on pinch zoom out in order to solve the invalid regions
      // that appear after zooming out.
      // On pinch end the scale is again 1.f and we request a reraster
+--- a/components/viz/service/display/display.cc
++++ b/components/viz/service/display/display.cc
+@@ -430,4 +430,14 @@
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  if (visibility == mojom::DisplayVisibility::kPaused &&
++      visibility_ == mojom::DisplayVisibility::kVisible &&
++      skia_output_surface_ && renderer_) {
++    gpu::ScopedAllowScheduleGpuTask allow_schedule_gpu_task;
++    // InitializeRenderer creates SkiaRenderer for Skia output surfaces.
++    static_cast<SkiaRenderer*>(renderer_.get())
++        ->TrimSuspendedBuffers(frame_sink_id_.ToString());
++  }
++#endif
+   const bool had_buffers = visibility_ != mojom::DisplayVisibility::kInvisible;
+   const bool has_buffers = visibility != mojom::DisplayVisibility::kInvisible;
+--- a/components/viz/service/display/skia_output_surface.h
++++ b/components/viz/service/display/skia_output_surface.h
+@@ -221,4 +221,9 @@
+   virtual void CleanupImageProcessor() = 0;
+ #endif
++
++#if BUILDFLAG(IS_MAC)
++  // Schedule age-based cleanup without waiting on the GPU.
++  virtual void ScheduleIdleCleanup() {}
++#endif
+ };
+
+--- a/components/viz/service/display/skia_renderer.cc
++++ b/components/viz/service/display/skia_renderer.cc
+@@ -3548,4 +3548,44 @@
+ }
+
++#if BUILDFLAG(IS_MAC)
++void SkiaRenderer::TrimSuspendedBuffers(const std::string& sink) {
++  if (current_canvas_ || !lock_set_for_external_use_.empty() ||
++      !pending_render_pass_buffer_queue_swaps_.empty() ||
++      !pending_overlay_locks_.empty()) {
++    return;
++  }
++
++  gpu::Mailbox root_mailbox;
++  for (auto& [id, backing] : render_pass_backings_) {
++    if (backing.is_root) {
++      root_mailbox = backing.mailbox;
++    } else if (backing.buffer_queue) {
++      backing.buffer_queue->TrimAvailableBuffers(sink, backing.mailbox);
++    }
++  }
++  if (root_buffer_queue_) {
++    root_buffer_queue_->TrimAvailableBuffers(sink, root_mailbox);
++  }
++
++  // Only returned backings, never the active render pass, display locks or
++  // overlays awaiting a fence or WindowServer release.
++  VLOG(1) << "AvenTrim sink=" << sink
++          << " overlays=" << available_render_pass_overlay_backings_.size()
++          << " held=" << in_flight_render_pass_overlay_backings_.size()
++          << " scanout=" << scanout_backing_for_reuse_.has_value();
++  for (auto& overlay : available_render_pass_overlay_backings_) {
++    skia_output_surface_->DestroySharedImage(
++        overlay.render_pass_backing.mailbox);
++  }
++  available_render_pass_overlay_backings_.clear();
++  if (scanout_backing_for_reuse_) {
++    skia_output_surface_->DestroySharedImage(scanout_backing_for_reuse_->mailbox);
++    scanout_backing_for_reuse_.reset();
++  }
++  skia_output_surface_->ScheduleIdleCleanup();
++  skia_output_surface_->Flush();
++}
++#endif
++
+ void SkiaRenderer::DidChangeHasBackBuffers() {
+   if (has_back_buffers_) {
+--- a/components/viz/service/display/skia_renderer.h
++++ b/components/viz/service/display/skia_renderer.h
+@@ -87,4 +87,7 @@
+   void EnsureMinNumberOfBuffers(int n) override;
+   int GetCurrentAllocatedBuffers() const override;
++#if BUILDFLAG(IS_MAC)
++  void TrimSuspendedBuffers(const std::string& sink);
++#endif
+ #if BUILDFLAG(IS_OZONE)
+   gpu::Mailbox GetPrimaryPlaneOverlayTestingMailbox() override;
+--- a/components/viz/service/display_embedder/buffer_queue.cc
++++ b/components/viz/service/display_embedder/buffer_queue.cc
+@@ -9,4 +9,5 @@
+ #include <utility>
+
++#include "base/logging.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/strings/stringprintf.h"
+@@ -219,4 +220,12 @@
+   RecreateBuffersIfDestroyed();
+
++#if BUILDFLAG(IS_MAC)
++  // Restore a trimmed slot only if drawing actually needs it. In this
++  // case CurrentBufferDamage already requested a full redraw.
++  if (available_buffers_.empty() && format_ && !size_.IsEmpty() &&
++      static_cast<size_t>(GetCurrentAllocatedBuffers()) < number_of_buffers_) {
++    AllocateBuffers(1);
++  }
++#endif
+   DCHECK(!available_buffers_.empty());
+
+@@ -272,5 +281,14 @@
+     return 0;
+   }
++#if BUILDFLAG(IS_MAC)
++  size_t count = available_buffers_.size() + !!displayed_buffer_ +
++                 !!current_buffer_;
++  for (const auto& buffer : in_flight_buffers_) {
++    count += !!buffer;
++  }
++  return static_cast<int>(count);
++#else
+   return number_of_buffers_;
++#endif
+ }
+
+@@ -361,4 +379,50 @@
+ }
+
++#if BUILDFLAG(IS_MAC)
++void BufferQueue::TrimAvailableBuffers(const std::string& sink,
++                                       const gpu::Mailbox& backing) {
++  if (is_protected_ || buffers_destroyed_) {
++    return;
++  }
++  const size_t before = available_buffers_.size();
++  // A returned mailbox may still have external readers. Release our
++  // reference normally instead of invalidating their IOSurface. Keep the
++  // very next draw preallocated, including its incremental damage history.
++  // An overlay-only swap can return the former front to the free list.
++  // Protect GetLastSwappedBuffer()'s fallback as well as the live backing,
++  // which can differ from the front after a failed or skipped swap.
++  if (!current_buffer_ && in_flight_buffers_.empty() && before > 1) {
++    const auto last = GetLastSwappedBuffer();
++    auto it = available_buffers_.begin() + 1;
++    while (it != available_buffers_.end()) {
++      if ((*it)->mailbox == backing || (*it)->mailbox == last) {
++        ++it;
++        continue;
++      }
++      FreeBuffer(std::move(*it));
++      it = available_buffers_.erase(it);
++    }
++  }
++  if (VLOG_IS_ON(1)) {
++    const size_t bytes = format_ ? format_->EstimatedSizeInBytes(size_) : 0;
++    size_t pending = 0;
++    size_t purgeable = 0;
++    for (const auto& buffer : in_flight_buffers_) {
++      pending += !!buffer;
++    }
++    for (const auto& buffer : available_buffers_) {
++      purgeable += buffer->purgeable;
++    }
++    VLOG(1) << "AvenQueue sink=" << sink
++            << " displayed=" << (displayed_buffer_ ? bytes : 0)
++            << " drawing=" << (current_buffer_ ? bytes : 0)
++            << " pending=" << pending * bytes
++            << " available=" << available_buffers_.size() * bytes
++            << " purgeable=" << purgeable * bytes
++            << " released=" << (before - available_buffers_.size()) * bytes;
++  }
++}
++#endif
++
+ void BufferQueue::SetBuffersPurgeable() {
+   if (buffers_can_be_purged_) {
+--- a/components/viz/service/display_embedder/buffer_queue.h
++++ b/components/viz/service/display_embedder/buffer_queue.h
+@@ -10,4 +10,5 @@
+ #include <memory>
+ #include <optional>
++#include <string>
+ #include <vector>
+
+@@ -128,4 +129,9 @@
+   void SetBuffersPurgeable();
+
++#if BUILDFLAG(IS_MAC)
++  void TrimAvailableBuffers(const std::string& sink,
++                            const gpu::Mailbox& backing);
++#endif
++
+   // Unions `damage` to all allocated buffers except `current_buffer_` which
+   // hasn't been displayed yet.
+--- a/components/viz/service/display_embedder/buffer_queue_unittest.cc
++++ b/components/viz/service/display_embedder/buffer_queue_unittest.cc
+@@ -669,4 +669,99 @@
+ }
+
++#if BUILDFLAG(IS_MAC)
++TEST_F(BufferQueueTest, SuspendedTrimKeepsFrontAndNextThenRefillsOnDemand) {
++  ASSERT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
++                                     RenderPassAlphaType::kPremul,
++                                     kBufferQueueFormat));
++  SendDamagedFrame(small_damage);
++  SendDamagedFrame(small_damage);
++  const auto front = SendDamagedFrame(small_damage);
++  ASSERT_EQ(2u, available_buffers().size());
++  const auto next = available_buffers().front()->mailbox;
++  const auto damage = buffer_queue_->CurrentBufferDamage();
++  ASSERT_EQ(small_damage, damage);
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  EXPECT_EQ(front, buffer_queue_->GetLastSwappedBuffer());
++  EXPECT_EQ(2, buffer_queue_->GetCurrentAllocatedBuffers());
++  EXPECT_EQ(damage, buffer_queue_->CurrentBufferDamage());
++  EXPECT_EQ(next, buffer_queue_->GetCurrentBuffer());
++  buffer_queue_->SwapBuffers();
++  EXPECT_EQ(gfx::Rect(screen_size), buffer_queue_->CurrentBufferDamage());
++  EXPECT_FALSE(buffer_queue_->GetCurrentBuffer().IsZero());
++  EXPECT_EQ(3, buffer_queue_->GetCurrentAllocatedBuffers());
++  EXPECT_TRUE(CheckUnique());
++  buffer_queue_->SwapBuffers();
++  buffer_queue_->SwapBuffersComplete(/*did_present=*/true);
++  buffer_queue_->SwapBuffersComplete(/*did_present=*/false);
++  EXPECT_EQ(next, buffer_queue_->GetLastSwappedBuffer());
++}
++
++TEST_F(BufferQueueTest, SuspendedTrimProtectsSkippedOverlayBacking) {
++  ASSERT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
++                                     RenderPassAlphaType::kPremul,
++                                     kBufferQueueFormat));
++  const auto front = SendDamagedFrame(small_damage);
++  const auto skipped = buffer_queue_->GetCurrentBuffer();
++  buffer_queue_->SwapBuffers();
++  buffer_queue_->SwapBuffersComplete(/*did_present=*/false);
++  buffer_queue_->TrimAvailableBuffers("test", skipped);
++  EXPECT_EQ(front, buffer_queue_->GetLastSwappedBuffer());
++  ASSERT_EQ(2u, available_buffers().size());
++  EXPECT_EQ(skipped, available_buffers().back()->mailbox);
++}
++
++TEST_F(BufferQueueTest, SuspendedTrimKeepsOverlayFallbackAfterEmptySwap) {
++  ASSERT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
++                                     RenderPassAlphaType::kPremul,
++                                     kBufferQueueFormat));
++  const auto front = SendDamagedFrame(small_damage);
++  const auto next = available_buffers().front()->mailbox;
++  buffer_queue_->SwapBuffers();
++  buffer_queue_->SwapBuffersComplete(/*did_present=*/true);
++  ASSERT_EQ(nullptr, displayed_frame());
++  EXPECT_EQ(front, buffer_queue_->GetLastSwappedBuffer());
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  EXPECT_EQ(2, CountBuffers());
++  EXPECT_EQ(front, buffer_queue_->GetLastSwappedBuffer());
++  EXPECT_EQ(next, buffer_queue_->GetCurrentBuffer());
++}
++
++TEST_F(BufferQueueTest, SuspendedTrimKeepsDistinctBackingAndFallback) {
++  buffer_queue_->EnsureMinNumberOfBuffers(4);
++  ASSERT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
++                                     RenderPassAlphaType::kPremul,
++                                     kBufferQueueFormat));
++  const auto next = available_buffers().front()->mailbox;
++  const auto backing = available_buffers()[1]->mailbox;
++  const auto fallback = buffer_queue_->GetLastSwappedBuffer();
++  buffer_queue_->TrimAvailableBuffers("test", backing);
++  ASSERT_EQ(3u, available_buffers().size());
++  EXPECT_EQ(backing, available_buffers()[1]->mailbox);
++  EXPECT_EQ(fallback, buffer_queue_->GetLastSwappedBuffer());
++  EXPECT_EQ(next, buffer_queue_->GetCurrentBuffer());
++}
++
++TEST_F(BufferQueueTest, SuspendedTrimSkipsBusyAndDestroyedQueues) {
++  buffer_queue_->EnsureMinNumberOfBuffers(4);
++  ASSERT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
++                                     RenderPassAlphaType::kPremul,
++                                     kBufferQueueFormat));
++  EXPECT_EQ(4, CountBuffers());
++  const auto front = SendDamagedFrame(small_damage);
++  const auto next = buffer_queue_->GetCurrentBuffer();
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  EXPECT_EQ(4, CountBuffers());
++  buffer_queue_->SwapBuffers();
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  EXPECT_EQ(4, CountBuffers());
++  buffer_queue_->SwapBuffersComplete(/*did_present=*/true);
++  EXPECT_EQ(next, buffer_queue_->GetLastSwappedBuffer());
++  buffer_queue_->DestroyBuffers();
++  buffer_queue_->TrimAvailableBuffers("test", front);
++  EXPECT_EQ(0, CountBuffers());
++}
++#endif
++
+ TEST_F(BufferQueueTest, DestroyBuffers) {
+   EXPECT_TRUE(buffer_queue_->Reshape(screen_size, kBufferQueueColorSpace,
+--- a/components/viz/service/display_embedder/skia_output_surface_impl.cc
++++ b/components/viz/service/display_embedder/skia_output_surface_impl.cc
+@@ -1517,4 +1517,24 @@
+ }
+
++#if BUILDFLAG(IS_MAC)
++void SkiaOutputSurfaceImpl::ScheduleIdleCleanup() {
++  // Reuse both Skia idle controllers. They age out unused images and
++  // scratch resources and postpone deeper cleanup if drawing resumes.
++  if (graphite_cache_controller_) {
++    graphite_cache_controller_->ScheduleCleanup();
++  }
++  EnqueueGpuTask(
++      base::BindOnce(
++          [](SkiaOutputSurfaceImplOnGpu* surface) {
++            auto* state = surface->context_state();
++            if (state && !state->context_lost()) {
++              state->ScheduleSkiaCleanup();
++            }
++          },
++          base::Unretained(impl_on_gpu_.get())),
++      {}, /*make_current=*/true, /*need_framebuffer=*/false);
++}
++#endif
++
+ gpu::SyncToken SkiaOutputSurfaceImpl::Flush() {
+   DCHECK(shared_image_interface_);
+--- a/components/viz/service/display_embedder/skia_output_surface_impl.h
++++ b/components/viz/service/display_embedder/skia_output_surface_impl.h
+@@ -161,4 +161,7 @@
+   void PreserveChildSurfaceControls() override;
+   gpu::SyncToken Flush() override;
++#if BUILDFLAG(IS_MAC)
++  void ScheduleIdleCleanup() override;
++#endif
+   gpu::Mailbox CreateSharedImage(SharedImageFormat format,
+                                  const gfx::Size& size,
+--- a/ui/compositor/compositor.h
++++ b/ui/compositor/compositor.h
+@@ -282,6 +282,21 @@
+   // call to CreateLayerTreeFrameSink.
+   void SetVisible(bool visible);
+
++#if BUILDFLAG(IS_MAC)
++  // The suspended Mac compositor keeps the last frame while Viz is
++  // paused. Resume on the same pipe before unlocking new commits.
++  void TrimSuspendedDisplay() {
++    if (display_private_ && IsVisible() && pending_surface_copies_.empty()) {
++      display_private_->SetDisplayVisible(viz::mojom::DisplayVisibility::kPaused);
++    }
++  }
++  void ResumeSuspendedDisplay() {
++    if (display_private_ && IsVisible()) {
++      display_private_->SetDisplayVisible(viz::mojom::DisplayVisibility::kVisible);
++    }
++  }
++#endif
++
+   // Gets the visibility of the underlying compositor.
+   bool IsVisible();
+
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h
+@@ -474,8 +474,9 @@
+   void DiscardBackBuffer();
+   void DiscardMSAADepthStencilBuffers();
+
++  [[nodiscard]] bool EnsureBuffersInternal(bool restore_depth);
+   [[nodiscard]] bool EnsureBackColorBuffer();
+-  [[nodiscard]] bool EnsureMSAADepthStencilBuffers();
++  [[nodiscard]] bool EnsureMSAADepthStencilBuffers(bool restore_depth = true);
+
+   // The same as clearFramebuffers(), but leaves GL state dirty.
+   [[nodiscard]] bool ClearFramebuffersInternal(GLbitfield clear_mask,
+--- a/content/browser/renderer_host/delegated_frame_host.cc
++++ b/content/browser/renderer_host/delegated_frame_host.cc
+@@ -210,6 +210,13 @@
+     bool is_copy_request_secure,
+     base::TimeDelta timeout,
+     viz::CopyOutputRequest::CopyOutputRequestCallback callback) {
++#if BUILDFLAG(IS_MAC)
++  // A direct copy can arrive after the hidden display was paused, even
++  // without a capturer lease. Allow Viz to service the request.
++  if (compositor_ && !client_->DelegatedFrameHostIsVisible()) {
++    compositor_->ResumeSuspendedDisplay();
++  }
++#endif
+   auto request = std::make_unique<viz::CopyOutputRequest>(format, destination,
+                                                           std::move(callback));
+   request->set_is_secure(is_copy_request_secure);
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -3049,6 +3049,13 @@
+       return status;
+     }
+   }
++#if BUILDFLAG(IS_MAC)
++  if (!framebuffer_binding) {
++    if (!GetDrawingBuffer()->EnsureBuffers()) {
++      return GL_FRAMEBUFFER_UNSUPPORTED;
++    }
++  }
++#endif
+   return ContextGL()->CheckFramebufferStatus(target);
+ }
+
+@@ -3944,6 +3951,11 @@
+   if (isContextLost())
+     return nullptr;
+
++#if BUILDFLAG(IS_MAC)
++  if (!GetDrawingBuffer()->EnsureBuffers()) {
++    return nullptr;
++  }
++#endif
+   WebGLContextAttributes* result =
+       ToWebGLContextAttributes(CreationAttributes());
+
+@@ -4146,6 +4158,29 @@
+                                                     GLenum pname) {
+   if (isContextLost())
+     return ScriptValue::CreateNull(script_state->GetIsolate());
++#if BUILDFLAG(IS_MAC)
++  // These queries observe attachment storage before any draw or clear.
++  const bool read_query = pname == GL_IMPLEMENTATION_COLOR_READ_FORMAT ||
++                          pname == GL_IMPLEMENTATION_COLOR_READ_TYPE;
++  if (read_query ? !GetReadFramebufferBinding() : !framebuffer_binding_) {
++    switch (pname) {
++      case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
++      case GL_IMPLEMENTATION_COLOR_READ_TYPE:
++      case GL_RED_BITS:
++      case GL_GREEN_BITS:
++      case GL_BLUE_BITS:
++      case GL_ALPHA_BITS:
++      case GL_DEPTH_BITS:
++      case GL_STENCIL_BITS:
++      case GL_SAMPLE_BUFFERS:
++      case GL_SAMPLES:
++        if (!GetDrawingBuffer()->EnsureBuffers()) {
++          return ScriptValue::CreateNull(script_state->GetIsolate());
++        }
++        break;
++    }
++  }
++#endif
+   const int kIntZero = 0;
+   switch (pname) {
+     case GL_ACTIVE_TEXTURE:
+@@ -9393,6 +9428,11 @@
+     have_depth_buffer = framebuffer_binding_->HasDepthBuffer();
+     have_stencil_buffer = framebuffer_binding_->HasStencilBuffer();
+   } else {
++#if BUILDFLAG(IS_MAC)
++    if (!isContextLost() && !GetDrawingBuffer()->EnsureBuffers()) {
++      return;
++    }
++#endif
+     have_depth_buffer = !isContextLost() && CreationAttributes().depth &&
+                         GetDrawingBuffer()->HasDepthBuffer();
+     have_stencil_buffer = !isContextLost() && CreationAttributes().stencil &&
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -686,6 +686,11 @@
+   WebGLFramebuffer* framebuffer_binding = GetFramebufferBinding(target);
+   DCHECK(framebuffer_binding || GetDrawingBuffer());
+   if (!framebuffer_binding) {
++#if BUILDFLAG(IS_MAC)
++    if (!GetDrawingBuffer()->EnsureBuffers()) {
++      return false;
++    }
++#endif
+     // For the default framebuffer, translate GL_COLOR/GL_DEPTH/GL_STENCIL.
+     // The default framebuffer of WebGL is not fb 0, it is an internal fbo.
+     for (wtf_size_t i = 0; i < attachments.size(); ++i) {
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -403,7 +403,13 @@
+       }
+     }
+   } else {
+-    if (IsBackgroundBufferDiscardEnabled() && !EnsureBuffers()) {
++    // Defer only depth/stencil. Resize and resolve still need MSAA color.
++    // Keep the resolve texture ready and preserve context-loss handling.
++    const bool defer_depth =
++        BUILDFLAG(IS_MAC) && WantExplicitResolve() && back_buffer_discarded_ &&
++        BufferClearNeeded() && !contents_changed_;
++    if (IsBackgroundBufferDiscardEnabled() &&
++        !EnsureBuffersInternal(!defer_depth)) {
+       return;
+     }
+   }
+@@ -1612,6 +1618,12 @@
+
+ void DrawingBuffer::ClearNewlyAllocatedFramebuffers(ClearOption clear_option) {
+   DCHECK(state_restorer_);
++  // A same-size resize or color-only reallocation can be the first use
++  // after a discard. Restore depth before computing the clear mask.
++  if (BUILDFLAG(IS_MAC) && WantDepthOrStencil() && !depth_stencil_buffer_ &&
++      !EnsureBuffers()) {
++    return;
++  }
+
+   state_restorer_->SetClearStateDirty();
+   gl_->Disable(GL_SCISSOR_TEST);
+@@ -1739,7 +1751,7 @@
+   }
+
+   ClearNewlyAllocatedFramebuffers(kClearAllFBOs);
+-  return true;
++  return !context_loss_pending_;
+ }
+
+ void DrawingBuffer::SetColorSpace(PredefinedColorSpace predefined_color_space) {
+@@ -2329,11 +2341,16 @@
+ }
+
+ bool DrawingBuffer::EnsureBuffers() {
++  return EnsureBuffersInternal(/*restore_depth=*/true);
++}
++
++bool DrawingBuffer::EnsureBuffersInternal(bool restore_depth) {
+   if (destruction_in_progress_ || context_loss_pending_) {
+     return false;
+   }
+   const bool had_discarded_back_buffer = back_buffer_discarded_;
+-  if (!EnsureBackColorBuffer() || !EnsureMSAADepthStencilBuffers()) {
++  if (!EnsureBackColorBuffer() ||
++      !EnsureMSAADepthStencilBuffers(restore_depth)) {
+     if (had_discarded_back_buffer && back_color_buffer_) {
+       ScopedStateRestorer scoped_state_restorer(this);
+       DiscardBackBuffer();
+@@ -2375,13 +2392,14 @@
+   return true;
+ }
+
+-bool DrawingBuffer::EnsureMSAADepthStencilBuffers() {
++bool DrawingBuffer::EnsureMSAADepthStencilBuffers(bool restore_depth) {
+   if (!base::FeatureList::IsEnabled(
+           ::features::kWebGLDeleteBuffersInBackground)) {
+     return true;
+   }
+   bool need_multisample = WantExplicitResolve() && !multisample_renderbuffer_;
+-  bool need_depth_stencil = WantDepthOrStencil() && !depth_stencil_buffer_;
++  bool need_depth_stencil =
++      restore_depth && WantDepthOrStencil() && !depth_stencil_buffer_;
+   if (!need_multisample && !need_depth_stencil) {
+     return true;
+   }
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc
+@@ -1196,6 +1196,38 @@
+   EXPECT_TRUE(drawing_buffer_->HasDepthStencilBufferForTesting());
+ }
+
++#if BUILDFLAG(IS_MAC)
++TEST_F(DrawingBufferDeleteBuffersInBackgroundTest, RestoreOnFirstUse) {
++  base::test::ScopedFeatureList discard;
++  discard.InitAndEnableFeature(features::kWebGLDiscardBackBuffer);
++  SetupDrawingBuffer(kEnableMultisampling, /*want_depth=*/true,
++                     /*want_stencil=*/true);
++  for (int i = 0; i < 2; ++i) {
++    drawing_buffer_->SetIsInHiddenPage(true);
++    drawing_buffer_->SetIsInHiddenPage(false);
++    EXPECT_TRUE(drawing_buffer_->HasBackColorBufferForTesting());
++    EXPECT_TRUE(drawing_buffer_->HasMultisampleRenderbufferForTesting());
++    EXPECT_FALSE(drawing_buffer_->HasDepthStencilBufferForTesting());
++  }
++  drawing_buffer_->Bind(GL_FRAMEBUFFER);
++  EXPECT_TRUE(drawing_buffer_->HasMultisampleRenderbufferForTesting());
++  EXPECT_TRUE(drawing_buffer_->HasDepthStencilBufferForTesting());
++}
++
++TEST_F(DrawingBufferDeleteAndDiscardBuffersInBackgroundTest,
++       DeferredDepthFailureOnResizeLosesContext) {
++  SetupDrawingBuffer(kEnableMultisampling, /*want_depth=*/true,
++                     /*want_stencil=*/true);
++  drawing_buffer_->SetIsInHiddenPage(true);
++  drawing_buffer_->SetIsInHiddenPage(false);
++  ASSERT_FALSE(drawing_buffer_->HasDepthStencilBufferForTesting());
++  drawing_buffer_->ContextGLForTests()->SetFramebufferStatus(
++      GL_FRAMEBUFFER_UNSUPPORTED);
++  EXPECT_FALSE(drawing_buffer_->Resize(drawing_buffer_->Size()));
++  EXPECT_EQ(1, drawing_buffer_->ContextGLForTests()->ForceLostContextCount());
++}
++#endif
++
+ TEST_F(DrawingBufferDeleteBuffersInBackgroundTest, BackgroundBindReallocation) {
+   SetupDrawingBuffer(kEnableMultisampling, /*want_depth=*/true,
+                      /*want_stencil=*/true);
 --- a/components/content_settings/core/browser/content_settings_default_provider.cc
 +++ b/components/content_settings/core/browser/content_settings_default_provider.cc
 @@ -240,14 +240,29 @@

@@ -73,14 +73,20 @@ inline void UpdateMeetingPeer(MeetingPeers& peers,
     peers.erase({frame, id});
 }
 
+inline bool HasActiveMedia(content::WebContents* page, bool playing) {
+  if (playing)
+    return true;
+  auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
+                       ->GetMediaStreamCaptureIndicator();
+  return indicator->IsCapturingUserMedia(page) ||
+         indicator->IsCapturingDisplay(page) ||
+         indicator->IsCapturingWindow(page) || indicator->IsCapturingTab(page);
+}
+
 inline bool IsMediaMeeting(content::WebContents* page,
                            bool playing,
                            const MeetingPeers& peers) {
-  auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
-                       ->GetMediaStreamCaptureIndicator();
-  if (!playing && !indicator->IsCapturingUserMedia(page) &&
-      !indicator->IsCapturingDisplay(page) &&
-      !indicator->IsCapturingWindow(page) && !indicator->IsCapturingTab(page))
+  if (!HasActiveMedia(page, playing))
     return false;
   if (!peers.empty())
     return true;

@@ -21,6 +21,17 @@ final class TabPreviews: ObservableObject {
     private var pending = [UUID: UUID]()
     private var retained: Set<TabPreviewKey>?
     private var generation = UUID()
+    private var pressure: ImageCachePressure?
+
+    init() {
+        pressure = ImageCachePressure { [weak self] in self?.trim() }
+    }
+
+    func trim() {
+        generation = UUID()
+        pending.removeAll()
+        if entries.count > 7 { entries.removeSubrange(7...) }
+    }
 
     private static func key(_ tab: AvenTab, in space: AvenSpace, store: AvenStore) -> TabPreviewKey {
         let profile = tab.liveItem == nil ? tab.profileID ?? space.profileID : space.profileID
@@ -115,8 +126,7 @@ final class TabPreviews: ObservableObject {
         else { return }
         let request = UUID()
         pending[id] = request
-        page.captureScreenshot(in: CGRect(x: 0, y: 0, width: 1, height: 1)) {
-            [weak self, weak store, weak page] image in
+        let finish: (NSImage?) -> Void = { [weak self, weak store, weak page] image in
             MainActor.assumeIsolated {
                 guard let self, self.pending[id] == request else { return }
                 self.pending[id] = nil
@@ -128,10 +138,16 @@ final class TabPreviews: ObservableObject {
                 if key.persistent { TabPreviewCache(workspace: store.workspaceURL).save(thumbnail, for: key) }
             }
         }
+        if let capture = page.captureTabPreview {
+            capture(finish)
+        } else {
+            page.captureScreenshot(in: CGRect(x: 0, y: 0, width: 1, height: 1), completion: finish)
+        }
     }
 
     private static func thumbnail(_ image: NSImage) -> CGImage? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        if cg.width <= 480, cg.height <= 320 { return cg }
         let scale = min(1, 480 / CGFloat(cg.width), 320 / CGFloat(cg.height))
         let width = max(1, Int(CGFloat(cg.width) * scale)), height = max(1, Int(CGFloat(cg.height) * scale))
         guard

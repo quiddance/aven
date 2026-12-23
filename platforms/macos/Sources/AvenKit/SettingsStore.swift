@@ -56,8 +56,7 @@ extension AvenStore {
     public func createProfile(_ name: String, icon: String? = nil) -> UUID? {
         guard let profile = applyWorkspace({ $0.addProfile(name: name, icon: icon, isPrivate: isPrivate) })
         else { return nil }
-        engine?.observeDownloads(forProfiles: [profile.id.uuidString])
-        refreshProfileSettings(profile.id)
+        engineOwner.observeProfileIfNeeded(profile.id)
         persist()
         return profile.id
     }
@@ -190,10 +189,21 @@ extension AvenStore {
                 if let profile = workspace.profile(forTab: id), !isProfileAccessible(profile) { return true }
                 let page = pages[id]
                 return page?.audible == true || page?.meeting == true || page?.pictureInPicture == true
+                    || page?.capturingCamera == true || page?.capturingMicrophone == true
             })
+        var changed = false
         for tab in candidates {
-            // Leave pages with unload handlers alone rather than interrupting with a periodic prompt.
-            if pages[tab.id]?.requiresCloseConfirmation != true { finishClosing(tab) }
+            // Never open a periodic unload prompt. Each close still runs the
+            // page teardown and session invalidation for that particular tab.
+            guard !session.hasQuickView(for: tab.id), pages[tab.id]?.requiresCloseConfirmation != true,
+                self.tab(tab.id) != nil
+            else { continue }
+            finishClosing(tab, refresh: false)
+            changed = true
+        }
+        if changed {
+            refreshWindowPages()
+            persist(deferWrite: true)
         }
     }
 }

@@ -135,7 +135,8 @@ package struct CommandBar: View {
                 matching: query, in: context.space, excluding: context.selectedTab?.id,
                 splitTabIDs: context.addingSplit ? context.visibleTabIDs : []),
             providers: CommandBarResult.providers(matching: query, from: context.providers),
-            closed: CommandBarResult.closedTabs(matching: query, in: context.archive, profileID: context.profile),
+            closed: CommandBarResult.closedTabCandidates(
+                matching: query, in: context.archive, profileID: context.profile),
             excluding: excludedURLs(), suggestions: request, history: context.isPrivate ? nil : lookup,
             ordering: .adaptive(input))
     }

@@ -95,6 +95,19 @@ final class TabSwitcherTests: XCTestCase {
     }
 
     @MainActor
+    func testPressureDropsOlderThumbnailsAndKeepsRecentOnes() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let previews = TabPreviews()
+        let tabs = try (0..<9).map { _ in try captureTab(in: store, previews: previews) }
+        store.workspace.spaces[0].tabs = tabs
+        XCTAssertNotNil(previews.image(for: tabs[0].id, in: store))
+        previews.trim()
+        XCTAssertTrue(tabs.prefix(2).allSatisfy { previews.image(for: $0.id, in: store) == nil })
+        XCTAssertTrue(tabs.suffix(7).allSatisfy { previews.image(for: $0.id, in: store) != nil })
+    }
+
+    @MainActor
     func testPreviewSurvivesUnloadReloadAndWorkspaceRestart() async throws {
         let (store, directory) = fixture()
         defer { try? FileManager.default.removeItem(at: directory) }

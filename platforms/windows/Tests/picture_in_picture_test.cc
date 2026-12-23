@@ -112,10 +112,14 @@ struct MediaCaptureDevicesDispatcher {
     return &dispatcher;
   }
   auto* GetMediaStreamCaptureIndicator() { return this; }
-  bool IsCapturingUserMedia(void*) { return false; }
-  bool IsCapturingDisplay(void*) { return false; }
-  bool IsCapturingWindow(void*) { return false; }
-  bool IsCapturingTab(void*) { return false; }
+  bool captureUserMedia = false;
+  bool IsCapturingUserMedia(void*) { return captureUserMedia; }
+  bool captureDisplay = false;
+  bool IsCapturingDisplay(void*) { return captureDisplay; }
+  bool captureWindow = false;
+  bool IsCapturingWindow(void*) { return captureWindow; }
+  bool captureTab = false;
+  bool IsCapturingTab(void*) { return captureTab; }
 };
 struct PictureInPictureWindowManager {
   static auto* GetInstance() {
@@ -385,6 +389,17 @@ int main() {
   MeetingPeers peers;
   UpdateMeetingPeer(peers, 1, 3, "onconnectionstatechange", "connected");
   assert(!peers.empty() && !IsMediaMeeting(a.get(), false, peers));
+  assert(!HasActiveMedia(a.get(), false));
+  assert(HasActiveMedia(a.get(), true));
+  auto* capture = MediaCaptureDevicesDispatcher::GetInstance();
+  for (bool* flag : {&capture->captureUserMedia, &capture->captureDisplay,
+                     &capture->captureWindow, &capture->captureTab}) {
+    *flag = true;
+    assert(HasActiveMedia(a.get(), false));
+    assert(IsMediaMeeting(a.get(), false, peers));
+    *flag = false;
+  }
+  assert(!HasActiveMedia(a.get(), false));
   UpdateMeetingPeer(peers, 1, 3, "close", "");
   assert(peers.empty() && IsMediaMeeting(a.get(), true, peers));
 

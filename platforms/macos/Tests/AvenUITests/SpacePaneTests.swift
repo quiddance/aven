@@ -40,6 +40,14 @@ final class SpacePaneTests: XCTestCase {
         var changed = space
         changed.name = "Changed"
         XCTAssertNil(lookup(changed))
+        cache.prune([changed])
+        XCTAssertNil(lookup(space))
+        remember(space)
+        let recent = AvenSpace(name: "Recent", profileID: profile)
+        remember(recent)
+        cache.trim()
+        XCTAssertNil(lookup(space))
+        XCTAssertTrue(lookup(recent) === image)
         changed.protection = .init(method: .password)
         remember(changed)
         XCTAssertNil(lookup(changed))

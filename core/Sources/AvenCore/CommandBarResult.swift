@@ -12,10 +12,11 @@ public enum CommandBarResult: Equatable {
     }
 
     public static func matches(
-        tabs: [AvenTab], history: [HistoryMatch], closedTabs: [AvenTab], suggestions: [String], excluding urls: [URL]
+        tabs: [AvenTab], history: [HistoryMatch], closedTabs: some Sequence<AvenTab>, suggestions: [String],
+        excluding urls: [URL]
     ) -> [Self] {
         var shown = Set((tabs.map(\.url) + urls).map(destination))
-        func unique<T>(_ rows: [T], by url: KeyPath<T, URL>) -> [T] {
+        func unique<T>(_ rows: some Sequence<T>, by url: KeyPath<T, URL>) -> [T] {
             var matches: [T] = []
             for row in rows where shown.insert(destination(row[keyPath: url])).inserted {
                 matches.append(row)
@@ -97,15 +98,35 @@ public enum CommandBarResult: Equatable {
     public static func closedTabs(
         matching query: String, in archive: [ArchivedTab], profileID: UUID
     ) -> [AvenTab] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var seen = Set<URL>()
-        return archive.reversed().filter {
-            $0.profileID == profileID
-                && (text.isEmpty
-                    || $0.tab.displayTitle.localizedCaseInsensitiveContains(text)
-                    || $0.tab.title.localizedCaseInsensitiveContains(text)
-                    || $0.tab.url.absoluteString.localizedCaseInsensitiveContains(text))
-                && seen.insert($0.tab.url).inserted
+        return closedTabCandidates(matching: query, in: archive, profileID: profileID).filter {
+            seen.insert($0.url).inserted
+        }
+    }
+
+    /// Let the destination merger stop after five *distinct* results, after
+    /// excluding open tabs, history, tiles and equivalent tracking URLs.
+    package static func closedTabCandidates(
+        matching query: String, in archive: [ArchivedTab], profileID: UUID
+    ) -> some Sequence<AvenTab> {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Avoid rebuilding locale and range options for each archived field
+        // on Darwin. Preserve localized, case-insensitive substring matching.
+        func contains(_ value: String) -> Bool {
+            #if canImport(Darwin)
+                return (value as NSString).localizedCaseInsensitiveContains(text)
+            #else
+                return value.localizedCaseInsensitiveContains(text)
+            #endif
+        }
+        return archive.reversed().lazy.filter { entry in
+            guard entry.profileID == profileID else { return false }
+            if text.isEmpty { return true }
+            let tab = entry.tab
+            if contains(tab.title) { return true }
+            let display = tab.displayTitle
+            return (display != tab.title && contains(display))
+                || contains(tab.url.absoluteString)
         }.map(\.tab)
     }
 }

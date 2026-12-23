@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <libproc.h>
+#include <sys/resource.h>
 #import <SecurityInterface/SFCertificatePanel.h>
 #import <SecurityInterface/SFCertificateView.h>
 #include <cmath>
@@ -115,6 +116,7 @@
 #include "chrome/browser/ui/login/login_handler.h"
 #include "components/password_manager/core/browser/http_auth_observer.h"
 #include "components/url_formatter/elide_url.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/search_engines/template_url_service.h"
@@ -143,6 +145,8 @@
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/peer_connection_tracker_host_observer.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "ui/compositor/compositor.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/navigation_throttle.h"
@@ -279,6 +283,10 @@ class AvenDownloads;
   void (^_closeCompletion)(BOOL);
   BOOL _closing;
   BOOL _visible;
+  BOOL _releasedPresentation;
+  NSTimeInterval _hiddenSince;
+  BOOL _deferredTrim;
+  BOOL _trimmedSpares;
   uint64_t _extensionFocusOrder;
   BOOL _accessLocked;
   BOOL _audioMutedBeforeLock;
@@ -324,6 +332,8 @@ class AvenDownloads;
 - (void)endContentFullscreen;
 - (void)exitContentFullscreen:(id)sender;
 - (void)updatePresentationRetention;
+- (void)trimHiddenPresentationKeepingFrame:(BOOL)keepFrame;
+- (void)presentationHostDetached;
 @end
 
 @interface AVPageNativeHost : NSView
@@ -350,6 +360,8 @@ class AvenDownloads;
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   [self.page layoutContent];
+  if (!self.window)
+    [self.page presentationHostDetached];
 }
 @end
 
@@ -482,10 +494,16 @@ struct AvenNativeRequest {
   BOOL _reportedDebugging;
   BOOL _reportedDebuggingAllowed;
   NSString* _reportedDebuggingAddress;
-  NSTimer* _pipTimer;
+  BOOL _visibilityUpdatePending;
+  PrefChangeRegistrar _debuggingPreferences;
+  NSTimer* _debuggingTimer;
+  NSTimer* _presentationTimer;
+  dispatch_source_t _memoryPressure;
 }
 @property(nonatomic, weak) id<AVEngineEvents> eventSink;
 - (void)reportDebuggingState;
+- (void)schedulePresentationTrim:(NSTimeInterval)delay;
+- (void)trimPresentationsUnderPressure:(BOOL)pressure;
 - (AVPageImpl*)adoptContents:(std::unique_ptr<content::WebContents>)contents
                      profile:(NSString*)profileID
                       opener:(NSString*)opener
@@ -723,6 +741,9 @@ class PageDelegate : public content::WebContentsObserver,
     return aven::HasMediaAction(web_contents(), action);
   }
   void CancelDialogsForLock() { dialogs_.CancelDialogs(web_contents(), true); }
+  bool HasActiveMedia() const {
+    return aven::HasActiveMedia(web_contents(), playback_.playing());
+  }
   bool IsMeeting() const {
     return aven::IsMediaMeeting(web_contents(), playback_.playing(),
                                 connections_);
@@ -872,6 +893,14 @@ class PageDelegate : public content::WebContentsObserver,
     aven::DeferPictureExit(web_contents());
   }
   void MediaPictureInPictureChanged(bool active) override {
+    // Automatic entry can finish after the user has already returned.
+    // Wait until Chromium has finished updating its PiP controller.
+    if (active && page_->_pipAutomatic) {
+      __weak AVPageImpl* weakPage = page_;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakPage updatePictureInPicture];
+      });
+    }
     if (!active && page_->_pipBackground)
       page_->_pipDismissed = YES;
     [page_ notifyChange];
@@ -1481,6 +1510,7 @@ class PageDelegate : public content::WebContentsObserver,
 - (void)invalidate {
   if (!_contents)
     return;
+  _hiddenSince = 0;
   _closing = YES;
   [self endContentFullscreen];
   [self cancelPasswordPrompt];
@@ -1557,6 +1587,14 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (void)captureScreenshotInRegion:(NSRect)region
                        completion:(void (^)(NSImage*))completion {
+  [self copyRegion:region preview:NO completion:completion];
+}
+- (void)captureTabPreview:(void (^)(NSImage*))completion {
+  [self copyRegion:NSMakeRect(0, 0, 1, 1) preview:YES completion:completion];
+}
+- (void)copyRegion:(NSRect)region
+           preview:(BOOL)preview
+        completion:(void (^)(NSImage*))completion {
   auto screenshots_disabled = [](const PrefService* prefs) {
     return prefs && prefs->FindPreference(prefs::kDisableScreenshots) &&
            prefs->GetBoolean(prefs::kDisableScreenshots);
@@ -1588,9 +1626,12 @@ class PageDelegate : public content::WebContentsObserver,
     completion(nil);
     return;
   }
-  const float scale =
-      std::min(view->GetDeviceScaleFactor(),
-               4096.f / std::max(source.width(), source.height()));
+  // Scale Gallery readback at the compositor. Full screenshots retain the
+  // normal device scale and capture limit.
+  const float limit =
+      preview ? std::min(480.f / source.width(), 320.f / source.height())
+              : 4096.f / std::max(source.width(), source.height());
+  const float scale = std::min(view->GetDeviceScaleFactor(), limit);
   const auto document = _contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
   view->CopyFromSurface(
       source, gfx::ScaleToCeiledSize(source.size(), scale), base::Seconds(3),
@@ -1670,6 +1711,52 @@ class PageDelegate : public content::WebContentsObserver,
   if (existing && !existing->IsDocked())
     [self showPendingDevToolsPanel:existing->GetDevToolsWebContents()];
 }
+- (void)presentationHostDetached {
+  if (_hiddenSince && !_releasedPresentation && !_closing)
+    [_engine schedulePresentationTrim:1];
+}
+- (void)trimHiddenPresentationKeepingFrame:(BOOL)keepFrame {
+  // Only touch a hidden presentation. Leave the document and its JS alive.
+  if (!_contents || _visible || _accessLocked || _closing || _linkPreview ||
+      _contents->GetVisibility() != content::Visibility::HIDDEN ||
+      !_nativeHost.hidden)
+    return;
+  if (_contents->IsBeingCaptured() || _delegate->HasActiveMedia() ||
+      self.audible || self.pictureInPicture || _fullscreenHost) {
+    _deferredTrim = YES;
+    return;
+  }
+  auto* view = static_cast<content::RenderWidgetHostViewMac*>(
+      _contents->GetRenderWidgetHostView());
+  auto* compositor = view ? view->BrowserCompositor() : nullptr;
+  if (!compositor || compositor->DelegatedFrameHostIsVisible())
+    return;
+  _deferredTrim = NO;
+  if (keepFrame) {
+    if (!_trimmedSpares && compositor->HasSuspendedDisplay()) {
+      compositor->GetCompositor()->TrimSuspendedDisplay();
+      _trimmedSpares = YES;
+    }
+    return;
+  }
+  _releasedPresentation = YES;
+  [self updatePresentationRetention];
+  auto* host = compositor->GetDelegatedFrameHost();
+  if (!host || !host->HasSavedFrame())
+    return;
+  // Evict through Viz, including any embedded and pre-navigation surfaces.
+  // Simply detaching the Mac compositor leaves the saved frame allocated.
+  viz::FrameEvictorClient* client = host;
+  auto ids = view->CollectSurfaceIdsForEviction();
+  auto current = client->GetCurrentSurfaceId();
+  if (ids.empty() && current.is_valid())
+    ids.push_back(current);
+  auto previous = client->GetPreNavigationSurfaceId();
+  if (previous.is_valid())
+    ids.push_back(previous);
+  std::ranges::sort(ids);
+  client->EvictDelegatedFrame(ids);
+}
 - (void)updatePresentationRetention {
   if (!_contents)
     return;
@@ -1677,7 +1764,7 @@ class PageDelegate : public content::WebContentsObserver,
       _contents->GetRenderWidgetHostView());
   if (view && view->BrowserCompositor())
     view->BrowserCompositor()->SetPreserveCompositorOnHide(
-        !_linkPreview && _nativeHost.window &&
+        !_releasedPresentation && !_linkPreview && _nativeHost.window &&
         _contents->GetNativeView().GetNativeNSView().window ==
             _nativeHost.window &&
         !_accessLocked && !_closing);
@@ -2108,6 +2195,11 @@ class PageDelegate : public content::WebContentsObserver,
   return _failure;
 }
 - (void)notifyChange {
+  if (_deferredTrim && !_visible && !_closing && !_accessLocked) {
+    // Revisit a skipped page on media/capture changes, outside its callback.
+    _deferredTrim = NO;
+    [_engine schedulePresentationTrim:1];
+  }
   [_engine.eventSink pageDidChange:_identifier];
 }
 - (void)loadLinkPreview:(NSURL*)URL {
@@ -2332,6 +2424,26 @@ class PageDelegate : public content::WebContentsObserver,
     return;
   }
   visible = visible && !_accessLocked;
+  // Each selection reconciles every page. A hidden tab that has already
+  // completed this transition needs neither a second WasHidden nor a layout.
+  // Keep window attachment and automatic PiP eligibility up to date.
+  if (!visible && !_visible && _hiddenSince && !_accessLocked && !_closing &&
+      !_fullscreenHost && !_devTools && _nativeHost.hidden &&
+      _contents->GetNativeView().GetNativeNSView().hidden &&
+      _contents->GetVisibility() == content::Visibility::HIDDEN) {
+    [self updatePresentationRetention];
+    [self updatePictureInPicture];
+    return;
+  }
+  if (visible || _accessLocked || _closing) {
+    _hiddenSince = 0;
+    _trimmedSpares = NO;
+    _deferredTrim = NO;
+    _releasedPresentation = NO;
+  } else if (_visible && !_linkPreview) {
+    _hiddenSince = NSProcessInfo.processInfo.systemUptime;
+    [_engine schedulePresentationTrim:15];
+  }
   _visible = visible;
   if (!visible)
     [self exitContentFullscreen:nil];
@@ -2641,6 +2753,19 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     _pages = [[NSMutableDictionary alloc] init];
     _networks = [[AVSpaceNetworks alloc] init];
     [_networks registerRegularContext];
+    __weak AVEngineImpl* weakOwner = self;
+    _memoryPressure = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+        dispatch_get_main_queue());
+    dispatch_source_set_event_handler(_memoryPressure, ^{
+      AVEngineImpl* owner = weakOwner;
+      if (!owner || owner->_shuttingDown)
+        return;
+      [owner trimPresentationsUnderPressure:YES];
+      [owner->_privateSession trimPresentationsUnderPressure:YES];
+    });
+    dispatch_resume(_memoryPressure);
     __weak AVEngineImpl* networkOwner = self;
     _networks.events = ^{ return networkOwner.eventSink; };
     _networks.allowsProfile = ^BOOL(NSString* identifier) { return [networkOwner canLoadProfile:identifier]; };
@@ -2648,29 +2773,156 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     if (prefs &&
         !prefs->IsManagedPreference(prefs::kDevToolsRemoteDebuggingEnabled))
       prefs->SetBoolean(prefs::kDevToolsRemoteDebuggingEnabled, false);
-    __weak AVEngineImpl* weak_self = self;
-    _pipTimer = [NSTimer
-        scheduledTimerWithTimeInterval:0.5
-                               repeats:YES
-                                 block:^(NSTimer*) {
-                                   AVEngineImpl* engine = weak_self;
-                                   if (engine) {
-                                     [engine reportDebuggingState];
-                                     for (AVPageImpl* page in engine->_pages
-                                              .allValues)
-                                       [page updatePictureInPicture];
-                                     AVEngineImpl* private_engine =
-                                         engine->_privateSession;
-                                     if (private_engine) {
-                                       for (AVPageImpl* page in private_engine
-                                                ->_pages.allValues) {
-                                         [page updatePictureInPicture];
-                                       }
-                                     }
-                                   }
-                                 }];
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[
+           NSApplicationDidBecomeActiveNotification,
+           NSApplicationDidResignActiveNotification,
+           NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+           NSWindowDidMiniaturizeNotification,
+           NSWindowDidDeminiaturizeNotification
+         ]) {
+      [center addObserver:self
+                 selector:@selector(presentationDidChange:)
+                     name:name
+                   object:nil];
+    }
+    if (prefs) {
+      _debuggingPreferences.Init(prefs);
+      __weak AVEngineImpl* weakEngine = self;
+      auto changed = base::BindRepeating(^{
+        [weakEngine reportDebuggingState];
+      });
+      _debuggingPreferences.Add(prefs::kDevToolsRemoteDebuggingAllowed,
+                                changed);
+      _debuggingPreferences.Add(prefs::kDevToolsRemoteDebuggingEnabled,
+                                changed);
+      [self reportDebuggingState];
+    }
   }
   return self;
+}
+- (void)schedulePresentationTrim:(NSTimeInterval)delay {
+  if (_shuttingDown ||
+      (_presentationTimer &&
+       _presentationTimer.fireDate.timeIntervalSinceNow <= delay))
+    return;
+  [_presentationTimer invalidate];
+  __weak AVEngineImpl* weakOwner = self;
+  _presentationTimer = [NSTimer
+      scheduledTimerWithTimeInterval:delay
+                             repeats:NO
+                               block:^(NSTimer* timer) {
+                                 AVEngineImpl* owner = weakOwner;
+                                 if (!owner ||
+                                     owner->_presentationTimer != timer)
+                                   return;
+                                 owner->_presentationTimer = nil;
+                                 [owner trimPresentationsUnderPressure:NO];
+                               }];
+  _presentationTimer.tolerance = std::min(2.0, delay / 4);
+}
+- (void)trimPresentationsUnderPressure:(BOOL)pressure {
+  if (_shuttingDown)
+    return;
+  // One pass off the selection path. Newest hidden tabs in each window
+  // retain their own suspended compositor, even across Space changes.
+  NSArray<AVPageImpl*>* pages =
+      [_pages.allValues sortedArrayUsingComparator:^NSComparisonResult(
+                            AVPageImpl* a, AVPageImpl* b) {
+        if (a->_hiddenSince == b->_hiddenSince)
+          return NSOrderedSame;
+        return a->_hiddenSince > b->_hiddenSince ? NSOrderedAscending
+                                                 : NSOrderedDescending;
+      }];
+  struct WindowBudget {
+    int frames = 0;
+    int64_t bytes = 0;
+  };
+  std::map<NSWindow*, WindowBudget> budgets;
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  NSTimeInterval next = 0;
+  for (AVPageImpl* page in pages) {
+    if (!page->_contents || page->_accessLocked || page->_closing ||
+        page->_linkPreview)
+      continue;
+    const bool candidate =
+        page->_hiddenSince && !page->_releasedPresentation && !page->_visible;
+    // Opt-in diagnostics only. A renderer can serve several tabs. Record
+    // the same PID on each owner, never sum their footprints as tab costs.
+    const bool diagnose =
+        VLOG_IS_ON(1) && !_privateProfile &&
+        !_encryptedProfiles.contains(ProfileStorageKey(page->_profileID));
+    if (!candidate && !diagnose)
+      continue;
+    NSWindow* window = page->_nativeHost.window;
+    auto* view = static_cast<content::RenderWidgetHostViewMac*>(
+        page->_contents->GetRenderWidgetHostView());
+    auto* compositor = view ? view->BrowserCompositor() : nullptr;
+    if (diagnose) {
+      auto* frame = page->_contents->GetPrimaryMainFrame();
+      if (frame && frame->IsRenderFrameLive()) {
+        const auto& process = frame->GetProcess()->GetProcess();
+        if (process.IsValid()) {
+          struct rusage_info_v4 usage = {};
+          const bool sampled =
+              proc_pid_rusage(process.Pid(), RUSAGE_INFO_V4,
+                              reinterpret_cast<rusage_info_t*>(&usage)) == 0;
+          VLOG(1) << "AvenTab tab=" << base::SysNSStringToUTF8(page.identifier)
+                  << " window=" << window.windowNumber
+                  << " visible=" << !!page->_visible << " pid=" << process.Pid()
+                  << " footprint=" << (sampled ? usage.ri_phys_footprint : 0)
+                  << " sink="
+                  << (compositor ? compositor->GetRootFrameSinkId().ToString()
+                                 : "none");
+        }
+      }
+    }
+    if (!candidate)
+      continue;
+    auto& budget = budgets[window];
+    bool keep = false;
+    if (window && PageCompositorHasFrame(compositor) &&
+        compositor->GetDelegatedFrameHost()->HasSavedFrame()) {
+      const auto pixels = compositor->GetLastCALayerParams()->pixel_size;
+      budget.bytes += 4LL * pixels.width() * pixels.height();
+      // Keep recent returns ready regardless of idle time. Under pressure,
+      // only protect the two most recent usable frames in each window.
+      ++budget.frames;
+      keep = budget.frames <= 2 || (!pressure && budget.frames <= 5 &&
+                                    budget.bytes <= 96 * 1024 * 1024);
+      if (keep && page->_trimmedSpares)
+        continue;
+    }
+    // A short burst of switches may temporarily exceed the window budget.
+    NSTimeInterval remaining = 15 - (now - page->_hiddenSince);
+    if (pressure || remaining <= 0) {
+      [page trimHiddenPresentationKeepingFrame:keep];
+    } else if (!next || remaining < next) {
+      next = remaining;
+    }
+  }
+  if (next)
+    [self schedulePresentationTrim:std::max(1.0, next)];
+}
+- (void)presentationDidChange:(NSNotification*)notification {
+  // Becoming key and becoming active can arrive in either order.
+  if (_visibilityUpdatePending || _shuttingDown)
+    return;
+  _visibilityUpdatePending = YES;
+  __weak AVEngineImpl* weakEngine = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    AVEngineImpl* engine = weakEngine;
+    if (!engine || engine->_shuttingDown)
+      return;
+    engine->_visibilityUpdatePending = NO;
+    for (AVPageImpl* page in engine->_pages.allValues)
+      [page updatePictureInPicture];
+    AVEngineImpl* privateEngine = engine->_privateSession;
+    if (privateEngine) {
+      for (AVPageImpl* page in privateEngine->_pages.allValues)
+        [page updatePictureInPicture];
+    }
+  });
 }
 - (instancetype)initWithPrivateProfile:(Profile*)profile
                             identifier:(NSString*)identifier
@@ -3017,6 +3269,19 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
 }
 - (void)reportDebuggingState {
   BOOL enabled = self.remoteDebuggingEnabled;
+  // The server address is assigned asynchronously, without a pref change.
+  if (enabled && !_debuggingTimer && !_shuttingDown) {
+    __weak AVEngineImpl* weakEngine = self;
+    _debuggingTimer =
+        [NSTimer scheduledTimerWithTimeInterval:0.5
+                                        repeats:YES
+                                          block:^(NSTimer*) {
+                                            [weakEngine reportDebuggingState];
+                                          }];
+  } else if (!enabled) {
+    [_debuggingTimer invalidate];
+    _debuggingTimer = nil;
+  }
   BOOL allowed = self.remoteDebuggingAllowed;
   NSString* address = self.remoteDebuggingAddress;
   if (enabled == _reportedDebugging && allowed == _reportedDebuggingAllowed &&
@@ -4367,11 +4632,19 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     self.remoteDebuggingEnabled = NO;
   }
   _shuttingDown = YES;
+  if (_memoryPressure) {
+    dispatch_source_cancel(_memoryPressure);
+    _memoryPressure = nil;
+  }
+  [_presentationTimer invalidate];
+  _presentationTimer = nil;
   [_networks shutdown];
   _networkRequests.clear();
   _historyTasks.TryCancelAll();
-  [_pipTimer invalidate];
-  _pipTimer = nil;
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  _debuggingPreferences.Reset();
+  [_debuggingTimer invalidate];
+  _debuggingTimer = nil;
   _eventSink = nil;
   for (AVPDFPreviewImpl* preview in _pdfPreviews.allObjects)
     [preview close];

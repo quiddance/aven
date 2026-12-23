@@ -43,6 +43,7 @@ public final class LiveFolders: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshDue() }
         }
+        timer?.tolerance = 3
         refreshDue()
     }
 
@@ -116,19 +117,25 @@ public final class LiveFolders: ObservableObject {
                 discoveries[key] = (
                     ticket, space.profileID, space.id, tab.id,
                     Task { [weak self, weak page] in
-                        guard let self, let page else { return }
+                        guard let self else { return }
                         defer { if self.discoveries[key]?.id == ticket { self.discoveries[key] = nil } }
-                        guard let snapshot = try? await store.smartPages.snapshot(page), snapshot.signedIn == true,
-                            !snapshot.signedOut,
-                            snapshot.url == address, snapshot.account?.isEmpty == false, !Task.isCancelled,
-                            self.discoveries[key]?.id == ticket,
-                            store.liveFolderPreferences(space.profileID).automaticConnections != false,
-                            store.liveFolderPreferences(space.profileID).automaticRefresh,
-                            !store.isSpaceLocked(space.id), store.profile(forTab: tab.id) == space.profileID,
-                            store.engineOwner.pages[tab.id] === page, page.committedURL == address,
-                            let current = store.workspace.spaces.first(where: { $0.id == space.id }),
-                            current.profileID == space.profileID,
-                            !current.folders.contains(where: { $0.live?.service == configured.service })
+                        guard let page else { return }
+                        @MainActor func canDiscover() -> Bool {
+                            let preferences = store.liveFolderPreferences(space.profileID)
+                            guard !Task.isCancelled, self.discoveries[key]?.id == ticket,
+                                preferences.automaticConnections != false, preferences.automaticRefresh,
+                                !store.isSpaceLocked(space.id), store.profile(forTab: tab.id) == space.profileID,
+                                store.engineOwner.pages[tab.id] === page, !page.accessLocked, !page.loading,
+                                page.committedURL == address,
+                                let current = store.workspace.spaces.first(where: { $0.id == space.id }),
+                                current.profileID == space.profileID
+                            else { return false }
+                            return !current.folders.contains(where: { $0.live?.service == configured.service })
+                        }
+                        // Both the queued start and the snapshot callback can outlive consent.
+                        guard canDiscover(), let snapshot = try? await store.smartPages.snapshot(page),
+                            canDiscover(), snapshot.signedIn == true, !snapshot.signedOut,
+                            snapshot.url == address, snapshot.account?.isEmpty == false
                         else { return }
                         if let saved = store.profilePreferences(space.profileID).liveFolderSources.first(where: {
                             $0.service == configured.service

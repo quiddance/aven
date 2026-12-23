@@ -159,6 +159,7 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+- (void)captureTabPreview:(void (^)(NSImage* _Nullable image))completion;
 @property(nonatomic, readonly) BOOL capturingCamera;
 @property(nonatomic, readonly) BOOL capturingMicrophone;
 @property(nonatomic, readonly, nullable) id<AVPDFController> pdfController;

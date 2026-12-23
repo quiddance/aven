@@ -58,6 +58,7 @@ public final class DownloadStore: ObservableObject {
     private var search: Task<Void, Never>?
     private var reconcile: Task<Void, Never>?
     private var queries = DownloadQueries()
+    private var directoryRequest = UUID()
     private var watchedDirectories = Set<String>()
     private var activation: NSObjectProtocol?
     private var excludedProfiles = Set<UUID>()
@@ -86,6 +87,7 @@ public final class DownloadStore: ObservableObject {
         protectedDirectories[profile] = directory
     }
     func closeProtectedProfile(_ profile: UUID) async {
+        directoryRequest = UUID()
         if let directory = protectedDirectories.removeValue(forKey: profile) {
             watchedDirectories = watchedDirectories.filter {
                 !$0.hasPrefix(directory.path + "/") && $0 != directory.path
@@ -96,6 +98,7 @@ public final class DownloadStore: ObservableObject {
         live = live.filter { $0.value.profile != profile }
         _ = queries.reset()
         await index?.close(profile)
+        await watcher?.finishPendingChanges()
     }
     func releaseProtectedProfile(_ profile: UUID, directory: URL) async throws {
         guard let index else { throw SpaceStorageError.unavailable }
@@ -130,10 +133,6 @@ public final class DownloadStore: ObservableObject {
         guard !protectedProfiles.contains(record.profile) || protectedDirectories[record.profile] != nil else { return }
         if selection?.id == record.id, record.blocked { selection = record }
         updates[record.id] = record
-        if !record.path.isEmpty {
-            let directory = URL(fileURLWithPath: record.path).deletingLastPathComponent().path
-            if watchedDirectories.insert(directory).inserted { watcher?.watch(Array(watchedDirectories)) }
-        }
         if record.state == .running { live[record.id] = record } else { live.removeValue(forKey: record.id) }
         active = live.values.filter { !excludedProfiles.contains($0.profile) }.sorted { $0.started < $1.started }
         guard flush == nil else { return }
@@ -141,15 +140,31 @@ public final class DownloadStore: ObservableObject {
             try? await Task.sleep(for: .milliseconds(150))
             guard let self else { return }
             let records = Array(self.updates.values); self.updates.removeAll(); self.flush = nil
-            do { try await self.index?.upsert(records); await self.refreshAuxiliary(); self.reload(reset: false) }
-            catch { self.failure = error.localizedDescription }
+            do {
+                try await self.index?.upsert(records)
+                // Publish a watch only after its record is durable. A concurrent
+                // removal can otherwise replace the watch with an older index.
+                let refresh = records.contains {
+                    guard !$0.path.isEmpty else { return false }
+                    let parent = URL(fileURLWithPath: $0.path).deletingLastPathComponent()
+                    return !self.watchedDirectories.contains(parent.path)
+                }
+                await self.refreshAuxiliary(refreshDirectories: refresh)
+                self.reload(reset: false)
+            } catch { self.failure = error.localizedDescription }
         }
     }
     public func remove(_ id: String) {
         if selection?.id == id { selection = nil }
         updates.removeValue(forKey: id); live.removeValue(forKey: id)
         active = live.values.filter { !excludedProfiles.contains($0.profile) }.sorted { $0.started < $1.started }
-        Task { do { try await index?.remove(id); await refreshAuxiliary(); reload(reset: false) } catch { failure = error.localizedDescription } }
+        Task {
+            do {
+                try await index?.remove(id)
+                await refreshAuxiliary(refreshDirectories: true)
+                reload(reset: false)
+            } catch { failure = error.localizedDescription }
+        }
     }
     public func saveScreenshot(_ png: Data, profile: UUID, host: String?, directory requestedDirectory: URL)
         async throws
@@ -226,6 +241,16 @@ public final class DownloadStore: ObservableObject {
     }
     private func refreshAuxiliary(refreshDirectories: Bool = false) async {
         do {
+            if refreshDirectories, let watcher {
+                // List filters do not affect file monitoring. Only another
+                // directory query or a protected profile close supersedes it.
+                let request = UUID()
+                directoryRequest = request
+                let directories = try await index?.directories() ?? []
+                guard !Task.isCancelled, request == directoryRequest else { return }
+                watchedDirectories = Set(directories)
+                watcher.watch(directories)
+            }
             let token = queries.revision
             let recent = try await index?.recent(excluding: excludedProfiles) ?? []
             guard queries.isCurrent(token) else { return }
@@ -238,10 +263,6 @@ public final class DownloadStore: ObservableObject {
             if let id = selection?.id {
                 let updated = try await index?.record(id)
                 if !Task.isCancelled, selection?.id == id { selection = updated }
-            }
-            if refreshDirectories {
-                watchedDirectories = Set(try await index?.directories() ?? [])
-                watcher?.watch(Array(watchedDirectories))
             }
         } catch { failure = error.localizedDescription }
     }
