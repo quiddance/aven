@@ -628,6 +628,7 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string&,
       const std::string& expected_version) const;
+  virtual bool ApplicationRestartReady() const;
   virtual void CommitBrowserUpdateAtShutdown();
   Desktop* ApplicationPrimaryOwner() const;
   std::optional<SiteStylesCore> GetSiteStylesCore() const;

@@ -14,12 +14,14 @@ ROOT = Path(__file__).resolve().parents[3]
 def main(source_path: Path | None = None) -> None:
     source = (source_path or ROOT / "platforms/windows/WinUI/AvenView.h").read_text()
     method = body(source, "  bool SetApplicationQuit(")
+    message = body((ROOT / "platforms/windows/WinUI/QuitConfirmation.h").read_text(), "static std::wstring Message(")
     start = source.index("    const bool page_visible =")
     visibility = source[start : source.index(";", start) + 1]
     harness = (
         r"""
 #include <cassert>
 #include <memory>
+#include <string>
 #include "ACTUAL_KEY"
 using aven::PreparedCloseKey;
 struct Component {
@@ -53,7 +55,15 @@ ACTUAL_VISIBILITY
   }
 ACTUAL_METHOD
 };
+ACTUAL_MESSAGE
 int main() {
+  for (bool restore : {false, true}) {
+    for (bool private_open : {false, true}) {
+      const auto text = Message(restore, private_open);
+      assert((text.find(L"clears the private session") != text.npos) == private_open);
+      assert((text.find(L"will not be restored") != text.npos) == !restore);
+    }
+  }
   const PreparedCloseKey ticket{1, 7};
   for (int refusing = 0; refusing != 3; ++refusing) {
     View view;
@@ -81,6 +91,7 @@ int main() {
 }
 """.replace("ACTUAL_KEY", str(ROOT / "platforms/desktop/chromium/prepared_close.h"))
         .replace("ACTUAL_METHOD", method)
+        .replace("ACTUAL_MESSAGE", message)
         .replace("ACTUAL_VISIBILITY", visibility)
     )
     with tempfile.TemporaryDirectory(prefix="aven-quit-ui-") as directory:

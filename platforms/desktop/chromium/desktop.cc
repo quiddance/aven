@@ -16235,7 +16235,7 @@ bool Desktop::CollectApplicationQuitParticipants(
     return false;
   const auto owner = weak_.GetWeakPtr();
   result.push_back({{reinterpret_cast<uintptr_t>(this), generation, 0},
-                    0,
+                    std::nullopt,
                     IsRegularChild() ? 3u : 4u,
                     base::BindRepeating(
                         [](base::WeakPtr<Desktop> owner, PreparedCloseKey key,
@@ -17086,6 +17086,10 @@ std::optional<SiteStylesCore> Desktop::GetSiteStylesCore() const {
 
 void Desktop::ConfigureSiteStylePage(content::WebContents*,
                                      base::RepeatingCallback<bool()>) {}
+
+bool Desktop::ApplicationRestartReady() const {
+  return false;
+}
 
 void Desktop::CommitBrowserUpdateAtShutdown() {}
 
