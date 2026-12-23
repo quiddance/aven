@@ -837,6 +837,14 @@ enum AvenCoreSelectedCloseAction {
   AVEN_SELECTED_CLOSE_TAB,
 };
 
+// Read-only session relationship. A null window denotes the primary.
+// Returns 1 only for the exact link-created child and its current opener.
+// The caller must also check both live pages before requesting close.
+int32_t aven_core_workspace_matches_opener(AvenCoreWorkspaceHandle workspace,
+                                           AvenCoreRegularWindowHandle window,
+                                           const char* tab_id,
+                                           const char* opener_id);
+
 // Optional read-only Core close policy. A null child uses the primary. Supply
 // its exact currently selected tab, or null for no selection. Flags are 0/1.
 // A missing handle, mismatched live child/selection or retired snapshot returns

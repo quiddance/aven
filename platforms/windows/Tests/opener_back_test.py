@@ -55,6 +55,7 @@ namespace content {
 struct WebContents {
   void*owner=nullptr;bool destroyed=false,accessible=true;int frame=1;
   Controller controller;TabState state;
+  int profile=1;int GetBrowserContext(){return profile;}
   void*GetDelegate(){return owner;}bool IsBeingDestroyed(){return destroyed;}
   Controller&GetController(){return controller;}
   int*GetPrimaryMainFrame(){return &frame;}
@@ -64,6 +65,10 @@ struct WebContents {
 TabState*TabState::Get(content::WebContents*p){return &p->state;}
 constexpr int AVEN_SELECTED_CLOSE_TAB=1;
 struct Workspace {int action=AVEN_SELECTED_CLOSE_TAB;
+  bool matches=true;
+  bool MatchesOpener(int*,const std::string&tab,const std::string&parent){
+    return matches&&tab=="child"&&parent=="parent";
+  }
   int SelectedCloseAction(int*,const std::string&,bool,bool){return action;}};
 struct Desktop {
   content::WebContents child,opener;
@@ -75,7 +80,7 @@ struct Desktop {
   bool foreground=true,command=false,ready=true,close_accepted=true;
   int closes=0;
   struct Factory{bool GetWeakPtr(){return true;}}weak_;
-  Desktop(){child.owner=opener.owner=this;child.state.back_opener={&opener};}
+  Desktop(){opener.state.id="parent";child.owner=opener.owner=this;child.state.back_opener={&opener};}
   bool InActiveSpace(content::WebContents*p)const{return p->owner==this&&p->state.space_id=="space";}
   bool IsWorkspacePageAccessible(content::WebContents*p)const{return p->accessible;}
   bool CanTraversePageFocus()const{return ready&&tab_closes_.empty();}
@@ -103,6 +108,11 @@ int main(){
   refused([](auto&x){x.child.state.back_opener.reset();});
   refused([](auto&x){x.child.state.back_opener={&x.child};});
   refused([](auto&x){x.opener.destroyed=true;});
+  refused([](auto&x){x.opener.profile=2;});
+  refused([](auto&x){x.swift_workspace_->matches=false;});
+  refused([](auto&x){x.opener.state.id="replacement";});
+  Desktop moved;moved.BackToOpener();moved.swift_workspace_->matches=false;
+  assert(!moved.IsCurrentSelectedClose(&moved.child));
   refused([](auto&x){x.opener.owner=nullptr;});
   refused([](auto&x){x.opener.state.space_id="other";});
   refused([](auto&x){x.opener.accessible=false;});
@@ -124,6 +134,100 @@ int main(){
   assert(normal.CanGoBack(&normal.child));
 }
 """.replace("ACTUAL", actual)
+
+    window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+    mouse = PEERS.method(window, "class OpenerMouseBack final")
+    source += r"""
+#include <utility>
+#include <functional>
+namespace blink {
+namespace mojom {
+enum class InputEventResultState {kConsumed,kNotConsumed,kIgnored,kNoConsumerExists,kUnknown};
+enum class InputEventResultSource {kMainThread};
+}
+struct WebInputEvent {
+  enum class Type {kMouseUp,kMouseDown};
+  Type type=Type::kMouseUp;
+  int timestamp=5;
+  Type GetType()const{return type;}
+  int TimeStamp()const{return timestamp;}
+};
+struct WebPointerProperties {enum class Button{kBack,kForward};};
+struct WebMouseEvent:WebInputEvent{
+  WebPointerProperties::Button button=WebPointerProperties::Button::kBack;
+};
+}
+namespace base {
+using TimeTicks=int;
+struct OnceClosure {
+  std::function<void()> callback;
+  void Reset(){callback={};}
+  operator bool()const{return bool(callback);}
+  void Run(){callback();}
+};
+template<class S,class O>struct ScopedMultiSourceObservation{
+  O*observer;
+  std::set<S*>sources;
+  bool IsObservingSource(S*s){return sources.contains(s);}
+  void AddObservation(S*s){assert(sources.insert(s).second);}
+  void RemoveObservation(S*s){assert(sources.erase(s));}
+  void RemoveAllObservations(){sources.clear();}
+};
+}
+namespace content {
+struct RenderWidgetHost{
+  struct InputEventObserver{
+    virtual void OnInputEventAck(const RenderWidgetHost&,blink::mojom::InputEventResultSource,
+          blink::mojom::InputEventResultState,const blink::WebInputEvent&)=0;
+  };
+};
+struct RenderWidgetHostObserver{virtual void RenderWidgetHostDestroyed(RenderWidgetHost*)=0;};
+struct RenderFrameHost;
+struct WeakDocumentPtr{
+  RenderFrameHost*frame=nullptr;
+  RenderFrameHost*AsRenderFrameHostIfValid()const{return frame;}
+};
+struct RenderFrameHost{
+  RenderWidgetHost widget;
+  WeakDocumentPtr GetWeakDocumentPtr(){return {this};}
+  RenderWidgetHost*GetRenderWidgetHost(){return &widget;}
+  template<class F>void ForEachRenderFrameHost(F f){f(this);f(this);}
+};
+struct MousePage{
+  RenderFrameHost frame,other;
+  RenderFrameHost*current=&frame;
+  base::WeakPtr<MousePage>GetWeakPtr(){return {this};}
+  RenderFrameHost*GetPrimaryMainFrame(){return current;}
+};
+}
+ACTUAL_MOUSE;
+int TestMouse(){
+  OpenerMouseBack mouse;
+  content::MousePage page,other;
+  int count=0;
+  auto release=[&](content::MousePage&p){mouse.Release(p,5,{[&]{count++;}});};
+  using State=blink::mojom::InputEventResultState;
+  blink::WebMouseEvent event;
+  auto ack=[&](State result){
+    static_cast<content::RenderWidgetHost::InputEventObserver&>(mouse).OnInputEventAck(
+      page.frame.widget,blink::mojom::InputEventResultSource::kMainThread,result,event);
+  };
+  release(page);ack(State::kNotConsumed);assert(!count);
+  mouse.Press(page);release(other);ack(State::kNotConsumed);assert(!count);
+  mouse.Press(page);page.current=&page.other;release(page);ack(State::kNotConsumed);assert(!count);
+  for(auto result:{State::kConsumed,State::kUnknown,State::kIgnored,State::kNoConsumerExists}){
+    mouse.Press(page);release(page);ack(result);ack(State::kNotConsumed);assert(!count);
+  }
+  mouse.Press(page);release(page);event.timestamp=4;ack(State::kNotConsumed);assert(!count);
+  event.timestamp=5;event.button=blink::WebPointerProperties::Button::kForward;
+  ack(State::kNotConsumed);assert(!count);
+  event.button=blink::WebPointerProperties::Button::kBack;
+  ack(State::kNotConsumed);ack(State::kNotConsumed);assert(count==1);
+  mouse.Press(page);release(page);mouse.Reset();ack(State::kNotConsumed);assert(count==1);
+  return 0;
+}
+""".replace("ACTUAL_MOUSE", mouse.replace("content::WebContents", "content::MousePage"))
+    source = source.replace("int main(){", "int TestMouse();\nint main(){TestMouse();")
     with tempfile.TemporaryDirectory(prefix="aven-opener-back-") as directory:
         path = Path(directory)
         (path / "test.cc").write_text(source)
