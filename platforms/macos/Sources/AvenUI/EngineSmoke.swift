@@ -3248,8 +3248,8 @@ final class EngineSmoke {
                 let point = CGPoint(x: destination.frame.midX, y: destination.frame.midY)
                 // Before Option is held the center of a loose pin offers grouping.
                 switch destination.cue?(incoming, point) {
-                case .splitRow(let plan): return plan.anchor == id
-                case .insertion(_, .pins, _, let group): return group == id
+                case .splitRow(let plan): return plan.anchor == id && store.tab(id)?.pinned != true
+                case .insertion(_, .pins, _, let group): return group == id && store.tab(id)?.pinned == true
                 default: return false
                 }
             }?.frame
