@@ -160,7 +160,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public private(set) var recentTabIndex = 0
     @Published public var librarySection: LibrarySection? {
         didSet {
-            if isPrivate && librarySection == .spaces {
+            if isPrivate && (librarySection == .spaces || librarySection == .folios) {
                 librarySection = oldValue
                 return
             }
@@ -184,6 +184,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public let downloads: DownloadStore
     public weak var downloadPDFController: AVPDFController?
     public let clipboard: ClipboardHistory
+    @Published package var selectedFolioID: UUID?
+    package let folios: FolioLibrary?
     public let mediaLibrary: MediaLibrary
     public let privateSpaces: PrivateSpaces
     var privateStorage: SpaceStorage?
@@ -220,7 +222,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private let stateURL: URL
     package let diagnostics: BrowserDiagnostics?
     public var workspaceURL: URL { stateURL }
-    private let pasteboard: NSPasteboard
+    package let pasteboard: NSPasteboard
     @Published private var pageCreation = PageCreationRequests()
     private var closeRequests = [UUID: PendingClose]()
     private var isShutDown = false
@@ -261,6 +263,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Aven/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
+        folios = privateProfile == nil ? (shared?.folios ?? FolioLibrary(workspace: self.stateURL)) : nil
         styleUpdates = shared?.styleUpdates ?? SiteStyleUpdates(cacheURL: privateProfile == nil ? directory.appendingPathComponent("site-styles-cache.json") : nil)
         downloads =
             shared?.downloads
@@ -454,7 +457,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func copyLink(_ id: UUID, format: BrowserCommand = .copyURL) {
-        guard [.copyURL, .copyMarkdown, .copyQuote].contains(format), let tab = tab(id) else { return }
+        guard [.copyURL, .copyMarkdown, .copyQuote].contains(format), let tab = tab(id), tab.folioID == nil else {
+            return
+        }
         copyLink(tab.url, title: tab.displayTitle, format: format)
     }
 
@@ -548,7 +553,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         let creation = engineOwner.pageCreation
         return Set(
             space.tabs.filter {
-                pages[$0.id] != nil || (creation.contains($0.id) && !creation.isDiscarded($0.id))
+                $0.folioID != nil || pages[$0.id] != nil || (creation.contains($0.id) && !creation.isDiscarded($0.id))
             }.map(\.id))
     }
 
@@ -891,8 +896,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         dismissFind(focusPage: false)
         setSidebarRevealed(false)
         if !browsingContentVisible { librarySection = nil }
-        commandBarEditsCurrentTab = editCurrent && selectedTab != nil
+        commandBarEditsCurrentTab = editCurrent && selectedTab != nil && selectedTab?.folioID == nil
         splitCommandSpace = addingSplit && canAddSplit ? space.id : nil
+        folios?.load()
         commandBarPresented = true
     }
 
@@ -1186,6 +1192,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func renameTab(_ id: UUID, name: String) {
+        if let folio = tab(id)?.folioID {
+            renameFolio(folio, title: name)
+            return
+        }
         guard tab(id) != nil else { return }
         if applyWorkspace({ $0.renameTab(id, name: name) }) { persist() }
     }
@@ -1218,7 +1228,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     @discardableResult
     public func duplicateTab(_ id: UUID) -> UUID? {
-        guard tab(id) != nil else { return nil }
+        guard let original = tab(id), original.folioID == nil else { return nil }
         let profile = tab(id).flatMap { websiteProfile(for: $0.url) }
         guard let copy = applyWorkspace({ $0.duplicateTab(id, websiteProfile: profile) }) else { return nil }
         selectTab(copy)
@@ -1228,6 +1238,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func openInSplit(_ id: UUID) {
         guard let owner = space(containingTab: id) else { return }
+        if selectedTab?.id == id && selectedTab?.folioID != nil {
+            showCommandBar(addingSplit: true)
+            return
+        }
         if owner.id != space.id { selectSpace(owner.id) }
         if selectedTab == nil { selectTab(id) }
         guard let selectedTab else { return }

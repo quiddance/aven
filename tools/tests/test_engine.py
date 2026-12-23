@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -14,6 +15,41 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("engine", Path(__file__).parents[1] / "engine.py")
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
+
+
+class CanvasDiscoveryTests(unittest.TestCase):
+    def testNativeCanvasRequiresMatchingEidosBesideOverride(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            canvas = Path(temporary) / "alternate"
+            with patch.dict(os.environ, {"AVEN_CANVAS_PATH": str(canvas)}):
+                with self.assertRaisesRegex(ValueError, "eidos-canvas"):
+                    engine.canvas_inputs()
+                gpu = canvas.parent / "eidos/crates/eidos-canvas"
+                (gpu / "apple").mkdir(parents=True)
+                (gpu / "apple/Package.swift").touch()
+                (gpu / "Cargo.toml").touch()
+                with self.assertRaisesRegex(ValueError, "native Eidos renderer"):
+                    engine.canvas_inputs()
+
+    def testStandaloneCanvasAndExplicitOverride(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ):
+            os.environ.pop("AVEN_CANVAS_PATH", None)
+            root = Path(temporary)
+            with patch.object(engine, "ROOT", root / "browser"):
+                old = root / "aven-services/canvas/render/src/folio.rs"
+                old.parent.mkdir(parents=True)
+                old.touch()
+                self.assertIsNone(engine.canvas_root())
+                canvas = root / "aven-canvas"
+                marker = canvas / "render/src/folio.rs"
+                marker.parent.mkdir(parents=True)
+                marker.touch()
+                self.assertEqual(engine.canvas_root(), canvas)
+                os.environ["AVEN_CANVAS_PATH"] = str(root / "alternate")
+                self.assertEqual(engine.canvas_root(), root / "alternate")
+                os.environ["AVEN_CANVAS_PATH"] = "relative"
+                with self.assertRaises(ValueError):
+                    engine.canvas_root()
 
 
 class UpdateVerificationTests(unittest.TestCase):
@@ -326,6 +362,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 patch.object(engine, "require_stopped"),
                 patch.object(engine, "stage_browser_branding") as branding,
                 patch.object(engine, "build_custos") as custos_build,
+                patch.object(engine, "build_canvas") as canvas_build,
                 patch.dict(sys.modules, {"vpn": (vpn := Mock())}),
                 patch.object(engine, "signing_targets", side_effect=targets),
                 patch.object(engine, "run", side_effect=run),
@@ -335,6 +372,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 unchanged = (library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes())
                 engine.develop(self.lock)
                 self.assertEqual(custos_build.call_count, 2)
+                self.assertEqual(canvas_build.call_count, 2)
                 self.assertEqual(vpn.stage.call_count, 2)
                 self.assertEqual((library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes()), unchanged)
                 self.assertEqual(sum(call[0] == "cp" for call in calls), 1)

@@ -276,6 +276,7 @@ class MacRunTests(unittest.TestCase):
             patch.object(RUN.engine, "inputs", return_value="inputs"),
             patch.object(RUN, "product_sources", return_value=sources) as source_inputs,
             patch.object(RUN.engine, "build_custos"),
+            patch.object(RUN.engine, "build_canvas") as build_canvas,
             patch.object(RUN.engine, "require_stopped"),
             patch.object(RUN.engine, "run", side_effect=run),
             patch.object(RUN.engine, "stage_swift_resources"),
@@ -290,6 +291,7 @@ class MacRunTests(unittest.TestCase):
             candidate = RUN.stage(base)
             ui = Path(candidate["app"]) / "Contents/Frameworks/AvenUI.dylib"
             helper = Path(candidate["app"]) / "Contents/Helpers/aven-vpn"
+            build_canvas.assert_called_once_with()
             build_vpn.assert_called_once_with()
             stage_helper.assert_called_once_with(Path(candidate["app"]), binary=binary / "aven-vpn")
             self.assertEqual(helper.read_text(), "fresh VPN")

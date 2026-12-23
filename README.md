@@ -159,6 +159,10 @@ python3 tools/preview.py
 open .local/AvenPreview.app
 ```
 
+For [local Folios](docs/UI_BEHAVIOR.md#local-folios-on-macos-development-candidate), place matching `aven-canvas` and `eidos` checkouts beside this checkout. The native renderer requires `eidos/crates/eidos-canvas` next to the canvas checkout, including when you override its path. Use Swift 6.2 or newer. See the [native editor guide](tools/folio-eidos/README.md). The macOS build and preview tools detect `../aven-canvas/render/src/folio.rs` or accept an absolute `AVEN_CANVAS_PATH` pointing at its root. They build its locked Rust static library before SwiftPM. Without the canvas checkout, Folios are hidden. The dedicated preview opens directly in Folios on its default isolated workspace. Production browser startup and custom preview workspace paths retain their regular entry flow.
+
+After building the preview, run `swift test --scratch-path .local/swift-build --filter Folio` on a Metal-capable Mac. The preview uses `.local/preview-workspace.json.folios/` for documents. Preserve this directory across preview rebuilds. For the floating [Eidos toolbar](tools/folio-eidos/README.md), place `eidos` beside this checkout before building the preview. Without Eidos, Folios use the SwiftUI fallback. See the [cross-platform design guide](docs/FOLIO_DESIGN.md).
+
 You can also run the Swift and tooling tests before syncing the engine.
 
 ```sh

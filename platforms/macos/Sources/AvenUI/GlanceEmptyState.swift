@@ -10,6 +10,12 @@ struct GlanceEmptyState: View {
 }
 
 struct PaperPlaneIllustration: View {
+    var body: some View { SkyIllustration(subject: .plane) }
+}
+
+struct SkyIllustration: View {
+    enum Subject { case plane, folio }
+    let subject: Subject
     @Environment(\.colorScheme) private var scheme
     private static let canvas = CGSize(width: 304, height: 206)
 
@@ -21,7 +27,11 @@ struct PaperPlaneIllustration: View {
                 y: (size.height - scale * Self.canvas.height) / 2)
             context.scaleBy(x: scale, y: scale)
             drawSky(in: context)
-            drawFlight(in: &context)
+            drawStars(in: context)
+            switch subject {
+            case .plane: drawFlight(in: &context)
+            case .folio: drawFolio(in: context)
+            }
         }
         .aspectRatio(Self.canvas, contentMode: .fit)
         .frame(maxWidth: Self.canvas.width)
@@ -68,17 +78,9 @@ struct PaperPlaneIllustration: View {
         }
     }
 
-    private func drawFlight(in context: inout GraphicsContext) {
-        var trail = Path()
-        trail.move(to: CGPoint(x: 20, y: 141))
-        trail.addCurve(
-            to: CGPoint(x: 53, y: 105), control1: CGPoint(x: 57, y: 139), control2: CGPoint(x: 78, y: 105))
-        trail.addCurve(
-            to: CGPoint(x: 91, y: 144), control1: CGPoint(x: 29, y: 105), control2: CGPoint(x: 54, y: 156))
-        trail.addQuadCurve(to: CGPoint(x: 158, y: 92), control: CGPoint(x: 122, y: 133))
-        let ink = scheme == .dark ? Color.white : Color(red: 0.17, green: 0.28, blue: 0.56)
-        context.stroke(
-            trail, with: .color(ink.opacity(0.7)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 5]))
+    var ink: Color { scheme == .dark ? .white : Color(red: 0.17, green: 0.28, blue: 0.56) }
+
+    private func drawStars(in context: GraphicsContext) {
         let stars: [(Double, Double, Double, Color)] = [
             (60, 57, 7, ink.opacity(0.68)), (267, 83, 8, .orange), (250, 94, 3, ink.opacity(0.68)),
             (122, 44, 4, .white), (172, 31, 2.5, .white),
@@ -90,7 +92,18 @@ struct PaperPlaneIllustration: View {
             ])
             context.fill(sparkle, with: .color(color))
         }
+    }
 
+    private func drawFlight(in context: inout GraphicsContext) {
+        var trail = Path()
+        trail.move(to: CGPoint(x: 20, y: 141))
+        trail.addCurve(
+            to: CGPoint(x: 53, y: 105), control1: CGPoint(x: 57, y: 139), control2: CGPoint(x: 78, y: 105))
+        trail.addCurve(
+            to: CGPoint(x: 91, y: 144), control1: CGPoint(x: 29, y: 105), control2: CGPoint(x: 54, y: 156))
+        trail.addQuadCurve(to: CGPoint(x: 158, y: 92), control: CGPoint(x: 122, y: 133))
+        context.stroke(
+            trail, with: .color(ink.opacity(0.7)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 5]))
         let tip = (250.0, 32.0)
         let wing = (119.0, 69.0)
         let fold = (158.0, 81.0)
@@ -110,7 +123,7 @@ struct PaperPlaneIllustration: View {
                 startPoint: CGPoint(x: 218, y: 55), endPoint: CGPoint(x: 196, y: 113)))
     }
 
-    private func polygon(_ points: [(Double, Double)]) -> Path {
+    func polygon(_ points: [(Double, Double)]) -> Path {
         Path { path in
             for (x, y) in points {
                 let point = CGPoint(x: x, y: y)

@@ -24,6 +24,10 @@ Use short action labels that describe the outcome. Name the object when a comman
 
 Use the same licensed interface icon artwork across platforms. The shared [icon catalog](assets/icons/README.md) supplies browser actions, state indicators and named Space icons; platform clients render its vectors or font with their own colors and accessibility integration. Preserve saved symbol identifiers and user-selected emoji. Keep Aven branding, website favicons, file thumbnails and operating-system surfaces in their existing roles. Give every icon-only action an accessible action name, independently of its drawing. Folder badges need enough face height and inset for their custom mark to remain legible at sidebar size.
 
+## Folio
+
+Follow the [Folio design guide](docs/FOLIO_DESIGN.md) across desktop, mobile and web. Preserve the document-space grid, tool groups, selection feedback and gesture outcomes. Keep document actions in the header and drawing tools in a compact floating palette. Use Eidos for shared native controls and the native GPU canvas. Keep the scene, document geometry and action contracts in Rust. Give each platform control of input, accessible menus and text composition. The web viewer uses the same document rules with browser rendering and semantic HTML.
+
 ## Layout
 
 Give browsing content first claim on the window. Keep navigation, address entry, and tab organization close together. Preserve a predictable visual order through Essentials, pins and folders, open tabs, media, and Space controls. Reserve room for controls that appear on hover so the surrounding content stays steady. When the selected item is offscreen or inside a collapsed group, give the user a clear way back to it. During a tab drag, retain a muted source in its original slot until the drop commits or is cancelled. Empty placement targets should reserve at least the footprint of an item in that section.

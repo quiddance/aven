@@ -90,7 +90,9 @@ def product_sources():
         "network/vpn",
     ):
         paths.extend(path for path in (ROOT / name).rglob("*") if path.is_file() and "__pycache__" not in path.parts)
-    return {str(path.relative_to(ROOT)): engine.digest(path) for path in sorted(paths)}
+    sources = {str(path.relative_to(ROOT)): engine.digest(path) for path in sorted(paths)}
+    sources.update({f"canvas/{name}": digest for name, digest in engine.canvas_inputs().items()})
+    return sources
 
 
 def inventory(directory):
@@ -260,6 +262,7 @@ def stage(base):
         raise ValueError("No empty staging slot. Preserve current, rollback and any failed reproduction for review.")
     engine.require_stopped("^" + re.escape(str(candidate / "out")) + "/", "Staging browser is active.")
     engine.build_custos()
+    engine.build_canvas()
     for product in ("AvenUI", "CustosGuardian"):
         engine.run(
             "swift",

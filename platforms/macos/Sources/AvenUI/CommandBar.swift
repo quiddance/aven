@@ -39,7 +39,11 @@ struct CommandBar: View {
     private var selectedIndex: Int { workflow.selectedIndex }
     private var allowsActions: Bool { provider == nil && !store.commandBarAddsSplit }
     private var commandsOnly: Bool { CommandRow.commandQuery(query, enabled: allowsActions) != nil }
-    private var usesHistory: Bool { !store.isPrivate && provider == nil && !commandsOnly }
+    private var searchingFolios: Bool {
+        FolioPane.available && !store.isPrivate && provider == nil && !commandsOnly
+            && AvenStore.folioSearch(query) != nil
+    }
+    private var usesHistory: Bool { !store.isPrivate && provider == nil && !commandsOnly && !searchingFolios }
     private var retained: CommandDisplay? {
         guard waitingForHistory, usesHistory, completed?.canRetain(for: lookup) == true else { return nil }
         return completed
@@ -56,7 +60,9 @@ struct CommandBar: View {
 
     private var suggestionRequest: CommandBarSession.SuggestionRequest? {
         let lookup = lookup
-        guard !commandsOnly, lookup.canRequestSuggestions(isPrivate: store.isPrivate),
+        guard !commandsOnly, !searchingFolios,
+            !FolioPane.available || store.matchingFolios(lookup.query, split: false).isEmpty,
+            lookup.canRequestSuggestions(isPrivate: store.isPrivate),
             case .search = NavigationInput.resolve(lookup.query),
             let url = store.engine?.suggestionURL(for: lookup.query, profile: lookup.profileID.uuidString)
         else { return nil }
@@ -97,8 +103,34 @@ struct CommandBar: View {
     }
 
     private func currentRows() -> [CommandRow] {
-        CommandRow.rows(
+        let rows = CommandRow.rows(
             query: query, enabled: allowsActions, actions: catalog, destinations: results(for: suggestionRequest))
+        guard FolioPane.available, provider == nil, !commandsOnly else { return rows }
+        let matches = store.matchingFolios(query, split: store.commandBarAddsSplit)
+        if searchingFolios || (store.commandBarAddsSplit && !query.isEmpty && !matches.isEmpty) {
+            return Self.insertingFolios(matches, in: rows, first: true)
+        }
+        return Self.insertingFolios(matches, in: rows)
+    }
+
+    static func insertingFolios(_ matches: [FolioLibrary.Entry], in destinations: [CommandRow], first: Bool = false)
+        -> [CommandRow]
+    {
+        var rows = destinations
+        let folios = matches.map { CommandRow.folio($0.id, $0.name) }
+        rows.removeAll {
+            if case .destination(.tab(let tab)) = $0 { return matches.contains { $0.id == tab.folioID } }
+            return false
+        }
+        let index =
+            rows.firstIndex { row in
+                switch row {
+                case .destination(.navigation), .destination(.tab), .destination(.provider): false
+                default: true
+                }
+            } ?? rows.endIndex
+        rows.insert(contentsOf: folios, at: first ? 0 : index)
+        return rows
     }
 
     private func publish() {
@@ -335,6 +367,7 @@ struct CommandBar: View {
         case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
             guard let selected else { return true }
             switch selected {
+            case .folio(let id, _): submitFolio(id, addingSplit: Self.addsSplit(modifiers))
             case .destination(let item): submit(item, addingSplit: Self.addsSplit(modifiers))
             case .action(let action): run(action)
             case .browse(let text): updateQuery(">" + text)
@@ -356,6 +389,17 @@ struct CommandBar: View {
         default: return false
         }
         return true
+    }
+
+    private func submitFolio(_ id: UUID, addingSplit: Bool = false) {
+        let split = addingSplit || store.commandBarAddsSplit
+        if split && !store.canAddSplit {
+            splitWarning =
+                store.selectedTab == nil
+                ? "Open a page before creating a split." : "Split View is full (4 pages). Remove a pane to add another."
+        } else if !store.openFolio(id, split: split) {
+            splitWarning = "This Folio is unavailable."
+        }
     }
 
     private func submit(_ item: CommandBarResult, addingSplit: Bool = false) {
@@ -413,7 +457,7 @@ struct CommandBar: View {
             completed = nil
             waitingForHistory = false
             splitWarning = nil
-            if editing { updateQuery(store.selectedTab?.url.absoluteString ?? "") }
+            if store.commandBarEditsCurrentTab { updateQuery(store.selectedTab?.url.absoluteString ?? "") }
             inputID = UUID()
         default:
             let profile = store.commandProfileID
@@ -429,6 +473,11 @@ struct CommandBar: View {
 
     @ViewBuilder private func row(_ item: CommandRow, index: Int) -> some View {
         switch item {
+        case .folio(let id, let title):
+            result(
+                nil, title: title, subtitle: store.commandBarAddsSplit ? "Folio · Add to Split" : "Folio",
+                symbol: "doc.text", index: index
+            ) { submitFolio(id) }
         case .destination(let item):
             destinationRow(item, index: index)
         case .browse(let text):

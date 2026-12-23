@@ -443,6 +443,7 @@ private final class DesktopCommandBar {
         for (index, item) in shownResults.enumerated() {
             let row: CommandRow
             switch item {
+            case .folio: continue  // The desktop bridge has no Folio destination provider yet.
             case .action(let action):
                 let id = DesktopCommandCatalog.identifier(action.target)
                 row = CommandRow(
@@ -697,6 +698,7 @@ private final class DesktopCommandBar {
             item = .provider(provider)
         } else {
             switch selected {
+            case .folio: return (.none, nil)
             case .destination(let destination): item = destination
             case .browse(let query):
                 guard actionsAllowed, !asSplit, !preview else { return (.none, nil) }

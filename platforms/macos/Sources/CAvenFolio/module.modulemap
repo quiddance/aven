@@ -1,0 +1,4 @@
+module CAvenFolio {
+    header "Folio.h"
+    export *
+}

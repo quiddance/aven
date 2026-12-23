@@ -59,12 +59,13 @@ struct SplitBoard: View {
                             let visible =
                                 hoveredPane == id && drag.tabID == nil && !store.commandBarPresented
                                 && acceptsDrop
+                            let controlsY =
+                                store.tab(id)?.folioID != nil
+                                ? FolioPane.headerHeight / 2
+                                : (headerHeights[id] ?? 0) + SplitTileControls.centerInset
                             SplitTileControls(id: id, frame: absolute, layout: layout, store: store, visible: visible)
                                 .frame(width: SplitTileControls.size.width, height: SplitTileControls.size.height)
-                                .position(
-                                    x: slot.midX,
-                                    y: slot.minY + (headerHeights[id] ?? 0) + SplitTileControls.centerInset
-                                )
+                                .position(x: slot.midX, y: slot.minY + controlsY)
                                 .zIndex(1)
                                 .opacity(visible ? 1 : 0)
                                 .accessibilityHidden(!visible)
@@ -147,6 +148,13 @@ struct SplitBoard: View {
             placeholder("Add a Tab")
         } else if id == drag.tabID && (drag.splitPreview != nil || drag.isSplitSource) {
             placeholder(dropTitle(layout: layout, index: index), dropping: true)
+        } else if let folio = store.tab(id)?.folioID, let library = store.folios {
+            FolioPane(store: store, library: library, id: folio, tabID: id)
+                .transition(.identity)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if store.selectedTab?.id != id { store.selectTab(id) }
+                    })
         } else {
             page(id, width: width, readerInset: readerInset)
         }

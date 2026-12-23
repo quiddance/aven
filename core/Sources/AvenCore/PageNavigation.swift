@@ -149,6 +149,7 @@ extension Workspace {
         guard let position = tabLocation(id) else { return nil }
         let space = spaces[position.space]
         let tab = space.tabs[position.tab]
+        guard tab.folioID == nil else { return nil }
         return CreatedPage(
             tab: tab,
             fallbackProfile: space.protection == nil && tab.liveItem == nil

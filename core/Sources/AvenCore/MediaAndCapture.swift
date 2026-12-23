@@ -133,7 +133,12 @@ package struct DownloadPresentation {
 }
 
 extension LibrarySection {
-    package static func visible(isPrivate: Bool) -> [Self] { allCases.filter { !isPrivate || $0 != .spaces } }
+    package static func visible(isPrivate: Bool, folios: Bool = true) -> [Self] {
+        allCases.filter { item in
+            if item == .folios { return folios && !isPrivate }
+            return !isPrivate || item != .spaces
+        }
+    }
 }
 
 package enum TabMediaCommand {

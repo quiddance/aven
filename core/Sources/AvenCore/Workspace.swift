@@ -31,6 +31,8 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
             }
         }
     }
+    // Native-only destination. Local documents and their tabs never enter a workspace snapshot.
+    package var folioID: UUID?
     public var title: String
     public var pinned: Bool
     public var pinnedURL: URL?
@@ -176,7 +178,7 @@ public struct ArchivedTab: Codable, Identifiable, Equatable, Sendable {
 }
 
 public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case media = "Media", downloads = "Downloads", spaces = "Spaces", archived = "Archived Tabs"
+    case media = "Media", downloads = "Downloads", spaces = "Spaces", folios = "Folios", archived = "Archived Tabs"
     public var id: String { rawValue }
 }
 
@@ -252,6 +254,10 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         guard unsealedSpaces.isEmpty else { throw WorkspaceError.invalid }
+        if spaces.contains(where: { $0.tabs.contains { $0.folioID != nil } }) {
+            try excludingLocalFolios().encode(to: encoder)
+            return
+        }
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
         try values.encode(profiles, forKey: .profiles)

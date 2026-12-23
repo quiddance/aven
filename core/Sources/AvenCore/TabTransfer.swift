@@ -37,6 +37,9 @@ public struct TabTransfer: Equatable, Sendable {
         let sourceSpace = workspace.spaces[source.space]
         let targetSpace = workspace.spaces[destination]
         let tab = sourceSpace.tabs[source.tab]
+        if tab.folioID != nil && placement != nil && placement != .tabs {
+            return .rejected(.unavailable)
+        }
         if let beforeFolder {
             guard placement == .pins, before == nil, targetSpace.folders.contains(where: { $0.id == beforeFolder })
             else { return .rejected(.unavailable) }
