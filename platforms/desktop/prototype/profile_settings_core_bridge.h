@@ -21,6 +21,19 @@ typedef void (*AvenCoreProfileSettingsVisitor)(void*,
                                                const char* new_document,
                                                int64_t archived_count,
                                                int32_t can_remove);
+// Check the destination as a new tab in the requesting extension's profile.
+int32_t aven_core_extension_destination_allowed(void* workspace,
+                                                const char* profile,
+                                                const char* address);
+// Pass only enabled actions from this profile. A null toggle reads pins.
+typedef void (*AvenCoreExtensionPinVisitor)(void*, const char* id);
+int32_t aven_core_space_extension_pins(void* workspace,
+                                       const char* profile,
+                                       const char* space,
+                                       const char* available_ids_csv,
+                                       const char* toggle_id,
+                                       void*,
+                                       AvenCoreExtensionPinVisitor);
 int32_t aven_core_profile_settings_visit(void* workspace,
                                          const char* profile,
                                          void*,
@@ -117,6 +130,7 @@ enum AvenCoreProfileSettingsPage {
   AVEN_PROFILE_PAGE_ADDRESSES,
   AVEN_PROFILE_PAGE_NEW_DOCUMENT,
   AVEN_PROFILE_PAGE_SETTINGS,
+  AVEN_PROFILE_PAGE_EXTENSIONS,
 };
 // Additive command-bar opt-in for the matching Windows host. It appends one
 // navigation-kind New Document row, preserving all existing row indexes. Only

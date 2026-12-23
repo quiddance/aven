@@ -5,6 +5,8 @@
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page_user_data.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
@@ -117,7 +119,18 @@ const char* RequestType(network::mojom::RequestDestination destination) {
   }
 }
 
+// Keep only totals on the page that initiated the request. A late redirect
+// must not increment the next page's counters after a navigation.
+class PageCounts : public content::PageUserData<PageCounts> {
+ public:
+  explicit PageCounts(content::Page& page) : PageUserData(page) {}
+  PageBlockCounts counts;
+  PAGE_USER_DATA_KEY_DECL();
+};
+PAGE_USER_DATA_KEY_IMPL(PageCounts);
+
 struct RequestPolicy {
+  content::WeakDocumentPtr document;
   bool ads = false;
   bool trackers = false;
   std::string source;
@@ -136,6 +149,8 @@ struct RequestPolicy {
         request.mode == network::mojom::RequestMode::kNavigate;
     if (main_navigation || !top.SchemeIsHTTPOrHTTPS())
       return;
+    if (source_page)
+      document = source_page->GetMainDocument().GetWeakDocumentPtr();
     const auto& settings = Settings();
     const int allowed = AllowedCategories(top);
     ads = settings.ads && !(allowed & 1);
@@ -159,6 +174,13 @@ struct RequestPolicy {
                       ads, trackers);
     if (!categories)
       return false;
+    if (auto* frame = document.AsRenderFrameHostIfValid()) {
+      auto& counts = PageCounts::GetOrCreateForPage(frame->GetPage())->counts;
+      if (categories & 1)
+        ++counts.ads;
+      if (categories & 2)
+        ++counts.trackers;
+    }
     return true;
   }
 };
@@ -340,6 +362,12 @@ class BlockingPage final : public content::WebContentsObserver,
 };
 WEB_CONTENTS_USER_DATA_KEY_IMPL(BlockingPage);
 }  // namespace
+
+PageBlockCounts BlockCounts(content::WebContents* page) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  const auto* data = PageCounts::GetForPage(page->GetPrimaryPage());
+  return data ? data->counts : PageBlockCounts{};
+}
 
 bool ContentBlockingAvailable() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);

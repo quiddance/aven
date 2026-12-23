@@ -13,7 +13,10 @@ private func desktopPage(
     let internalPage =
         allowInternal && url.scheme == "chrome" && url.host?.isEmpty == false
         && url.user == nil && url.password == nil && pageSecurity == .unknown
-    guard isDesktopPage(url) || internalPage else { return nil }
+    let localFile =
+        allowInternal && url.isFileURL && (url.host ?? "").isEmpty && url.path.hasPrefix("/")
+        && url.user == nil && url.password == nil && pageSecurity == .unknown
+    guard isDesktopPage(url) || internalPage || localFile else { return nil }
 
     var presentation = PageActionPresentation()
     presentation.pageURL = url
@@ -55,6 +58,38 @@ public func visitDesktopPageActionPresentation(
     visit(
         context, connection.title, connection.detail, connection.symbol, Int32(page.zoomPercent),
         page.insecure ? 1 : 0, connection.canInspect ? 1 : 0)
+}
+
+public typealias DesktopPageSiteVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32, Int32,
+        UnsafePointer<CChar>, Int32, Int32, Int32, Int32
+    ) -> Void
+
+// Resolve site controls against a single preferences snapshot. Never expose
+// regular site overrides or settings destinations to an off-the-record panel.
+@c(aven_core_workspace_visit_page_site_controls)
+public func visitDesktopPageSiteControls(
+    _ handle: UnsafeMutableRawPointer?, _ committedURL: UnsafePointer<CChar>?, _ isPrivate: Int32,
+    _ context: UnsafeMutableRawPointer?, _ visit: DesktopPageSiteVisitor?
+) {
+    guard let handle, let visit, isPrivate == 0,
+        var page = desktopPage(committedURL, 0, 1, allowInternal: false)
+    else { return }
+    page.tabURL = page.pageURL
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    owner.visitSnapshot { workspace in
+        let preferences = workspace.preferences ?? BrowserPreferences()
+        let style = page.transparencyHost ?? ""
+        let rule = preferences.siteTransparencyRule(for: style)
+        let blocking = preferences.contentBlocking
+        let host = page.blockingHost ?? ""
+        let exception = blocking.exception(for: host)
+        visit(
+            context, page.siteSettingsAddress ?? "", style, preferences.transparentWebContent ? 1 : 0,
+            (rule?.enabled ?? true) ? 1 : 0, host, blocking.blockAds ? 1 : 0, blocking.blockTrackers ? 1 : 0,
+            exception.allowAds ? 1 : 0, exception.allowTrackers ? 1 : 0)
+    }
 }
 
 @c(aven_core_display_address)

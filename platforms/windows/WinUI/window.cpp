@@ -69,6 +69,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "AppIcon.h"
+#include "AvenPrompt.h"
 #include "AvenView.h"
 #include "GlanceWindow.h"
 #include "GlanceQuickView.h"
@@ -3269,6 +3270,24 @@ class AvenWindow {
            view_ && (!IsRegularSecondary() || full_regular_window_);
   }
 
+  bool SetPinnedReaderContent(HWND owner,
+                              void* context,
+                              const ReaderDisplay& data,
+                              const ReaderBlockDisplay* blocks) {
+    return OwnsPinnedPageActions(owner, context) && primary_ready_ &&
+           !primary_close_queued_ && view_->SetReader(data, blocks);
+  }
+
+  bool SetPinnedPageTools(HWND owner,
+                          void* context,
+                          const PageToolBinding* binding) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_)
+      return false;
+    view_->SetPageTools(binding);
+    return true;
+  }
+
   bool SetPinnedPageActionDevTools(HWND owner, void* context, bool available) {
     if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
         primary_close_queued_) {
@@ -3321,7 +3340,8 @@ class AvenWindow {
   bool OpenPinnedPageActions(HWND owner, void* context) {
     return OwnsPinnedPageActions(owner, context) &&
            GetAncestor(GetForegroundWindow(), GA_ROOT) == owner &&
-           !primary_close_queued_ && CanUsePageHistory(owner) &&
+           !primary_close_queued_ && owner == hwnd_ && !settings_.open() &&
+           !unload_dialog_ && view_->CanUsePageHistory(true) &&
            view_->OpenPageActions();
   }
 
@@ -3342,9 +3362,10 @@ class AvenWindow {
   }
 
   void UpdatePageActions(const PageActionDisplay* display,
-                         const PageConnectionDisplay* connection = nullptr) {
+                         const PageConnectionDisplay* connection = nullptr,
+                         const PageToolsDisplay* tools = nullptr) {
     if (view_)
-      view_->UpdatePageActions(display, connection);
+      view_->UpdatePageActions(display, connection, tools);
   }
 
   void SetPageActionDevTools(bool available) {
@@ -5447,19 +5468,20 @@ std::shared_ptr<winui::PrivateWindow> FindPrivatePageActionsOwner(
 bool UpdatePageActionOwner(HWND owner,
                            void* context,
                            const PageActionDisplay* display,
-                           const PageConnectionDisplay* connection) {
+                           const PageConnectionDisplay* connection,
+                           const PageToolsDisplay* tools = nullptr) {
   try {
     const auto target = FindPinnedRegularOwner(owner, context);
     if (!target) {
       const auto child = FindPrivatePageActionsOwner(owner, context);
       if (!child)
         return false;
-      child->UpdatePageActions(display, connection);
+      child->UpdatePageActions(display, connection, tools);
       return true;
     }
     if (!target->OwnsPinnedPageActions(owner, context))
       return false;
-    target->UpdatePageActions(display, connection);
+    target->UpdatePageActions(display, connection, tools);
     return true;
   } catch (const hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
@@ -6829,6 +6851,7 @@ bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command) {
 }
 
 #include "ApplicationQuitUi.h"
+#include "AvenPromptUi.h"
 #include "DebuggingApproval.h"
 
 const ApplicationQuitUiApi application_quit_ui_api = {
@@ -8473,6 +8496,32 @@ const ReopenArchiveApi reopen_archive_api = {
 }  // namespace
 }  // namespace aven
 
+extern "C" __declspec(dllexport) bool AvenShowPrompt1(
+    aven::ShortcutRouteKey source,
+    aven::PromptKind kind,
+    const wchar_t* title,
+    const wchar_t* message,
+    size_t count,
+    const wchar_t* origin,
+    const wchar_t* initial,
+    size_t length,
+    const wchar_t* accept,
+    const wchar_t* cancel,
+    bool suppress,
+    void* token,
+    aven::PromptReply reply) {
+  return aven::ShowPrompt(source, kind, title, message, count, origin, initial,
+                          length, accept, cancel, suppress, token, reply);
+}
+extern "C" __declspec(dllexport) bool AvenPromptKey1(HWND foreground,
+                                                     unsigned key) {
+  return aven::HandlePromptKey(foreground, key);
+}
+extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
+                                                     bool approved) {
+  aven::EndPrompt(token, approved);
+}
+
 extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
   return &aven::api;
 }
@@ -8610,12 +8659,56 @@ AvenGetPinnedPageActionsApi1() {
   return &aven::pinned_page_actions_api;
 }
 
+extern "C" __declspec(dllexport) bool AvenSetPinnedReader2(
+    HWND owner,
+    void* context,
+    const aven::ReaderDisplay* data,
+    const aven::ReaderBlockDisplay* blocks) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target && data &&
+           target->SetPinnedReaderContent(owner, context, *data, blocks);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPageTools2(
+    HWND owner,
+    void* context,
+    const aven::PageToolBinding* binding) {
+  try {
+    if (binding && (!binding->owner || !binding->perform))
+      return false;
+    if (auto target = aven::FindPinnedRegularOwner(owner, context))
+      return target->SetPinnedPageTools(owner, context, binding);
+    auto child = aven::FindPrivatePageActionsOwner(owner, context);
+    if (!child)
+      return false;
+    child->SetPageTools(binding);
+    return true;
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenUpdatePinnedPageActions2(
     HWND owner,
     void* context,
     const aven::PageActionDisplay* display,
     const aven::PageConnectionDisplay* connection) {
   return aven::UpdatePageActionOwner(owner, context, display, connection);
+}
+
+extern "C" __declspec(dllexport) bool AvenUpdatePinnedPageActions3(
+    HWND owner,
+    void* context,
+    const aven::PageActionDisplay* display,
+    const aven::PageConnectionDisplay* connection,
+    const aven::PageToolsDisplay* tools) {
+  return aven::UpdatePageActionOwner(owner, context, display, connection,
+                                     tools);
 }
 
 extern "C" __declspec(dllexport) bool

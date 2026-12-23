@@ -226,9 +226,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     return true;
   }
   void UpdatePageActions(const PageActionDisplay* display,
-                         const PageConnectionDisplay* connection = nullptr) {
+                         const PageConnectionDisplay* connection = nullptr,
+                         const PageToolsDisplay* tools = nullptr) {
     if (page_actions_ && page_action_)
-      page_actions_->Update(display, connection);
+      page_actions_->Update(display, connection, tools);
   }
   void SetPageActionDevTools(bool available) {
     if (page_actions_)
@@ -238,6 +239,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (page_actions_)
       page_actions_->SetCertificate(available);
   }
+  void SetPageTools(const PageToolBinding* binding) {
+    if (page_actions_ && page_action_)
+      page_actions_->SetTools(binding);
+  }
+
   bool CanUsePageActions() const {
     if (!page_actions_ || !page_action_ || !mounted_ || !ready_ ||
         application_quit_key_ || !CanUseTitleMenu() || GetCapture() ||
@@ -268,6 +274,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   void ClosePageActions() {
     if (page_actions_)
       page_actions_->Close();
+  }
+  void RetirePageActions() {
+    if (page_actions_)
+      page_actions_->Retire();
   }
 
   bool BindCopy(void* context, PrivateCopyCallback copy) {
@@ -354,7 +364,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return true;
     }
     if (command == "dismissFeature" && page_actions_ && page_actions_->open()) {
-      page_action_(callbacks_.browser.context, PageAction::kDismiss);
+      page_actions_->Escape();
       return true;
     }
     if (command == "copyURL")
@@ -875,7 +885,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return;
     if (copy_toast_)
       copy_toast_->Close();
-    ClosePageActions();
+    RetirePageActions();
     close_queued_ =
         window_.DispatcherQueue().TryEnqueue([weak = weak_from_this()] {
           if (auto self = weak.lock(); self && self->window_) {
@@ -1607,7 +1617,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       title_bar_->AttachAction(page_actions_->Anchor());
       title_bar_->menu_opening = [weak = weak_from_this()] {
         if (auto self = weak.lock())
-          self->ClosePageActions();
+          self->RetirePageActions();
       };
       title_bar_->close_window = [weak = weak_from_this()] {
         if (auto self = weak.lock(); self && self->CanUseTitleMenu())
@@ -2362,7 +2372,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (blocked && copy_toast_)
       copy_toast_->Close();
     if (blocked)
-      ClosePageActions();
+      RetirePageActions();
     if (title_bar_)
       title_bar_->SetBlocked(blocked || close_queued_);
     browsing_input_.IsEnabled(!blocked && !close_queued_);
@@ -2376,7 +2386,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   }
 
   void OnClosed() {
-    ClosePageActions();
+    RetirePageActions();
     HideFind(callbacks_.browser.context);
     if (quick_view_)
       CloseHoverQuickView(quick_view_context_, quick_view_key_);

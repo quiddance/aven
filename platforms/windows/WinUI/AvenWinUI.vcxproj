@@ -57,6 +57,12 @@
     <ClInclude Include="AppIcon.h" />
     <ClInclude Include="AddressBar.h" />
     <ClInclude Include="AvenView.h" />
+    <ClInclude Include="AvenPrompt.h" />
+    <ClInclude Include="AvenPromptUi.h" />
+    <ClInclude Include="PageActions.h" />
+    <ClInclude Include="PageTools.h" />
+    <ClInclude Include="PopoverMotion.h" />
+    <ClInclude Include="ReaderView.h" />
     <ClInclude Include="WebPrompt.h" />
     <ClInclude Include="BrowserBackground.h" />
     <ClInclude Include="CommandBar.h" />

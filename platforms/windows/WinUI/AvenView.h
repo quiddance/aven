@@ -623,7 +623,7 @@ class AvenView {
       else if (space_editor_.presented())
         space_editor_.Close();
       else if (page_actions_.open())
-        page_actions_.Close();
+        page_actions_.Escape();
       else if (callbacks_.dismiss_find)
         callbacks_.dismiss_find(callbacks_.context);
       return true;
@@ -771,9 +771,10 @@ class AvenView {
 
   void BindPageActions(void* context, PageActionCallback action) {
     page_actions_.Bind(context, action);
-    title_bar_.AttachPageActions(page_actions_.Anchor(),
-                                 page_actions_.CopyAnchor());
-    title_bar_.menu_opening = [this] { page_actions_.Close(); };
+    title_bar_.AttachPageActions(
+        page_actions_.CopyAnchor(), page_actions_.ExtensionPins(),
+        page_actions_.ReaderAnchor(), page_actions_.Anchor());
+    title_bar_.menu_opening = [this] { page_actions_.Retire(); };
   }
 
   void BindPinnedPageActions(void* context, PageActionCallback action) {
@@ -791,8 +792,9 @@ class AvenView {
   }
 
   void UpdatePageActions(const PageActionDisplay* display,
-                         const PageConnectionDisplay* connection = nullptr) {
-    page_actions_.Update(display, connection);
+                         const PageConnectionDisplay* connection = nullptr,
+                         const PageToolsDisplay* tools = nullptr) {
+    page_actions_.Update(display, connection, tools);
   }
 
   void SetPasswordPrompt(const PasswordPromptDisplay* request,
@@ -811,6 +813,14 @@ class AvenView {
     page_actions_.SetCertificate(available);
   }
 
+  bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
+    return page_actions_.SetReader(data, blocks);
+  }
+
+  void SetPageTools(const PageToolBinding* binding) {
+    page_actions_.SetTools(binding);
+  }
+
   void SetPageActionDevTools(bool available) {
     page_actions_.SetDevTools(available);
   }
@@ -827,10 +837,18 @@ class AvenView {
 
   bool CanRestorePageFocus() const { return PageFocusAvailable(false); }
 
-  bool CanUsePageHistory() const {
+  bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
-           PageFocusAvailable(true);
+           has_page_ &&
+           BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
+                                    /*allow_current_quick_view=*/false,
+                                    /*allow_current_folder=*/false,
+                                    /*allow_current_command=*/false,
+                                    /*allow_current_media_preview=*/false,
+                                    /*allow_current_page_actions=*/false,
+                                    /*allow_reader=*/opening_page_actions);
   }
+
   bool CanPresentRegularPages() const {
     return (!command_bar_.composing() || command_bar_.covers_page()) &&
            BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
@@ -1763,7 +1781,7 @@ class AvenView {
     command_bar_.Dismiss(false, false);
     command_bar_.FinishClosingForMenu();
     if (!library_.media_open()) CloseLibrary(false);
-    page_actions_.Close();
+    page_actions_.Retire();
     downloads_.Close();
     if (!CanShowRecentTabs() ||
         !recent_tabs_.Open(root_.XamlRoot(), context, action, false))
@@ -1806,7 +1824,7 @@ class AvenView {
       spaces_.FolderDismiss();
       ClosePinnedCreateMenu();
       spaces_.CancelInlineTabRename();
-      page_actions_.Close();
+      page_actions_.Retire();
       space_editor_.Deactivate();
       downloads_.Close();
     } else {
@@ -2528,7 +2546,7 @@ class AvenView {
       if (lifetime.expired())
         return;
       command_bar_.FinishClosingForMenu();
-      page_actions_.Close();
+      page_actions_.Retire();
       downloads_.Close();
       BuildPinnedCreateMenu(sender.template as<MenuFlyout>());
       if (pinned_create_page_visible_ &&
@@ -2646,7 +2664,7 @@ class AvenView {
   void OpenCommandBar(bool new_tab,
                       const wchar_t* text,
                       HWND island_owner = nullptr) {
-    page_actions_.Close();
+    page_actions_.Retire();
     if (quick_view_.presented())
       return;
     space_editor_.Close();
@@ -2697,7 +2715,7 @@ class AvenView {
   }
 
   void CloseCommandOverlay() {
-    page_actions_.Close();
+    page_actions_.Retire();
     CloseRecentTabs();
     if (quick_view_.presented())
       CloseQuickView();
@@ -2744,7 +2762,7 @@ class AvenView {
       spaces_.CancelMotion();
       spaces_.CancelDrag();
       spaces_.CancelInlineTabRename();
-      page_actions_.Close();
+      page_actions_.Retire();
       if (space_editor_.autosave())
         space_editor_.Deactivate();
       else
@@ -3698,7 +3716,8 @@ class AvenView {
                                 bool allow_current_folder = false,
                                 bool allow_current_command = false,
                                 bool allow_current_media_preview = false,
-                                bool allow_current_page_actions = false) const {
+                                bool allow_current_page_actions = false,
+                                bool allow_reader = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -3716,6 +3735,7 @@ class AvenView {
       const auto child = popup.Child();
       if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
+          (allow_reader && page_actions_.OwnsReader(child)) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
           (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||
           (command_popup && command_bar_.OwnsPopup(child)) ||

@@ -79,6 +79,10 @@ int main() {
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("c++"), "Requires macOS Objective-C++")
     def test_actual_meeting_dispatch_uses_registered_handler_without_media_fallback(self):
         source = (ROOT / "platforms/macos/chromium/embedder/aven_engine.mm").read_text()
+        shared = (ROOT / "platforms/desktop/chromium/picture_in_picture.h").read_text()
+        handler = shared[
+            shared.index("inline content::MediaSessionImpl* PictureHandler") : shared.index("// Chromium's default")
+        ]
         methods = []
         for signature in ("- (BOOL)canFloatMeeting", "- (void)enterPictureInPictureAutomatically:(BOOL)automatic"):
             match = re.search(r"^" + re.escape(signature) + r" \{.*?^\}", source, re.MULTILINE | re.DOTALL)
@@ -120,6 +124,12 @@ struct Contents {
 };
 content::MediaSession* content::MediaSession::GetIfExists(Contents* contents) {
   return contents ? contents->session : nullptr;
+}
+namespace content { using WebContents = Contents; }
+namespace aven {
+"""
+            + handler
+            + r"""
 }
 struct Delegate {
   bool video_available = false;

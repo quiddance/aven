@@ -1,6 +1,8 @@
 #include "aven_desktop/desktop.h"
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/content_blocking.h"
+#include "aven_desktop/extension_routes.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #endif
 #include "aven_desktop/workspace_create.h"
 
@@ -1877,6 +1879,7 @@ struct Desktop::BackgroundLink {
   std::optional<WorkspaceSpace::Tab> target;
   content::OpenURLParams params;
   base::OnceCallback<void(content::NavigationHandle&)> callback;
+  bool extension_request = false;
 };
 #endif
 
@@ -2148,6 +2151,9 @@ class Desktop::SwiftWorkspace {
     parse_browser_update_ = Symbol<&aven_core_browser_update_parse_event>(
         library, "aven_core_browser_update_parse_event");
 #if BUILDFLAG(IS_WIN)
+    blocking_core_.visit_page =
+        Symbol<&aven_core_workspace_visit_page_site_controls>(
+            library, "aven_core_workspace_visit_page_site_controls");
     blocking_core_.visit = Symbol<&aven_core_workspace_visit_content_blocking>(library, "aven_core_workspace_visit_content_blocking");
     blocking_core_.set_exception = Symbol<&aven_core_workspace_set_content_blocking_exception>(library, "aven_core_workspace_set_content_blocking_exception");
     blocking_core_.set_preference = Symbol<&aven_core_workspace_set_browser_preference>(library, "aven_core_workspace_set_browser_preference");
@@ -2482,6 +2488,9 @@ class Desktop::SwiftWorkspace {
     check_profile_ = Symbol<&aven_core_workspace_check_navigation_profile>(
         library, "aven_core_workspace_check_navigation_profile");
 #if BUILDFLAG(IS_WIN)
+    extension_destination_allowed_ =
+        Symbol<&aven_core_extension_destination_allowed>(
+            library, "aven_core_extension_destination_allowed");
     restore_page_profile_ = Symbol<&aven_core_workspace_restore_page_profile>(
         library, "aven_core_workspace_restore_page_profile");
 #endif
@@ -3684,7 +3693,8 @@ class Desktop::SwiftWorkspace {
            {AVEN_PROFILE_PAGE_PRIVACY, AVEN_PROFILE_PAGE_COOKIES,
             AVEN_PROFILE_PAGE_PASSWORDS, AVEN_PROFILE_PAGE_PAYMENTS,
             AVEN_PROFILE_PAGE_NOTIFICATIONS, AVEN_PROFILE_PAGE_CLEAR_DATA,
-            AVEN_PROFILE_PAGE_ADDRESSES, AVEN_PROFILE_PAGE_SETTINGS}) {
+            AVEN_PROFILE_PAGE_ADDRESSES, AVEN_PROFILE_PAGE_SETTINGS,
+            AVEN_PROFILE_PAGE_EXTENSIONS}) {
         const std::unique_ptr<char, decltype(settings.dispose)> address(
             settings.page_url(settings.workspace, profile_id.c_str(), page),
             settings.dispose);
@@ -5784,6 +5794,8 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_check_navigation_profile) check_profile_ =
       nullptr;
 #if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_extension_destination_allowed)
+      extension_destination_allowed_ = nullptr;
   decltype(&aven_core_workspace_restore_page_profile) restore_page_profile_ =
       nullptr;
 #endif
@@ -16897,8 +16909,7 @@ void Desktop::OpenProfileSettingsPage(
   }
   const bool catalog = !command_address.empty();
   if (catalog &&
-      (profile != space_profile_id_ ||
-       !swift_workspace_->command_open_settings_ ||
+      (!swift_workspace_->command_open_settings_ ||
        !swift_workspace_->command_settings_allowed_ ||
        !swift_workspace_->command_settings_allowed_(command_address.c_str()))) {
     std::move(done).Run(u"This command destination is unavailable.");
@@ -22456,7 +22467,8 @@ bool Desktop::MatchesBackgroundLink(const BackgroundLink& request) const {
       frame != source->GetPrimaryMainFrame() || !frame->IsRenderFrameLive() ||
       request.selected.get() != active_ || active_space_id_ != request.space ||
       request.params.disposition != WindowOpenDisposition::kNewBackgroundTab ||
-      !request.params.user_gesture || request.params.post_data ||
+      (!request.params.user_gesture && !request.extension_request) ||
+      request.params.post_data ||
       !ui::PageTransitionCoreTypeIs(request.params.transition,
                                     ui::PAGE_TRANSITION_LINK) ||
       !IsPageURL(request.params.url) ||
@@ -22495,6 +22507,7 @@ content::WebContents* Desktop::OpenBackgroundLink(
                      {},
                      params,
                      std::move(callback)});
+  request->extension_request = extension_open == &params;
   if (!MatchesBackgroundLink(*request))
     return nullptr;
   const auto owner = weak_.GetWeakPtr();
@@ -22667,6 +22680,19 @@ content::WebContents* Desktop::OpenURLFromTab(
 #if BUILDFLAG(IS_WIN)
   if (source && !IsWorkspacePageAccessible(source))
     return nullptr;
+  if (extension_open == &incoming) {
+    // Do this before adopting a foreground tab or committing a background
+    // one. Normal link routing may replace a tab in another profile.
+    const auto* profile = source ? ProfileID(source) : nullptr;
+    if (!profile || !swift_workspace_ || !SupportsRendererTabAdoption() ||
+        source != active() || source->GetDelegate() != this ||
+        source->GetBrowserContext()->IsOffTheRecord() ||
+        !swift_workspace_->extension_destination_allowed_ ||
+        !swift_workspace_->extension_destination_allowed_(
+            swift_workspace_->workspace_, profile->c_str(),
+            incoming.url.spec().c_str()))
+      return nullptr;
+  }
   // Chromium reports Ctrl+Alt-click as a split request. Run it through
   // the normal Ctrl-click route so Glance gets first refusal and disabling
   // the preference still leaves the source tab intact.
@@ -22701,6 +22727,9 @@ content::WebContents* Desktop::OpenURLFromTab(
   int link_source = -1, link_gesture = -1, link_no_post = -1;
   int link_transition = -1, link_disposition = -1, link_context = -1;
   const bool quick_view_eligible =
+#if BUILDFLAG(IS_WIN)
+      extension_open != &params &&
+#endif
       (link_source = source != nullptr) &&
       (link_gesture = params.user_gesture) &&
       (link_no_post = !params.post_data) &&
@@ -22752,7 +22781,7 @@ content::WebContents* Desktop::OpenURLFromTab(
 #if BUILDFLAG(IS_WIN)
   if (swift_workspace_ && SupportsRendererTabAdoption() &&
       params.disposition == WindowOpenDisposition::kNewForegroundTab) {
-    if (!source || !params.user_gesture ||
+    if (!source || (!params.user_gesture && extension_open != &params) ||
         (params.source_site_instance &&
          params.source_site_instance->GetBrowserContext() !=
              source->GetBrowserContext()))
@@ -23295,6 +23324,53 @@ content::WebContents* Desktop::AddNewContents(
     if (was_blocked)
       *was_blocked = true;
     return nullptr;
+  }
+  if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    if (closing_ || !source || source != active() ||
+        source->IsBeingDestroyed() ||
+        !source->GetPrimaryMainFrame()->IsRenderFrameLive() || !page ||
+        page->GetBrowserContext() != source->GetBrowserContext() ||
+        !page->GetPictureInPictureOptions() ||
+        !manager->IsSupportedForDocumentPictureInPicture(
+            source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    auto options = *page->GetPictureInPictureOptions();
+    auto child = page->GetWeakPtr();
+    const auto opener = source->GetWeakPtr();
+    const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    const auto owner = weak_.GetWeakPtr();
+    manager->EnterStandaloneDocumentPictureInPicture(
+        source, std::move(page), std::move(options), user_gesture);
+    if (!child) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    // Like renderer-created tabs, this child is pending resume. Wait for
+    // ownership transfer to finish before allowing its first frame to paint.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Desktop> owner,
+               base::WeakPtr<content::WebContents> opener,
+               content::WeakDocumentPtr document,
+               base::WeakPtr<content::WebContents> child) {
+              auto* current = PictureInPictureWindowManager::GetInstance();
+              if (!owner || !opener || !child || child->IsBeingDestroyed() ||
+                  current->GetWebContents() != opener.get() ||
+                  current->GetChildWebContents() != child.get() ||
+                  document.AsRenderFrameHostIfValid() !=
+                      opener->GetPrimaryMainFrame() ||
+                  !owner->IsWorkspacePageAccessible(opener.get()))
+                return;
+              child->ResumeLoadingCreatedWebContents();
+            },
+            owner, opener, document, child));
+    return child.get();
   }
   if (user_gesture && disposition == WindowOpenDisposition::kNewSplitView)
     disposition = WindowOpenDisposition::kNewBackgroundTab;

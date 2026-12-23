@@ -295,6 +295,14 @@ class SidebarStyle {
 
   bool high_contrast() const { return high_contrast_; }
 
+  Button MakeAddressButton(const hstring& label,
+                           std::wstring_view symbol) const {
+    auto button = MakeButton(label, true);
+    button.Width(30);
+    button.Content(NamedGlyph(symbol));
+    return button;
+  }
+
   Button MakeButton(const hstring& label, bool header = false) const {
     Button button;
     Name(button, label);
