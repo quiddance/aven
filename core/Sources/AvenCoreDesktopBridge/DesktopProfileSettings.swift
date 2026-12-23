@@ -302,7 +302,7 @@ public func desktopProfileSettingsLockedSpace(_ handle: UnsafeMutableRawPointer?
 extension DesktopWorkspace {
     func openProfileSettingsPage(
         from child: DesktopRegularWindow?, expectedSpace: UUID, expectedTab: UUID?,
-        profile: UUID, page: DesktopProfileSettingsPage
+        profile: UUID, page: DesktopProfileSettingsPage, commandURL: URL? = nil
     ) throws -> UUID {
         guard child == nil || child?.owner === self, profileIsAccessible(profile) else { throw WorkspaceStatus.invalid }
         return try mutate(in: child?.id ?? primaryWindowID) { workspace in
@@ -311,14 +311,27 @@ extension DesktopWorkspace {
                 let target = workspace.profiles.first(where: { $0.id == profile })
             else { throw WorkspaceStatus.invalid }
             let space: UUID
-            if let existing = workspace.spaces.first(where: { $0.profileID == profile }) {
+            if let commandURL {
+                let source = workspace.spaces[current]
+                guard page == .settings, source.profileID == profile,
+                    DesktopCommandCatalog.permitsSettings(commandURL)
+                else { throw WorkspaceStatus.invalid }
+                if commandURL.path == "/content/siteDetails" {
+                    guard let expectedTab, workspace.profile(forTab: expectedTab) == profile,
+                        let tab = source.tabs.first(where: { $0.id == expectedTab }),
+                        PageActionPresentation.siteSettingsURL(for: tab.url) == commandURL
+                    else { throw WorkspaceStatus.invalid }
+                }
+                space = expectedSpace
+            } else if let existing = workspace.spaces.first(where: { $0.profileID == profile }) {
                 space = existing.id
             } else if let created = workspace.addSpace(name: target.name, profileID: profile, isPrivate: false) {
                 space = created
             } else {
                 throw WorkspaceStatus.invalid
             }
-            guard let index = workspace.spaceIndex(space), let url = page.url(in: workspace, profile: profile),
+            guard let index = workspace.spaceIndex(space),
+                let url = commandURL ?? page.url(in: workspace, profile: profile),
                 workspace.canUseProfile(profile, inSpace: space)
             else { throw WorkspaceStatus.invalid }
             let tab = workspace.appendNavigationTab(url, profileID: nil, inSpace: index)
@@ -333,6 +346,39 @@ public func openDesktopProfileSettingsPage(
     _ expectedSpace: UnsafePointer<CChar>?, _ expectedTab: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
     _ page: Int32, _ status: UnsafeMutablePointer<Int32>?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> UnsafeMutablePointer<CChar>? {
+    openSettingsDestination(handle, child, expectedSpace, expectedTab, profile, page, nil, status, error)
+}
+
+@c(aven_core_command_settings_allowed)
+public func desktopCommandSettingsAllowed(_ address: UnsafePointer<CChar>?) -> Int32 {
+    guard let text = settingsString(address), let url = URL(string: text, encodingInvalidCharacters: false),
+        DesktopCommandCatalog.permitsSettings(url)
+    else { return 0 }
+    return 1
+}
+
+@c(aven_core_command_open_settings)
+public func openDesktopCommandSettings(
+    _ handle: UnsafeMutableRawPointer?, _ child: UnsafeMutableRawPointer?,
+    _ expectedSpace: UnsafePointer<CChar>?, _ expectedTab: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
+    _ address: UnsafePointer<CChar>?, _ status: UnsafeMutablePointer<Int32>?,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let text = settingsString(address), let url = URL(string: text, encodingInvalidCharacters: false) else {
+        outcome(.invalid, status: status, error: error)
+        return nil
+    }
+    return openSettingsDestination(
+        handle, child, expectedSpace, expectedTab, profile, DesktopProfileSettingsPage.settings.rawValue,
+        url, status, error)
+}
+
+private func openSettingsDestination(
+    _ handle: UnsafeMutableRawPointer?, _ child: UnsafeMutableRawPointer?,
+    _ expectedSpace: UnsafePointer<CChar>?, _ expectedTab: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
+    _ page: Int32, _ commandURL: URL?, _ status: UnsafeMutablePointer<Int32>?,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
     do {
         guard let owner = settingsOwner(handle), let space = settingsUUID(expectedSpace),
             let id = settingsUUID(profile),
@@ -342,7 +388,7 @@ public func openDesktopProfileSettingsPage(
         let window = child.map { DesktopRegularWindow.fromHandle(OpaquePointer($0)) }
         let created = try owner.openProfileSettingsPage(
             from: window, expectedSpace: space,
-            expectedTab: settingsUUID(expectedTab), profile: id, page: page)
+            expectedTab: settingsUUID(expectedTab), profile: id, page: page, commandURL: commandURL)
         outcome(.ok, status: status, error: error)
         return copyString(created.uuidString)
     } catch let failure {

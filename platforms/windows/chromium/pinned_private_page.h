@@ -476,6 +476,12 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                        !tabs_close_dispatched_));
   }
   GURL ResolveTabbedAddress(std::u16string_view text) const;
+  void SetCatalogLibraryAvailable(bool available) {
+    catalog_library_available_ = available;
+  }
+  void SetCatalogAction(base::RepeatingCallback<void(const std::string&)> run) {
+    catalog_action_ = std::move(run);
+  }
   void SetCommandFactory(
       base::RepeatingCallback<std::unique_ptr<PinnedPrivateCommand>(bool, bool)>
           factory) {
@@ -1745,6 +1751,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   bool MatchSplitGesture(uint64_t, bool) const;
   bool sidebar_ = true;
   bool downloads_enabled_ = false;
+  bool catalog_library_available_ = false;
   base::RepeatingCallback<bool(content::WebContents*,
                                const input::NativeWebKeyboardEvent&)>
       recent_key_;
@@ -1786,6 +1793,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   std::optional<PinnedPrivateTabPages::CommandTarget> tab_command_;
   base::RepeatingCallback<std::unique_ptr<PinnedPrivateCommand>(bool, bool)>
       open_command_;
+  base::RepeatingCallback<void(const std::string&)> catalog_action_;
   std::unique_ptr<PinnedPrivateCommand> private_command_;
   NativeCommandPresentation command_presentation_{true};
   std::wstring command_query_;
@@ -2321,6 +2329,16 @@ inline CommandResult PinnedPrivatePage::SubmitCommand(uint64_t ticket,
   }
   if (provider_only)
     return CommandResult::kNone;
+  if (result.first == AVEN_COMMAND_BROWSE_ACTIONS ||
+      result.first == AVEN_COMMAND_RUN_ACTION) {
+    if (split || split_command_ || !catalog_action_ || result.second.empty() ||
+        !CommandOriginIsCurrent())
+      return CommandResult::kNone;
+    if (result.first == AVEN_COMMAND_BROWSE_ACTIONS)
+      return CommandResult::kBrowse;
+    accepted_command_ = std::move(result);
+    return CommandResult::kDismiss;
+  }
   if (result.first == AVEN_COMMAND_NAVIGATE ||
       result.first == AVEN_PROFILE_COMMAND_NEW_DOCUMENT) {
     const GURL url(result.second);
@@ -2405,6 +2423,7 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
   const bool restore_origin = restore_focus && CommandOriginIsCurrent();
   const bool commit = CanAcceptTabInput() && CommandSessionIsCurrent() &&
                       (!split_command_ || CommandOriginIsCurrent());
+  const bool dispatch = commit && CommandOriginIsCurrent();
   auto accepted = std::exchange(accepted_command_, std::nullopt);
   command_origin_.reset();
   const auto weak = weak_.GetWeakPtr();
@@ -2421,6 +2440,18 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
       Focus();
     if (weak)
       tabs_->CancelSplit();
+    return;
+  }
+  if (accepted && accepted->first == AVEN_COMMAND_RUN_ACTION) {
+    tab_command_.reset();
+    tabs_->CancelCommand();
+    if (weak && dispatch && restore_origin)
+      Focus();
+    if (weak && dispatch && catalog_action_ && CanAcceptTabInput() &&
+        !command_open_ && !tab_command_) {
+      const auto run = catalog_action_;
+      run.Run(accepted->second);
+    }
     return;
   }
   if (accepted && commit &&
@@ -2629,6 +2660,15 @@ inline void PinnedPrivatePage::HandleTabbedWindowAction(Action action,
           command_origin_.reset();
           command_presentation_.Clear();
           return;
+        }
+        if (!split_command_ && catalog_action_ &&
+            command_session->configure_catalog) {
+          int32_t capabilities =
+              browser_shortcut_routing_ ? AVEN_COMMAND_SHORTCUTS : 0;
+          if (browser_shortcut_routing_ && downloads_enabled_ &&
+              catalog_library_available_)
+            capabilities |= AVEN_COMMAND_DOWNLOADS | AVEN_COMMAND_MEDIA;
+          command_session->configure_catalog.Run(capabilities);
         }
         private_command_ = std::move(command_session);
       }

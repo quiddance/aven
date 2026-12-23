@@ -137,7 +137,9 @@ enum class CommandRowType {
   kClosedTab,
   kHistory,
 #if BUILDFLAG(IS_WIN)
-  kSuggestion
+  kSuggestion,
+  kAction,
+  kBrowse
 #endif
 };
 
@@ -307,6 +309,7 @@ struct SpaceEditorDraft {
 #if BUILDFLAG(IS_WIN)
 struct PinnedPrivateCommand {
   base::ScopedClosureRunner close;
+  base::RepeatingCallback<void(int32_t)> configure_catalog;
   base::RepeatingCallback<void(std::u16string_view)> set_query;
   base::RepeatingCallback<void(int)> move;
   base::RepeatingClosure clear_provider;
@@ -341,6 +344,9 @@ class Desktop : public content::WebContentsDelegate {
   std::vector<CommandRow> CommandRows() const;
 #if BUILDFLAG(IS_WIN)
   bool SupportsCommandDecorations() const;
+  void ConfigureCommandCatalog(int32_t capabilities);
+  std::pair<int32_t, std::string> SubmitCatalogCommand(
+      std::optional<size_t> row);
   std::optional<CommandDecoration> CommandProviderDecoration() const;
 #endif
   CommandSubmission SubmitCommand(std::optional<size_t> row,
@@ -641,7 +647,8 @@ class Desktop : public content::WebContentsDelegate {
   void OpenProfileSettingsPage(std::string,
                                int32_t,
                                base::RepeatingCallback<bool()>,
-                               base::OnceCallback<void(std::u16string)>);
+                               base::OnceCallback<void(std::u16string)>,
+                               std::string command_address = {});
   std::u16string ArchiveInactiveProfileTabs();
   virtual void ConfigureSiteStylePage(
       content::WebContents*,

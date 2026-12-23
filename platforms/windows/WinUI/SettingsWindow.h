@@ -51,6 +51,30 @@ namespace aven::winui {
 class SettingsWindow {
  public:
   bool open() const { return window_ != nullptr && !hidden_for_management_; }
+  bool CanSelectCommandSection(HWND owner, void* context) const {
+    return open() && pinned_owner_ == owner && context_ == context &&
+           CanRoutePinnedInput(pinned_hwnd_) && !website_dialog_ &&
+           !search_remove_dialog_ &&
+           (!shortcuts_settings_ || !shortcuts_settings_->dialog_open());
+  }
+  bool SelectCommandSection(std::string_view title) {
+    if (!open() || !sections_ || application_quit_key_ || website_dialog_ ||
+        search_remove_dialog_)
+      return false;
+    const auto items = sections_.Items();
+    for (uint32_t index = 0; index < items.Size(); ++index) {
+      const auto item = items.GetAt(index).try_as<ListViewItem>();
+      if (!item || !item.Tag() || !item.IsEnabled())
+        continue;
+      const auto section =
+          static_cast<SettingsSection>(unbox_value<int32_t>(item.Tag()));
+      if (winrt::to_string(SettingsSectionTitle(section)) == title) {
+        sections_.SelectedIndex(static_cast<int32_t>(index));
+        return true;
+      }
+    }
+    return false;
+  }
   XamlRoot ApplicationQuitRoot(HWND target, void* context) const {
     return target == pinned_hwnd_ && context == context_ && open() && root_ &&
                    !search_remove_dialog_ && !website_dialog_ && !traffic_

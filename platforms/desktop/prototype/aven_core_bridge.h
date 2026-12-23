@@ -1921,6 +1921,8 @@ enum AvenCoreCommandBarRowKind {
   AVEN_COMMAND_CLOSED_TAB,
   AVEN_COMMAND_HISTORY,
   AVEN_COMMAND_SUGGESTION,
+  AVEN_COMMAND_ACTION,
+  AVEN_COMMAND_BROWSE,
 };
 
 // NAVIGATION.id marks an opted-in native DEFAULT search independently of its
@@ -1932,7 +1934,42 @@ enum AvenCoreCommandBarSubmission {
   AVEN_COMMAND_USE_PROVIDER,
   AVEN_COMMAND_NAVIGATE,
   AVEN_COMMAND_SELECT_TAB,
+  // Value 4 is reserved by AVEN_PROFILE_COMMAND_NEW_DOCUMENT.
+  AVEN_COMMAND_RUN_ACTION = 5,
+  AVEN_COMMAND_BROWSE_ACTIONS,
 };
+
+// Optional on Windows. Legacy and dedicated split sessions retain the old
+// row kinds. Only advertise destinations owned by the presenting window.
+// RUN_ACTION carries a catalog identifier. BROWSE_ACTIONS supplies a query
+// for the existing editor. Neither value is a navigation request.
+enum AvenWindowsCommandCapability {
+  AVEN_COMMAND_DOWNLOADS = 1,
+  AVEN_COMMAND_MEDIA = 2,
+  AVEN_COMMAND_SPACES = 4,
+  AVEN_COMMAND_ARCHIVE = 8,
+  AVEN_COMMAND_SHORTCUTS = 16,
+  AVEN_COMMAND_SETTINGS = 32,
+  AVEN_COMMAND_CHROMIUM = 64,
+  AVEN_COMMAND_DETACHED = 128,
+  AVEN_COMMAND_PIN = 256,
+  AVEN_COMMAND_DUPLICATE = 512,
+  AVEN_COMMAND_SPLIT = 1024,
+};
+int32_t aven_core_command_windows_catalog(AvenCoreCommandBarHandle session,
+                                          int32_t capabilities);
+int32_t aven_core_command_is_local(AvenCoreCommandBarHandle session);
+// Only catalog settings destinations can be restored. Opening also checks
+// the exact Space, selected tab, site (if applicable) and profile access.
+int32_t aven_core_command_settings_allowed(const char* address);
+char* aven_core_command_open_settings(AvenCoreWorkspaceHandle workspace,
+                                      void* child,
+                                      const char* space,
+                                      const char* selected,
+                                      const char* profile,
+                                      const char* address,
+                                      int32_t* status,
+                                      char** error);
 
 enum AvenCoreSplitCommandSubmission {
   AVEN_SPLIT_COMMAND_NONE = 0,

@@ -200,15 +200,17 @@ struct Fade {
   enum class Action { kSelect, kDismiss, kNewTab };
   bool command_open_ = false, command_return_pending_ = true;
   bool foreground = false, split_command_ = true, committed = false;
+  bool current = true, dispatched = false;
   bool CanAcceptTabInput() { return foreground; }
   bool CommandSessionIsCurrent() { return true; }
-  bool CommandOriginIsCurrent() { return true; }
+  bool CommandOriginIsCurrent() { return current; }
   void ReturnFromCommand() {
 """
     harness += finish[finish.index("  command_return_pending_") : finish.index("  const HWND input_site")]
     harness += finish[finish.index("  const bool commit =") : finish.index("  auto accepted =")]
     harness += r"""
     committed = commit;
+    dispatched = dispatch;
   }
   void Dispatch(Action action) {
 """
@@ -227,7 +229,12 @@ int main(){
     Fade active;
     active.foreground = true;
     active.Dispatch(action);
-    assert(!active.command_return_pending_ && active.committed);
+    assert(!active.command_return_pending_ && active.committed && active.dispatched);
+    Fade stale;
+    stale.foreground = true;
+    stale.current = stale.split_command_ = false;
+    stale.Dispatch(action);
+    assert(stale.committed && !stale.dispatched && !lost.dispatched);
   }
   const RECT client{0, 0, 2501, 1627};
   POINT rounded{2502, 1628};

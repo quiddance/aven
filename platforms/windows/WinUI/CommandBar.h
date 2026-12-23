@@ -792,6 +792,7 @@ class CommandBar {
     hstring query;
     bool selected = false;
     bool provider = false;
+    bool local = false;
     Button button{nullptr};
     Grid row, icon_slot;
     TextBlock title, detail, action;
@@ -1035,13 +1036,18 @@ class CommandBar {
            (index && (!shown_ticket || *shown_ticket != presentation_ticket_))))
         return false;
       if (split) {
+        if (controls_.empty())
+          return false;
         // Choosing a provider scopes the next query without adding a pane.
         for (const auto& [id, row] : controls_) {
-          if ((index ? row->index == *index : row->selected) && row->provider &&
-              CurrentRow(row)) {
+          if (!(index ? row->index == *index : row->selected) ||
+              !CurrentRow(row))
+            continue;
+          if (row->local)
+            return false;
+          if (row->provider)
             split = false;
-            break;
-          }
+          break;
         }
       }
       if (split) {
@@ -1077,6 +1083,20 @@ class CommandBar {
         return false;
       if (result == CommandResult::kDismiss) {
         Dismiss();
+        return true;
+      }
+      if (result == CommandResult::kBrowse) {
+        // The same editor keeps focus and the user's draft.
+        const hstring command(std::wstring(L">") + std::wstring(text));
+        input_.Text(command);
+        if (!current(command))
+          return false;
+        input_.Focus(FocusState::Programmatic);
+        if (!current(command))
+          return false;
+        input_.Select(static_cast<int32_t>(command.size()), 0);
+        if (current(command))
+          Resolve();
         return true;
       }
       if (result == CommandResult::kProvider) {
@@ -1328,6 +1348,11 @@ class CommandBar {
                : CommandSplitState::kUnavailable;
   }
 
+  static bool IsCatalogRow(CommandPresentationKind kind) {
+    return kind == CommandPresentationKind::kAction ||
+           kind == CommandPresentationKind::kBrowse;
+  }
+
   void RenderRows(const std::vector<RowData>& rows,
                   const hstring& query,
                   bool history_unavailable,
@@ -1341,7 +1366,20 @@ class CommandBar {
     if (state != split_state_)
       split_warning_.Text(L"");
     split_state_ = state;
-    split_hint_.Visibility(!adding_split_ &&
+    bool local_selection = false;
+    for (const auto& row : rows) {
+      if (row.selected) {
+        local_selection = IsCatalogRow(row.kind);
+        break;
+      }
+    }
+    if (local_selection)
+      split_warning_.Text(L"");
+    if (rows.empty() && !history_unavailable && !adding_split_ &&
+        provider_.Text().empty() && !query.empty())
+      hint_.Text(L"No matches.");
+    split_hint_.Visibility(!adding_split_ && !local_selection &&
+                                   !rows.empty() &&
                                    (state == CommandSplitState::kReady ||
                                     state == CommandSplitState::kFull)
                                ? Visibility::Visible
@@ -1373,7 +1411,9 @@ class CommandBar {
       control->query = query;
       control->selected = row.selected;
       control->provider = row.kind == CommandPresentationKind::kProvider;
-      const bool details = row.kind == CommandPresentationKind::kHistory ||
+      control->local = IsCatalogRow(row.kind);
+      const bool details = row.kind == CommandPresentationKind::kAction ||
+                           row.kind == CommandPresentationKind::kHistory ||
                            row.kind == CommandPresentationKind::kClosedTab;
       const auto detail = details ? row.detail : hstring();
       const auto label =
@@ -1407,7 +1447,24 @@ class CommandBar {
       const bool invalid_address =
           row.kind == CommandPresentationKind::kNavigation &&
           row.action == L"Cannot Open Address";
-      if (invalid_address || row.icon_id.empty() || (search && !row.has_image)) {
+      if (control->local) {
+        const std::string_view id(row.id);
+        const auto glyph =
+            id.ends_with(":downloads")
+                ? aven::icons::FontGlyph(L"arrow.down.circle")
+            : id.ends_with(":media") ? L"\uEB9F"
+            : id.ends_with(":spaces")
+                ? aven::icons::FontGlyph(L"rectangle.on.rectangle")
+            : id.ends_with(":archive") ? L"\uE7B8"
+            : id.ends_with(":settings") || id.ends_with(":siteSettings") ||
+                    id.find(":settings/") != std::string_view::npos ||
+                    id.find(":chrome://settings/") != std::string_view::npos
+                ? aven::icons::FontGlyph(L"gearshape")
+                : aven::icons::FontGlyph(L"keyboard");
+        control->glyph.Glyph(glyph);
+        ReconcileSidebarChildren(control->icon_slot, {control->glyph});
+      } else if (invalid_address || row.icon_id.empty() ||
+                 (search && !row.has_image)) {
         control->glyph.Glyph(invalid_address ? L"\uE783"
                              : search       ? L"\uE721"
                                             : L"\uE774");
@@ -1463,7 +1520,7 @@ class CommandBar {
           !row.icon.id || !*row.icon.id ||
           std::string_view(row.icon.id) != row.id ||
           static_cast<unsigned>(row.kind) >
-              static_cast<unsigned>(CommandPresentationKind::kSuggestion) ||
+              static_cast<unsigned>(CommandPresentationKind::kBrowse) ||
           (row.selected && std::exchange(has_selection, true)) ||
           !identities.emplace(row.id, true).second)
         return;

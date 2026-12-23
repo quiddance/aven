@@ -2,11 +2,11 @@ import AvenCore
 import Foundation
 
 private enum ResultKind: Int32 {
-    case provider, navigation, openTab, closedTab, history, suggestion
+    case provider, navigation, openTab, closedTab, history, suggestion, action, browse
 }
 
 private enum Submission: Int32 {
-    case none, provider, navigate, selectTab, newDocument
+    case none, provider, navigate, selectTab, newDocument, action, browse
 }
 
 private enum SplitSubmission: Int32 {
@@ -63,7 +63,25 @@ private final class DesktopCommandBar {
     private let splitAnchor: UUID?
     private let initialSplit: AvenSplit?
     private var workflow = CommandBarSession()
-    private var shownResults: [CommandBarResult] = []
+    private var shownResults: [CommandCatalogRow] = []
+    private var catalog: DesktopCommandCatalog?
+    private var actionsAllowed: Bool { catalog != nil && !addingSplit && workflow.provider == nil }
+    var commandsOnly: Bool {
+        CommandCatalogRow.commandQuery(workflow.query, enabled: actionsAllowed) != nil
+    }
+
+    func configureCatalog(_ capabilities: DesktopCommandCatalog) -> Bool {
+        guard !visiting, !addingSplit, capabilities.isSubset(of: [.all, .detached]), current() != nil else {
+            return false
+        }
+        if capabilities != catalog {
+            catalog = capabilities
+            clearHistory()
+            shownRevision = nil
+        }
+        return true
+    }
+
     private var shownRevision: UInt64?
     private var visiting = false
     private var newDocumentEnabled = false
@@ -158,7 +176,7 @@ private final class DesktopCommandBar {
     }
 
     var historyUnavailable: Bool {
-        current() != nil && historyContextRevision == revisions?.context && workflow.historyUnavailable
+        !commandsOnly && current() != nil && historyContextRevision == revisions?.context && workflow.historyUnavailable
     }
 
     private func clearHistory() {
@@ -171,7 +189,7 @@ private final class DesktopCommandBar {
 
     func beginHistory() -> (token: UUID, profile: UUID, query: String)? {
         let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isPrivate, !visiting, let revisions, current() != nil, workflow.provider == nil,
+        guard !commandsOnly, !isPrivate, !visiting, let revisions, current() != nil, workflow.provider == nil,
             query.utf16.count <= 2048,
             let request = workflow.beginHistory(for: lookup)
         else { return nil }
@@ -205,7 +223,7 @@ private final class DesktopCommandBar {
 
     func beginSuggestions() -> (token: UUID, profile: UUID, query: String)? {
         guard !visiting else { return nil }
-        guard nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
+        guard !commandsOnly, nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
             let revisions, nativeContextRevision == revisions.context,
             lookup.canRequestSuggestions(isPrivate: isPrivate),
             case .search = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
@@ -296,7 +314,7 @@ private final class DesktopCommandBar {
         in context: (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)
     ) -> Bool {
         let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard newDocumentEnabled, !addingSplit, workflow.provider == nil,
+        guard newDocumentEnabled, !addingSplit, !commandsOnly, workflow.provider == nil,
             query.isEmpty || BrowserCommand.newDocument.title.localizedStandardContains(query)
         else { return false }
         if isPrivate {
@@ -404,8 +422,19 @@ private final class DesktopCommandBar {
         shownNewDocument = false
         guard let revisions, let contextValues = current() else { return }
         if let historyContextRevision, historyContextRevision != revisions.context { clearHistory() }
-        shownResults = results(
-            workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences)
+        var actions: [CommandAction] = []
+        if actionsAllowed, var available = catalog {
+            if profileID != contextValues.space.profileID || workspace?.profileIsAccessible(profileID) != true {
+                available.remove(.chromium)
+            }
+            actions = available.actions(
+                in: contextValues.workspace, space: contextValues.space, isPrivate: isPrivate,
+                privateOverrides: privateWindow?.windowsShortcutOverrides)
+        }
+        shownResults = CommandCatalogRow.rows(
+            query: workflow.query, enabled: actionsAllowed, actions: actions,
+            destinations: results(
+                workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences))
         shownRevision = revisions.rows
         shownNewDocument = offersNewDocument(in: contextValues)
         workflow.clampSelection(rowCount: shownResults.count + (shownNewDocument ? 1 : 0))
@@ -414,32 +443,19 @@ private final class DesktopCommandBar {
         for (index, item) in shownResults.enumerated() {
             let row: CommandRow
             switch item {
-            case .provider(let provider):
+            case .action(let action):
+                let id = DesktopCommandCatalog.identifier(action.target)
                 row = CommandRow(
-                    kind: .provider, id: provider.id.uuidString, title: provider.name,
-                    action: "Press Tab to search")
-            case .navigation:
-                row = navigationRow(preferences: contextValues.preferences, workspace: contextValues.workspace)
-            case .tab(let tab):
+                    kind: .action, id: id ?? "", title: action.title, detail: action.unavailable ?? "",
+                    action: action.shortcut ?? action.category, enabled: id != nil && action.unavailable == nil)
+            case .browse(let query):
                 row = CommandRow(
-                    kind: .openTab, id: tab.id.uuidString, title: tab.displayTitle,
-                    detail: CommandBarResult.displayAddress(tab.url),
-                    action: addingSplit ? "Add to Split" : "Switch to Tab",
-                    enabled: isDesktopPage(tab.url))
-            case .closed(let tab):
-                row = CommandRow(
-                    kind: .closedTab, id: tab.id.uuidString, title: tab.displayTitle,
-                    detail: CommandBarResult.displayAddress(tab.url), action: "Closed Tab",
-                    enabled: canOpen(tab.url, workspace: contextValues.workspace))
-            case .history(let match):
-                row = CommandRow(
-                    kind: .history, title: match.displayTitle, detail: CommandBarResult.displayAddress(match.url),
-                    action: "History", enabled: canOpen(match.url, workspace: contextValues.workspace))
-            case .suggestion(let text):
-                row = CommandRow(
-                    kind: .suggestion, title: text, action: "Search the Web",
-                    enabled: searchURL(text, fallback: contextValues.preferences.searchEngine.url(text))
-                        .map { canOpen($0, workspace: contextValues.workspace) } ?? false)
+                    kind: .browse, id: "browse",
+                    title: query.isEmpty ? "Browse Commands" : "Show All Matching Commands",
+                    action: ">")
+            case .destination(let destination):
+                row = destinationRow(
+                    destination, preferences: contextValues.preferences, workspace: contextValues.workspace)
             }
             row.visit(visitor, context: context, selected: index == workflow.selectedIndex)
         }
@@ -449,6 +465,39 @@ private final class DesktopCommandBar {
                 title: BrowserCommand.newDocument.title, action: "New Document"
             )
             .visit(visitor, context: context, selected: workflow.selectedIndex == shownResults.count)
+        }
+    }
+
+    private func destinationRow(
+        _ item: CommandBarResult, preferences: ProfilePreferences, workspace: Workspace
+    ) -> CommandRow {
+        switch item {
+        case .provider(let provider):
+            return CommandRow(
+                kind: .provider, id: provider.id.uuidString, title: provider.name,
+                action: "Press Tab to search")
+        case .navigation:
+            return navigationRow(preferences: preferences, workspace: workspace)
+        case .tab(let tab):
+            return CommandRow(
+                kind: .openTab, id: tab.id.uuidString, title: tab.displayTitle,
+                detail: CommandBarResult.displayAddress(tab.url),
+                action: addingSplit ? "Add to Split" : "Switch to Tab",
+                enabled: isDesktopPage(tab.url))
+        case .closed(let tab):
+            return CommandRow(
+                kind: .closedTab, id: tab.id.uuidString, title: tab.displayTitle,
+                detail: CommandBarResult.displayAddress(tab.url), action: "Closed Tab",
+                enabled: canOpen(tab.url, workspace: workspace))
+        case .history(let match):
+            return CommandRow(
+                kind: .history, title: match.displayTitle, detail: CommandBarResult.displayAddress(match.url),
+                action: "History", enabled: canOpen(match.url, workspace: workspace))
+        case .suggestion(let text):
+            return CommandRow(
+                kind: .suggestion, title: text, action: "Search the Web",
+                enabled: searchURL(text, fallback: preferences.searchEngine.url(text))
+                    .map { canOpen($0, workspace: workspace) } ?? false)
         }
     }
 
@@ -463,7 +512,8 @@ private final class DesktopCommandBar {
             guard let provider = workflow.provider else { return false }
             item = .provider(provider)
         } else {
-            item = shownResults[index]
+            guard case .destination(let destination) = shownResults[index] else { return false }
+            item = destination
         }
         var id = ""
         var source: AvenTab?
@@ -637,11 +687,33 @@ private final class DesktopCommandBar {
             return (.newDocument, BrowserCommand.newDocument.rawValue)
         }
         guard shownResults.indices.contains(index) else { return (.none, nil) }
-        var item = shownResults[index]
+        let selected = shownResults[index]
+        let item: CommandBarResult
         if providerOnly {
             let input = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
-            guard let provider = item.providerForTab(in: shownResults, input: input) else { return (.none, nil) }
+            guard let provider = CommandCatalogRow.providerForTab(selected, rows: shownResults, input: input) else {
+                return (.none, nil)
+            }
             item = .provider(provider)
+        } else {
+            switch selected {
+            case .destination(let destination): item = destination
+            case .browse(let query):
+                guard actionsAllowed, !asSplit, !preview else { return (.none, nil) }
+                return (.browse, ">" + query)
+            case .action(let action):
+                guard actionsAllowed, !asSplit, !preview, action.unavailable == nil,
+                    revisions.context == initialContextRevision,
+                    let id = DesktopCommandCatalog.identifier(action.target)
+                else { return (.none, nil) }
+                if action.target == .siteSettings {
+                    guard let tab = context.space.tabs.first(where: { $0.id == context.space.selectedTabID }),
+                        let address = PageActionPresentation.siteSettingsURL(for: tab.url)
+                    else { return (.none, nil) }
+                    return (.action, address.absoluteString)
+                }
+                return (.action, id)
+            }
         }
         let canNavigate = navigationRow(preferences: context.preferences, workspace: context.workspace).enabled
         var resolved = workflow
@@ -857,6 +929,19 @@ public func openPrivateWindowCommandBar(_ handle: OpaquePointer?, _ editCurrent:
 @c(aven_core_command_close)
 public func closeCommandBar(_ session: UnsafeMutableRawPointer?) {
     if let session { Unmanaged<DesktopCommandBar>.fromOpaque(session).release() }
+}
+
+@c(aven_core_command_windows_catalog)
+public func configureWindowsCommandCatalog(_ session: UnsafeMutableRawPointer?, _ capabilities: Int32) -> Int32 {
+    guard let session else { return 0 }
+    let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
+    return bar.configureCatalog(DesktopCommandCatalog(rawValue: capabilities)) ? 1 : 0
+}
+
+@c(aven_core_command_is_local)
+public func commandBarIsLocal(_ session: UnsafeMutableRawPointer?) -> Int32 {
+    guard let session else { return 0 }
+    return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().commandsOnly ? 1 : 0
 }
 
 @c(aven_core_command_set_query)
