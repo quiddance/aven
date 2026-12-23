@@ -170,16 +170,18 @@ struct AvenPrompt {
   // Chromium owns a child HWND. Moving logical XAML focus alone can leave
   // the keyboard in the renderer even when the dialog appears focused.
   static void FocusOverlay(const ContentDialog& sheet,
-                           TextBox field = nullptr) {
-    sheet.Opened([weak = make_weak(sheet),
+                           TextBox field = nullptr,
+                           HWND owner = nullptr) {
+    sheet.Opened([weak = make_weak(sheet), owner,
                   input = field ? make_weak(field) : weak_ref<TextBox>{}](
                      auto&&, auto&&) {
       auto current = weak.get();
       if (!current)
         return;
-      current.DispatcherQueue().TryEnqueue([weak, input] {
+      current.DispatcherQueue().TryEnqueue([weak, input, owner] {
         auto dialog = weak.get();
-        if (!dialog || !dialog.IsLoaded() || !dialog.XamlRoot())
+        if (!dialog || !dialog.IsLoaded() || !dialog.XamlRoot() ||
+            (owner && GetForegroundWindow() != owner))
           return;
         auto primary = Action(dialog, dialog.PrimaryButtonText());
         auto cancel = Action(dialog, dialog.CloseButtonText());
@@ -281,8 +283,10 @@ struct AvenPrompt {
     labels.VerticalAlignment(VerticalAlignment::Center);
     if (origin && *origin) {
       auto site = Text(origin);
-      site.TextWrapping(TextWrapping::NoWrap);
-      site.TextTrimming(TextTrimming::CharacterEllipsis);
+      if (kind != PromptKind::kFormSave) {
+        site.TextWrapping(TextWrapping::NoWrap);
+        site.TextTrimming(TextTrimming::CharacterEllipsis);
+      }
       site.FlowDirection(FlowDirection::LeftToRight);
       ToolTipService::SetToolTip(site, box_value(hstring(origin)));
       labels.Children().Append(site);

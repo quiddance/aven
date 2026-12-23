@@ -46,6 +46,7 @@
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -443,6 +444,24 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       tab_focus_after_command_ = false;
     }
   }
+  std::optional<uint64_t> LibraryActivationEpoch() const {
+    if (!clipboard_activation_bound_)
+      return std::nullopt;
+    return library_activation_epoch_;
+  }
+  void AfterLibraryPagePresentation(base::OnceClosure restore) {
+    if (!IsOwnedWindow() || !page_visible_ || page_library_ ||
+        recent_presented_ || !widget_ || widget_->IsClosed() ||
+        !widget_->IsVisible())
+      return;
+    // The viewport can be enabled before WinUI exposes the compositor frame.
+    // Keep the exact document and input checks until publication succeeds.
+    if (library_page_fade_.ready()) {
+      std::move(restore).Run();
+    } else if (page_presentation_bound_) {
+      library_focus_after_presentation_ = std::move(restore);
+    }
+  }
   void FocusAfterRecentTabs(base::WeakPtr<content::WebContents> expected,
                             content::WeakDocumentPtr document) {
     auto* frame = document.AsRenderFrameHostIfValid();
@@ -480,8 +499,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     return !tabs_ || (!tabs_close_dispatched_ && !tabs_->closing());
   }
   void SetDownloadsEnabled(bool enabled) { downloads_enabled_ = enabled; }
-  void SetPageUpdate(UpdatePinnedPrivateWindowPage update) {
+  void SetPageUpdate(UpdatePinnedPrivateWindowPage update,
+                     SetPageReloadEligibility eligibility) {
     update_page_ = update;
+    set_reload_eligibility_ = eligibility;
   }
   void SetPagePresentation(PresentPinnedPrivateWindowPage present,
                            void* context) {
@@ -711,7 +732,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                         SWP_NOZORDER | SWP_NOACTIVATE)))) {
       if (!weak)
         return;
-      library_page_fade_.Settle(false);
+      RejectPagePresentation();
       if (weak && widget && widget_.get() == widget.get())
         widget->Hide();
       return;
@@ -724,7 +745,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       if (!weak || !widget || widget_.get() != widget.get())
         return;
       if (!bound) {
-        library_page_fade_.Settle(false);
+        RejectPagePresentation();
         if (weak && widget && widget_.get() == widget.get())
           widget->Hide();
         return;
@@ -733,8 +754,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     }
     const RECT bounds{x, y, x + width, y + height};
     if (!EqualRect(&page_layout_, &bounds) || page_visible_ != visible ||
-        page_library_ != library)
+        page_library_ != library) {
+      library_focus_after_presentation_.Reset();
       ++page_layout_serial_;
+    }
     page_layout_ = bounds;
     page_visible_ = visible;
     page_library_ = library;
@@ -754,7 +777,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     if (!library_page_fade_.Apply(*widget, key_.window, visible, library, owns,
                                   std::move(presented))) {
       if (weak && widget && widget_.get() == widget.get()) {
-        library_page_fade_.Settle(false);
+        RejectPagePresentation();
         if (weak && widget && widget_.get() == widget.get())
           widget->Hide();
       }
@@ -768,7 +791,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       else if (!present_page_(key_, page_presentation_context_, nullptr) &&
                weak && widget_.get() == widget.get() &&
                page_layout_serial_ == serial)
-        library_page_fade_.Settle(false);
+        RejectPagePresentation();
     }
     if (weak)
       QueuePageActionsUpdate();
@@ -824,20 +847,31 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
             page->GetBrowserContext() == &*profile_ && is_insecure_.Run(page),
         !!page,
         ready};
+    const auto action = Desktop::PageReloadAction(page);
+    if (set_reload_eligibility_)
+      set_reload_eligibility_(
+          key_.window, page_presentation_context_, key_.generation,
+          ready && action != Desktop::ReloadAction::kUnavailable);
     if (!update_page_ || legacy_only) {
       ui_->update(key_, display);
       return;
     }
     auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+    const auto* retained = action == Desktop::ReloadAction::kRetryInitial
+                               ? page->GetController().GetPendingEntry()
+                               : nullptr;
     const NavigationPresentation expected{
         page ? page->GetWeakPtr() : base::WeakPtr<content::WebContents>(),
         frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr(),
-        frame != nullptr};
+        frame != nullptr,
+        page && page->IsCrashed(),
+        EntryID(page),
+        action,
+        retained ? retained->GetUniqueID() : 0,
+        retained ? retained->GetURL() : GURL()};
     const auto weak = weak_.GetWeakPtr();
-    const bool accepted =
-        update_page_(key_, display,
-                     ready && page && !page->IsBeingDestroyed() &&
-                         !page->IsCrashed() && page->IsLoading());
+    const bool accepted = update_page_(
+        key_, display, ready && action == Desktop::ReloadAction::kStop);
     if (!weak || epoch != navigation_update_epoch_)
       return;
     if (accepted && IsOwnedWindow() && CurrentPage() == expected.page.get() &&
@@ -1055,14 +1089,37 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     base::WeakPtr<content::WebContents> page;
     content::WeakDocumentPtr document;
     bool had_document;
+    bool crashed;
+    int entry;
+    Desktop::ReloadAction action;
+    int retained_entry;
+    GURL retained_url;
   };
+
+  static int EntryID(content::WebContents* page) {
+    const auto* entry =
+        page ? page->GetController().GetLastCommittedEntry() : nullptr;
+    return entry ? entry->GetUniqueID() : 0;
+  }
 
   bool NavigationPageMatches(const NavigationPresentation& expected) const {
     auto* page = expected.page.get();
     if (!page || page != CurrentPage() || page->IsBeingDestroyed() ||
-        page->IsCrashed() || page->GetDelegate() != this ||
-        page->GetBrowserContext() != &*profile_)
+        page->IsCrashed() != expected.crashed ||
+        EntryID(page) != expected.entry ||
+        Desktop::PageReloadAction(page) != expected.action ||
+        page->GetDelegate() != this || page->GetBrowserContext() != &*profile_)
       return false;
+    if (expected.action == Desktop::ReloadAction::kRetryInitial) {
+      const auto* retained = page->GetController().GetPendingEntry();
+      if (!retained || retained->GetUniqueID() != expected.retained_entry ||
+          retained->GetURL() != expected.retained_url)
+        return false;
+    }
+    // A crash can invalidate the weak document. Match the exact WebContents
+    // and history entry instead of endlessly re-publishing a dead frame.
+    if (expected.crashed)
+      return true;
     auto* frame = page->GetPrimaryMainFrame();
     return expected.had_document
                ? frame && expected.document.AsRenderFrameHostIfValid() == frame
@@ -1073,19 +1130,34 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     if (argument && argument != kPrivateNavigationButtonArgument)
       return;
     auto* page = CurrentPage();
-    if (!page || page->IsBeingDestroyed() || page->IsCrashed() ||
-        page->GetDelegate() != this || page->GetBrowserContext() != &*profile_)
+    if (!page || page->IsBeingDestroyed() || page->GetDelegate() != this ||
+        page->GetBrowserContext() != &*profile_)
       return;
-    if (argument == kPrivateNavigationButtonArgument) {
+    const auto action = Desktop::PageReloadAction(page);
+    if (action == Desktop::ReloadAction::kUnavailable)
+      return;
+    const bool retry_initial = action == Desktop::ReloadAction::kRetryInitial;
+    if (argument == kPrivateNavigationButtonArgument || page->IsCrashed() ||
+        retry_initial) {
       if (!navigation_presentation_ ||
           !NavigationPageMatches(*navigation_presentation_)) {
         Refresh();
         return;
       }
-      if (page->IsLoading()) {
+      if (navigation_presentation_->action == Desktop::ReloadAction::kStop) {
         page->Stop();
         return;
       }
+    }
+    if (page->IsCrashed() || retry_initial) {
+      const auto expected = *navigation_presentation_;
+      const auto weak = weak_.GetWeakPtr();
+      const auto url =
+          retry_initial ? expected.retained_url : page->GetLastCommittedURL();
+      if (!(tabs_ ? tabs_->Permits(page, url) : permits_.Run(url)) || !weak ||
+          !NavigationPageMatches(expected) ||
+          (tabs_ ? !CanAcceptTabInput() : !CanAcceptInput()) || command_open_)
+        return;
     }
     page->GetController().Reload(content::ReloadType::NORMAL, true);
   }
@@ -1223,6 +1295,11 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                                          UINT_PTR,
                                          DWORD_PTR data) {
     auto* page = reinterpret_cast<PinnedPrivatePage*>(data);
+    // A sent deactivation can precede the posted Media close callback and
+    // never pass through the keyboard or pointer input observer.
+    if (hwnd == page->key_.window && message == WM_ACTIVATE &&
+        LOWORD(wparam) == WA_INACTIVE)
+      ++page->library_activation_epoch_;
     if (hwnd == page->key_.window && message == WM_ACTIVATE &&
         LOWORD(wparam) != WA_INACTIVE && page->clipboard_activated_) {
       const auto lifetime = page->weak_.GetWeakPtr();
@@ -1244,6 +1321,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   }
 
   void CancelPageFocus() {
+    library_focus_after_presentation_.Reset();
     if (!page_focus_)
       return;
     if (row_focus_visibility_.IsObserving()) {
@@ -1666,6 +1744,11 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       content::WebContents* page,
       const input::NativeWebKeyboardEvent& event) override;
 
+  void RejectPagePresentation() {
+    library_focus_after_presentation_.Reset();
+    library_page_fade_.Settle(false);
+  }
+
   void PublishPage(views::Widget* widget) {
     if (!page_presentation_bound_ || !IsOwnedWindow() ||
         widget_.get() != widget || !page_visible_ || page_library_ ||
@@ -1675,9 +1758,13 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     const auto serial = page_layout_serial_;
     const bool published = present_page_(key_, page_presentation_context_,
                                          views::HWNDForWidget(widget));
-    if (!published && weak && widget_.get() == widget &&
-        page_layout_serial_ == serial && page_visible_ && !page_library_)
-      library_page_fade_.Settle(false);
+    if (!weak || widget_.get() != widget || page_layout_serial_ != serial ||
+        !page_visible_ || page_library_)
+      return;
+    if (!published)
+      RejectPagePresentation();
+    else if (library_page_fade_.ready() && library_focus_after_presentation_)
+      std::move(library_focus_after_presentation_).Run();
   }
 
   const HWND owner_;
@@ -1692,6 +1779,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   std::unique_ptr<content::WebContents> page_;
   std::unique_ptr<views::Widget> widget_;
   PinnedLibraryPageFade library_page_fade_;
+  base::OnceClosure library_focus_after_presentation_;
+  uint64_t library_activation_epoch_ = 0;
   PresentPinnedPrivateWindowPage present_page_ = nullptr;
   RAW_PTR_EXCLUSION void* page_presentation_context_ = nullptr;
   bool page_presentation_bound_ = false;
@@ -1816,6 +1905,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       application_quit_ax_;
   bool recent_presented_ = false;
   bool command_open_ = false;
+  SetPageReloadEligibility set_reload_eligibility_ = nullptr;
   UpdatePinnedPrivateWindowPage update_page_ = nullptr;
   uint64_t navigation_update_epoch_ = 0;
   std::optional<NavigationPresentation> navigation_presentation_;

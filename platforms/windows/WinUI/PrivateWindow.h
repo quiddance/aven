@@ -115,8 +115,14 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         if (!self->window_ || self->close_queued_ ||
             self->application_quit_key_)
           return;
-        if (args.WindowActivationState() == WindowActivationState::Deactivated)
+        if (args.WindowActivationState() ==
+            WindowActivationState::Deactivated) {
+          if (self->library_)
+            self->library_->CancelReturn();
+          if (self->split_surface_)
+            self->split_surface_->InterruptSelectedTabReveal();
           self->StopSidebarMotion();
+        }
         self->ApplyTheme();
         if (args.WindowActivationState() ==
                 WindowActivationState::Deactivated &&
@@ -341,7 +347,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         close_queued_ || prompt_ || !root_.IsLoaded() ||
         GetForegroundWindow() != key_.window || !IsWindowVisible(key_.window) ||
         !IsWindowEnabled(key_.window) || GetCapture() ||
-        (command_ && command_->composing()) || find_bar_.composing())
+        (command_ && command_->composing()) || find_bar_.composing() ||
+        (library_ && library_->composing()))
       return false;
     if (command == "reload" &&
         (command_open_ || find_open_ || (library_ && library_->open()) ||
@@ -421,6 +428,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     else if (command == "privateWindow")
       Send(Action::kSelect);
     else if (command == "dismissFeature") {
+      if (library_ && library_->CancelReturn())
+        return true;
       if (command_open_ && command_)
         command_->Dismiss();
       else if (library_ && library_->open())
@@ -719,6 +728,17 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       library_ = std::make_unique<LibraryView>(style_);
       root_.Children().Append(library_->Root());
       library_->BindBrowsing({sidebar_host_, empty_});
+      library_->BindSwipeBack([weak = weak_from_this()] {
+        const auto self = weak.lock();
+        if (!self || !self->ready_ || self->prompt_ || self->command_open_ ||
+            self->pinned_recent_.generation || !self->key_.window ||
+            GetForegroundWindow() != self->key_.window ||
+            !IsWindowEnabled(self->key_.window) || GetCapture() ||
+            ShortcutMenuOpen(self->root_))
+          return 0.0;
+        return self->sidebar_visible_ ? self->layout_sidebar_width_
+                                      : double(appearance::kSidebarWidth);
+      });
     }
     library_->BindDownloads(context, downloads);
     library_->BindRail(context, section);
@@ -739,14 +759,22 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   bool BindMediaPanel(HWND owner, void* context, MediaPanelCallback action) {
     if (!OwnsRecentOwner(owner, context) || !library_)
       return false;
-    library_->BindMediaPanel(owner, context, action, [weak = weak_from_this()] {
-      if (auto self = weak.lock()) {
-        // A mounted page stays blocked until the Media exit animation ends.
-        if (!self->library_->presented())
-          self->BlockBrowsing(self->command_open_ || self->prompt_);
-        self->Layout();
-      }
-    });
+    const auto weak = weak_from_this();
+    library_->BindMediaPanel(
+        owner, context, action,
+        [weak] {
+          if (auto self = weak.lock()) {
+            // Keep the page blocked until the Media exit animation ends.
+            if (!self->library_->presented())
+              self->BlockBrowsing(self->command_open_ || self->prompt_);
+            self->Layout();
+          }
+        },
+        [weak](HWND window, const auto& popup) {
+          const auto self = weak.lock();
+          return self && self->key_.window == window && self->split_surface_ &&
+                 self->split_surface_->OwnsIdlePopup(window, popup);
+        });
     return true;
   }
   bool MediaPanelBound() const {
@@ -795,22 +823,32 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       downloads_->Close();
     Layout();
     StopSidebarMotion(false);
-    library_->Open(true, sidebar_visible_ ? layout_sidebar_width_ : 0,
-                   key_.window, section);
+    if (!library_->Open(true, sidebar_visible_ ? layout_sidebar_width_ : 0,
+                        key_.window, section))
+      return false;
     if (library_activation_)
       library_activation_(callbacks_.browser.context, true);
     BlockBrowsing(false);
     Layout();
-    return library_ && library_->open();
+    // The opening click can still own the footer when LibraryView queues
+    // search focus. Recheck after disabling that control and hiding the page.
+    if (library_)
+      library_->FocusAfterOwnerLayout(section);
+    return library_ && library_->open() && library_->section() == section;
   }
-  void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
-    if (library_ && library_->open() && section != LibrarySection::kArchive) {
-      library_->SelectSection(section, query);
-      BlockBrowsing(false);
-      Layout();
-    }
+  bool SelectLibrarySection(LibrarySection section, const wchar_t* query) {
+    if (!library_ || !library_->open() || library_->composing() ||
+        (section != LibrarySection::kMedia &&
+         section != LibrarySection::kDownloads))
+      return false;
+    library_->SelectSection(section, query);
+    BlockBrowsing(false);
+    Layout();
+    if (library_)
+      library_->FocusAfterOwnerLayout(section);
+    return library_ && library_->open() && library_->section() == section;
   }
-  void CloseLibrary(bool focus) {
+  void CloseLibrary(bool focus_empty) {
     if (!library_ || !library_->open())
       return;
     library_->Close();
@@ -818,14 +856,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       library_activation_(callbacks_.browser.context, false);
     BlockBrowsing(command_open_ || prompt_);
     Layout();
-    if (focus &&
+    if (focus_empty && !mounted_ && !library_->blocks_page() &&
         CanPresentPinnedLibrary(key_.window, callbacks_.browser.context) &&
-        GetForegroundWindow() == key_.window) {
-      if (mounted_)
-        Send(Action::kSelect);
-      else
-        search_.Focus(FocusState::Programmatic);
-    }
+        GetForegroundWindow() == key_.window)
+      search_.Focus(FocusState::Programmatic);
   }
   void UpdateMediaLibrary(LibrarySection section,
                           const MediaLibraryRow* rows,
@@ -922,6 +956,14 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         });
   }
 
+  bool SetReloadEligibility(void* context, bool enabled) {
+    if (!context || callbacks_.browser.context != context || !window_ ||
+        close_queued_)
+      return false;
+    reload_eligible_ = enabled;
+    return true;
+  }
+
   void Update(PrivateWindowPage page) {
     ++loading_update_epoch_;
     loading_update_accepted_ = false;
@@ -977,7 +1019,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     address_.Control().IsEnabled(page.ready);
     back_.IsEnabled(page.back);
     forward_.IsEnabled(page.forward);
-    reload_.IsEnabled(mounted_);
+    reload_.IsEnabled(mounted_ && ready_ && reload_eligible_);
     copy_.IsEnabled(copy_callback_ && mounted_ && ready_);
     SetReloadPresentation(loading);
     address_.Update(page.address, page.insecure);
@@ -989,6 +1031,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     tab_.Visibility(mounted_ && !tab_action_ ? Visibility::Visible
                                              : Visibility::Collapsed);
     empty_.Visibility(mounted_ ? Visibility::Collapsed : Visibility::Visible);
+    // The last tab can close while Media is live. Restore the current empty
+    // state when the drawer exits, including during its closing animation.
+    if (library_ && library_->presented())
+      library_->UpdateBrowsingVisibility(empty_);
     status_.Text(page.status);
     status_.Visibility(*page.status ? Visibility::Visible
                                     : Visibility::Collapsed);
@@ -2130,6 +2176,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     sidebar_motion_width_ = width;
     sidebar_motion_height_ = height;
     sidebar_motion_dpi_ = dpi;
+    if (changed && !shown && split_surface_)
+      split_surface_->InterruptSelectedTabReveal();
     if (changed && !shown && root_.XamlRoot() && key_.window &&
         GetForegroundWindow() == key_.window && IsWindowEnabled(key_.window) &&
         GetWindowThreadProcessId(key_.window, nullptr) ==
@@ -2507,6 +2555,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   PinnedRecentTabsActionCallback recent_action_ = nullptr;
   uint64_t prompt_ = 0;
   bool mounted_ = false;
+  bool reload_eligible_ = true;
   bool loading_update_accepted_ = false;
   uint64_t loading_update_epoch_ = 0;
   bool ready_ = false;

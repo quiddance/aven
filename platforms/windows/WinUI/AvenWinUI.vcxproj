@@ -87,6 +87,8 @@
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />
+    <ClInclude Include="IconPicker.h" />
+    <ClInclude Include="FolderGeometry.h" />
     <ClInclude Include="SidebarIcons.h" />
     <ClInclude Include="FolderPreview.h" />
     <ClInclude Include="..\chromium\pinned_folder_bridge.h" />

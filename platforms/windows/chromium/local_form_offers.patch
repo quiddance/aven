@@ -1,0 +1,257 @@
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -18,6 +18,10 @@
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/local_form_offers.h"
++#include "aven_desktop/local_form_policy.h"
++#endif
+ #include "base/functional/callback_helpers.h"
+ #include "base/i18n/rtl.h"
+ #include "base/memory/raw_ptr.h"
+@@ -880,6 +884,38 @@
+     const AutofillProfile* original_profile,
+     SaveAddressBubbleType save_address_bubble_type,
+     AddressProfileSavePromptCallback callback) {
++#if BUILDFLAG(IS_WIN)
++  if (aven::PasswordPage::Get(web_contents())) {
++    if (!aven::IsLocalAddressOffer(profile, original_profile,
++                                   save_address_bubble_type)) {
++      std::move(callback).Run(AddressPromptUserDecision::kAutoDeclined,
++                              std::nullopt);
++      return;
++    }
++    auto summary = aven::DescribeLocalAddress(profile, GetAppLocale());
++    if (original_profile) {
++      summary = u"Saved address\n" +
++                aven::DescribeLocalAddress(*original_profile, GetAppLocale()) +
++                u"\n\nNew address\n" + summary;
++    }
++    aven::OfferLocalForm(
++        web_contents(),
++        original_profile ? aven::LocalFormType::kAddressUpdate
++                         : aven::LocalFormType::kAddress,
++        std::move(summary),
++        base::BindOnce(
++            [](AddressProfileSavePromptCallback done,
++               aven::LocalFormDecision response) {
++              std::move(done).Run(
++                  aven::LocalAddressDecision(
++                      response != aven::LocalFormDecision::kIgnore,
++                      response == aven::LocalFormDecision::kAccept),
++                  std::nullopt);
++            },
++            std::move(callback)));
++    return;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   save_update_address_profile_flow_manager_->OfferSave(
+       profile, original_profile,
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -12,6 +12,11 @@
+ #include "base/containers/span.h"
+ #include "base/functional/callback.h"
+ #include "base/notimplemented.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/local_form_offers.h"
++#include "aven_desktop/password_prompt.h"
++#include "base/functional/bind.h"
++#endif
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/autofill/autofill_offer_manager_factory.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+@@ -304,10 +309,52 @@
+   return true;
+ }
+
++#if BUILDFLAG(IS_WIN)
++bool ChromePaymentsAutofillClient::UsesCardOnlySavePrompt() const {
++  return aven::PasswordPage::Get(web_contents()) != nullptr;
++}
++#endif
++
+ void ChromePaymentsAutofillClient::ShowSaveCreditCardLocally(
+     const CreditCard& card,
+     SaveCreditCardOptions options,
+     LocalSaveCardPromptCallback callback) {
++#if BUILDFLAG(IS_WIN)
++  if (aven::PasswordPage::Get(web_contents())) {
++    const auto suffix = card.LastFourDigits();
++    if (!options.show_prompt || options.should_request_name_from_user ||
++        options.should_request_expiration_date_from_user ||
++        options.card_save_type != CardSaveType::kCardSaveOnly ||
++        suffix.size() != 4 ||
++        suffix.find_first_not_of(u"0123456789") != std::u16string::npos) {
++      std::move(callback).Run(SaveCardOfferUserDecision::kIgnored);
++      return;
++    }
++    auto pending =
++        std::make_shared<LocalSaveCardPromptCallback>(std::move(callback));
++    aven::OfferLocalForm(
++        web_contents(), aven::LocalFormType::kCard,
++        card.NetworkAndLastFourDigits(),
++        base::BindOnce(
++            [](std::shared_ptr<LocalSaveCardPromptCallback> done,
++               aven::LocalFormDecision response) {
++              using Choice = SaveCardOfferUserDecision;
++              std::move(*done).Run(
++                  response == aven::LocalFormDecision::kAccept
++                      ? Choice::kAccepted
++                      : response == aven::LocalFormDecision::kDecline
++                            ? Choice::kDeclined
++                            : Choice::kIgnored);
++            },
++            pending),
++        base::BindRepeating(
++            [](const std::shared_ptr<LocalSaveCardPromptCallback>& pending) {
++              return !pending->is_null() && !pending->IsCancelled();
++            },
++            pending));
++    return;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   // TODO(crbug.com/579239755): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+@@ -343,6 +390,12 @@
+     const LegalMessageLines& legal_message_lines,
+     SaveCreditCardOptions options,
+     UploadSaveCardPromptCallback callback) {
++#if BUILDFLAG(IS_WIN)
++  if (aven::PasswordPage::Get(web_contents())) {
++    std::move(callback).Run(SaveCardOfferUserDecision::kIgnored, {});
++    return;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   CHECK(options.show_prompt);
+   signin::IdentityManager* identity_manager = client_->GetIdentityManager();
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h
+@@ -137,6 +137,9 @@
+   bool HasCreditCardScanFeature() const override;
+   void ScanCreditCard(CreditCardScanCallback callback) override;
+   bool LocalCardSaveIsSupported() override;
++#if BUILDFLAG(IS_WIN)
++  bool UsesCardOnlySavePrompt() const override;
++#endif
+   void ShowSaveCreditCardLocally(const CreditCard& card,
+                                  SaveCreditCardOptions options,
+                                  LocalSaveCardPromptCallback callback) override;
+--- a/components/autofill/core/browser/payments/credit_card_save_manager.cc
++++ b/components/autofill/core/browser/payments/credit_card_save_manager.cc
+@@ -245,6 +245,9 @@
+   if (!payments_autofill_client().LocalCardSaveIsSupported()) {
+     return false;
+   }
++#if BUILDFLAG(IS_WIN)
++  local_offer_factory_.InvalidateWeakPtrs();
++#endif
+   card_save_candidate_ = card;
+   show_save_prompt_.reset();
+   save_card_prompt_offer_decision_.reset();
+@@ -296,6 +299,9 @@
+ }
+
+ bool CreditCardSaveManager::AttemptToOfferCvcLocalSave(const CreditCard& card) {
++#if BUILDFLAG(IS_WIN)
++  local_offer_factory_.InvalidateWeakPtrs();
++#endif
+   card_save_candidate_ = card;
+   show_save_prompt_.reset();
+   save_card_prompt_offer_decision_.reset();
+@@ -678,6 +684,9 @@
+
+ void CreditCardSaveManager::AttemptToOfferCvcUploadSave(
+     const CreditCard& card) {
++#if BUILDFLAG(IS_WIN)
++  local_offer_factory_.InvalidateWeakPtrs();
++#endif
+   card_save_candidate_ = card;
+   show_save_prompt_.reset();
+   save_card_prompt_offer_decision_.reset();
+@@ -1007,6 +1016,9 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_WIN)
++  local_offer_factory_.InvalidateWeakPtrs();
++#endif
+   card_save_candidate_ = card;
+   update_card_request_details_ = payments::UpdateCardRequestDetails();
+   update_card_request_details_.context_token = context_token;
+@@ -1030,6 +1042,11 @@
+ }
+
+ void CreditCardSaveManager::OfferCardLocalSave() {
++#if BUILDFLAG(IS_WIN)
++  const bool card_only = payments_autofill_client().UsesCardOnlySavePrompt();
++  if (card_only)
++    card_save_candidate_.clear_cvc();
++#endif
+   payments::PaymentsAutofillClient::CardSaveType card_save_type =
+       payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly;
+   // Show `kCardSaveWithCvc` prompt if flag is on and CVC is not empty.
+@@ -1058,10 +1075,15 @@
+       observer_for_testing_->OnOfferLocalSave();
+     }
+
++    auto receiver = weak_ptr_factory_.GetWeakPtr();
++#if BUILDFLAG(IS_WIN)
++    if (card_only)
++      receiver = local_offer_factory_.GetWeakPtr();
++#endif
+     payments_autofill_client().ShowSaveCreditCardLocally(
+         card_save_candidate_, options,
+         base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnLocalSave,
+-                       weak_ptr_factory_.GetWeakPtr()));
++                       receiver));
+   }
+   if (save_card_prompt_offer_decision_.has_value()) {
+     LogPromptOfferMetricForCreditCardSave(
+--- a/components/autofill/core/browser/payments/credit_card_save_manager.h
++++ b/components/autofill/core/browser/payments/credit_card_save_manager.h
+@@ -499,6 +499,10 @@
+   // May be null.
+   raw_ptr<ObserverForTest> observer_for_testing_ = nullptr;
+
++#if BUILDFLAG(IS_WIN)
++  // A delayed local decision must not consume a replacement candidate.
++  base::WeakPtrFactory<CreditCardSaveManager> local_offer_factory_{this};
++#endif
+   base::WeakPtrFactory<CreditCardSaveManager> weak_ptr_factory_{this};
+ };
+
+--- a/components/autofill/core/browser/payments/payments_autofill_client.cc
++++ b/components/autofill/core/browser/payments/payments_autofill_client.cc
+@@ -13,6 +13,12 @@
+ namespace autofill::payments {
+
+ PaymentsAutofillClient::~PaymentsAutofillClient() = default;
++
++#if BUILDFLAG(IS_WIN)
++bool PaymentsAutofillClient::UsesCardOnlySavePrompt() const {
++  return false;
++}
++#endif
+
+ PaymentsAutofillClient::UserProvidedCardDetails::UserProvidedCardDetails() =
+     default;
+--- a/components/autofill/core/browser/payments/payments_autofill_client.h
++++ b/components/autofill/core/browser/payments/payments_autofill_client.h
+@@ -425,6 +425,11 @@
+   // Returns true if credit card local save is supported by the client.
+   virtual bool LocalCardSaveIsSupported() = 0;
+
++#if BUILDFLAG(IS_WIN)
++  // This local prompt cannot obtain consent to save a security code.
++  virtual bool UsesCardOnlySavePrompt() const;
++#endif
++
+   // Runs `callback` once the user makes a decision with respect to the
+   // offer-to-save prompt. This includes both the save local card prompt and the
+   // save CVC for a local card prompt. On desktop, shows the offer-to-save

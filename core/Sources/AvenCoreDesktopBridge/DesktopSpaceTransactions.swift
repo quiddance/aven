@@ -3,6 +3,7 @@ import Foundation
 
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
+    case moveToSpace = 8, checkTransfer = 9
     case closeSelection = 10, moveSelection = 11
 
     var isSelection: Bool { self == .closeSelection || self == .moveSelection }
@@ -14,9 +15,12 @@ extension DesktopWorkspace {
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
         placement: TabPlacement? = nil, before: UUID? = nil
     ) throws -> SpaceProfilePlan {
+        let checking = operation == .checkTransfer
+        let operation: DesktopSpaceChangeOperation = checking ? .transfer : operation
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            operation.isSelection || [.deleteSpace, .createSpace, .transfer, .groupTabs].contains(operation)
+            operation.isSelection
+                || [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
         let sourceWindow = window ?? primaryWindowID
@@ -29,6 +33,7 @@ extension DesktopWorkspace {
         let purpose: DesktopSpaceAuthentication.Purpose?
         var transferPlacement = placement
         var transferBefore = before
+        var beforeFolder: UUID?
         var selection: DesktopSidebarBatch?
         if operation.isSelection {
             guard method == nil, moving == nil, let requested, let index = original.spaceIndex(requested)
@@ -83,12 +88,32 @@ extension DesktopWorkspace {
             purpose = nil
             transferPlacement = .folder(folder)
             transferBefore = nil
-        } else if operation == .transfer {
-            guard method == nil, let requested, let target, moving != nil,
+        } else if operation == .transfer || operation == .moveToSpace {
+            guard method == nil, let requested, let target, let moving,
                 let source = original.spaces.first(where: { $0.id == requested }),
                 let destination = original.spaces.first(where: { $0.id == target }),
                 protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination)
             else { throw WorkspaceStatus.invalid }
+            if operation == .moveToSpace {
+                guard requested == original.selectedSpaceID, target != requested, placement == nil, before == nil
+                else { throw WorkspaceStatus.invalid }
+            }
+            if let before {
+                guard let placement, before != moving else { throw WorkspaceStatus.invalid }
+                // The header is a sentinel for the first child, even in a
+                // collapsed folder. A root edge refers to the folder itself.
+                if placement == .pins, destination.pinnedItems.contains(.folder(before)) {
+                    beforeFolder = before
+                    transferBefore = nil
+                } else {
+                    let members = destination.dropMembers(in: placement, excluding: moving)
+                    if placement == .folder(before) {
+                        transferBefore = members.first?.id
+                    } else if !members.contains(where: { $0.id == before }) {
+                        throw WorkspaceStatus.invalid
+                    }
+                }
+            }
             space = target
             profile = destination.profileID
             protection = nil
@@ -196,13 +221,15 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .closeSelection, .moveSelection:
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .checkTransfer,
+                .closeSelection, .moveSelection:
                 throw WorkspaceStatus.invalid
             }
         }
         var transferReplacement: (previous: UUID, next: UUID)?
         let splitMove: Bool
         if operation == .transfer, let moving, let source = original.spaces.first(where: { $0.id == requested }),
+            placement != nil || source.id == target,
             let split = source.split(containing: moving), split.anchor == moving
         {
             guard target == source.id, placement == nil || placement == .tabs,
@@ -214,16 +241,25 @@ extension DesktopWorkspace {
             splitMove = false
         }
         if let moving, !splitMove {
-            guard [.createPrivateSpace, .createSpace, .transfer, .groupTabs].contains(operation),
+            guard [.createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation),
                 let location = original.tabLocation(moving),
+                original.spaces[location.space].tabs[location.tab].pendingWebNavigation != true,
                 canManageTab(moving, in: original.spaces[location.space].id, workspace: original),
-                ![.transfer, .groupTabs].contains(operation) || original.spaces[location.space].id == requested
+                ![.transfer, .groupTabs, .moveToSpace].contains(operation)
+                    || original.spaces[location.space].id == requested
             else { throw WorkspaceStatus.invalid }
             let transfer = TabTransfer(
                 tabID: moving, destinationID: space, placement: transferPlacement, before: transferBefore,
-                activate: false)
+                activate: [.moveToSpace, .createSpace, .createPrivateSpace].contains(operation),
+                beforeFolder: beforeFolder)
             switch transfer.decide(in: updated, isPrivate: false, hasLivePage: false) {
             case .ready(let transferPlan):
+                // A browser settings or picked file tab must stay in its original profile.
+                if !isDesktopPage(original.spaces[location.space].tabs[location.tab].url) {
+                    guard transferPlacement == nil || transferPlacement == .tabs, !transferPlan.replacesIdentity else {
+                        throw WorkspaceStatus.unsupported
+                    }
+                }
                 let next = transferPlan.replacesIdentity ? UUID() : moving
                 guard let result = transferPlan.applying(to: updated, replacementID: next, hasLivePage: false) else {
                     throw WorkspaceStatus.invalid
@@ -244,15 +280,18 @@ extension DesktopWorkspace {
             #endif
             updated.unsealedSpaces.insert(space)
         }
-        nextSpaceProfileToken += 1
+        // Menu and drag previews must not replace another pending unload.
+        if !checking { nextSpaceProfileToken += 1 }
         var plan = SpaceProfilePlan(
-            token: nextSpaceProfileToken, revision: revision, rows: commandRevisions(in: window)?.rows ?? 0,
+            token: checking ? 0 : nextSpaceProfileToken, revision: revision,
+            rows: commandRevisions(in: window)?.rows ?? 0,
             original: original, updated: updated, space: space, profile: profile, replacements: replacements)
         plan.operation = operation
         plan.protection = protection
         plan.retiring = retiring
         plan.selection = selection
         plan.transferReplacement = transferReplacement
+        if checking { return plan }
         spaceProfilePlans[sourceWindow] = plan
         if let protection, let purpose {
             let enrollment = operation == .removeProtection ? original : updated
@@ -374,6 +413,10 @@ public func changeDesktopSpace(
                             ? .pins
                             : placement == 3 ? .folder(UUID(uuidString: rawFolder)!) : .tabs,
                 before: UUID(uuidString: rawAnchor))
+            if operation == .checkTransfer {
+                outcome(.ok, status: nil, error: error)
+                return WorkspaceStatus.ok.rawValue
+            }
             ticket.pointee = prepared.token
         } else {
             guard let current = owner.spaceProfilePlans[child?.id ?? owner.primaryWindowID],

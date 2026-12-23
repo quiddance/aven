@@ -16,6 +16,12 @@ private enum RowKind: Int32 {
     case sidebar, profile, space, tab, essential, pin, folder, folderTab, divider, newTab, regular
 }
 
+extension AvenFolder {
+    var desktopFolderFlags: UInt32 {
+        (collapsed ? Flag.collapsed : 0) | (live != nil ? 1 << 13 : 0)
+    }
+}
+
 private enum Flag {
     static let selected: UInt32 = 1 << 0
     static let collapsed: UInt32 = 1 << 1
@@ -137,8 +143,12 @@ final class DesktopWorkspace {
     }
     var spaceProfilePlans: [UUID: SpaceProfilePlan] = [:]
     var nextSpaceProfileToken: UInt64 = 0
-    private(set) var revision: UInt64 = 0
+    private var archiveIconIndex: [UUID: Int]?
+    private(set) var revision: UInt64 = 0 {
+        didSet { archiveIconIndex = nil }
+    }
     private(set) var commandContextRevision: UInt64 = 0
+    private(set) var protectedAccessRevision: UInt64 = 0
     var protectedAccess = ProtectedSpaceAccess()
     let supportsProtection: Bool
     let supportsEncryptedStorage: Bool
@@ -249,12 +259,11 @@ final class DesktopWorkspace {
                     && navigationRevision == glance.navigationRevision && preparedURL == navigation.url.absoluteString)
         else { throw WorkspaceStatus.invalid }
         func apply(to workspace: inout Workspace) throws {
-            guard workspace.profiles.contains(where: { $0.id == profile }),
-                let destination = workspace.spaces.first(where: { $0.id == space }),
+            guard spaceIsAccessible(space),
+                let target = workspace.auxiliaryDestinationProfile(
+                    for: navigation.url, inSpace: space, isPrivate: false),
                 case .adopt = AuxiliaryBrowsing.promotion(
-                    sourceProfile: profile,
-                    destinationProfile: workspace.websiteProfile(for: navigation.url, isPrivate: false)
-                        ?? destination.profileID,
+                    sourceProfile: profile, destinationProfile: target,
                     isQuickView: glance.kind.isQuickView, isMaximized: true)
             else { throw WorkspaceStatus.unsupported }
             let now = Date()
@@ -748,7 +757,7 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         visiting = true
         defer { visiting = false }
-        for folder in space.folders {
+        for folder in space.folders where folder.live == nil {
             Row(kind: .folder, id: folder.id.uuidString, containerID: space.id.uuidString, title: folder.name)
                 .visit(visitor, context: context)
         }
@@ -779,7 +788,7 @@ final class DesktopWorkspace {
         Row(
             kind: .folder, id: id.uuidString, containerID: space.id.uuidString,
             profileID: space.profileID.uuidString, title: folder.name, icon: folder.icon,
-            flags: folder.collapsed ? Flag.collapsed : 0
+            flags: folder.desktopFolderFlags
         ).visitFolder(visitor, context: context)
         for (tab, profile, visited) in members {
             Row(
@@ -926,22 +935,28 @@ final class DesktopWorkspace {
 
     func adoptRendererTab(
         in window: UUID?, expectedSpace: UUID, opener: UUID, sourceProfile: UUID,
-        page: UUID, address: String, title: String, foreground: Bool
+        page: UUID, address: String, title: String, presentation: RendererTabPresentation
     ) throws -> UUID {
         let owner = window ?? session.primaryWindowID
         let child = try mutate(in: owner) { workspace in
-            guard workspace.selectedSpaceID == expectedSpace, let index = workspace.spaceIndex(expectedSpace),
-                workspace.spaces[index].visibleTabIDs.contains(opener),
+            guard spaceIsAccessible(expectedSpace), profileIsAccessible(sourceProfile),
+                let index = workspace.spaceIndex(expectedSpace),
+                presentation == .pictureInPicture
+                    || (workspace.selectedSpaceID == expectedSpace
+                        && workspace.spaces[index].visibleTabIDs.contains(opener)),
                 let route = closeRoute(for: opener, in: workspace), route.space == expectedSpace,
                 route.profile == sourceProfile, workspace.profiles.contains(where: { $0.id == sourceProfile })
             else { throw WorkspaceStatus.invalid }
-            guard !hasCloseConflict(opener, route: route) else { throw WorkspaceStatus.busy }
+            let retaining = presentation == .pictureInPicture ? owner : nil
+            guard !hasCloseConflict(opener, route: route, retainingPreviewIn: retaining) else {
+                throw WorkspaceStatus.busy
+            }
             guard
                 case .adopted(let space) = workspace.adoptRendererTab(
                     page, opener: opener, profile: sourceProfile, url: URL(string: address), title: title),
                 space == expectedSpace
             else { throw WorkspaceStatus.unsupported }
-            if foreground {
+            if presentation.selectsTab {
                 guard workspace.selectTab(page, visitedAt: Date()) else { throw WorkspaceStatus.invalid }
             }
             return page
@@ -987,8 +1002,11 @@ final class DesktopWorkspace {
             split: space.split(containing: id))
     }
 
-    private func hasCloseConflict(_ id: UUID, route: CloseRoute) -> Bool {
-        ownsQuickView(id) || tabCloses[id] != nil
+    private func hasCloseConflict(_ id: UUID, route: CloseRoute, retainingPreviewIn window: UUID? = nil) -> Bool {
+        let previewConflict = quickViews.values.contains {
+            $0.source == id && ($0.window != window || $0.closeRequest != nil || !profileIsAccessible($0.profile))
+        }
+        return previewConflict || tabCloses[id] != nil
             || route.split?.tabIDs.contains(where: { tabCloses[$0] != nil }) == true
     }
 
@@ -997,10 +1015,6 @@ final class DesktopWorkspace {
             !hasCloseConflict(tab, route: route), profileIsAccessible(route.profile)
         else { return false }
         return true
-    }
-
-    private func ownsQuickView(_ tab: UUID) -> Bool {
-        quickViews.values.contains { $0.source == tab }
     }
 
     func validateSplitMembers(_ ids: [UUID], in workspace: Workspace, space: Int) throws {
@@ -1238,6 +1252,7 @@ final class DesktopWorkspace {
     }
 
     func protectedAccessChanged() {
+        protectedAccessRevision &+= 1
         integrations.reads.prune(self)
         revision &+= 1
         commandContextRevision &+= 1
@@ -1927,6 +1942,27 @@ final class DesktopWorkspace {
         return .allowed
     }
 
+    // A batch of decoration reads should not reproject every archived tab
+    // for each icon. Retain only row offsets and recheck access on every read.
+    func visitArchiveIcon(_ id: UUID, in child: UUID?, _ visit: (AvenTab) -> Void) {
+        guard !visiting, let workspace = rawCommandSnapshot(in: child), let rows = workspace.archivedTabs else {
+            return
+        }
+        if archiveIconIndex == nil {
+            var offsets = [UUID: Int]()
+            for index in rows.indices { offsets[rows[index].id] = index }
+            archiveIconIndex = offsets
+        }
+        guard let offset = archiveIconIndex?[id], rows.indices.contains(offset) else { return }
+        let row = rows[offset]
+        guard row.id == id, row.tab.profileID.map({ $0 == row.profileID }) ?? true,
+            protectedAccess.isProfileAccessible(row.profileID, in: workspace)
+        else { return }
+        visiting = true
+        defer { visiting = false }
+        visit(row.tab)
+    }
+
     func visitSnapshot(in child: UUID? = nil, _ visit: (Workspace) -> Void) {
         guard !visiting, let workspace = commandSnapshot(in: child) else { return }
         visiting = true
@@ -1940,7 +1976,31 @@ final class DesktopWorkspace {
 }
 
 extension Workspace {
-    func visitDesktopRows(_ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    // Live pages belong to the host. Read only collapsed members of this
+    // window's presented Space and never persist a disclosure override.
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        guard let index = spaceIndex(selectedSpaceID), !spaces[index].pinsCollapsed else { return [] }
+        return spaces[index].openFolderTabs(context: context, loaded: loaded)
+    }
+}
+
+extension AvenSpace {
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        let collapsed = Set(folders.filter(\.collapsed).map(\.id))
+        guard !collapsed.isEmpty else { return [] }
+        var ids = Set<UUID>()
+        for tab in standaloneTabs {
+            guard let folder = tab.folderID, collapsed.contains(folder) else { continue }
+            if tab.id.uuidString.withCString({ loaded(context, $0) }) == 1 { ids.insert(tab.id) }
+        }
+        return ids
+    }
+}
+
+extension Workspace {
+    func visitDesktopRows(
+        _ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID> = []
+    ) {
         let visible = sidebarVisible != false
         let right = sidebarPosition == .right
         Row(kind: .sidebar, flags: (visible ? Flag.visible : 0) | (right ? Flag.right : 0))
@@ -1961,17 +2021,19 @@ extension Workspace {
             for tab in space.tabs {
                 row(for: tab, in: space, kind: .tab).visit(visitor, context: context)
             }
-            if active { visitSidebar(space, visitor: visitor, context: context) }
+            if active { visitSidebar(space, visitor: visitor, context: context, openTabIDs: openTabIDs) }
         }
     }
 
-    private func visitSidebar(_ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    private func visitSidebar(
+        _ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID>
+    ) {
         for tab in space.standaloneTabs where tab.isEssential {
             row(for: tab, in: space, kind: .essential).visit(visitor, context: context)
         }
         let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
         let folders = Dictionary(uniqueKeysWithValues: space.folders.map { ($0.id, $0) })
-        for item in SidebarRows(space: space, manager: false).items {
+        for item in SidebarRows(space: space, manager: false, openTabIDs: openTabIDs).items {
             let row: Row
             switch item {
             case .tab(let id):
@@ -2087,6 +2149,18 @@ public func closeWorkspaceUnloadedPin(
         outcome(failure as? WorkspaceStatus ?? .ioError, status: &status, error: error)
     }
     return status
+}
+
+@c(aven_core_workspace_visit_sidebar)
+public func visitWorkspaceSidebar(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ pages: UnsafeMutableRawPointer?,
+    _ loaded: DesktopTabLoaded?, _ context: UnsafeMutableRawPointer?, _ visitor: WorkspaceVisitor?
+) {
+    guard let visitor, let loaded else { return }
+    visitRegularSnapshot(handle, child) { snapshot in
+        let open = snapshot.openFolderTabs(context: pages, loaded: loaded)
+        snapshot.visitDesktopRows(visitor, context: context, openTabIDs: open)
+    }
 }
 
 @c(aven_core_workspace_visit)

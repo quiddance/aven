@@ -1,5 +1,6 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/automatic_downloads.h"
+#include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
 #include "aven_embedder/sidebar_playback.h"
@@ -2021,7 +2022,7 @@ class PageDelegate : public content::WebContentsObserver,
 - (BOOL)canFloatMeeting {
   if (!_contents || _closing || _accessLocked || _linkPreview)
     return NO;
-  return self.meeting && aven::PictureHandler(_contents.get());
+  return self.meeting && aven::MeetingPictureHandler(_contents.get(), false);
 }
 - (void)setAudioMuted:(BOOL)muted {
   if (!_contents)
@@ -2563,28 +2564,11 @@ class PageDelegate : public content::WebContentsObserver,
       self.pictureInPicture || (automatic && _pipDismissed))
     return;
   if (self.meeting) {
-    if (!self.canFloatMeeting)
+    auto* session = aven::MeetingPictureHandler(_contents.get(), automatic);
+    if (!session)
       return;
-    auto* session = content::MediaSession::GetIfExists(_contents.get());
-    if (automatic) {
-      auto* frame = session->GetRoutedFrame();
-      if (!frame || !frame->IsInPrimaryMainFrame())
-        return;
-      auto* profile =
-          Profile::FromBrowserContext(_contents->GetBrowserContext());
-      auto* settings = HostContentSettingsMapFactory::GetForProfile(profile);
-      if (settings->GetContentSetting(
-              _contents->GetLastCommittedURL(), GURL(),
-              ContentSettingsType::AUTO_PICTURE_IN_PICTURE) ==
-          CONTENT_SETTING_BLOCK) {
-        return;
-      }
-    }
     _pipAutomatic = automatic;
-    if (automatic)
-      session->EnterAutoPictureInPicture();
-    else
-      session->EnterPictureInPicture();
+    aven::DispatchMeetingPicture(session, automatic);
   } else {
     _pipAutomatic = automatic;
     if (!_delegate->EnterPlayingVideoPictureInPicture())
@@ -4292,18 +4276,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
           }
           if (NSNumber* enabled = changes[@"passwordSuggestions"];
               enabled && !enabled.boolValue) {
-            for (AVPageImpl* page in current->_pages.allValues) {
-              auto* contents = page->_contents.get();
-              if (!contents || contents->GetBrowserContext() != profile)
-                continue;
-              if (auto* client =
-                      autofill::ChromeAutofillClient::FromWebContents(
-                          contents)) {
-                client->HideSuggestions(
-                    autofill::SuggestionHidingReason::kStaleData,
-                    autofill::FillingProduct::kPassword);
-              }
-            }
+            for (AVPageImpl* page in current->_pages.allValues)
+              aven::DismissPasswordSuggestions(page->_contents.get(), profile);
           }
           autofillSettings[@"managedAutofillSettings"] = managed;
           [autofillSettings addEntriesFromDictionary:@{
@@ -5315,12 +5289,7 @@ void AvenOfferAddressSave(
       !window.isKeyWindow || window.attachedSheet || !show_web_prompt_ui ||
       !AvenAllowsCredentialUse(contents, origin) ||
       !autofill::prefs::IsAutofillProfileEnabled(prefs) ||
-      bubble_type != Client::SaveAddressBubbleType::kSave ||
-      profile.record_type() !=
-          autofill::AutofillProfile::RecordType::kLocalOrSyncable ||
-      (original_profile &&
-       original_profile->record_type() !=
-           autofill::AutofillProfile::RecordType::kLocalOrSyncable)) {
+      !aven::IsLocalAddressOffer(profile, original_profile, bubble_type)) {
     std::move(callback).Run(Decision::kAutoDeclined, std::nullopt);
     return;
   }
@@ -5329,18 +5298,7 @@ void AvenOfferAddressSave(
                                ->GetTag()
                                .tag_string());
   const auto summary = [&locale](const autofill::AutofillProfile& value) {
-    NSMutableArray<NSString*>* lines = [NSMutableArray
-        arrayWithObject:base::SysUTF16ToNSString(
-                            autofill::GetEnvelopeStyleAddress(
-                                value, locale, /*include_recipient=*/true,
-                                /*include_country=*/true))];
-    for (auto field :
-         {autofill::EMAIL_ADDRESS, autofill::PHONE_HOME_WHOLE_NUMBER}) {
-      const std::u16string contact = value.GetInfo(field, locale);
-      if (!contact.empty())
-        [lines addObject:base::SysUTF16ToNSString(contact)];
-    }
-    return [lines componentsJoinedByString:@"\n"];
+    return base::SysUTF16ToNSString(aven::DescribeLocalAddress(value, locale));
   };
   NSString* message =
       original_profile
@@ -5375,10 +5333,9 @@ void AvenOfferAddressSave(
                 Profile::FromBrowserContext(current->GetBrowserContext())
                     ->GetPrefs());
         lifetime->Finish();
-        std::move(*pending).Run(!eligible  ? Decision::kIgnored
-                                : response ? Decision::kAccepted
-                                           : Decision::kDeclined,
-                                std::nullopt);
+        std::move(*pending).Run(
+            aven::LocalAddressDecision(eligible, response != nil),
+            std::nullopt);
       });
   if (!lifetime->sheet && !pending->is_null()) {
     lifetime->Finish();

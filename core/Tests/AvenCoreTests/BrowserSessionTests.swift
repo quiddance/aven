@@ -318,6 +318,21 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(mirror.applying(to: workspace).spaces[0].selectedTabID, second)
     }
 
+    func testGlanceDestinationKeepsTheCallersSiteEligibilityAndProtectedProfile() {
+        let own = UUID(), site = UUID()
+        var space = AvenSpace(name: "Work", profileID: own)
+        let unbound = AuxiliaryBrowsing.destination(in: space, websiteProfile: nil)
+        XCTAssertEqual(unbound.profile, own)
+        XCTAssertNil(unbound.binding)
+        let bound = AuxiliaryBrowsing.destination(in: space, websiteProfile: site)
+        XCTAssertEqual(bound.profile, site)
+        XCTAssertEqual(bound.binding, site)
+        space.protection = .init(method: .password)
+        let protected = AuxiliaryBrowsing.destination(in: space, websiteProfile: site)
+        XCTAssertEqual(protected.profile, own)
+        XCTAssertNil(protected.binding)
+    }
+
     func testAuxiliaryAdoptionPreservesIdentityAndRejectsAnObsoleteProfile() throws {
         var workspace = Workspace()
         let profile = workspace.profiles[0].id

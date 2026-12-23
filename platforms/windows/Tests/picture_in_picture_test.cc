@@ -34,7 +34,12 @@ struct SequencedTaskRunner {
 }  // namespace base
 
 namespace media_session::mojom {
-enum class MediaSessionAction { kEnterPictureInPicture, kHangUp };
+enum class MediaSessionAction {
+  kEnterPictureInPicture,
+  kHangUp,
+  kToggleMicrophone,
+  kToggleCamera
+};
 }
 namespace content {
 using GlobalRenderFrameHostId = int;
@@ -58,6 +63,8 @@ struct RenderFrameHost {
   }
 };
 struct WebContents : std::enable_shared_from_this<WebContents> {
+  void* GetBrowserContext() { return nullptr; }
+  int GetLastCommittedURL() { return 1; }
   RenderFrameHost* frame = RenderFrameHost::FromID(0);
   bool active = false;
   int fallback = 0;
@@ -68,6 +75,8 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   auto GetWeakPtr() { return shared_from_this(); }
   auto* GetPrimaryMainFrame() { return frame; }
   auto* media_web_contents_observer() { return this; }
+  bool IsCurrentlyAudible() const { return false; }
+  bool IsBeingDestroyed() const { return false; }
   bool HasPictureInPictureVideo() const { return active; }
   bool HasPictureInPictureDocument() const { return false; }
   bool IsMediaPlayerRemoteAvailable(MediaPlayerId) { return true; }
@@ -95,9 +104,18 @@ struct MediaSessionImpl : MediaSession {
   RenderFrameHost* routed = RenderFrameHost::FromID(1);
   bool registered = false;
   int invoked = 0;
-  bool ShouldRouteAction(media_session::mojom::MediaSessionAction) {
+  bool microphone = false, camera = false, hang_up = false;
+  bool ShouldRouteAction(media_session::mojom::MediaSessionAction action) {
+    using Action = media_session::mojom::MediaSessionAction;
+    if (action == Action::kHangUp)
+      return hang_up;
+    if (action == Action::kToggleMicrophone)
+      return microphone;
+    if (action == Action::kToggleCamera)
+      return camera;
     return registered;
   }
+  void EnterAutoPictureInPicture() { assert(false); }
   auto* GetRoutedFrame() { return routed; }
   void EnterPictureInPicture() { ++invoked; }
 };
@@ -139,7 +157,22 @@ struct PictureInPictureWindowManager {
     return true;
   }
 };
+struct GURL {};
+struct Profile {
+  static Profile* FromBrowserContext(void*) { return nullptr; }
+};
+enum class ContentSettingsType { AUTO_PICTURE_IN_PICTURE };
+constexpr int CONTENT_SETTING_BLOCK = 0;
+struct HostContentSettingsMapFactory {
+  static HostContentSettingsMapFactory* GetForProfile(Profile*) {
+    return nullptr;
+  }
+  int GetContentSetting(int, GURL, ContentSettingsType) { return 1; }
+};
 #include "shared.h"
+#if defined(_WIN32)
+uint64_t aven::video_picture_generation = 0;
+#endif
 struct PageToolState {
   bool picture = false, meeting = false, can_picture = false;
   int ads = 0, trackers = 0;
@@ -158,6 +191,10 @@ struct Players {
     static Players players;
     return &players;
   }
+  struct {
+    std::optional<base::TimeTicks> sent;
+    void Cancel(content::WebContents*) {}
+  } visit;
   bool call = false;
   std::optional<content::MediaPlayerId> video;
   bool meeting() { return call; }
@@ -166,6 +203,20 @@ struct Players {
 #include "target.h"
 }  // namespace aven::tools
 namespace aven {
+struct ClearState {
+  enum {
+    AVEN_TAB_CLEAR_AUDIBLE = 1,
+    AVEN_TAB_CLEAR_MEETING = 2,
+    AVEN_TAB_CLEAR_PICTURE_IN_PICTURE = 4
+  };
+  content::WebContents* page_;
+  bool media_observed_from_creation_ = true;
+  std::set<int> capturing_frames_, playing_media_;
+  MeetingPeers connections_;
+  explicit ClearState(content::WebContents* page) : page_(page) {}
+  auto* web_contents() const { return page_; }
+#include "clear.h"
+};
 struct Delegate {
   virtual content::PictureInPictureResult EnterPictureInPicture(
       content::WebContents*) = 0;
@@ -185,10 +236,11 @@ struct Window : Delegate {
   struct Factory {
     bool GetWeakPtr() const { return true; }
   } weak_factory_;
-  auto* active() { return selected; }
+  auto* active() const { return selected; }
   bool IsWorkspacePageAccessible(content::WebContents* page) {
     return page && !locked;
   }
+#include "interaction.h"
 #include "playback.h"
 #include "admission.h"
 };
@@ -250,7 +302,31 @@ int main() {
     return window.EnterPictureInPicture(b.get()) ==
            PictureInPictureResult::kSuccess;
   };
+  // An automatic meeting response may never open a video simply because
+  // the source is selected. Even a stale reply cannot replace another PiP.
+  source.visit.sent = base::TimeTicks::Now();
+  window.selected = b.get();
+  window.away = true;
+  assert(!admitted());
   window.allowed = false;
+  assert(!admitted());
+  manager->opener = a.get();
+  base::TimeTicks::now += 4;
+  assert(!admitted() && manager->opener == a.get());
+  window.away = false;
+  assert(!admitted() && manager->opener == a.get());
+  b->recent = true;
+  b->input = base::TimeTicks::Now();
+  window.away = true;
+  assert(!admitted());
+  window.away = false;
+  window.eligible = false;
+  assert(!admitted());
+  window.eligible = true;
+  assert(admitted() && !source.visit.sent && !source.automatic);
+  manager->ExitPictureInPicture();
+  b->recent = false;
+  window.selected = a.get();
   assert(!attempt());
   window.allowed = true;
   assert(attempt() && !attempt());
@@ -350,7 +426,11 @@ int main() {
   assert(transferred() && !source.automatic && !source.request);
   manager->ExitPictureInPicture();
   b->recent = false;
+  // A later player-specific automatic request still works after a decline.
+  source.visit.sent = base::TimeTicks::Now();
+  ++base::TimeTicks::now;
   assert(attempt() && admitted());
+  source.visit.sent.reset();
   assert(source.automatic && source.automatic->Current(b.get()));
   assert(!attempt());
   EnterVideoPicture(b.get());  // User replaces this exact session.
@@ -405,17 +485,45 @@ int main() {
 
   auto& players = *tools::Players::FromWebContents(a.get());
   PageToolState state;
-  auto refresh = [&] {
+  auto refresh = [&](bool allow_document = true) {
     state = {};
-    return tools::Media(a.get(), state, 5);
+    return tools::Media(a.get(), state, 5, allow_document);
   };
   players.call = true;
   players.video = MediaPlayerId{1};
   assert(!refresh().Apply(a.get()) && !state.can_picture && !a->fallback);
+  ClearState tab(a.get());
+  auto quiet = [&] {
+    const bool detected = IsMediaMeeting(a.get(), false, peers,
+                                         MeetingDetection::kIncludeQuietCalls);
+    assert(!IsMediaMeeting(a.get(), false, peers));  // macOS active media.
+    assert(tab.ClearMediaFlags() ==
+           (detected ? ClearState::AVEN_TAB_CLEAR_MEETING : 0));
+    return detected;
+  };
+  session.hang_up = true;
+  assert(quiet() && !PictureHandler(a.get()));
+  session.hang_up = false;
+  session.microphone = true;
+  assert(!quiet());
   session.registered = true;
+  assert(quiet());
+  assert(!refresh(false).Apply(a.get()) && !state.can_picture && state.meeting);
+  session.microphone = false;
+  session.camera = true;
+  assert(quiet());
+  session.camera = false;
+  assert(!quiet());
+  tab.media_observed_from_creation_ = false;
+  assert(!tab.ClearMediaFlags());
+  players.visit.sent = base::TimeTicks::Now();
   assert(refresh().Apply(a.get()) && state.meeting && session.invoked == 1);
+  assert(!players.visit.sent);
   players.call = false;
+  players.visit.sent = base::TimeTicks::Now();
   assert(refresh().Apply(a.get()) && !state.meeting && session.invoked == 2);
+  assert(!players.visit.sent);
+  assert(refresh(false).Current(a.get()) && state.can_picture);
   session.routed = RenderFrameHost::FromID(2);
   assert(refresh().Apply(a.get()) && a->fallback == 1);
   auto stale = refresh();

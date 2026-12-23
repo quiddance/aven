@@ -24,7 +24,7 @@ enum DesktopSpacesManagerOperation: Int32 {
     case moveLeft, moveRight, createFolder, toggleFolder, renameFolder, folderIcon, removeFolder
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
-    case replaceWebsiteProfile
+    case replaceWebsiteProfile, clearArchive
 }
 
 extension AvenTab {
@@ -99,6 +99,13 @@ extension DesktopWorkspace {
                     throw WorkspaceStatus.invalid
                 }
                 changed = workspace.editPinnedURL(tab, address: source.url.absoluteString)
+            case .clearArchive:
+                let profiles = Set(workspace.profiles.map(\.id).filter(self.profileIsAccessible))
+                guard row == nil, target == nil, text.isEmpty, workspace.selectedSpaceID == id,
+                    workspace.archivedTabs?.contains(where: { profiles.contains($0.profileID) }) == true
+                else { throw WorkspaceStatus.invalid }
+                workspace.clearArchivedTabs(in: profiles)
+                return id
             case .toggleMute:
                 guard workspace.toggleMute(try tab()) != nil else { throw WorkspaceStatus.invalid }
                 return row
@@ -221,6 +228,18 @@ public func visitDesktopSpacesManager(
     _ split: DesktopSplitVisitor?,
     _ workspaceRevision: UnsafeMutablePointer<UInt64>?, _ rowsRevision: UnsafeMutablePointer<UInt64>?
 ) -> Int32 {
+    visitOpenDesktopSpacesManager(
+        handle, source, context, column, row, profile, split, workspaceRevision, rowsRevision, nil, nil)
+}
+
+@c(aven_core_workspace_visit_spaces_manager_with_pages)
+public func visitOpenDesktopSpacesManager(
+    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ context: UnsafeMutableRawPointer?,
+    _ column: SpacesManagerColumnVisitor?, _ row: SpacesManagerRowVisitor?, _ profile: SpacesManagerProfileVisitor?,
+    _ split: DesktopSplitVisitor?,
+    _ workspaceRevision: UnsafeMutablePointer<UInt64>?, _ rowsRevision: UnsafeMutablePointer<UInt64>?,
+    _ pages: UnsafeMutableRawPointer?, _ loaded: DesktopTabLoaded?
+) -> Int32 {
     guard let handle, let column, let row, let profile, let split, let workspaceRevision, let rowsRevision else {
         return WorkspaceStatus.invalid.rawValue
     }
@@ -236,14 +255,16 @@ public func visitDesktopSpacesManager(
     owner.visiting = true
     defer { owner.visiting = false }
     workspace.visitDesktopSpacesManager(
-        context: context, locked: locked, column: column, row: row, profile: profile, split: split)
+        context: context, locked: locked, column: column, row: row, profile: profile, split: split,
+        pages: pages, loaded: loaded)
     return WorkspaceStatus.ok.rawValue
 }
 
 extension Workspace {
     func visitDesktopSpacesManager(
         context: UnsafeMutableRawPointer?, locked: Set<UUID>, column: SpacesManagerColumnVisitor,
-        row: SpacesManagerRowVisitor, profile: SpacesManagerProfileVisitor, split: DesktopSplitVisitor
+        row: SpacesManagerRowVisitor, profile: SpacesManagerProfileVisitor, split: DesktopSplitVisitor,
+        pages: UnsafeMutableRawPointer? = nil, loaded: DesktopTabLoaded? = nil
     ) {
         func visitProfile(_ value: AvenProfile, in space: String) {
             space.withCString { space in
@@ -288,7 +309,9 @@ extension Workspace {
             for tab in space.standaloneTabs where tab.isEssential {
                 visitDesktopManagerRow(tab, in: space, kind: 4, context: context, visitor: row)
             }
-            for item in SidebarRows(space: space, manager: true).items {
+            let open = loaded.map { space.openFolderTabs(context: pages, loaded: $0) } ?? []
+            let items = SidebarRows(space: space, manager: true, openTabIDs: open).items
+            for item in items {
                 switch item {
                 case .tab(let id):
                     guard let tab = tabs[id] else { continue }
@@ -299,7 +322,7 @@ extension Workspace {
                     guard let folder = folders[id] else { continue }
                     visitDesktopManagerText(
                         context: context, visitor: row, kind: 6, space: space.id.uuidString, id: id.uuidString,
-                        title: folder.name, icon: folder.icon, flags: folder.collapsed ? 2 : 0)
+                        title: folder.name, icon: folder.icon, flags: folder.desktopFolderFlags)
                 case .divider:
                     visitDesktopManagerText(context: context, visitor: row, kind: 8, space: space.id.uuidString)
                 case .pinsEnd, .newTab: break
@@ -308,7 +331,7 @@ extension Workspace {
             // Pane facts accompany the anchor row without creating extra rows.
             let visible = Set(
                 space.standaloneTabs.filter(\.isEssential).map(\.id)
-                    + SidebarRows(space: space, manager: true).items.compactMap { item in
+                    + items.compactMap { item in
                         if case .tab(let id) = item { return id }
                         return nil
                     })
@@ -331,7 +354,8 @@ extension Workspace {
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
-                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0),
+                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
+                | (tab.liveItem == nil && tab.pendingWebNavigation != true ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

@@ -1,4 +1,5 @@
 #include "aven_desktop/desktop.h"
+#include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/ui_bridge.h"
 #include "aven_desktop/settings_websites_bridge.h"
 #include "aven_desktop/settings_pinned_links_bridge.h"
@@ -54,6 +55,9 @@
 #include "aven_desktop/device_capture_bridge.h"
 #include "aven_desktop/device_capture_request.h"
 #include "aven_desktop/password_prompt.h"
+#include "aven_desktop/local_form_offers.h"
+#include "aven_desktop/local_form_policy.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "aven_desktop/web_prompt.h"
 #include "aven_desktop/web_prompt_text.h"
 #include "aven_desktop/web_prompt_bridge.h"
@@ -120,6 +124,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/case_conversion.h"
 #include "base/logging.h"
@@ -167,6 +172,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+#include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
@@ -261,6 +267,7 @@ PrivateSplitBoard::PrivateSplitBoard(
     slot.web->layer()->SetFillsBoundsOpaquely(false);
     slot.web->layer()->SetRoundedCornerRadius(
         gfx::RoundedCornersF(desktop::appearance::kPageCornerRadius));
+    PageLoadingBadge::Install(*slot.web, /*pane=*/true);
     slot.selection =
         slot.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
     slot.focus = slot.web->AddWebContentsFocusedCallback(base::BindRepeating(
@@ -482,6 +489,236 @@ void SplitSelectionOverlay::OnPaint(gfx::Canvas* canvas) {
     flags.setColor(GetColorProvider()->GetColor(ui::kColorSysPrimary));
   canvas->DrawRoundRect(stroke, radius, flags);
 }
+
+void PageLoadingBadge::Install(views::WebView& web, bool pane) {
+  auto badge = std::make_unique<PageLoadingBadge>();
+  badge->pane_ = pane;
+  auto* view = web.parent()->AddChildView(std::move(badge));
+  view->host_.Observe(&web);
+  view->attached_ = web.AddWebContentsAttachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Attach, base::Unretained(view)));
+  view->detached_ = web.AddWebContentsDetachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Detach, base::Unretained(view)));
+  view->Attach(&web);
+}
+
+PageLoadingBadge::PageLoadingBadge() {
+  SetProperty(views::kViewIgnoredByLayoutKey, true);
+  SetVisible(false);
+  SetCanProcessEventsWithinSubtree(false);
+  GetViewAccessibility().SetRole(ax::mojom::Role::kProgressIndicator);
+  GetViewAccessibility().SetName(u"Loading page");
+  SetPaintToLayer();
+  layer()->SetFillsBoundsOpaquely(false);
+}
+
+PageLoadingBadge::~PageLoadingBadge() = default;
+
+void PageLoadingBadge::Attach(views::WebView* web) {
+  navigating_ = 0;
+  Observe(web->web_contents());
+  Refresh();
+}
+
+void PageLoadingBadge::Detach(views::WebView*) {
+  Observe(nullptr);
+  Hide();
+}
+
+void PageLoadingBadge::OnViewIsDeleting(views::View*) {
+  host_.Reset();
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::OnViewBoundsChanged(views::View*) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnViewVisibilityChanged(views::View*,
+                                               views::View*,
+                                               bool) {
+  Refresh();
+}
+
+void PageLoadingBadge::WebContentsDestroyed() {
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::DidStartLoading() {
+  // Never interpolate a new navigation from the preceding estimate.
+  Hide();
+  Refresh();
+}
+
+void PageLoadingBadge::DidStopLoading() {
+  navigating_ = 0;
+  Refresh();
+}
+
+void PageLoadingBadge::LoadProgressChanged(double) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnVisibilityChanged(content::Visibility) {
+  Refresh();
+}
+
+void PageLoadingBadge::DidStartNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  // A second request may replace a slow page without a new loading edge.
+  navigating_ = navigation->GetNavigationId();
+  Hide();
+  Refresh();
+}
+
+void PageLoadingBadge::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument() ||
+      (navigating_ && navigating_ != navigation->GetNavigationId()))
+    return;
+  navigating_ = 0;
+  Hide();
+  Refresh();
+}
+
+void PageLoadingBadge::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus) {
+  navigating_ = 0;
+  Refresh();
+}
+
+void PageLoadingBadge::Hide() {
+  tick_.Stop();
+  arc_ = {};
+  SetVisible(false);
+  GetViewAccessibility().RemoveValue();
+  if (!message_.empty()) {
+    message_ = {};
+    GetViewAccessibility().SetRole(ax::mojom::Role::kProgressIndicator);
+    GetViewAccessibility().SetName(u"Loading page");
+  }
+}
+
+double PageLoadingBadge::Elapsed() const {
+  return (base::TimeTicks::Now() - started_).InMillisecondsF();
+}
+
+void PageLoadingBadge::Refresh() {
+  auto* view = host_.GetSource();
+  auto* page = web_contents();
+  if (!view || !page || view->web_contents() != page || !view->IsDrawn() ||
+      page->IsBeingDestroyed() ||
+      page->GetVisibility() == content::Visibility::HIDDEN) {
+    Hide();
+    return;
+  }
+  // Only actual panes need a fallback here. Quick View and Glance own their
+  // error surfaces. Never cover a committed page after Stop, even a blank one.
+  const bool pending = navigating_ || page->GetController().GetPendingEntry();
+  const bool crashed = page->IsCrashed();
+  if (pane_ &&
+      (crashed || (!navigating_ && !page->IsLoading() &&
+                   page->GetController().IsInitialBlankNavigation()))) {
+    tick_.Stop();
+    arc_ = {};
+    message_ =
+        crashed ? u"This page stopped unexpectedly." : u"No page loaded.";
+    SetBoundsRect(view->bounds());
+    GetViewAccessibility().RemoveValue();
+    GetViewAccessibility().SetRole(ax::mojom::Role::kStaticText);
+    GetViewAccessibility().SetName(message_);
+    SetVisible(true);
+    SchedulePaint();
+    return;
+  }
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!frame || !page->IsLoading() || crashed ||
+      (!pending && frame->IsErrorDocument()) || view->width() < 56 ||
+      view->height() < 56) {
+    Hide();
+    return;
+  }
+  if (!message_.empty())
+    Hide();
+  // Leave room for the small shadow without enlarging the input surface.
+  SetBounds(view->bounds().right() - 56, view->y() + 12, 44, 44);
+  if (!GetVisible())
+    started_ = base::TimeTicks::Now();
+  motion_ = !gfx::Animation::PrefersReducedMotion() &&
+            gfx::Animation::ShouldRenderRichAnimation();
+  const double now = Elapsed();
+  // Pending cross-document navigations may still report the old document's
+  // estimate. A newly attached pane can also join a navigation in flight.
+  arc_.Update(pending ? 0 : page->GetLoadProgress(), now, motion_);
+  if (arc_.fraction) {
+    GetViewAccessibility().SetValue(base::FormatPercent(
+        std::clamp(static_cast<int>(*arc_.fraction * 100), 1, 99)));
+  } else {
+    GetViewAccessibility().RemoveValue();
+  }
+  SetVisible(true);
+  SchedulePaint();
+  if (!arc_.Moving(now, motion_))
+    tick_.Stop();
+  else if (!tick_.IsRunning())
+    tick_.Start(FROM_HERE, base::Seconds(1) / 30, this,
+                &PageLoadingBadge::Tick);
+}
+
+void PageLoadingBadge::Tick() {
+  if (motion_ && (gfx::Animation::PrefersReducedMotion() ||
+                  !gfx::Animation::ShouldRenderRichAnimation())) {
+    Refresh();
+    return;
+  }
+  if (!arc_.Moving(Elapsed(), motion_))
+    tick_.Stop();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnPaint(gfx::Canvas* canvas) {
+  const auto* colors = GetColorProvider();
+  if (!colors)
+    return;
+  const auto ink = colors->GetColor(ui::kColorSysOnSurface);
+  if (!message_.empty()) {
+    canvas->FillRect(GetLocalBounds(),
+                     colors->GetColor(ui::kColorWindowBackground));
+    canvas->DrawStringRectWithFlags(
+        message_, gfx::FontList(), ink, GetLocalBounds(),
+        gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::MULTI_LINE);
+    return;
+  }
+  const gfx::Point center(22, 22);
+  cc::PaintFlags paint;
+  paint.setAntiAlias(true);
+  for (int i = 3; i >= 0; --i) {
+    paint.setColor(SkColorSetARGB(6 + (3 - i) * 3, 0, 0, 0));
+    canvas->DrawCircle(gfx::Point(22, 23), 18 + i, paint);
+  }
+  paint.setColor(colors->GetColor(ui::kColorWindowBackground));
+  canvas->DrawCircle(center, 18, paint);
+  paint.setStyle(cc::PaintFlags::kStroke_Style);
+  paint.setStrokeWidth(2.5f);
+  paint.setColor(SkColorSetA(ink, 36));
+  canvas->DrawCircle(center, 9, paint);
+  paint.setColor(ink);
+  paint.setStrokeCap(cc::PaintFlags::kRound_Cap);
+  const double now = Elapsed();
+  canvas->sk_canvas()->drawArc(SkRect::MakeXYWH(13, 13, 18, 18),
+                               arc_.Angle(now, motion_), 360 * arc_.Sweep(now),
+                               paint);
+}
+
+BEGIN_METADATA(PageLoadingBadge)
+END_METADATA
 
 BEGIN_METADATA(SplitSelectionOverlay)
 END_METADATA
@@ -1079,6 +1316,7 @@ class WindowsWindow final : public Desktop,
     if (auto* context = IsRegularChild() ? regular_child_context_.get()
                                          : primary_context_.get())
       context->retiring = true;
+    CancelArchiveDecision();
     CancelWebPrompt(web_prompt_.id());
   }
 
@@ -1102,8 +1340,11 @@ class WindowsWindow final : public Desktop,
                      bool windowless = false,
                      bool global_entry = false);
     static bool OpenFromGlance(PinnedGlanceController&);
-    static bool ReuseExternalLink(const GURL&, const std::string& profile);
-    bool MatchesExternalLink(const GURL&, const std::string& profile) const;
+    static std::shared_ptr<PinnedGlanceController> ReuseLink(
+        const GURL&,
+        const std::string& profile,
+        base::FunctionRef<bool()> admitted);
+    bool MatchesLink(const GURL&, const std::string& profile) const;
     static content::WebContents* OpenLink(
         WindowsWindow&,
         const ModifierGlanceRequest&,
@@ -1128,7 +1369,7 @@ class WindowsWindow final : public Desktop,
     static bool HasLive();
     static void ArchiveInactiveAll();
     static void ShutdownAll();
-    static void UpdateAccessAll();
+    static void UpdateAccessAll(bool profiles_changed);
     static void SealProfiles(const std::set<std::string>& profiles);
     static aura::Window* DialogParent(content::WebContents*);
     ~PinnedGlanceController() override;
@@ -1174,6 +1415,18 @@ class WindowsWindow final : public Desktop,
     bool AccessAllowed() const;
     void UpdateAccess();
     void ParkAccess();
+    SetGlanceSitePermission permission_ui_ = nullptr;
+    base::WeakPtr<SitePermissionPrompt> CurrentPermission() const;
+    void RefreshPermission();
+    static bool PermissionReply(ShortcutRouteKey,
+                                uint64_t,
+                                const SitePermissionDecision*,
+                                bool explicit_choice);
+    struct PermissionFocus {
+      ShortcutRouteKey route;
+      Document document;
+      uint64_t epoch, owner, token;
+    };
     bool Matches(PinnedGlanceKey) const;
     bool CanInteract() const;
     bool BuildViewport();
@@ -1183,7 +1436,10 @@ class WindowsWindow final : public Desktop,
     void QueueRefresh();
     void Refresh();
     void Invalidate();
+    std::optional<Document> ErrorDocument() const;
+    std::optional<Document> PresentableDocument() const;
     std::optional<Document> ReadyDocument() const;
+    static bool SameDocument(const std::optional<Document>&, const Document&);
     bool MatchesDocument(const Document&) const;
     bool PublishReady();
     bool Navigate(std::wstring);
@@ -1191,7 +1447,8 @@ class WindowsWindow final : public Desktop,
     bool PreTranslate(const MSG&);
     bool PreTranslateBrowserShortcut(const MSG&);
     bool Shortcut(int32_t);
-    void FocusPage();
+    void QueuePagePointerFocus(const MSG&, HWND viewport);
+    void FocusPage(const PermissionFocus* permission = nullptr);
     void RequestClose(bool archive = false);
     bool ArchiveDocumentSafe() const;
     void CancelClose();
@@ -1235,6 +1492,7 @@ class WindowsWindow final : public Desktop,
     }
     bool ViewportUi(RECT*) const;
     bool UpdateUi(const PinnedGlanceDisplay&);
+    void PresentGlance(PinnedGlanceDisplay);
     bool PromptUi(uint64_t, bool);
     bool OpeningLinkAdmitted() const;
     bool PreviewFrame(double, bool);
@@ -1321,6 +1579,7 @@ class WindowsWindow final : public Desktop,
     std::optional<content::WebContents::ScopedIgnoreInputEvents> reload_input_;
     std::unique_ptr<views::WebView::ScopedAxDisconnectLock> reload_ax_;
     void BeginReload(std::shared_ptr<PinnedGlanceReload>, Document);
+    bool ResumeReloadPreview();
     void ReloadConfirmed(bool);
     void ReloadDestinationReady(bool);
     void ReloadPrepared(std::shared_ptr<Desktop>, std::string);
@@ -1388,7 +1647,6 @@ class WindowsWindow final : public Desktop,
     const raw_ptr<const PinnedGlanceUiApi> ui_;
     const raw_ptr<const PinnedGlanceRegularFactoryApi> factory_;
     std::unique_ptr<PinnedGlanceSession> session_;
-    bool from_external_link_ = false;
     PinnedGlanceKey key_{};
     uintptr_t context_token_ = 0;
     void* ContextToken() const {
@@ -1407,6 +1665,7 @@ class WindowsWindow final : public Desktop,
     std::unique_ptr<views::Widget> widget_;
     raw_ptr<views::WebView> web_ = nullptr;
     std::optional<Document> published_document_;
+    uint64_t document_generation_ = 0, presented_generation_ = 0;
     std::optional<Document> close_document_;
     std::optional<Document> promotion_document_;
     std::optional<PinnedGlancePromotion> promotion_;
@@ -1575,6 +1834,7 @@ class WindowsWindow final : public Desktop,
     bind_pinned_create_new2_ = primary.bind_pinned_create_new2_;
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
+    archive_tools_ = primary.archive_tools_;
     spaces_manager_api_ = primary.spaces_manager_api_;
     sidebar_selection_api_ = primary.sidebar_selection_api_;
     pinned_media_library_api_ = primary.pinned_media_library_api_;
@@ -1585,6 +1845,7 @@ class WindowsWindow final : public Desktop,
     pinned_quick_view_api_ = primary.pinned_quick_view_api_;
     pinned_pretranslate_ = primary.pinned_pretranslate_;
     can_use_page_history_ = primary.can_use_page_history_;
+    set_reload_eligibility_ = primary.set_reload_eligibility_;
     can_reload_sidebar_ = primary.can_reload_sidebar_;
     settings_ = primary.settings_;
     pinned_settings_ = primary.pinned_settings_;
@@ -2073,6 +2334,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool CanReceiveExternalLinks() const override {
+    return CanReceiveLinkWithPopup(nullptr);
+  }
+
+  bool CanReceiveLinkWithPopup(HWND allowed_popup) const {
     if (!host_ || !IsPinnedRegularOwner() || !CanTraversePageFocus() ||
         primary_ready_ || regular_child_ready_ || pinned_close_queued_ ||
         pinned_retire_failed_ || command_open_ || pinned_library_ ||
@@ -2080,7 +2345,8 @@ class WindowsWindow final : public Desktop,
         !IsWindowEnabled(host_))
       return false;
     const HWND popup = GetLastActivePopup(host_);
-    return !popup || popup == host_ || !IsWindowVisible(popup);
+    return !popup || popup == host_ || popup == allowed_popup ||
+           !IsWindowVisible(popup);
   }
 
   bool ShowWindowlessExternalGlance(const GURL& url,
@@ -2162,17 +2428,98 @@ class WindowsWindow final : public Desktop,
     }
   }
 
+  bool HasToastTab(const std::string& space, const std::string& tab) const {
+    const auto sidebar = Sidebar();
+    if (space != pinned_sidebar_.space || space != sidebar.space_id ||
+        !IsWorkspaceSpaceAccessible(space))
+      return false;
+    return std::ranges::any_of(pinned_sidebar_.targets, [&](const auto& entry) {
+      const auto& [id, target] = entry;
+      if (!target.local || target.action != PinnedSidebarAction::kSelect ||
+          (target.split_tab.empty() ? id : target.split_tab) != tab)
+        return false;
+      if (target.page)
+        return SidebarPageTabID(target.page.get()) == tab &&
+               IsWorkspacePageAccessible(target.page.get());
+      // Pending profile loads and pins can be selected without a saved
+      // close descriptor. Authenticate their current workspace row instead.
+      const auto accessible = [&](const auto& row) {
+        return row.id == tab && !row.in_other_window &&
+               !row.profile_id.empty() &&
+               IsWorkspaceProfileAccessible(row.profile_id);
+      };
+      return CanSelectSavedRegularTab(tab) &&
+             (std::ranges::any_of(sidebar.entries, accessible) ||
+              std::ranges::any_of(sidebar.essentials, accessible));
+    });
+  }
+
   static void ActivateToastTab(void* context,
                                const char* space,
                                const char* tab) {
     auto* window = CallbackWindow<WindowsWindow>(context);
-    if (!window || !space || !tab || !*tab ||
-        !window->RegularWindowHasForeground() ||
-        window->Sidebar().space_id != space || !window->can_use_page_history_ ||
-        !window->can_use_page_history_(window->host_) ||
-        !window->FinishPinnedSpaceEdit())
+    if (!window || !space || !*space || !tab || !*tab ||
+        !window->can_use_page_history_ || !window->CanSwitchSpace() ||
+        !window->HasToastTab(space, tab))
+      return;
+    // A Library takeover disables the viewport. Release only the bound
+    // current takeover, then recheck both the binding and the destination.
+    const auto current = [&] {
+      return CallbackWindow<WindowsWindow>(context) == window &&
+             !window->native_spaces_.open &&
+             window->RegularWindowHasForeground() &&
+             window->HasToastTab(space, tab);
+    };
+    if (window->native_spaces_.open) {
+      if (window->pinned_library_ || !window->NativeSpacesCurrent() ||
+          !window->CanUsePinnedLibrary() ||
+          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+        return;
+      window->CloseNativeSpaces(false);
+    } else if (window->pinned_library_ && !window->NativeMediaOpen()) {
+      if (!window->PinnedLibraryOwnerCurrent() ||
+          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+        return;
+      window->ClosePinnedLibrary(false);
+    }
+    if (!current() || !window->can_use_page_history_(window->host_) ||
+        !current() || !window->FinishPinnedSpaceEdit() || !current())
       return;
     window->SelectCreatedTab(space, tab);
+  }
+
+  void PresentPendingProfileError(content::RenderFrameHost* frame) override {
+    std::wstring hint = L"Reselect this tab to try again.";
+    if (const auto bindings = BrowserShortcuts(0)) {
+      for (const auto& binding : *bindings) {
+        if (binding.command != "reload" || binding.key.empty())
+          continue;
+        const auto label = DesktopShortcutText(
+            {0, base::UTF8ToUTF16(binding.key), binding.modifiers});
+        hint = L"Select this tab and press " + label + L" to try again.";
+        break;
+      }
+    }
+    // No script callback, navigation or retry authority. The bundled DNS
+    // updater toggles hidden on this node, so keep it disabled and invisible.
+    constexpr char script[] = R"JS(
+      (hint => {
+        if (document.title !== 'Page unavailable \u2014 Aven') return;
+        const button = document.querySelector(
+          'main[aria-labelledby="heading"] > #explanation + button#reload');
+        if (!button || !document.querySelector('main > details code#code')) return;
+        button.disabled = true;
+        button.style.display = 'none';
+        const note = document.createElement('p');
+        note.textContent = hint;
+        button.after(note);
+      })
+    )JS";
+    const auto text = base::WriteJson(base::Value(base::WideToUTF8(hint)));
+    if (text)
+      frame->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(std::string(script) + "(" + *text + ")"), {},
+          ISOLATED_WORLD_ID_CHROME_INTERNAL);
   }
 
   void ShowRendererProfileWarning() override {
@@ -2185,6 +2532,91 @@ class WindowsWindow final : public Desktop,
         host_, context,
         L"Open this site in its assigned profile before submitting.",
         PinnedToastSymbol::kProfileWarning);
+  }
+
+  bool PrepareMeetingLinkHost() override {
+    const auto window = weak_factory_.GetWeakPtr();
+    const HWND owner = host_;
+    const auto current = [&] {
+      return window && host_ == owner && CanActivateExternalWindow() &&
+             !web_prompt_opening_ && !web_prompt_.id() &&
+             CanTraversePageFocus() && IsWindowEnabled(owner) &&
+             !GetCapture() && renderer_ && !renderer_->IsClosed() &&
+             !pending_catalog_action_ && !pinned_library_closing_ &&
+             !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                  ->HasActiveDialog();
+    };
+    if (!current())
+      return false;
+    if (command_open_ &&
+        (!full_regular_ui_ ||
+         !full_regular_ui_->command(owner, PinnedSettingsContext(), false,
+                                    false, L"") ||
+         !current() || command_open_))
+      return false;
+    if (native_spaces_.open) {
+      if (!NativeSpacesCurrent() || pinned_library_)
+        return false;
+      CloseNativeSpaces(false);
+      if (!current() || native_spaces_.open)
+        return false;
+    }
+    if (pinned_library_) {
+      if (!SamePinnedLibrarySource(pinned_library_->source))
+        return false;
+      ClosePinnedLibrary(false);
+      if (!current() || pinned_library_)
+        return false;
+    }
+    // A minimized host stays minimized until its new selection is published.
+    if (!FinishPinnedSpaceEdit() || !current())
+      return false;
+    if (!pinned_quick_view_surface_)
+      return CanReceiveExternalLinks();
+    const auto& preview = *pinned_quick_view_surface_;
+    return !preview.prompt && !preview.promotion_staged &&
+           !preview.access_parked && !preview.motion_closing &&
+           OwnsPinnedQuickViewSurface(preview.key) &&
+           CanReceiveLinkWithPopup(preview.key.window);
+  }
+
+  void ActivateMeetingLink(content::WebContents* page) override {
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto destination = page->GetWeakPtr();
+    const HWND owner = host_;
+    const auto current = [&] {
+      return window && host_ == owner && destination &&
+             destination.get() == active() && CanActivateExternalWindow() &&
+             !web_prompt_opening_ && !web_prompt_.id() &&
+             CanReceiveExternalLinks() && IsWindowEnabled(owner) &&
+             !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                  ->HasActiveDialog() &&
+             CanRetainRegularPage(destination.get());
+    };
+    if (!current())
+      return;
+    if (IsIconic(owner))
+      ShowWindow(owner, SW_SHOWNOACTIVATE);
+    if (current() && !IsIconic(owner) && GetForegroundWindow() != owner)
+      SetForegroundWindow(owner);
+    if (current() && GetForegroundWindow() != owner) {
+      FLASHWINFO attention{sizeof(FLASHWINFO), owner, FLASHW_TRAY, 3, 0};
+      FlashWindowEx(&attention);
+      return;
+    }
+    // A new renderer may not exist yet. The mounted WebView forwards focus
+    // when its main frame arrives, including for a deferred noopener link.
+    if (!current() || !RegularPageMounted(destination.get()) ||
+        !IsWindowEnabled(owner) || GetCapture() ||
+        GetForegroundWindow() != owner)
+      return;
+    ArmMeetingLinkFocus(destination.get());
+    for (const auto& pane : panes_) {
+      if (pane.web && pane.web->web_contents() == destination.get()) {
+        pane.web->RequestFocus();
+        return;
+      }
+    }
   }
 
   bool PrepareRegularTabHost() override {
@@ -2288,8 +2720,12 @@ class WindowsWindow final : public Desktop,
   }
 
   bool RegularPageMounted(content::WebContents* page) const override {
+    return page && !page->IsCrashed() && RegularViewportMounted(page);
+  }
+
+  bool RegularViewportMounted(content::WebContents* page) const {
     if (!page || page->GetDelegate() != this || page->IsBeingDestroyed() ||
-        page->IsCrashed() || !RegularBrowsingContainerAvailable() || !renderer_)
+        !RegularBrowsingContainerAvailable() || !renderer_)
       return false;
     const HWND viewport = views::HWNDForWidget(renderer_.get());
     return viewport && GetParent(viewport) == host_ &&
@@ -2454,6 +2890,14 @@ class WindowsWindow final : public Desktop,
         library_api->open && library_api->select && library_api->close &&
         library_api->archive && library_api->downloads)
       pinned_library_api_ = library_api;
+    const auto get_archive_tools = reinterpret_cast<GetArchiveTools>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetArchiveToolsSymbol));
+    const auto* archive = get_archive_tools ? get_archive_tools() : nullptr;
+    if (archive && archive->version == 1 &&
+        archive->size == sizeof(ArchiveTools) && archive->bind &&
+        archive->cancel && archive->update)
+      archive_tools_ = archive;
     const auto get_media = reinterpret_cast<GetPinnedMediaLibraryApi>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kGetPinnedMediaLibraryApiSymbol));
@@ -2515,6 +2959,9 @@ class WindowsWindow final : public Desktop,
           show_prompt_ = reinterpret_cast<ShowAvenPrompt>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenShowPrompt1"));
+          end_prompt_ = reinterpret_cast<EndAvenPrompt>(
+              base::GetFunctionPointerFromNativeLibrary(library,
+                                                        "AvenEndPrompt1"));
           prompt_key_ = reinterpret_cast<AvenPromptKey>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenPromptKey1"));
@@ -2541,6 +2988,9 @@ class WindowsWindow final : public Desktop,
             base::GetFunctionPointerFromNativeLibrary(
                 library, kSetPinnedPasswordPromptSymbol));
       }
+      set_glance_site_permission_ = reinterpret_cast<SetGlanceSitePermission>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kSetGlanceSitePermissionSymbol));
       set_web_prompt_ = reinterpret_cast<SetWebPrompt>(
           base::GetFunctionPointerFromNativeLibrary(library,
                                                     kSetWebPromptSymbol));
@@ -3023,6 +3473,9 @@ class WindowsWindow final : public Desktop,
     can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanReloadSidebarSymbol));
+    set_reload_eligibility_ = reinterpret_cast<SetPageReloadEligibility>(
+        base::GetFunctionPointerFromNativeLibrary(
+            library, kSetPageReloadEligibilitySymbol));
     can_use_page_history_ = reinterpret_cast<CanUsePageHistory>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanUsePageHistorySymbol));
@@ -3767,17 +4220,19 @@ class WindowsWindow final : public Desktop,
         (message.hwnd == host_ || IsChild(host_, message.hwnd)) &&
         prompt_key_ && prompt_key_(host_, message.wParam))
       return true;
-    if (!web_prompt_.id() && CancelTabWindowDragForEscape(message))
+    const bool prompt_visible =
+        web_prompt_.id() || LocalFormSession::IsPresenting(*this);
+    if (!prompt_visible && CancelTabWindowDragForEscape(message))
       return true;
     if (reader_ && reader_->showing && !pinned_page_action_target_ &&
-        !command_open_ && !web_prompt_.id() && message.message == WM_KEYDOWN &&
+        !command_open_ && !prompt_visible && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
         GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == host_ &&
         GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
       ExitReader();
       return true;
     }
-    if (web_prompt_.id() && host_ && renderer_ && pinned_pretranslate_ &&
+    if (prompt_visible && host_ && renderer_ && pinned_pretranslate_ &&
         (message.hwnd == host_ || IsChild(host_, message.hwnd) ||
          GetAncestor(message.hwnd, GA_ROOTOWNER) == host_)) {
       const HWND viewport = views::HWNDForWidget(renderer_.get());
@@ -3893,13 +4348,8 @@ class WindowsWindow final : public Desktop,
         OpenPinnedLibrary(LibrarySection::kMedia);
       return true;
     }
-    if (NativeMediaOpen() && event == WM_KEYDOWN &&
-        message.wParam == VK_ESCAPE && GetForegroundWindow() == host_ &&
-        !command_open_) {
-      if (native_media_.preview)
-        CloseNativeMediaPreview(false, false, true);
-      else
-        ClosePinnedLibrary(true);
+    if (CanDismissLegacyMediaFromPage(message)) {
+      ClosePinnedLibrary(true);
       return true;
     }
     if (SupportsMultipleRegularWindows() && message.hwnd == host_ &&
@@ -4183,6 +4633,7 @@ class WindowsWindow final : public Desktop,
       pane.web->layer()->SetFillsBoundsOpaquely(false);
       pane.web->layer()->SetRoundedCornerRadius(
           gfx::RoundedCornersF(appearance::kPageCornerRadius));
+      PageLoadingBadge::Install(*pane.web, /*pane=*/true);
       pane.selection =
           pane.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
       pane.focus = pane.web->AddWebContentsFocusedCallback(base::BindRepeating(
@@ -4310,13 +4761,21 @@ class WindowsWindow final : public Desktop,
     }
     const bool back = CanGoBack(selected);
     const bool forward = selected && selected->GetController().CanGoForward();
-    const bool loading = selected && selected->IsLoading();
+    const auto action =
+        selected ? SelectedReloadAction() : ReloadAction::kUnavailable;
+    const bool loading = action == ReloadAction::kStop;
+    const auto publish_reload = [&] {
+      if (set_reload_eligibility_)
+        set_reload_eligibility_(host_, PresentationContext(), 0,
+                                action != ReloadAction::kUnavailable);
+    };
     if (regular_child_handle_) {
       if (full_regular_ui_ && pinned_regular_space_editor_) {
         SpaceChanged();
       } else {
         PublishPinnedRegularChildBackdrop();
       }
+      publish_reload();
       if (regular_child_api_->update(regular_child_handle_, rows.data(),
                                      rows.size(), address.c_str(), back,
                                      forward, loading, selected != nullptr)) {
@@ -4331,6 +4790,7 @@ class WindowsWindow final : public Desktop,
     PublishPinnedSidebar(groups, complete_splits);
     if (update_split_tabs_)
       UpdateSidebar(rows, pages, groups);
+    publish_reload();
     api_->update(rows.data(), rows.size(), address.c_str(), back, forward,
                  loading, selected != nullptr);
     PublishSidebarFavicons();
@@ -4990,6 +5450,8 @@ class WindowsWindow final : public Desktop,
       std::vector<std::string> pin_away_ids;
       std::vector<std::string> metadata_ids;
       std::vector<std::string> quick_view_ids;
+      std::vector<std::string> toast_ids;
+      toast_ids.reserve(projection->targets.size());
       quick_view_ids.reserve(projection->targets.size());
       pin_away_ids.reserve(projection->targets.size());
       metadata_ids.reserve(projection->targets.size());
@@ -5013,6 +5475,12 @@ class WindowsWindow final : public Desktop,
           }
         }
         targets.push_back({id.c_str(), target.ticket});
+        // Selection can precede page creation and close eligibility.
+        if (target.local && target.action == PinnedSidebarAction::kSelect) {
+          toast_ids.push_back(PinnedSidebarToastID(
+              target.split_tab.empty() ? id : target.split_tab));
+          targets.push_back({toast_ids.back().c_str(), target.ticket});
+        }
         if (HasRetainedQuickView(id)) {
           quick_view_ids.push_back(PinnedSidebarQuickViewID(id));
           targets.push_back({quick_view_ids.back().c_str(), target.ticket});
@@ -5342,7 +5810,8 @@ class WindowsWindow final : public Desktop,
     header.profile = snapshot.profile;
     header.title = base::UTF16ToWide(snapshot.title);
     header.icon = base::UTF16ToWide(snapshot.icon);
-    header.flags = snapshot.collapsed ? kPinnedFolderCollapsed : 0;
+    header.flags = (snapshot.collapsed ? kPinnedFolderCollapsed : 0) |
+                   (snapshot.managed ? kPinnedFolderManaged : 0);
     for (size_t index = 0; index < snapshot.members.size(); ++index) {
       const auto& member = snapshot.members[index];
       auto& data = (*presentation)[index];
@@ -8229,6 +8698,27 @@ class WindowsWindow final : public Desktop,
             window->host_, window->PinnedSettingsContext());
     }
   }
+  void AutofillPreferencesChanged(const std::string& id) {
+    const auto alive = weak_factory_.GetWeakPtr();
+    auto* profile = SettingsProfileContext(id);
+    if (profile &&
+        !profile->GetPrefs()->GetBoolean(kPasswordSuggestionsEnabled)) {
+      std::vector<base::WeakPtr<content::WebContents>> pages;
+      for (const auto& [key, owner] : LegacyCallbacks()) {
+        if (owner) {
+          for (const auto& page : owner->RetainedWorkspacePages())
+            pages.push_back(page->GetWeakPtr());
+        }
+      }
+      for (const auto& page : pages) {
+        if (!alive || SettingsProfileContext(id) != profile)
+          break;
+        DismissPasswordSuggestions(page.get(), profile);
+      }
+    }
+    if (alive)
+      PublishProfileSettings();
+  }
   WindowsProfilePreferences* ProfilePreferences(const std::string& id) {
     auto* primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
     auto* context = SettingsProfileContext(id);
@@ -8239,8 +8729,8 @@ class WindowsWindow final : public Desktop,
       const auto revision = preferences ? preferences->Read().revision + 1 : 1;
       preferences = std::make_unique<WindowsProfilePreferences>(
           context,
-          base::BindRepeating(&WindowsWindow::PublishProfileSettings,
-                              base::Unretained(primary)),
+          base::BindRepeating(&WindowsWindow::AutofillPreferencesChanged,
+                              primary->weak_factory_.GetWeakPtr(), id),
           revision);
     }
     return preferences.get();
@@ -10911,6 +11401,12 @@ class WindowsWindow final : public Desktop,
     const auto input = pinned_split_input_;
     const HWND focus = GetFocus();
     const HWND viewport = views::HWNDForWidget(widget.get());
+    // Replacing a renderer can leave keyboard focus on the split viewport.
+    // The native press must still hit the selected document's exact endpoint.
+    if (origin == viewport)
+      return IsNativeOwner(viewport, L"Chrome_WidgetWin_1") &&
+             GetParent(viewport) == owner && IsWindowVisible(viewport) &&
+             IsWindowEnabled(viewport);
     const auto mounted = [&] {
       DWORD process = 0;
       return GetParent(viewport) == owner && IsWindowVisible(viewport) &&
@@ -15850,6 +16346,7 @@ class WindowsWindow final : public Desktop,
     auto* profile = Profile::FromBrowserContext(preview.GetBrowserContext());
     saved.web =
         background->AddChildView(std::make_unique<views::WebView>(profile));
+    PageLoadingBadge::Install(*saved.web);
     saved.web->SetWebContents(&preview);
     if (!lifetime || !OwnsPinnedQuickViewSurface(key)) {
       if (lifetime)
@@ -16097,7 +16594,7 @@ class WindowsWindow final : public Desktop,
       if (!lifetime || !OwnsPinnedQuickViewSurface(key))
         return;
     }
-    LayoutPinnedQuickView();
+    const bool laid_out = LayoutPinnedQuickView();
     if (!lifetime || !OwnsPinnedQuickViewSurface(key))
       return;
     const auto& saved = *pinned_quick_view_surface_;
@@ -16106,7 +16603,10 @@ class WindowsWindow final : public Desktop,
             ? base::UTF8ToWide(
                   url::Origin::Create(display.committed_url).Serialize())
             : L"Quick View";
-    const auto error = base::UTF16ToWide(display.error);
+    const auto error = base::UTF16ToWide(PinnedQuickViewStatus(
+        saved.preview.get(), display.error,
+        laid_out && saved.web &&
+            saved.web->web_contents() == saved.preview.get()));
     const bool can_promote =
         display.can_promote && saved.preview && !saved.prompt &&
         (!saved.motion || (saved.motion_revealed && !saved.motion_closing &&
@@ -16473,7 +16973,8 @@ class WindowsWindow final : public Desktop,
     std::vector<content::WebContents::ScopedIgnoreInputEvents> input = {};
     std::vector<std::unique_ptr<views::WebView::ScopedAxDisconnectLock>> ax =
         {};
-    std::string archive_query = {}, download_query = {};
+    std::string query;
+    bool downloads_dirty = false;
     std::vector<PinnedArchiveRow> archives = {};
     struct Download {
       DesktopDownloadIndex::CompletedRow row;
@@ -16487,7 +16988,7 @@ class WindowsWindow final : public Desktop,
     std::vector<MediaDownload> media_rows, refresh_rows;
     size_t refresh_count = 0;
     bool media_refreshing = false, media_dirty = false;
-    DesktopDownloadIndex::LibraryFilter filter;
+    DesktopDownloadIndex::LibrarySelection filter;
     std::map<uint64_t, std::string> profile_tokens;
     std::set<uint64_t> thumbnails;
     uint64_t selected = 0, preview = 0, generation = 0, action_revision = 0;
@@ -16508,7 +17009,7 @@ class WindowsWindow final : public Desktop,
             IsWindowVisible(foreground) && IsWindowEnabled(foreground));
   }
 
-  bool CanUsePinnedLibrary() const {
+  bool CanDisplayPinnedLibrary() const {
     return pinned_library_bound_ && !primary_ready_ && !regular_child_ready_ &&
            !pinned_close_queued_ && !pinned_retire_failed_ && !parked_ &&
            (!private_key_.window || NativeMediaOpen()) &&
@@ -16518,9 +17019,13 @@ class WindowsWindow final : public Desktop,
                              : IsPrimaryOwner(host_)) &&
            IsWindowVisible(host_) && IsWindowEnabled(host_) &&
            !IsIconic(host_) &&
-           (NativeMediaOpen() || OwnsPinnedLibraryForeground()) &&
            !javascript_dialogs::AppModalDialogQueue::GetInstance()
                 ->HasActiveDialog();
+  }
+
+  bool CanUsePinnedLibrary() const {
+    return CanDisplayPinnedLibrary() &&
+           (NativeMediaOpen() || OwnsPinnedLibraryForeground());
   }
 
   std::optional<PinnedLibrarySource> CapturePinnedLibrarySource(
@@ -16602,7 +17107,7 @@ class WindowsWindow final : public Desktop,
                : source.panes.empty();
   }
 
-  bool PinnedLibraryCurrent() const {
+  bool PinnedLibraryOwnerCurrent() const {
     return pinned_library_ && CanUsePinnedLibrary() &&
            (NativeMediaOpen()
                 ? pinned_library_->source.owner == host_ &&
@@ -16613,6 +17118,10 @@ class WindowsWindow final : public Desktop,
                       GetParent(pinned_library_->source.viewport) == host_
                 : !pinned_library_->source.profile.empty() &&
                       SamePinnedLibrarySource(pinned_library_->source));
+  }
+
+  bool PinnedLibraryCurrent() const {
+    return PinnedLibraryOwnerCurrent() && !pinned_library_->downloads_dirty;
   }
 
   template <typename Context>
@@ -16661,6 +17170,8 @@ class WindowsWindow final : public Desktop,
             ? BindPinnedLibraryCallbacks(regular_child_context_.get())
             : BindPinnedLibraryCallbacks(this);
     if (pinned_library_bound_) {
+      if (archive_tools_ && show_prompt_ && pinned_settings_shortcut_icon_)
+        archive_tools_->bind(host_, PinnedLibraryContext(), ClearArchiveMenu);
       if (auto* index = PinnedLibraryDownloadIndex()) {
         pinned_library_readiness_ = index->ObserveReadiness(base::BindRepeating(
             &WindowsWindow::UpdatePinnedLibrary, weak_factory_.GetWeakPtr()));
@@ -16679,7 +17190,8 @@ class WindowsWindow final : public Desktop,
   bool OpenPinnedLibrary(
       LibrarySection section,
       std::optional<PinnedLibrarySource> prepared = std::nullopt,
-      std::optional<std::wstring> continuing_query = std::nullopt) {
+      std::optional<std::wstring> continuing_query = std::nullopt,
+      DesktopDownloadIndex::LibrarySelection filter = {}) {
     if (section == LibrarySection::kSpaces)
       return OpenNativeSpaces();
     if (pinned_library_closing_ || !CanUsePinnedLibrary() || pinned_library_ ||
@@ -16713,13 +17225,12 @@ class WindowsWindow final : public Desktop,
       return lifetime && pinned_library_ &&
              pinned_library_->generation == generation;
     };
-    if (continuing_query) {
-      if (section == LibrarySection::kArchive)
-        pinned_library_->archive_query = base::WideToUTF8(*continuing_query);
-      else if (section == LibrarySection::kDownloads ||
-               section == LibrarySection::kMedia)
-        pinned_library_->download_query = base::WideToUTF8(*continuing_query);
-    }
+    pinned_library_->filter = std::move(filter);
+    pinned_library_->filter.media = section == LibrarySection::kMedia;
+    if (continuing_query)
+      pinned_library_->query = base::WideToUTF8(*continuing_query);
+    else if (section == LibrarySection::kDownloads)
+      pinned_library_->query = InitialPinnedDownloadQuery();
     if (NativeMediaOpen())
       native_media_.query = continuing_query.value_or(L"");
     const auto fail = [&] {
@@ -16766,13 +17277,20 @@ class WindowsWindow final : public Desktop,
       ClosePinnedLibrary(false);
       return false;
     }
-    const bool presented =
+    bool presented =
         continuing_query
             ? pinned_library_api_->select(host_, PinnedLibraryContext(),
                                           section, continuing_query->c_str())
             : pinned_library_api_->open(host_, PinnedLibraryContext(), section);
     if (!current())
       return false;
+    if (presented && !continuing_query && !pinned_library_->query.empty()) {
+      const auto query = base::UTF8ToWide(pinned_library_->query);
+      presented = pinned_library_api_->select(host_, PinnedLibraryContext(),
+                                              section, query.c_str());
+      if (!current())
+        return false;
+    }
     if (!presented) {
       ClosePinnedLibrary(false);
       return false;
@@ -16895,21 +17413,58 @@ class WindowsWindow final : public Desktop,
     }
   }
 
-  void PinnedLibraryActivationChanged(bool active) {
-    if (active && native_media_.bound)
-      UpdateNativeClipboardOwner(NativeClipboardSequence());
-    if (!active && NativeMediaOpen() && !OwnsPinnedLibraryForeground())
+  void ReconcilePinnedLibraryDeactivation(uint64_t generation) {
+    if (!pinned_library_ || pinned_library_->generation != generation ||
+        OwnsPinnedLibraryForeground())
+      return;
+    if (NativeMediaOpen())
       native_media_.focus_return.reset();
-    if (!active && pinned_library_ && !NativeMediaOpen()) {
-      if (pinned_library_->section != LibrarySection::kArchive) {
-        ClosePinnedLibrary(false);
-      } else if (pinned_library_->restore) {
-        pinned_library_->restore = 0;
-        pinned_library_->archive_dirty = true;
-        pinned_library_->archive_status =
-            L"Restore cancelled. Select the archived tab again.";
-      }
+    UpdatePinnedLibrary();
+  }
+
+  bool PinnedDownloadRowsOpen() const {
+    return pinned_library_ &&
+           (pinned_library_->section == LibrarySection::kDownloads ||
+            (pinned_library_->section == LibrarySection::kMedia &&
+             !NativeMediaOpen()));
+  }
+
+  void RevokePinnedArchiveRestore() {
+    if (!pinned_library_ ||
+        pinned_library_->section != LibrarySection::kArchive ||
+        !pinned_library_->restore)
+      return;
+    pinned_library_->restore = 0;
+    pinned_library_->archive_dirty = true;
+    pinned_library_->archive_status =
+        L"Restore cancelled. Select the archived tab again.";
+  }
+
+  void PinnedLibraryActivationChanged(bool active) {
+    if (!active) {
+      if (!pinned_library_)
+        return;
+      // WM_ACTIVATE can interrupt a bridge call borrowing the current rows.
+      // Invalidate their authority now and defer all UI and storage changes.
+      if (PinnedDownloadRowsOpen())
+        RevokePinnedDownloadActions();
+      else
+        RevokePinnedArchiveRestore();
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&WindowsWindow::ReconcilePinnedLibraryDeactivation,
+                         weak_factory_.GetWeakPtr(),
+                         pinned_library_->generation));
+      return;
     }
+    if (native_media_.bound)
+      UpdateNativeClipboardOwner(NativeClipboardSequence());
+    // A sibling window can close, reopen or restore tabs while this
+    // archive is in the background. Re-read its current search on return.
+    if (pinned_library_ &&
+        pinned_library_->section == LibrarySection::kArchive &&
+        !pinned_library_->restore)
+      pinned_library_->archive_dirty = true;
     UpdatePinnedLibrary();
   }
 
@@ -16966,9 +17521,14 @@ class WindowsWindow final : public Desktop,
             pinned_library_->generation != generation)
           return;
         if (auto source = CapturePinnedLibrarySource(true)) {
-          const bool unscoped = source->profile.empty();
+          const bool reset =
+              source->profile.empty() ||
+              source->profile != pinned_library_->source.profile ||
+              source->space != pinned_library_->source.space;
           pinned_library_->source = std::move(*source);
-          if (unscoped) {
+          if (reset) {
+            pinned_library_->filter = {};
+            pinned_library_->query.clear();
             native_media_.query.clear();
             const bool selected = pinned_library_api_->select(
                 host_, PinnedLibraryContext(), LibrarySection::kMedia, L"");
@@ -16998,24 +17558,38 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kArchive &&
         !pinned_library_->filter.profiles.empty() &&
         !PinnedMediaProfilesCurrent()) {
+      if (!OwnsPinnedLibraryForeground()) {
+        ClosePinnedLibrary(false);
+        return;
+      }
       pinned_library_->filter.profiles.clear();
       ResetPinnedMediaResults();
       return;
     }
     if (!OwnsPinnedLibraryForeground()) {
       if (pinned_library_->section != LibrarySection::kArchive) {
-        ClosePinnedLibrary(false);
-      } else if (pinned_library_->restore) {
-        pinned_library_->restore = 0;
-        pinned_library_->archive_dirty = true;
-        pinned_library_->archive_status =
-            L"Restore cancelled. Select the archived tab again.";
+        if (KeepBackgroundDownloads())
+          InvalidatePinnedDownloadResults(true);
+        else
+          ClosePinnedLibrary(false);
+      } else {
+        RevokePinnedArchiveRestore();
+      }
+      return;
+    }
+    if (pinned_library_->downloads_dirty && PinnedLibraryOwnerCurrent()) {
+      if (pinned_media_library_bound_) {
+        ResetPinnedMediaResults();
+      } else {
+        InvalidatePinnedDownloadResults(false);
+        RequestPinnedDownloadHistory();
       }
       return;
     }
     if (pinned_library_->archive_dirty && PinnedLibraryCurrent()) {
       pinned_library_->archive_dirty = false;
-      ShowPinnedArchive(pinned_library_->archive_status.c_str());
+      auto status = std::exchange(pinned_library_->archive_status, {});
+      ShowPinnedArchive(status.c_str());
     }
   }
 
@@ -17042,14 +17616,17 @@ class WindowsWindow final : public Desktop,
           (!unscoped && (!IsWorkspaceProfileAccessible(source->profile) ||
                          !IsWorkspaceSpaceAccessible(source->space))))
         return;
-      const auto query =
-          restore_query && !unscoped ? native_spaces_.query : std::wstring();
+      auto filter = restore_query && !unscoped
+                        ? native_spaces_.filter
+                        : DesktopDownloadIndex::LibrarySelection{};
+      const auto query = base::UTF8ToWide(filter.query);
       CloseNativeSpaces(false, true);
       if (!lifetime)
         return;
       const auto serial = pinned_library_serial_;
-      if (!OpenPinnedLibrary(section, std::move(source), query) && lifetime &&
-          pinned_library_serial_ == serial && !pinned_library_ &&
+      if (!OpenPinnedLibrary(section, std::move(source), query,
+                             std::move(filter)) &&
+          lifetime && pinned_library_serial_ == serial && !pinned_library_ &&
           !native_spaces_.open)
         pinned_library_api_->close(host_, PinnedLibraryContext(), false);
       return;
@@ -17062,51 +17639,56 @@ class WindowsWindow final : public Desktop,
         (section != LibrarySection::kArchive &&
          section != LibrarySection::kMedia && !pinned_library_downloads_ready_))
       return;
-    const auto query =
-        pinned_library_->section == LibrarySection::kMedia
-            ? native_media_.query
-            : base::UTF8ToWide(pinned_library_->section ==
-                                       LibrarySection::kArchive
-                                   ? pinned_library_->archive_query
-                                   : pinned_library_->download_query);
+    const auto lifetime = weak_factory_.GetWeakPtr();
+    const auto generation = pinned_library_->generation;
+    const auto current = [&] {
+      return lifetime && pinned_library_ &&
+             pinned_library_->generation == generation;
+    };
     const bool was_media = NativeMediaOpen();
-    if (was_media)
+    const auto query = was_media ? native_media_.query
+                                 : base::UTF8ToWide(pinned_library_->query);
+    if (was_media) {
+      if (!SamePinnedLibrarySource(pinned_library_->source))
+        return;
       RetireNativeMedia(false);
+      if (!current() || !NativeMediaOpen())
+        return;
+      pinned_library_->query = base::WideToUTF8(query);
+    }
     auto& state = *pinned_library_;
-    state.request = state.restore = state.reveal = 0;
-    state.downloads.clear();
-    state.media_rows.clear();
-    state.refresh_rows.clear();
-    state.media_refreshing = state.media_dirty = false;
-    state.thumbnails.clear();
-    state.selected = state.preview = 0;
-    state.next.reset();
-    ++state.action_revision;
+    InvalidatePinnedDownloadResults(false);
+    state.restore = 0;
     state.section = section;
-    if (section == LibrarySection::kMedia && !native_media_.bound &&
-        state.filter.kind != "image" && state.filter.kind != "video" &&
-        state.filter.kind != "audio")
-      state.filter.kind = "all";
-    if (section == LibrarySection::kArchive)
-      state.archive_query = base::WideToUTF8(query);
-    else if (section == LibrarySection::kDownloads)
-      state.download_query = base::WideToUTF8(query);
-    if (!pinned_library_api_->select(host_, PinnedLibraryContext(), section,
-                                     query.c_str())) {
+    state.filter.media = section == LibrarySection::kMedia;
+    const bool live_media = NativeMediaOpen();
+    if (was_media && !live_media) {
+      SetNativeMediaModal(false, true);
+      if (!current())
+        return;
+      EnableWindow(state.source.viewport, FALSE);
+    }
+    if (!current())
+      return;
+    const bool selected =
+        PinnedLibraryCurrent() &&
+        pinned_library_api_->select(host_, PinnedLibraryContext(), section,
+                                    query.c_str());
+    if (!current() || state.section != section)
+      return;
+    if (!selected || !PinnedLibraryCurrent()) {
       ClosePinnedLibrary(false);
       return;
     }
-    const bool live_media = NativeMediaOpen();
     if (live_media) {
       state.input.clear();
       state.ax.clear();
       EnableWindow(state.source.viewport, state.source.enabled);
+      if (!current() || !NativeMediaOpen())
+        return;
       native_media_.query = query;
       PublishNativeMedia(false);
       RefreshNativeMedia(false);
-    } else {
-      SetNativeMediaModal(false, true);
-      EnableWindow(state.source.viewport, FALSE);
     }
     if (!live_media && section != LibrarySection::kArchive)
       RequestPinnedDownloadHistory();
@@ -17140,34 +17722,77 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kArchive)
       return;
     auto& state = *pinned_library_;
-    const auto rows = state.archive_query.size() <= 512
-                          ? PinnedArchiveRows(state.archive_query)
-                          : std::nullopt;
+    const auto rows = state.query.size() <= 512 ? PinnedArchiveRows(state.query)
+                                                : std::nullopt;
+    if (rows && !ArchiveProfilesAccessible(*rows)) {
+      ClosePinnedLibrary(false);
+      return;
+    }
     state.archives = rows.value_or(std::vector<PinnedArchiveRow>());
     struct Text {
-      std::wstring id, title, host, date;
+      std::wstring id, title, host, date, custom;
+      SidebarFaviconData image;
     };
     std::vector<Text> text;
     std::vector<ArchiveRowDisplay> display;
+    std::vector<SidebarFaviconDisplay> icons;
+    std::vector<double> closed;
+    size_t remaining = 64 * 1024 * 1024;
     text.reserve(state.archives.size());
-    for (const auto& row : state.archives) {
-      const auto& label = text.emplace_back(
-          Text{base::UTF8ToWide(row.id), base::UTF16ToWide(row.title),
-               base::UTF16ToWide(row.host), PinnedLibraryDate(row.closed)});
+    // Borrow from this local snapshot. WinUI focus changes can retire the
+    // drawer's live row vector during a synchronous publication.
+    const auto records = rows ? base::span<const PinnedArchiveRow>(*rows)
+                              : base::span<const PinnedArchiveRow>();
+    for (const auto& row : records) {
+      auto& label = text.emplace_back(Text{base::UTF8ToWide(row.id),
+                                           base::UTF16ToWide(row.title),
+                                           base::UTF16ToWide(row.host),
+                                           PinnedLibraryDate(row.closed),
+                                           {},
+                                           {}});
+      if (archive_tools_) {
+        // The archive key resolves only to that projected saved record.
+        // Never select a live tab or fetch an icon from the site.
+        // Limit decode work even when the archive contains thousands of
+        // tiny images. Searching gives the newest matches the same budget.
+        if (remaining && icons.size() < 128) {
+          label.image = SidebarFavicon("archive:" + row.id);
+          label.custom = base::UTF16ToWide(label.image.custom_icon);
+          if (label.image.saved.size() > remaining)
+            std::vector<uint8_t>().swap(label.image.saved);
+          remaining -= label.image.saved.size();
+        }
+        icons.push_back({row.id.c_str(), 0, 0, label.custom.c_str(), nullptr, 0,
+                         label.image.saved.data(), label.image.saved.size()});
+        closed.push_back(row.closed);
+      }
       display.push_back({label.id.c_str(), label.title.c_str(),
                          label.host.c_str(), label.date.c_str(), row.enabled});
     }
     const auto* message =
-        *status ? status
-        : state.archive_query.size() > 512
-            ? L"Search Archived Tabs is too long."
+        *status                    ? status
+        : state.query.size() > 512 ? L"Search Archived Tabs is too long."
         : !rows         ? L"Could not read archived tabs. Try searching again."
         : state.restore ? L"Opening the original profile…"
-        : !state.archive_query.empty() && display.empty()
+        : !state.query.empty() && display.empty()
             ? L"No archived tabs match this search."
             : L"";
-    pinned_library_api_->archive(host_, PinnedLibraryContext(), display.data(),
-                                 display.size(), message, state.restore != 0);
+    const auto weak = weak_factory_.GetWeakPtr();
+    const auto generation = state.generation;
+    const std::wstring feedback(message);
+    const bool updated =
+        archive_tools_
+            ? archive_tools_->update(host_, PinnedLibraryContext(),
+                                     display.data(), icons.data(),
+                                     closed.data(), display.size(),
+                                     feedback.c_str(), state.restore != 0)
+            : pinned_library_api_->archive(
+                  host_, PinnedLibraryContext(), display.data(), display.size(),
+                  feedback.c_str(), state.restore != 0);
+    if (!updated && weak && pinned_library_ &&
+        pinned_library_->generation == generation &&
+        pinned_library_->section == LibrarySection::kArchive)
+      ClosePinnedLibrary(false);
   }
 
   void RunPinnedArchive(ArchiveAction action, const wchar_t* value) {
@@ -17188,7 +17813,7 @@ class WindowsWindow final : public Desktop,
     const auto text = base::WideToUTF8(value);
     if (action == ArchiveAction::kSearch) {
       state.restore = 0;
-      state.archive_query = text;
+      state.query = text;
       if (text.size() > 512) {
         ShowPinnedArchive(L"Search Archived Tabs is too long.");
         return;
@@ -17201,17 +17826,25 @@ class WindowsWindow final : public Desktop,
         return;
       const uint64_t token = ++pinned_library_serial_;
       state.restore = token;
+      const auto weak = weak_factory_.GetWeakPtr();
+      auto current = base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> window, uint64_t token) {
+            return window && window->PinnedLibraryCurrent() &&
+                   window->pinned_library_->section ==
+                       LibrarySection::kArchive &&
+                   window->pinned_library_->restore == token;
+          },
+          weak, token);
       ShowPinnedArchive();
+      if (!current.Run()) {
+        // No asynchronous completion will retire this restore if publication
+        // interrupted ownership without closing the drawer.
+        if (weak && pinned_library_ && pinned_library_->restore == token)
+          RevokePinnedArchiveRestore();
+        return;
+      }
       RestorePinnedArchive(
-          text,
-          base::BindRepeating(
-              [](base::WeakPtr<WindowsWindow> window, uint64_t token) {
-                return window && window->PinnedLibraryCurrent() &&
-                       window->pinned_library_->section ==
-                           LibrarySection::kArchive &&
-                       window->pinned_library_->restore == token;
-              },
-              weak_factory_.GetWeakPtr(), token),
+          text, std::move(current),
           base::BindOnce(
               [](base::WeakPtr<WindowsWindow> window, uint64_t token,
                  std::u16string error) {
@@ -17244,6 +17877,101 @@ class WindowsWindow final : public Desktop,
       ids.push_back(profile.id);
     std::ranges::sort(ids);
     return ids == pinned_library_->filter.profiles;
+  }
+
+  // Only the visible Downloads editor can follow a peer. No query is
+  // retained by the repository, by a closed drawer or by a private session.
+  bool CanSharePinnedDownloadQuery() const {
+    if (!pinned_library_ ||
+        pinned_library_->section != LibrarySection::kDownloads ||
+        !pinned_media_library_bound_ || !pinned_library_downloads_ready_ ||
+        !CanDisplayPinnedLibrary() ||
+        !SamePinnedLibrarySource(pinned_library_->source) ||
+        !IsWorkspaceSpaceAccessible(pinned_library_->source.space) ||
+        !IsWorkspaceProfileAccessible(pinned_library_->source.profile) ||
+        IsEncryptedPrivateProfile(pinned_library_->source.profile) ||
+        !PinnedMediaProfilesCurrent())
+      return false;
+    const auto& filter = pinned_library_->filter;
+    return filter.IncludesProfile(pinned_library_->source.profile) &&
+           !std::ranges::any_of(filter.profiles, [&](const auto& profile) {
+             return (filter.profile.empty() || filter.profile == profile) &&
+                    IsEncryptedPrivateProfile(profile);
+           });
+  }
+
+  bool SamePinnedDownloadOwner(const WindowsWindow& other) const {
+    return this != &other && !other.private_key_.window &&
+           other.CanDisplayPinnedLibrary() && PinnedLibraryDownloadIndex() &&
+           PinnedLibraryDownloadIndex() == other.PinnedLibraryDownloadIndex() &&
+           pinned_library_->source.space == other.Sidebar().space_id &&
+           pinned_library_->source.profile == other.PinnedLibraryProfileID();
+  }
+
+  bool KeepBackgroundDownloads() const {
+    if (!CanSharePinnedDownloadQuery())
+      return false;
+    for (const auto& owner : RegularWindowOwners()) {
+      const auto* other = static_cast<WindowsWindow*>(owner.get());
+      if (other && other->OwnsPinnedLibraryForeground() &&
+          SamePinnedDownloadOwner(*other))
+        return true;
+    }
+    return false;
+  }
+
+  bool SharesPinnedDownloadQuery(const WindowsWindow& other) const {
+    return SamePinnedDownloadOwner(other) &&
+           other.CanSharePinnedDownloadQuery() &&
+           pinned_library_->filter.SharesQueryWith(
+               other.pinned_library_->filter);
+  }
+
+  std::string InitialPinnedDownloadQuery() {
+    auto& profiles = pinned_library_->filter.profiles;
+    for (const auto& profile : PinnedLibraryProfiles())
+      profiles.push_back(profile.id);
+    std::ranges::sort(profiles);
+    if (CanSharePinnedDownloadQuery()) {
+      for (const auto& owner : RegularWindowOwners()) {
+        const auto* other = static_cast<WindowsWindow*>(owner.get());
+        if (other && SharesPinnedDownloadQuery(*other))
+          return other->pinned_library_->query;
+      }
+    }
+    return {};
+  }
+
+  void PublishPinnedDownloadQuery() {
+    if (!CanSharePinnedDownloadQuery() || !OwnsPinnedLibraryForeground())
+      return;
+    const auto lifetime = weak_factory_.GetWeakPtr();
+    const auto generation = pinned_library_->generation;
+    const auto query = pinned_library_->query;
+    const auto text = base::UTF8ToWide(query);
+    for (const auto& owner : RegularWindowOwners()) {
+      if (!lifetime || !pinned_library_ ||
+          pinned_library_->generation != generation ||
+          pinned_library_->query != query || !OwnsPinnedLibraryForeground() ||
+          !CanSharePinnedDownloadQuery())
+        return;
+      auto* other = static_cast<WindowsWindow*>(owner.get());
+      if (!other || !SharesPinnedDownloadQuery(*other) ||
+          other->pinned_library_->query == query)
+        continue;
+      const auto serial = other->pinned_library_->generation;
+      other->InvalidatePinnedDownloadResults(true);
+      const auto revision = other->pinned_library_->action_revision;
+      if (!other->pinned_library_api_->select(
+              other->host_, other->PinnedLibraryContext(),
+              LibrarySection::kDownloads, text.c_str()) ||
+          !owner || !other->pinned_library_ ||
+          other->pinned_library_->generation != serial ||
+          other->pinned_library_->action_revision != revision ||
+          other->pinned_library_->section != LibrarySection::kDownloads)
+        continue;
+      other->pinned_library_->query = query;
+    }
   }
 
   void ShowPinnedMediaLibrary(const wchar_t* message) {
@@ -17287,7 +18015,7 @@ class WindowsWindow final : public Desktop,
       profiles.push_back({found->first, titles.back().c_str(),
                           state.filter.profile == profile.id});
     }
-    const auto kind = base::UTF8ToWide(state.filter.kind);
+    const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
     pinned_media_library_api_->update(
         host_, PinnedLibraryContext(), state.section, rows.data(), rows.size(),
         profiles.data(), profiles.size(), kind.c_str(), state.filter.state,
@@ -17299,14 +18027,13 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section == LibrarySection::kArchive)
       return;
     auto& state = *pinned_library_;
-    if (state.download_query.size() > 512) {
+    if (state.query.size() > 512) {
       ShowPinnedMediaLibrary(L"Search Downloads is too long.");
       return;
     }
     const uint64_t request = ++pinned_library_serial_;
     state.request = request;
-    state.filter.query = state.download_query;
-    state.filter.media = state.section == LibrarySection::kMedia;
+    state.filter.query = state.query;
     const auto lifetime = weak_factory_.GetWeakPtr();
     const auto generation = state.generation;
     if (!state.media_refreshing)
@@ -17342,8 +18069,15 @@ class WindowsWindow final : public Desktop,
           L"again.");
       return;
     }
+    if (!state.next && !state.media_refreshing) {
+      PublishPinnedDownloadQuery();
+      if (!lifetime || !PinnedLibraryCurrent() ||
+          pinned_library_->generation != generation ||
+          pinned_library_->request != request || !PinnedMediaProfilesCurrent())
+        return;
+    }
     index->ReadLibrary(
-        state.filter, state.next,
+        state.filter.ForRead(), state.next,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> owner, uint64_t request,
                DesktopDownloadIndex::LibraryPage page) {
@@ -17403,7 +18137,7 @@ class WindowsWindow final : public Desktop,
               const auto generation = state.generation;
               owner->ShowPinnedMediaLibrary(
                   state.media_rows.empty()
-                      ? (state.download_query.empty()
+                      ? (state.query.empty()
                              ? (state.filter.media ? L"No Media Yet"
                                                    : L"No Downloads Yet")
                              : L"No Matches")
@@ -17473,17 +18207,30 @@ class WindowsWindow final : public Desktop,
     RequestPinnedMediaLibrary();
   }
 
-  void ResetPinnedMediaResults() {
+  void RevokePinnedDownloadActions() {
     auto& state = *pinned_library_;
     ++state.action_revision;
     state.request = state.reveal = state.preview = state.selected = 0;
+    state.downloads_dirty = true;
+  }
+
+  void InvalidatePinnedDownloadResults(bool refresh_on_activation) {
+    RevokePinnedDownloadActions();
+    auto& state = *pinned_library_;
+    state.downloads_dirty = refresh_on_activation;
+    state.downloads.clear();
     state.media_rows.clear();
     state.refresh_rows.clear();
+    state.refresh_count = 0;
     state.media_refreshing = state.media_dirty = false;
     state.thumbnails.clear();
     state.next.reset();
+  }
+
+  void ResetPinnedMediaResults() {
+    InvalidatePinnedDownloadResults(false);
     const auto lifetime = weak_factory_.GetWeakPtr();
-    const auto generation = state.generation;
+    const auto generation = pinned_library_->generation;
     pinned_media_library_api_->preview(host_, PinnedLibraryContext(), 0,
                                        MediaPreviewState::kNone, L"", L"", L"",
                                        nullptr, false);
@@ -17697,12 +18444,8 @@ class WindowsWindow final : public Desktop,
       return true;
     }
     if (action == MediaLibraryAction::kKind) {
-      const std::string kind = base::WideToUTF8(value);
-      if (kind != "all" && kind != "image" && kind != "video" &&
-          kind != "audio" && kind != "document" && kind != "archive" &&
-          kind != "other")
+      if (!state.filter.SetKind(base::WideToUTF8(value)))
         return false;
-      state.filter.kind = kind;
       ResetPinnedMediaResults();
       return true;
     }
@@ -17730,7 +18473,7 @@ class WindowsWindow final : public Desktop,
       return true;
     }
     if (action == MediaLibraryAction::kReset) {
-      state.filter.kind = "all";
+      state.filter.SetKind("all");
       state.filter.state = -1;
       state.filter.profile.clear();
       ResetPinnedMediaResults();
@@ -17932,7 +18675,7 @@ class WindowsWindow final : public Desktop,
         pinned_library_->section != LibrarySection::kDownloads)
       return;
     auto& state = *pinned_library_;
-    if (state.download_query.size() > 512) {
+    if (state.query.size() > 512) {
       ShowPinnedDownloadLibrary(L"Search Downloads is too long.");
       return;
     }
@@ -17947,7 +18690,7 @@ class WindowsWindow final : public Desktop,
     state.reveal = 0;
     ShowPinnedDownloadLibrary(L"Loading downloads…");
     index->ReadCompleted(
-        state.source.profile, state.download_query, state.next,
+        state.source.profile, state.query, state.next,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, uint64_t token,
                DesktopDownloadIndex::CompletedPage page) {
@@ -17968,11 +18711,11 @@ class WindowsWindow final : public Desktop,
                 state.downloads.push_back({std::move(row), 0});
               for (auto& row : state.downloads)
                 row.token = ++window->pinned_library_serial_;
-              window->ShowPinnedDownloadLibrary(
-                  state.downloads.empty()
-                      ? (state.download_query.empty() ? L"No Downloads Yet"
-                                                      : L"No Matches")
-                      : L"");
+              window->ShowPinnedDownloadLibrary(state.downloads.empty()
+                                                    ? (state.query.empty()
+                                                           ? L"No Downloads Yet"
+                                                           : L"No Matches")
+                                                    : L"");
             },
             weak_factory_.GetWeakPtr(), token));
   }
@@ -18108,22 +18851,31 @@ class WindowsWindow final : public Desktop,
       ClosePinnedLibrary(true);
       return true;
     }
-    if (!PinnedLibraryCurrent())
+    if (!PinnedLibraryOwnerCurrent())
       return false;
+    auto& state = *pinned_library_;
+    if (state.downloads_dirty) {
+      // TextChanged can precede the queued activation refresh. Keep the
+      // latest query without granting access to the previous rows.
+      if (!PinnedDownloadRowsOpen() ||
+          action != DownloadLibraryAction::kSearch || !value)
+        return false;
+      state.query = base::WideToUTF8(value);
+      return state.query.size() <= 512;
+    }
     if (action == DownloadLibraryAction::kSearch && NativeMediaOpen())
       return RunNativeMedia(false, MediaPanelAction::kQuery, 0, value);
     if (action == DownloadLibraryAction::kReveal)
       return RevealPinnedLibraryDownload(value);
-    auto& state = *pinned_library_;
     if (action == DownloadLibraryAction::kSearch && value) {
       const auto query = base::WideToUTF8(value);
       if (pinned_media_library_bound_) {
-        state.download_query = query;
+        state.query = query;
         ResetPinnedMediaResults();
         return query.size() <= 512;
       }
       state.request = state.reveal = 0;
-      state.download_query = query;
+      state.query = query;
       state.downloads.clear();
       state.next.reset();
       if (query.size() > 512) {
@@ -18169,8 +18921,8 @@ class WindowsWindow final : public Desktop,
     return presentation ? presentation->insecure : url.SchemeIs("http");
   }
 
-  // Permission, device access and credential callers require a single pane.
-  // Only the panel and its own actions opt into the selected split document.
+  // Permission and device access callers still require a single pane.
+  // Page Actions and local form offers use the selected split document.
   std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget() const {
     if (split_layout_)
       return std::nullopt;
@@ -18816,6 +19568,7 @@ class WindowsWindow final : public Desktop,
   }
 
 #include "aven_desktop/web_prompt_native.h"
+#include "aven_desktop/local_form_native.h"
 
   void ConfigureCredentialPage(content::WebContents* page) override {
     auto* profile =
@@ -18849,13 +19602,20 @@ class WindowsWindow final : public Desktop,
     if (!set_pinned_password_prompt_)
       return;
     auto* state = PasswordPage::Get(target.page.get());
-    const auto prompt = !split_layout_ && state && state->Current() &&
-                                !CurrentSitePermission(target.page.get())
-                            ? state->GetWeakPtr()
-                            : nullptr;
+    auto prompt =
+        state && state->Current() && !CurrentSitePermission(target.page.get())
+            ? state->GetWeakPtr()
+            : nullptr;
+    const auto* profile = prompt ? ProfileID(target.page.get()) : nullptr;
+    const auto name = profile ? FormProfileName(*profile) : std::wstring();
+    if (name.empty())
+      prompt.reset();
     const uint64_t token = prompt ? prompt->token() : 0;
     if (token != pinned_password_token_) {
+      const auto alive = weak_factory_.GetWeakPtr();
       ClosePinnedPageActions(false);
+      if (!alive)
+        return;
       pinned_password_token_ = token;
     }
     pinned_password_ = prompt;
@@ -18864,7 +19624,8 @@ class WindowsWindow final : public Desktop,
                                   nullptr);
       return;
     }
-    const auto origin = base::UTF8ToWide(prompt->origin().Serialize());
+    const auto origin = base::UTF8ToWide(prompt->origin().Serialize()) +
+                        L"\nAven profile — " + name;
     const PasswordPromptDisplay display{token, origin.c_str(), prompt->update(),
                                         prompt->CanSave()};
     set_pinned_password_prompt_(
@@ -18876,11 +19637,11 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunPasswordPrompt(uint64_t token, bool save) {
-    const auto target = CurrentPinnedPageActionTarget();
+    const auto target = CurrentPinnedPanelTarget();
     auto* prompt = target ? PasswordPage::Get(target->page.get()) : nullptr;
-    if (split_layout_ || !prompt || !prompt->Current() ||
-        prompt != pinned_password_.get() || token != prompt->token() ||
-        token != pinned_password_token_ || !pinned_page_action_target_ ||
+    if (!prompt || !prompt->Current() || prompt != pinned_password_.get() ||
+        token != prompt->token() || token != pinned_password_token_ ||
+        !pinned_page_action_target_ ||
         !SamePinnedPageActionTarget(*target, *pinned_page_action_target_) ||
         !pinned_page_actions_->can_act(host_, PresentationContext()) ||
         (save && !prompt->CanSave()))
@@ -18888,8 +19649,16 @@ class WindowsWindow final : public Desktop,
     const auto window = weak_factory_.GetWeakPtr();
     const auto retained = prompt->GetWeakPtr();
     ClosePinnedPageActions(true);
-    if (window && retained)
-      retained->Respond(save);
+    if (window &&
+        (!save || (can_use_page_history_ && can_use_page_history_(host_))) &&
+        window && retained && retained->token() == token &&
+        retained.get() == pinned_password_.get() &&
+        !pinned_page_action_target_ &&
+        (!save || GetForegroundWindow() == host_)) {
+      const auto current = CurrentPinnedPanelTarget();
+      if (current && SamePinnedPageActionTarget(*target, *current))
+        retained->Respond(save);
+    }
     if (window)
       UpdatePinnedPageActions();
   }
@@ -18987,22 +19756,9 @@ class WindowsWindow final : public Desktop,
     return state->prompt;
   }
 
-  void PublishSitePermission(const PinnedPageActionTarget& target) {
-    if (!set_pinned_site_permission_)
-      return;
-    const auto prompt = CurrentSitePermission(target.page.get());
-    if (pinned_permission_.get() != prompt.get()) {
-      const auto window = weak_factory_.GetWeakPtr();
-      ClosePinnedPageActions(false);
-      if (!window)
-        return;
-      pinned_permission_ = prompt;
-    }
-    if (!prompt) {
-      set_pinned_site_permission_(host_, PresentationContext(), nullptr,
-                                  nullptr);
-      return;
-    }
+  static void WithPermissionDisplay(
+      base::WeakPtr<SitePermissionPrompt> prompt,
+      base::FunctionRef<void(const SitePermissionDisplay&)> publish) {
     auto* delegate = prompt->delegate();
     if (!delegate)
       return;
@@ -19032,12 +19788,34 @@ class WindowsWindow final : public Desktop,
         prompt->token(),      origin.c_str(),     embedding.c_str(),
         message.c_str(),      allow.c_str(),      block.c_str(),
         prompt->AllowsOnce(), prompt->CanDecide()};
-    set_pinned_site_permission_(
-        host_, PresentationContext(), &display,
-        [](void* context, uint64_t token, SitePermissionDecision decision) {
-          if (auto* owner = CallbackWindow<WindowPresentationContext>(context))
-            owner->RunSitePermission(token, decision);
-        });
+    publish(display);
+  }
+
+  void PublishSitePermission(const PinnedPageActionTarget& target) {
+    if (!set_pinned_site_permission_)
+      return;
+    const auto prompt = CurrentSitePermission(target.page.get());
+    if (pinned_permission_.get() != prompt.get()) {
+      const auto window = weak_factory_.GetWeakPtr();
+      ClosePinnedPageActions(false);
+      if (!window)
+        return;
+      pinned_permission_ = prompt;
+    }
+    if (!prompt) {
+      set_pinned_site_permission_(host_, PresentationContext(), nullptr,
+                                  nullptr);
+      return;
+    }
+    WithPermissionDisplay(prompt, [&](const SitePermissionDisplay& display) {
+      set_pinned_site_permission_(
+          host_, PresentationContext(), &display,
+          [](void* context, uint64_t token, SitePermissionDecision decision) {
+            if (auto* owner =
+                    CallbackWindow<WindowPresentationContext>(context))
+              owner->RunSitePermission(token, decision);
+          });
+    });
   }
 
   void RunSitePermission(uint64_t token, SitePermissionDecision decision) {
@@ -19293,6 +20071,7 @@ class WindowsWindow final : public Desktop,
       InvalidatePinnedPageActions();
       if (!window)
         return;
+      meeting_focus_.reset();
       Observe(active());
       // Mounting a retained tab completes after the selection update.
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -19704,17 +20483,115 @@ class WindowsWindow final : public Desktop,
       UpdatePinnedPageActions();
   }
 
+  // Chromium resumes a new meeting link after adoption. The original blank
+  // document need not have a renderer HWND yet. Follow only the first load.
+  struct MeetingFocus {
+    base::WeakPtr<content::WebContents> page;
+    base::WeakPtr<views::Widget> widget;
+    HWND owner;
+    uint64_t input;
+    int64_t navigation = 0;
+    std::optional<content::WeakDocumentPtr> document;
+  };
+  std::optional<MeetingFocus> meeting_focus_;
+
+  void ArmMeetingLinkFocus(content::WebContents* page) {
+    if (page == web_contents() && renderer_ && GetFocus() == host_) {
+      meeting_focus_ = MeetingFocus{page->GetWeakPtr(),
+                                    renderer_->GetWeakPtr(),
+                                    host_,
+                                    pinned_split_input_,
+                                    0,
+                                    std::nullopt};
+    }
+  }
+
+  bool MeetingFocusCurrent(const MeetingFocus& saved) const {
+    return saved.page && saved.page.get() == active() && saved.document &&
+           saved.document->AsRenderFrameHostIfValid() ==
+               saved.page->GetPrimaryMainFrame() &&
+           saved.page.get() == web_contents() && saved.owner == host_ &&
+           saved.widget && saved.widget.get() == renderer_.get() &&
+           !saved.widget->IsClosed() && saved.input == pinned_split_input_ &&
+           GetForegroundWindow() == host_ && !IsIconic(host_) &&
+           !web_prompt_opening_ && !web_prompt_.id() &&
+           !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                ->HasActiveDialog() &&
+           CanReceiveExternalLinks() && CanRetainRegularPage(saved.page.get());
+  }
+
+  void FinishMeetingLinkFocus() {
+    if (!meeting_focus_ || !meeting_focus_->document)
+      return;
+    const auto saved = *meeting_focus_;
+    if (!MeetingFocusCurrent(saved) || GetFocus() != host_ ||
+        !can_use_page_history_) {
+      meeting_focus_.reset();
+      return;
+    }
+    const HWND viewport = PinnedFocusableViewport(saved.page.get());
+    if (!viewport)
+      return;
+    const HWND child = UniquePinnedRendererFocusChild(*saved.page, viewport);
+    auto target =
+        CapturePinnedRendererFocusTarget(*saved.page, viewport, child);
+    if (!target)
+      return;
+    meeting_focus_.reset();
+    auto current = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> window, const MeetingFocus& saved,
+           HWND child) {
+          if (!window || !window->MeetingFocusCurrent(saved))
+            return false;
+          const HWND focus = GetFocus();
+          const HWND viewport =
+              window->PinnedFocusableViewport(saved.page.get());
+          return (focus == saved.owner || focus == child) && viewport &&
+                 window->UniquePinnedRendererFocusChild(*saved.page,
+                                                        viewport) == child;
+        },
+        weak_factory_.GetWeakPtr(), saved, child);
+    QueuePinnedPageFocus(*saved.page, std::move(target), std::nullopt,
+                         std::nullopt, false, IsRegularChild(),
+                         std::move(current));
+  }
+
+  void RenderViewReady() override { FinishMeetingLinkFocus(); }
+
   void DidStartNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame())
-      InvalidatePinnedPageActions();
+    if (!navigation->IsInPrimaryMainFrame())
+      return;
+    if (meeting_focus_) {
+      if (meeting_focus_->navigation || navigation->IsSameDocument())
+        meeting_focus_.reset();
+      else
+        meeting_focus_->navigation = navigation->GetNavigationId();
+    }
+    InvalidatePinnedPageActions();
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame())
+    if (navigation->IsInPrimaryMainFrame()) {
+      const auto window = weak_factory_.GetWeakPtr();
+      if (meeting_focus_) {
+        if (meeting_focus_->navigation &&
+            meeting_focus_->navigation == navigation->GetNavigationId() &&
+            navigation->HasCommitted() && !navigation->IsErrorPage() &&
+            !navigation->IsSameDocument()) {
+          meeting_focus_->document =
+              navigation->GetRenderFrameHost()->GetWeakDocumentPtr();
+        } else {
+          meeting_focus_.reset();
+        }
+      }
       Update();
-    else if (pinned_permission_ && navigation->HasCommitted() &&
-             !navigation->IsSameDocument() && !pinned_permission_->Current())
+      if (window)
+        FinishMeetingLinkFocus();
+    } else if (pinned_permission_ && navigation->HasCommitted() &&
+               !navigation->IsSameDocument() &&
+               !pinned_permission_->Current()) {
       ClosePinnedPageActions(false);
+    }
   }
 
   void DocumentOnLoadCompletedInPrimaryMainFrame() override {
@@ -19735,10 +20612,12 @@ class WindowsWindow final : public Desktop,
   void DidChangeVisibleSecurityState() override { Update(); }
 
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    meeting_focus_.reset();
     InvalidatePinnedPageActions();
   }
 
   void WebContentsDestroyed() override {
+    meeting_focus_.reset();
     Observe(nullptr);
     InvalidatePinnedPageActions();
   }
@@ -20322,6 +21201,8 @@ class WindowsWindow final : public Desktop,
       const input::NativeWebKeyboardEvent& event) override {
     using Result = content::KeyboardEventProcessingResult;
     using Key = blink::WebInputEvent;
+    if (LocalFormSession::IsPresenting(*this))
+      return Result::HANDLED;
     if (page && page == active() && page->GetDelegate() == this &&
         !(event.GetModifiers() & Key::kIsComposing) && event.os_event &&
         event.os_event->HasNativeEvent()) {
@@ -20840,7 +21721,7 @@ class WindowsWindow final : public Desktop,
             },
             weak_factory_.GetWeakPtr()));
     private_page_->SetFindApi(private_find_api_);
-    private_page_->SetPageUpdate(update_private_page_);
+    private_page_->SetPageUpdate(update_private_page_, set_reload_eligibility_);
     private_page_->SetPagePresentation(present_private_page_,
                                        callbacks.browser.context);
     if (bind_tabs) {
@@ -21093,10 +21974,9 @@ class WindowsWindow final : public Desktop,
     std::map<uint64_t, std::string> identities;
     std::set<uint64_t> unavailable, thumbnails, inspecting;
     std::vector<Row> rows;
-    std::string query, kind = "all";
+    DesktopDownloadIndex::LibrarySelection filter;
     std::string policy_profile =
         base::ToUpperASCII(base::Uuid::GenerateRandomV4().AsLowercaseString());
-    int32_t state = -1;
     size_t limit = 40;
     uint64_t next = 0, generation = 0, selected = 0, preview = 0, shell = 0;
     bool bound = false, open = false;
@@ -21152,6 +22032,79 @@ class WindowsWindow final : public Desktop,
     }
     return true;
   }
+  void SelectPrivateLibrarySection(LibrarySection section) {
+    if ((section != LibrarySection::kDownloads &&
+         section != LibrarySection::kMedia) ||
+        !PrivateLibraryCurrent(true) || !private_media_->open ||
+        section == private_media_->section || GetCapture())
+      return;
+    const auto weak = weak_factory_.GetWeakPtr();
+    const auto key = private_key_;
+    void* const context = PrivateLibraryContext();
+    const auto generation = private_media_->generation;
+    const auto current = [&] {
+      return weak && key == private_key_ &&
+             context == PrivateLibraryContext() && private_media_ &&
+             private_media_->open && private_media_->generation == generation;
+    };
+    const bool was_media = NativePrivateMediaOpen();
+    const auto query = was_media
+                           ? native_private_media_.query
+                           : base::UTF8ToWide(private_media_->filter.query);
+    if (was_media) {
+      // Media allows navigation. Take over the currently displayed document,
+      // and leave Media interactive if either lease cannot be acquired.
+      const auto page = private_page_->RecentTabsPage();
+      auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+      if (page && (!frame || page->IsBeingDestroyed() || page->IsCrashed()))
+        return;
+      const auto document =
+          frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr();
+      auto input = private_page_->HoldLibraryInput();
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      auto accessibility = private_page_->HoldRecentTabsAccessibility();
+      if (!current() || !NativePrivateMediaOpen() ||
+          (page && (input.empty() || input.size() != accessibility.size())))
+        return;
+      RetireNativeMedia(true);
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      private_media_->input = std::move(input);
+      private_media_->accessibility = std::move(accessibility);
+      private_page_->SetRecentTabsPresented(true);
+      private_media_->page = page;
+      private_media_->document = document;
+      private_media_->filter.query = base::WideToUTF8(query);
+    }
+    auto& state = *private_media_;
+    state.section = section;
+    state.filter.media = section == LibrarySection::kMedia;
+    state.limit = 40;
+    state.selected = 0;
+    ++state.preview;
+    ++state.shell;
+    const bool selected = PrivateLibraryCurrent(true) &&
+                          pinned_library_api_->select(key.window, context,
+                                                      section, query.c_str());
+    if (!current() || private_media_->section != section)
+      return;
+    if (!selected || !PrivateLibraryCurrent(true)) {
+      pinned_library_api_->close(key.window, context, false);
+      return;
+    }
+    if (NativePrivateMediaOpen()) {
+      SetNativeMediaModal(true, false);
+      if (!current() || !NativePrivateMediaOpen())
+        return;
+      native_private_media_.query = query;
+      PublishNativeMedia(true);
+      RefreshNativeMedia(true);
+    } else {
+      ShowPrivateMediaLibrary();
+    }
+  }
+
   template <typename Context>
   void BindPrivateMediaLibraryCallbacks() {
     if (!private_downloads_ || !pinned_library_api_ ||
@@ -21167,41 +22120,8 @@ class WindowsWindow final : public Desktop,
           return owner && owner->RunPrivateDownloadLibrary(action, text);
         },
         [](void* context, LibrarySection section) {
-          if (auto* owner = PrivateLibraryOwner<Context>(context)) {
-            if (!owner->PrivateLibraryCurrent(true) ||
-                !owner->private_media_->open ||
-                section == LibrarySection::kArchive)
-              return;
-            const bool was_media = owner->NativePrivateMediaOpen();
-            const auto query =
-                was_media ? owner->native_private_media_.query
-                          : base::UTF8ToWide(owner->private_media_->query);
-            if (was_media)
-              owner->RetireNativeMedia(true);
-            auto& state = *owner->private_media_;
-            state.section = section;
-            if (section == LibrarySection::kMedia &&
-                !owner->native_private_media_.bound && state.kind != "image" &&
-                state.kind != "video" && state.kind != "audio")
-              state.kind = "all";
-            state.limit = 40;
-            state.selected = 0;
-            ++state.preview;
-            ++state.shell;
-            if (section == LibrarySection::kDownloads)
-              state.query = base::WideToUTF8(query);
-            owner->pinned_library_api_->select(owner->private_key_.window,
-                                               context, section, query.c_str());
-            if (owner->NativePrivateMediaOpen()) {
-              owner->SetNativeMediaModal(true, false);
-              owner->native_private_media_.query = query;
-              owner->PublishNativeMedia(true);
-              owner->RefreshNativeMedia(true);
-            } else {
-              owner->SetNativeMediaModal(true, true);
-              owner->ShowPrivateMediaLibrary();
-            }
-          }
+          if (auto* owner = PrivateLibraryOwner<Context>(context))
+            owner->SelectPrivateLibrarySection(section);
         },
         [](void* context, bool active) {
           // PrivateWindow sends false only after the drawer closes, including
@@ -21253,13 +22173,82 @@ class WindowsWindow final : public Desktop,
     if (private_page_)
       private_page_->SetRecentTabsPresented(false);
   }
+  void RequestPrivateLibraryFocus(PrivateWindowKey key,
+                                  uint64_t generation,
+                                  uint64_t input,
+                                  uint64_t activation,
+                                  PinnedLibrarySource source) {
+    // An old Media close must never displace a newer focus request on the
+    // same private page.
+    if (key != private_key_ || !private_page_ || !private_media_ ||
+        private_media_->open || private_media_->generation != generation ||
+        pinned_split_input_ != input ||
+        private_page_->LibraryActivationEpoch() != activation)
+      return;
+    private_page_->AfterLibraryPagePresentation(base::BindOnce(
+        &WindowsWindow::RestorePrivateLibraryFocus, weak_factory_.GetWeakPtr(),
+        key, generation, input, activation, std::move(source)));
+  }
+  void RestorePrivateLibraryFocus(PrivateWindowKey key,
+                                  uint64_t generation,
+                                  uint64_t input,
+                                  uint64_t activation,
+                                  PinnedLibrarySource source) {
+    const auto* frame = source.document.AsRenderFrameHostIfValid();
+    if (ApplicationQuitPending() || key != private_key_ ||
+        source.owner != key.window || !private_media_ || private_media_->open ||
+        private_media_->generation != generation ||
+        private_media_->policy_profile != source.profile ||
+        pinned_split_input_ != input || !PrivateLibraryCurrent(true) ||
+        private_page_->LibraryActivationEpoch() != activation ||
+        GetForegroundWindow() != key.window || GetCapture() || !source.widget ||
+        source.widget->IsClosed() ||
+        source.widget.get() != private_page_->RecentTabsWidget().get() ||
+        views::HWNDForWidget(source.widget.get()) != source.viewport ||
+        GetParent(source.viewport) != key.window ||
+        !IsWindowVisible(source.viewport) ||
+        !IsWindowEnabled(source.viewport) || !source.page ||
+        source.page.get() != private_page_->BrowserShortcutPage().get() ||
+        !frame || source.page->GetPrimaryMainFrame() != frame ||
+        source.page->GetController().GetPendingEntry())
+      return;
+    private_page_->FocusAfterRecentTabs(source.page, source.document);
+  }
+
   bool RunPrivateDownloadLibrary(DownloadLibraryAction action,
                                  const wchar_t* text) {
     if (action == DownloadLibraryAction::kClose) {
       if (!private_media_ || !private_media_->open)
         return false;
-      pinned_library_api_->close(private_key_.window, PrivateLibraryContext(),
-                                 true);
+      const auto weak = weak_factory_.GetWeakPtr();
+      const auto key = private_key_;
+      const auto input = pinned_split_input_;
+      const auto generation = private_media_->generation + 1;
+      const auto activation = private_page_
+                                  ? private_page_->LibraryActivationEpoch()
+                                  : std::nullopt;
+      const bool foreground =
+          GetForegroundWindow() == key.window && !GetCapture();
+      auto source = foreground ? CapturePrivateLibraryFocus() : std::nullopt;
+      const bool focus_empty = foreground && !source &&
+                               PrivateLibraryCurrent() &&
+                               !private_page_->RecentTabsPage();
+      if (!pinned_library_api_->close(key.window, PrivateLibraryContext(),
+                                      focus_empty))
+        return false;
+      if (!weak || !source || !activation || key != private_key_ ||
+          !private_media_ || private_media_->open ||
+          private_media_->generation != generation)
+        return true;
+      // Wait for both the WinUI drawer and native page presentation.
+      if (!native_private_media_.page_close) {
+        RequestPrivateLibraryFocus(key, generation, input, *activation,
+                                   std::move(*source));
+      } else if (NativeMediaPageClosing(true)) {
+        native_private_media_.page_close->restore_focus = base::BindOnce(
+            &WindowsWindow::RequestPrivateLibraryFocus, weak, key, generation,
+            input, *activation, std::move(*source));
+      }
       return true;
     }
     if (!text || !PrivateLibraryCurrent(true))
@@ -21270,9 +22259,7 @@ class WindowsWindow final : public Desktop,
     if (action == DownloadLibraryAction::kOpen) {
       if (state.open)
         return false;
-      state.query.clear();
-      state.kind = "all";
-      state.state = -1;
+      state.filter = {};
       state.section = LibrarySection::kDownloads;
       state.limit = 40;
       state.page = private_page_->RecentTabsPage();
@@ -21305,7 +22292,7 @@ class WindowsWindow final : public Desktop,
     if (action == DownloadLibraryAction::kSearch && NativePrivateMediaOpen())
       return RunNativeMedia(true, MediaPanelAction::kQuery, 0, text);
     if (action == DownloadLibraryAction::kSearch) {
-      state.query = base::WideToUTF8(text);
+      state.filter.query = base::WideToUTF8(text);
       state.limit = 40;
       state.selected = 0;
       ++state.preview;
@@ -21436,12 +22423,12 @@ class WindowsWindow final : public Desktop,
     if (!PrivateLibraryCurrent() || !private_media_->open)
       return;
     auto& state = *private_media_;
-    if (base::UTF8ToUTF16(state.query).size() > 512) {
+    if (base::UTF8ToUTF16(state.filter.query).size() > 512) {
       state.rows.clear();
-      const auto kind = base::UTF8ToWide(state.kind);
+      const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
       pinned_media_library_api_->update(
           private_key_.window, PrivateLibraryContext(), state.section, nullptr,
-          0, nullptr, 0, kind.c_str(), state.state,
+          0, nullptr, 0, kind.c_str(), state.filter.state,
           L"Search Downloads is too long.", false);
       return;
     }
@@ -21543,12 +22530,11 @@ class WindowsWindow final : public Desktop,
       return left.started != right.started ? left.started > right.started
                                            : left.guid > right.guid;
     });
-    const auto query = base::i18n::ToLower(base::UTF8ToUTF16(state.query));
+    const auto query =
+        base::i18n::ToLower(base::UTF8ToUTF16(state.filter.query));
     std::erase_if(all, [&](const auto& row) {
-      return (state.state != -1 && row.state != state.state) ||
-             (state.kind != "all" && row.kind != state.kind) ||
-             (state.section == LibrarySection::kMedia && row.kind != "image" &&
-              row.kind != "audio" && row.kind != "video") ||
+      return (state.filter.state != -1 && row.state != state.filter.state) ||
+             !state.filter.MatchesKind(row.kind) ||
              (!query.empty() &&
               base::i18n::ToLower(base::UTF8ToUTF16(row.name + " " + row.host))
                       .find(query) == std::u16string::npos);
@@ -21581,17 +22567,17 @@ class WindowsWindow final : public Desktop,
                       text.kind.c_str(), row.started, row.progress, row.state,
                       row.actions, row.token == state.selected});
     }
-    const auto kind = base::UTF8ToWide(state.kind);
+    const auto kind = base::UTF8ToWide(state.filter.EffectiveKind());
     const wchar_t* status =
         *message       ? message
         : rows.empty() ? (query.empty() ? L"No Downloads" : L"No Matches")
                        : L"";
     const auto weak = weak_factory_.GetWeakPtr();
     const auto generation = state.generation;
-    pinned_media_library_api_->update(private_key_.window,
-                                      PrivateLibraryContext(), state.section,
-                                      rows.data(), rows.size(), nullptr, 0,
-                                      kind.c_str(), state.state, status, more);
+    pinned_media_library_api_->update(
+        private_key_.window, PrivateLibraryContext(), state.section,
+        rows.data(), rows.size(), nullptr, 0, kind.c_str(), state.filter.state,
+        status, more);
     if (!weak || !PrivateLibraryCurrent() || !private_media_->open ||
         private_media_->generation != generation)
       return;
@@ -21632,19 +22618,16 @@ class WindowsWindow final : public Desktop,
         action == MediaLibraryAction::kReset) {
       const std::wstring_view value(text);
       if (action == MediaLibraryAction::kKind) {
-        if (value != L"all" && value != L"image" && value != L"video" &&
-            value != L"audio" && value != L"document" && value != L"archive" &&
-            value != L"other")
+        if (!state.filter.SetKind(base::WideToUTF8(text)))
           return false;
-        state.kind = base::WideToUTF8(text);
       } else if (action == MediaLibraryAction::kState) {
         if (value != L"-1" && value != L"0" && value != L"1" && value != L"2" &&
             value != L"3")
           return false;
-        state.state = value == L"-1" ? -1 : text[0] - L'0';
+        state.filter.state = value == L"-1" ? -1 : text[0] - L'0';
       } else {
-        state.kind = "all";
-        state.state = -1;
+        state.filter.SetKind("all");
+        state.filter.state = -1;
       }
       state.selected = 0;
       state.limit = 40;
@@ -22760,7 +23743,7 @@ class WindowsWindow final : public Desktop,
                                               base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       label.title.c_str(), label.symbol.c_str(), space.selected,
-                      false, false});
+                      space.pins_collapsed, false});
     }
     update_space_picker_(rows.data(), rows.size(), PresentationContext(),
                          [](void* context, const char* id) {
@@ -22923,7 +23906,8 @@ class WindowsWindow final : public Desktop,
                            [](const SpaceDisplay& a, const SpaceDisplay& b) {
                              return a.id == b.id && a.title == b.title &&
                                     a.symbol == b.symbol &&
-                                    a.selected == b.selected;
+                                    a.selected == b.selected &&
+                                    a.pins_collapsed == b.pins_collapsed;
                            })) {
       BindPinnedCreateNewMenu();
       return;
@@ -22939,7 +23923,7 @@ class WindowsWindow final : public Desktop,
       symbols.push_back(base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       titles.back().c_str(), symbols.back().c_str(),
-                      space.selected, false, false});
+                      space.selected, space.pins_collapsed, false});
     }
     if (regular_child_footer_->update(
             regular_child_handle_,
@@ -22955,11 +23939,13 @@ class WindowsWindow final : public Desktop,
   }
 
   void SelectSpaceFromPinnedRegularChildFooter(std::string id) {
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> window, HWND owner,
-               RegularWindowHandle handle, std::string id) {
+               RegularWindowHandle handle, bool was_accessible,
+               std::string id) {
               if (!window || window->host_ != owner ||
                   window->regular_child_handle_ != handle ||
                   window->regular_child_ready_ ||
@@ -22973,22 +23959,29 @@ class WindowsWindow final : public Desktop,
               }
               const auto spaces = window->Spaces();
               const auto row = std::ranges::find(spaces, id, &SpaceDisplay::id);
-              if (row != spaces.end() && !row->selected)
+              if (row != spaces.end() && !row->selected &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
                 window->SelectSpace(std::move(id), true);
             },
             weak_factory_.GetWeakPtr(), host_, regular_child_handle_,
-            std::move(id)));
+            was_accessible, std::move(id)));
   }
 
   void SelectSpaceFromFooter(std::string id) {
-    // Finish dismissing the menu before a locally loaded Space repaints it.
+    // A click on an already locked Space can open its unlock surface. A
+    // selection submitted while accessible must not turn into that action
+    // while waiting for menu dismissal or profile loading.
+    const bool was_accessible = IsWorkspaceSpaceAccessible(id);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<WindowsWindow> window, std::string id) {
-                         if (window && window->CanFocusAfterSpaceSwitch())
-                           window->SelectSpace(std::move(id), true);
-                       },
-                       weak_factory_.GetWeakPtr(), std::move(id)));
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window, bool was_accessible,
+               std::string id) {
+              if (window && window->CanFocusAfterSpaceSwitch() &&
+                  (!was_accessible || window->IsWorkspaceSpaceAccessible(id)))
+                window->SelectSpace(std::move(id), true);
+            },
+            weak_factory_.GetWeakPtr(), was_accessible, std::move(id)));
   }
 
   bool ShowFind(bool focus) override {
@@ -23864,15 +24857,28 @@ class WindowsWindow final : public Desktop,
     const auto window = weak_factory_.GetWeakPtr();
     const auto selected = page->GetWeakPtr();
     const auto document = frame->GetWeakDocumentPtr();
+    // A crashed renderer cannot send a shortcut. An explicit WinUI Reload
+    // may retry the same mounted entry even after its document has died.
+    const bool crashed = page->IsCrashed();
+    if (crashed && source)
+      return false;
+    const auto entry_id = [](content::WebContents* current) {
+      auto* entry = current->GetController().GetLastCommittedEntry();
+      return entry ? entry->GetUniqueID() : 0;
+    };
+    const int entry = crashed ? entry_id(page) : 0;
     const HWND owner = host_;
     const HWND input = source ? GetFocus() : nullptr;
     const HWND viewport =
         renderer_ ? views::HWNDForWidget(renderer_.get()) : nullptr;
     const auto current = [&] {
       const auto* live = document.AsRenderFrameHostIfValid();
-      return selected && selected.get() == active() && live &&
-             selected->GetPrimaryMainFrame() == live && host_ == owner &&
-             renderer_ && views::HWNDForWidget(renderer_.get()) == viewport &&
+      return selected && selected.get() == active() &&
+             selected->IsCrashed() == crashed &&
+             (crashed ? entry && entry_id(selected.get()) == entry
+                      : live && selected->GetPrimaryMainFrame() == live) &&
+             host_ == owner && renderer_ &&
+             views::HWNDForWidget(renderer_.get()) == viewport &&
              (!source ||
               (input && GetFocus() == input &&
                (sidebar ? input == sidebar->input
@@ -23880,7 +24886,7 @@ class WindowsWindow final : public Desktop,
              IsPinnedRegularOwner() && RegularBrowsingContainerAvailable() &&
              CanTraversePageFocus() && !command_open_ &&
              IsWindowEnabled(owner) && GetForegroundWindow() == owner &&
-             RegularPageMounted(selected.get()) && !GetCapture() &&
+             RegularViewportMounted(selected.get()) && !GetCapture() &&
              !javascript_dialogs::AppModalDialogQueue::GetInstance()
                   ->HasActiveDialog();
     };
@@ -24228,6 +25234,8 @@ class WindowsWindow final : public Desktop,
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedLibraryApi> pinned_library_api_ = nullptr;
+  raw_ptr<const ArchiveTools> archive_tools_ = nullptr;
+  uintptr_t archive_confirmation_ = 0;
   raw_ptr<const PinnedMediaLibraryApi> pinned_media_library_api_ = nullptr;
   bool pinned_media_library_bound_ = false;
 
@@ -24264,6 +25272,7 @@ class WindowsWindow final : public Desktop,
   std::wstring page_tools_error_;
   SetPinnedPageActionCertificate set_pinned_page_action_certificate_ = nullptr;
   SetPinnedSitePermission set_pinned_site_permission_ = nullptr;
+  SetGlanceSitePermission set_glance_site_permission_ = nullptr;
   SetPinnedPasswordPrompt set_pinned_password_prompt_ = nullptr;
   base::WeakPtr<PasswordPage> pinned_password_;
   uint64_t pinned_password_token_ = 0;
@@ -24486,6 +25495,7 @@ class WindowsWindow final : public Desktop,
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
   PinnedFileInput file_input_;
+  SetPageReloadEligibility set_reload_eligibility_ = nullptr;
   CanUsePageHistory can_use_page_history_ = nullptr;
   CanReloadSidebar can_reload_sidebar_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
@@ -24541,6 +25551,65 @@ class WindowsWindow final : public Desktop,
   base::WeakPtrFactory<WindowsWindow> weak_factory_{this};
 };
 
+WindowsWindow::LocalFormSession::LocalFormSession(
+    WindowsWindow& owner,
+    content::WebContents* page,
+    content::RenderFrameHost* source,
+    LocalFormType type,
+    const std::string& profile,
+    std::u16string summary,
+    LocalFormReply reply,
+    LocalFormPending pending)
+    : WebContentsObserver(page),
+      owner_(owner.weak_factory_.GetWeakPtr()),
+      key_(owner.RegularApplicationQuitSource()),
+      widget_(owner.renderer_->GetWeakPtr()),
+      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      source_(source->GetWeakDocumentPtr()),
+      initiator_(source->GetFrameToken()),
+      top_level_(source == page->GetPrimaryMainFrame()),
+      origin_(source->GetLastCommittedOrigin()),
+      type_(type),
+      profile_(profile),
+      space_(owner.Sidebar().space_id),
+      summary_(std::move(summary)),
+      reply_(std::move(reply)),
+      pending_(std::move(pending)),
+      end_(owner.end_prompt_),
+      started_(base::TimeTicks::Now()) {}
+
+WindowsWindow::LocalFormSession::~LocalFormSession() = default;
+
+void WindowsWindow::LocalFormSession::OnVisibilityChanged(
+    content::Visibility visibility) {
+  if (visibility == content::Visibility::HIDDEN)
+    invalid_ = true;
+}
+
+void WindowsWindow::LocalFormSession::DidStartNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (target_ || navigation_ || committed_ || !MatchingForm(navigation))
+    invalid_ = true;
+  navigation_ = navigation->GetNavigationId();
+}
+
+void WindowsWindow::LocalFormSession::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (target_ || committed_ || !navigation->HasCommitted() ||
+      navigation->IsErrorPage() || !MatchingForm(navigation) ||
+      (navigation_ && navigation_ != navigation->GetNavigationId())) {
+    invalid_ = true;
+    return;
+  }
+  committed_ = true;
+  document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  source_ = document_;
+}
+
 std::map<void*, std::shared_ptr<WindowsWindow::PinnedGlanceController>>&
 WindowsWindow::PinnedGlanceController::Registry() {
   static base::NoDestructor<
@@ -24559,13 +25628,20 @@ bool WindowsWindow::PinnedGlanceController::HasLive() {
   return !Registry().empty();
 }
 
-void WindowsWindow::PinnedGlanceController::UpdateAccessAll() {
+void WindowsWindow::PinnedGlanceController::UpdateAccessAll(
+    bool profiles_changed) {
   std::vector<std::shared_ptr<PinnedGlanceController>> controllers;
   for (const auto& [context, controller] : Registry())
     controllers.push_back(controller);
   for (const auto& controller : controllers) {
-    if (Pin(controller->ContextToken()) == controller)
-      controller->UpdateAccess();
+    if (Pin(controller->ContextToken()) != controller)
+      continue;
+    controller->UpdateAccess();
+    // Locking a different Space can change this window's menu without
+    // changing access to the page itself. Refresh on unlock as well.
+    if (profiles_changed && controller->phase_ == Phase::kLive &&
+        !controller->access_parked_)
+      controller->QueueRefresh();
   }
 }
 
@@ -24683,12 +25759,12 @@ WindowsWindow::PinnedGlanceController::~PinnedGlanceController() {
   session_.reset();
 }
 
-bool WindowsWindow::PinnedGlanceController::MatchesExternalLink(
+bool WindowsWindow::PinnedGlanceController::MatchesLink(
     const GURL& url,
     const std::string& profile) const {
-  if (!from_external_link_ || phase_ != Phase::kLive || access_parked_ ||
-      !Current() || !page_ || page_->IsCrashed() ||
-      session_->profile_id != profile || !AccessAllowed())
+  if (Preview() || phase_ != Phase::kLive || access_parked_ || !Current() ||
+      !page_ || page_->IsCrashed() || session_->profile_id != profile ||
+      !AccessAllowed())
     return false;
   // Use the live navigation, never a cached launch URL after navigating away.
   const auto* entry = page_->GetController().GetVisibleEntry();
@@ -24697,47 +25773,57 @@ bool WindowsWindow::PinnedGlanceController::MatchesExternalLink(
           entry->GetRedirectChain().size() > 1);
 }
 
-bool WindowsWindow::PinnedGlanceController::ReuseExternalLink(
+std::shared_ptr<WindowsWindow::PinnedGlanceController>
+WindowsWindow::PinnedGlanceController::ReuseLink(
     const GURL& url,
-    const std::string& profile) {
+    const std::string& profile,
+    base::FunctionRef<bool()> admitted) {
   // COM and window activation can synchronously run window callbacks.
   std::vector<std::shared_ptr<PinnedGlanceController>> candidates;
   for (const auto& [_, current] : Registry()) {
-    if (current->from_external_link_)
+    if (!current->Preview())
       candidates.push_back(current);
   }
   Microsoft::WRL::ComPtr<IVirtualDesktopManager> desktops;
   for (const auto& current : candidates) {
-    if (!current->MatchesExternalLink(url, profile))
+    if (!current->MatchesLink(url, profile))
       continue;
     if (!desktops &&
         FAILED(CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr,
                                 CLSCTX_ALL, IID_PPV_ARGS(&desktops))))
-      return false;
+      return nullptr;
     const HWND hwnd = current->key_.window;
     BOOL here = FALSE;
-    if (FAILED(desktops->IsWindowOnCurrentVirtualDesktop(hwnd, &here)) ||
-        !here || current->key_.window != hwnd ||
-        !current->MatchesExternalLink(url, profile) || !IsWindowVisible(hwnd))
+    const auto matches = [&] {
+      return current->key_.window == hwnd &&
+             current->MatchesLink(url, profile) && IsWindowVisible(hwnd);
+    };
+    if (!hwnd ||
+        FAILED(desktops->IsWindowOnCurrentVirtualDesktop(hwnd, &here)) ||
+        !here || !matches())
       continue;
-    // A blocked activation must not create a duplicate or schedule a later
-    // foreground grab. Leave pending consent and keyboard focus intact.
-    if (ApplicationQuitPending() || current->prepared_ || current->prompt_ ||
-        current->dialog_ || GetCapture() || !IsWindowEnabled(hwnd) ||
-        !PinnedGlancePopupsClear(hwnd) ||
-        javascript_dialogs::AppModalDialogQueue::GetInstance()
-            ->HasActiveDialog())
-      return true;
+    // Finding an existing window consumes the request, even if a modal,
+    // closing page or Windows foreground policy prevents activation.
+    const auto blocked = [&] {
+      return ApplicationQuitPending() || current->prepared_ ||
+             current->prompt_ || current->dialog_ || current->preview_child_ ||
+             GetCapture() || !IsWindowEnabled(hwnd) ||
+             !PinnedGlancePopupsClear(hwnd) ||
+             javascript_dialogs::AppModalDialogQueue::GetInstance()
+                 ->HasActiveDialog();
+    };
+    if (!admitted() || !matches() || blocked())
+      return current;
     if (IsIconic(hwnd))
-      ShowWindow(hwnd, SW_RESTORE);
-    if (GetForegroundWindow() != hwnd && current->Current() &&
-        current->key_.window == hwnd)
+      ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (admitted() && matches() && !blocked() && !IsIconic(hwnd) &&
+        GetForegroundWindow() != hwnd)
       SetForegroundWindow(hwnd);
-    if (current->CanInteract() && current->ui_->focus)
+    if (matches() && current->CanInteract() && current->ui_->focus)
       current->ui_->focus(current->ContextToken(), current->key_);
-    return true;
+    return current;
   }
-  return false;
+  return nullptr;
 }
 
 bool WindowsWindow::PinnedGlanceController::Open(
@@ -24756,8 +25842,11 @@ bool WindowsWindow::PinnedGlanceController::Open(
       (initial.is_valid() && !initial.SchemeIsHTTPOrHTTPS()))
     return false;
   const auto window = owner.weak_factory_.GetWeakPtr();
-  const bool link = !external_profile.empty() && !global_entry;
-  if (link && ReuseExternalLink(initial, external_profile))
+  const HWND foreground = GetForegroundWindow();
+  if (external && !global_entry && ReuseLink(initial, external_profile, [&] {
+        return window && foreground == GetForegroundWindow() &&
+               !window->ApplicationQuitPending();
+      }))
     return true;
   if (!window || owner.ApplicationQuitPending())
     return false;
@@ -24783,7 +25872,6 @@ bool WindowsWindow::PinnedGlanceController::Open(
   self->external_windowless_ = windowless || global_entry || external;
   self->global_entry_ = global_entry;
   self->global_generation_ = global_entry ? ShortcutGeneration() : 0;
-  self->from_external_link_ = link;
   self->external_ui_ =
       self->external_windowless_ ? owner.pinned_traffic_ : nullptr;
   self->external_source_ = self->external_windowless_
@@ -24791,6 +25879,7 @@ bool WindowsWindow::PinnedGlanceController::Open(
                                : base::WeakPtr<WindowsWindow>{};
   self->shortcuts_ui_ = owner.pinned_settings_shortcut_icon_;
   self->links_ui_ = owner.pinned_settings_links_;
+  self->permission_ui_ = owner.set_glance_site_permission_;
   self->external_wake_ = owner.ExternalLinkWake();
   self->context_token_ = reinterpret_cast<uintptr_t>(NextPresentationToken());
   if (!self->ContextToken() ||
@@ -24814,20 +25903,19 @@ content::WebContents* WindowsWindow::PinnedGlanceController::OpenLink(
                   !ui::PageTransitionCoreTypeIs(params->transition,
                                                 ui::PAGE_TRANSITION_LINK))))
     return nullptr;
-  if (!created)
-    for (const auto& [_, current] : Registry()) {
-      if (current->Current() && current->AccessAllowed() &&
-          current->phase_ == Phase::kLive &&
-          current->session_->profile_id == request.profile &&
-          current->page_->GetLastCommittedURL() == request.url &&
-          current->ReadyDocument()) {
-        ShowWindow(current->Window(), SW_RESTORE);
-        SetForegroundWindow(current->Window());
-        current->ui_->focus(current->ContextToken(), current->key_);
-        return current->page_.get();
-      }
-    }
   const auto origin = owner.weak_factory_.GetWeakPtr();
+  if (!created) {
+    const auto admitted = [&] {
+      return origin && origin->MatchesModifierGlance(request);
+    };
+    if (auto current = ReuseLink(request.url, request.profile, admitted))
+      return current->MatchesLink(request.url, request.profile) &&
+                     current->CanInteract()
+                 ? current->page_.get()
+                 : nullptr;
+    if (!admitted())
+      return nullptr;
+  }
   auto session = owner.OpenModifierGlanceSession(request);
   if (!session ||
       (created && (created->GetBrowserContext() != session->profile ||
@@ -24840,6 +25928,7 @@ content::WebContents* WindowsWindow::PinnedGlanceController::OpenLink(
           owner.pinned_glance_factory_, std::move(session)));
   self->shortcuts_ui_ = owner.pinned_settings_shortcut_icon_;
   self->links_ui_ = owner.pinned_settings_links_;
+  self->permission_ui_ = owner.set_glance_site_permission_;
   self->external_wake_ = owner.ExternalLinkWake();
   self->context_token_ = reinterpret_cast<uintptr_t>(NextPresentationToken());
   if (!self->ContextToken() ||
@@ -24912,6 +26001,7 @@ bool WindowsWindow::PinnedGlanceController::OpenFromGlance(
           source.factory_, std::move(session)));
   self->shortcuts_ui_ = source.shortcuts_ui_;
   self->links_ui_ = source.links_ui_;
+  self->permission_ui_ = source.permission_ui_;
   if (source.Preview()) {
     self->link_ownerless_ = true;
     self->preview_parent_ = source.preview_parent_;
@@ -24980,6 +26070,18 @@ bool WindowsWindow::PinnedGlanceController::Initialize(
               },
               weak)))
     return false;
+  if (permission_ui_) {
+    SitePermissionPage::Configure(
+        page_.get(),
+        base::BindRepeating(
+            [](std::weak_ptr<PinnedGlanceController> weak) {
+              const auto self = weak.lock();
+              if (self && Pin(self->ContextToken()) == self)
+                self->RefreshPermission();
+            },
+            weak),
+        true);
+  }
   const auto profile = base::UTF16ToWide(session_->profile_title);
   const auto address = base::UTF8ToWide(initial.spec());
   bindings_ = session_->shortcuts.Run();
@@ -25321,6 +26423,12 @@ void WindowsWindow::PinnedGlanceController::ParkAccess() {
   if (first) {
     access_was_visible_ = IsWindowVisible(Window());
     access_parked_ = true;
+    if (auto* state = SitePermissionPage::Get(page_.get());
+        state && state->auxiliary)
+      state->RotateOwner(page_.get());
+    RefreshPermission();
+    if (!Current(phase_ == Phase::kCommitted))
+      return;
   }
   // Hiding removes this HWND from the system window switcher. Redact the
   // retained native controls too, rather than leaving private UIA metadata.
@@ -25451,6 +26559,88 @@ bool WindowsWindow::PinnedGlanceController::CanInteract() const {
               ->HasActiveDialog();
 }
 
+// An open permission flyout is itself a popup. Enforce popup and capture
+// admission before opening it, without treating the active flyout as a rival
+// on every prompt tick. Decisions always recheck the live foreground owner.
+base::WeakPtr<SitePermissionPrompt>
+WindowsWindow::PinnedGlanceController::CurrentPermission() const {
+  if (!permission_ui_ || phase_ != Phase::kLive || retire_running_ ||
+      ApplicationQuitPending() || prepared_ || application_hold_ ||
+      preview_child_ || (Preview() && !preview_revealed_) ||
+      !PresentableDocument() || !widget_ || widget_->IsClosed() ||
+      !widget_->IsVisible() || !web_ || !web_->GetVisible() ||
+      web_->web_contents() != page_.get() ||
+      GetForegroundWindow() != Window() || IsIconic(Window()) ||
+      !IsWindowVisible(Window()) || !IsWindowEnabled(Window()) ||
+      javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog())
+    return nullptr;
+  const auto* state = SitePermissionPage::Get(page_.get());
+  return state && state->auxiliary && state->prompt && state->prompt->Current()
+             ? state->prompt
+             : nullptr;
+}
+
+void WindowsWindow::PinnedGlanceController::RefreshPermission() {
+  if (!permission_ui_ || !Window() || ui_retired_)
+    return;
+  const auto prompt = CurrentPermission();
+  if (!prompt) {
+    permission_ui_(QuitRoute(), nullptr, false, nullptr);
+    return;
+  }
+  const bool auto_open = !prompt->quiet() && CanInteract();
+  if (prompt)
+    WithPermissionDisplay(prompt, [&](const SitePermissionDisplay& display) {
+      permission_ui_(QuitRoute(), &display, auto_open, &PermissionReply);
+    });
+}
+
+bool WindowsWindow::PinnedGlanceController::PermissionReply(
+    ShortcutRouteKey key,
+    uint64_t token,
+    const SitePermissionDecision* decision,
+    bool explicit_choice) {
+  const auto self = Pin(key.context);
+  if (!self || self->QuitRoute() != key)
+    return false;
+  const auto document =
+      explicit_choice ? self->PresentableDocument() : std::nullopt;
+  const auto prompt = self->CurrentPermission();
+  if (!prompt || prompt->token() != token)
+    return false;
+  if (!decision) {
+    prompt->Shown();
+    return true;
+  }
+  if (!prompt->shown() ||
+      (*decision != SitePermissionDecision::kDismiss && !prompt->CanDecide()) ||
+      (*decision == SitePermissionDecision::kAllowOnce &&
+       !prompt->AllowsOnce()))
+    return false;
+  // Closed has fired. Snapshot before Respond can synchronously navigate,
+  // retire this owner or replace its prompt. Never retain the prompt itself.
+  const auto* state = SitePermissionPage::Get(self->page_.get());
+  if (!state ||
+      (!explicit_choice && *decision != SitePermissionDecision::kDismiss))
+    return false;
+  const auto owner = state->owner;
+  const auto epoch = self->input_epoch_;
+  prompt->Respond(static_cast<int>(*decision));
+  if (document) {
+    TraceChildCancelFocus(key.window, 1, 62);
+    self->RefreshPermission();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](PermissionFocus focus) {
+                         if (const auto target = Pin(focus.route.context);
+                             target && target->QuitRoute() == focus.route)
+                           target->FocusPage(&focus);
+                       },
+                       PermissionFocus{key, *document, epoch, owner, token}));
+  }
+  return true;
+}
+
 bool WindowsWindow::PinnedGlanceController::BuildViewport() {
   if (!Current() || !AccessAllowed() || access_parked_ ||
       (widget_ && !widget_->IsClosed()))
@@ -25495,6 +26685,7 @@ bool WindowsWindow::PinnedGlanceController::BuildViewport() {
       std::make_unique<views::WebView>(session_->profile));
   web_->SetPaintToLayer();
   web_->layer()->SetFillsBoundsOpaquely(false);
+  PageLoadingBadge::Install(*web_);
   web_->SetWebContents(page_.get());
   if (auto* style = SiteStylePage::FromWebContents(page_.get())) {
     style->SetBackdropChanged(base::BindRepeating(
@@ -25603,7 +26794,8 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       },
       self));
   if (phase_ == Phase::kLive) {
-    PublishReady();
+    if (!PublishReady() && published_ready_)
+      Invalidate();
     if (!Current() || !AccessAllowed() || access_parked_) {
       UpdateAccess();
       return;
@@ -25630,12 +26822,36 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   const auto address = base::UTF8ToWide(url.host());
   const auto committed =
       base::UTF8ToWide(url.SchemeIsHTTPOrHTTPS() ? url.spec() : "");
+  // A failed document can own the viewport and keyboard without ever being
+  // published as ready for promotion, permissions or link handling.
+  const auto* frame = page->GetPrimaryMainFrame();
+  const bool failed = frame && frame->IsErrorDocument();
+  const auto expected_page = page->GetWeakPtr();
+  // A permitted, committed page can paint while subresources are pending.
+  // Publishing the document for promotion still requires full readiness.
+  const bool show_loading_page = !failed && !Preview() &&
+                                 phase_ == Phase::kLive && page->IsLoading() &&
+                                 error_.empty() && PresentableDocument();
+  const bool show_error_page = failed && ErrorDocument().has_value();
+  if (!Current(phase_ == Phase::kCommitted) || !AccessAllowed() ||
+      access_parked_ || !expected_page ||
+      (page_ ? page_.get() : adopted_page_.get()) != page ||
+      page->GetLastCommittedURL() != url) {
+    UpdateAccess();
+    return;
+  }
+  const bool retry_initial =
+      Desktop::PageReloadAction(page) == Desktop::ReloadAction::kRetryInitial;
   const auto status = base::UTF16ToWide(
       !error_.empty() ? error_
+      : retry_initial ? u"No page loaded."
       : page->IsCrashed()
           ? u"This page stopped responding. Reload to try again."
-      : page->IsLoading() ? u"Loading…"
-                          : std::u16string());
+      : page->IsLoading() && !show_loading_page && !show_error_page
+          ? u"Loading…"
+      : failed && !show_error_page
+          ? u"This page could not load. Reload to try again."
+          : std::u16string());
   const auto location_key = Label(AVEN_GLANCE_LOCATION);
   const auto promote_key = Label(AVEN_GLANCE_PROMOTE);
   const auto reload_key = Label(AVEN_GLANCE_RELOAD);
@@ -25650,7 +26866,7 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   }
   const bool live = phase_ == Phase::kLive && !prompt_;
   const bool promotable =
-      (live && published_ready_) || phase_ == Phase::kCommitted;
+      (live && published_ready_ && !failed) || phase_ == Phase::kCommitted;
   const auto security = PageActionSecurity(page);
   const PinnedGlanceDisplay display{
       kPinnedGlanceUiVersion,
@@ -25668,16 +26884,35 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       targets.size(),
       url.SchemeIs("http") || security == AVEN_PAGE_SECURITY_WARNING ||
           security == AVEN_PAGE_SECURITY_DANGEROUS,
-      published_ready_,
+      (published_ready_ && !failed) || show_loading_page || show_error_page,
       live && page->GetController().CanGoBack(),
       live && page->GetController().CanGoForward(),
-      live && !committed.empty(),
+      live && (!committed.empty() || retry_initial),
       live,
       promotable,
       phase_ != Phase::kLive && phase_ != Phase::kCommitted};
-  UpdateUi(display);
+  PresentGlance(display);
   if (!AccessAllowed())
     UpdateAccess();
+}
+
+void WindowsWindow::PinnedGlanceController::PresentGlance(
+    PinnedGlanceDisplay display) {
+  // A single refresh may span a complete same-URL navigation. Revoke the
+  // old menu and its queued clicks before allowing the replacement page to
+  // promote, even when every visible field is identical. Keep the existing
+  // display ABI and keep the page itself visible during this transition.
+  const auto generation = document_generation_;
+  const bool revoke = display.can_promote && phase_ == Phase::kLive &&
+                      presented_generation_ &&
+                      presented_generation_ != generation;
+  if (revoke)
+    display.can_promote = false;
+  if (!UpdateUi(display))
+    return;
+  presented_generation_ = display.can_promote ? generation : 0;
+  if (revoke)
+    QueueRefresh();
 }
 
 void WindowsWindow::PinnedGlanceController::Invalidate() {
@@ -25691,15 +26926,52 @@ void WindowsWindow::PinnedGlanceController::Invalidate() {
 }
 
 std::optional<WindowsWindow::PinnedGlanceController::Document>
+WindowsWindow::PinnedGlanceController::ErrorDocument() const {
+  if (phase_ != Phase::kLive || !Current() || !AccessAllowed() ||
+      access_parked_ || !page_)
+    return std::nullopt;
+  const auto page = page_->GetWeakPtr();
+  const auto url = page->GetLastCommittedURL();
+  if (!url.SchemeIsHTTPOrHTTPS() || !session_->permits.Run(url) || !Current() ||
+      !AccessAllowed() || access_parked_ || !page ||
+      page.get() != page_.get() || phase_ != Phase::kLive || prompt_ ||
+      dialog_ || page->IsCrashed() || !widget_ || widget_->IsClosed() ||
+      !web_ || web_->web_contents() != page.get() ||
+      !page->GetRenderWidgetHostView())
+    return std::nullopt;
+  auto* frame = page->GetPrimaryMainFrame();
+  auto& controller = page->GetController();
+  const auto* entry = controller.GetLastCommittedEntry();
+  const auto* security =
+      security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
+          page.get());
+  if (!frame || !frame->IsActive() || !frame->IsRenderFrameLive() ||
+      !frame->IsErrorDocument() || !entry || controller.GetPendingEntry() ||
+      controller.NeedsReload() || page->GetLastCommittedURL() != url ||
+      entry->GetURL() != url ||
+      (security && security->HasPendingOrActiveInterstitial()))
+    return std::nullopt;
+  return Document{page, frame->GetWeakDocumentPtr(), url, page->GetTitle(),
+                  entry->GetUniqueID()};
+}
+
+std::optional<WindowsWindow::PinnedGlanceController::Document>
 WindowsWindow::PinnedGlanceController::ReadyDocument() const {
+  if (!page_ || page_->IsLoading() ||
+      !page_->IsDocumentOnLoadCompletedInPrimaryMainFrame())
+    return std::nullopt;
+  return PresentableDocument();
+}
+
+std::optional<WindowsWindow::PinnedGlanceController::Document>
+WindowsWindow::PinnedGlanceController::PresentableDocument() const {
   if (!AccessAllowed() || access_parked_)
     return std::nullopt;
   auto* page = page_.get();
   auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
   auto* entry = page ? page->GetController().GetLastCommittedEntry() : nullptr;
   if (!Current() || !frame || !entry || !frame->IsRenderFrameLive() ||
-      frame->IsErrorDocument() || page->IsCrashed() || page->IsLoading() ||
-      !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
+      frame->IsErrorDocument() || page->IsCrashed() ||
       page->GetController().GetPendingEntry() ||
       page->GetController().NeedsReload() ||
       !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
@@ -25714,7 +26986,12 @@ WindowsWindow::PinnedGlanceController::ReadyDocument() const {
 
 bool WindowsWindow::PinnedGlanceController::MatchesDocument(
     const Document& expected) const {
-  const auto actual = ReadyDocument();
+  return SameDocument(ReadyDocument(), expected);
+}
+
+bool WindowsWindow::PinnedGlanceController::SameDocument(
+    const std::optional<Document>& actual,
+    const Document& expected) {
   return actual && actual->page && expected.page &&
          actual->page.get() == expected.page.get() &&
          actual->document.AsRenderFrameHostIfValid() ==
@@ -25732,7 +27009,11 @@ bool WindowsWindow::PinnedGlanceController::PublishReady() {
   if (published_ready_ && published_document_ &&
       MatchesDocument(*published_document_))
     return true;
+  if (document_generation_ == std::numeric_limits<uint64_t>::max())
+    return false;
   published_ready_ = session_->update.Run(actual->url, actual->title, true);
+  if (published_ready_)
+    ++document_generation_;
   published_document_ = published_ready_ ? actual : std::nullopt;
   return published_ready_;
 }
@@ -25802,12 +27083,10 @@ bool WindowsWindow::PinnedGlanceController::Action(PinnedGlanceAction action,
       return false;
     }
   }
-  if (action == PinnedGlanceAction::kReload && page_->IsLoading()) {
-    Invalidate();
-    page_->Stop();
-    QueueRefresh();
-    return true;
-  }
+  if (action == PinnedGlanceAction::kReload &&
+      Desktop::PageReloadAction(page_.get()) ==
+          Desktop::ReloadAction::kUnavailable)
+    return false;
   auto& navigation = page_->GetController();
   if ((action == PinnedGlanceAction::kBack && !navigation.CanGoBack()) ||
       (action == PinnedGlanceAction::kForward && !navigation.CanGoForward()))
@@ -26001,6 +27280,8 @@ bool WindowsWindow::PinnedGlanceController::PreTranslate(const MSG& message) {
     return true;
   if (!renderer && pretranslate_ && pretranslate_(&message))
     return true;
+  if (renderer && message.message == WM_LBUTTONUP)
+    QueuePagePointerFocus(message, viewport);
   if (!CanInteract() || composing_ || message.message != WM_KEYDOWN ||
       (message.lParam & (1L << 30)) ||
       ((GetKeyState(VK_RMENU) & 0x8000) && (GetKeyState(VK_CONTROL) & 0x8000)))
@@ -26047,11 +27328,15 @@ bool WindowsWindow::PinnedGlanceController::Shortcut(int32_t action) {
     case AVEN_GLANCE_RELOAD:
       return Action(PinnedGlanceAction::kReload, {});
     case AVEN_GLANCE_FORCE_RELOAD:
+      if (Desktop::PageReloadAction(page_.get()) ==
+          Desktop::ReloadAction::kUnavailable)
+        return false;
       Invalidate();
       page_->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
       return true;
     case AVEN_GLANCE_STOP:
-      if (!page_->IsLoading())
+      if (Desktop::PageReloadAction(page_.get()) !=
+          Desktop::ReloadAction::kStop)
         return false;
       page_->Stop();
       QueueRefresh();
@@ -26061,13 +27346,93 @@ bool WindowsWindow::PinnedGlanceController::Shortcut(int32_t action) {
   }
 }
 
-void WindowsWindow::PinnedGlanceController::FocusPage() {
+// A dismissed flyout can leave the WinUI input site focused even after
+// Chromium gives DOM focus to the clicked field. As in the regular window,
+// let the viewport release capture before handing off native keyboard input.
+void WindowsWindow::PinnedGlanceController::QueuePagePointerFocus(
+    const MSG& message,
+    HWND viewport) {
+  const HWND owner = Window();
+  TraceChildCancelFocus(owner, 63, 1);
+  const HWND origin = GetFocus();
+  const HWND capture = GetCapture();
+  if (phase_ != Phase::kLive || composing_ || GetForegroundWindow() != owner ||
+      !origin || (origin != owner && !IsPrimarySiteFocus(owner, origin)) ||
+      !widget_ || widget_->IsClosed() || GetParent(viewport) != owner)
+    return;
+  TraceChildCancelFocus(owner, 63, 2);
+  const HWND hit = WindowFromPoint(message.pt);
+  if (!IsRendererFocusChild(hit, viewport) ||
+      (capture && capture != viewport && capture != hit) ||
+      (message.hwnd != hit &&
+       (message.hwnd != viewport || capture != viewport)))
+    return;
+  TraceChildCancelFocus(owner, 63, 3);
+  const auto ordinary = PresentableDocument();
+  const auto document = ordinary ? ordinary : ErrorDocument();
+  auto* view = document ? page_->GetRenderWidgetHostView() : nullptr;
+  if (!view || !view->GetNativeView() ||
+      static_cast<content::RenderWidgetHostViewBase*>(view)
+              ->AccessibilityGetAcceleratedWidget() != hit)
+    return;
+
+  TraceChildCancelFocus(owner, 63, 4);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::weak_ptr<PinnedGlanceController> weak, uint64_t epoch,
+             Document document, bool failed,
+             base::WeakPtr<views::Widget> widget,
+             base::WeakPtr<aura::Window> native_view, HWND owner, HWND origin,
+             HWND viewport, HWND hit, POINT point) {
+            const auto self = weak.lock();
+            TraceChildCancelFocus(owner, 63, 5);
+            if (!self || self->input_epoch_ != epoch ||
+                self->phase_ != Phase::kLive || self->Window() != owner ||
+                !SameDocument(failed ? self->ErrorDocument()
+                                     : self->PresentableDocument(),
+                              document) ||
+                !self->CanInteract() || !document.page || !widget ||
+                widget->IsClosed() || self->widget_.get() != widget.get() ||
+                !self->web_ ||
+                self->web_->web_contents() != document.page.get() ||
+                views::HWNDForWidget(widget.get()) != viewport ||
+                GetParent(viewport) != owner || !IsWindowVisible(viewport) ||
+                !IsWindowEnabled(viewport) ||
+                !IsRendererFocusChild(hit, viewport))
+              return;
+            TraceChildCancelFocus(owner, 63, 6);
+            auto* view = document.page->GetRenderWidgetHostView();
+            if (view && native_view &&
+                view->GetNativeView() == native_view.get() &&
+                static_cast<content::RenderWidgetHostViewBase*>(view)
+                        ->AccessibilityGetAcceleratedWidget() == hit &&
+                WindowFromPoint(point) == hit && GetFocus() == origin &&
+                (origin == owner || IsPrimarySiteFocus(owner, origin)))
+              SetFocus(hit);
+            TraceChildCancelFocus(owner, 63, GetFocus() == hit ? 7 : 8);
+          },
+          weak_from_this(), input_epoch_, *document, !ordinary,
+          widget_->GetWeakPtr(), view->GetNativeView()->GetWeakPtrAsWindow(),
+          owner, origin, viewport, hit, message.pt));
+}
+
+void WindowsWindow::PinnedGlanceController::FocusPage(
+    const PermissionFocus* permission) {
   const auto self = Pin(ContextToken());
-  if (!self || !CanInteract() || phase_ != Phase::kLive || !published_ready_ ||
-      focus_running_ || !widget_ || widget_->IsClosed() || !web_ ||
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 1);
+  if (!self || !CanInteract() || phase_ != Phase::kLive || focus_running_ ||
+      !widget_ || widget_->IsClosed() || !web_ ||
       web_->web_contents() != page_.get())
     return;
-  const auto document = ReadyDocument();
+  const bool failed = !permission && !published_ready_;
+  const auto document = permission
+                            ? std::optional<Document>(permission->document)
+                        : failed ? ErrorDocument()
+                                 : ReadyDocument();
+  if (!document)
+    return;
   const auto widget = widget_->GetWeakPtr();
   auto* view = page_->GetRenderWidgetHostView();
   const HWND viewport = views::HWNDForWidget(widget_.get());
@@ -26076,15 +27441,33 @@ void WindowsWindow::PinnedGlanceController::FocusPage() {
                  ->AccessibilityGetAcceleratedWidget()
            : nullptr;
   const auto can_focus = [&] {
-    return document && MatchesDocument(*document) && CanInteract() &&
-           phase_ == Phase::kLive && widget && !widget->IsClosed() &&
-           widget_.get() == widget.get() && web_ &&
+    if (permission) {
+      if (!SameDocument(PresentableDocument(), *document))
+        return false;
+      const auto* state = SitePermissionPage::Get(page_.get());
+      const HWND origin = GetFocus();
+      if (!state || !state->auxiliary || state->owner != permission->owner ||
+          (state->prompt && state->prompt->token() != permission->token) ||
+          QuitRoute() != permission->route ||
+          input_epoch_ != permission->epoch || composing_ ||
+          application_hold_ || retire_running_ ||
+          (origin != Window() && origin != viewport && origin != endpoint &&
+           !IsPrimarySiteFocus(Window(), origin)))
+        return false;
+    } else if (failed ? !SameDocument(ErrorDocument(), *document)
+                      : !MatchesDocument(*document)) {
+      return false;
+    }
+    return CanInteract() && phase_ == Phase::kLive && widget &&
+           !widget->IsClosed() && widget_.get() == widget.get() && web_ &&
            web_->web_contents() == page_.get() && endpoint && viewport &&
            GetParent(viewport) == Window() && IsWindowVisible(viewport) &&
            IsWindowEnabled(viewport) &&
            IsRendererFocusChild(endpoint, viewport) &&
            page_->GetRenderWidgetHostView() == view;
   };
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 2);
   if (!can_focus())
     return;
   focus_running_ = true;
@@ -26093,16 +27476,24 @@ void WindowsWindow::PinnedGlanceController::FocusPage() {
         self->focus_running_ = false;
       },
       self));
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 3);
   web_->RequestFocus();
   if (!can_focus())
     return;
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 4);
   page_->Focus();
   if (!can_focus())
     return;
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 5);
   const HWND focus = GetFocus();
   if (focus && focus != endpoint &&
       (focus == Window() || IsChild(Window(), focus)))
     SetFocus(endpoint);
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, GetFocus() == endpoint ? 6 : 7);
 }
 
 bool WindowsWindow::PinnedGlanceController::ArchiveDocumentSafe() const {
@@ -26660,6 +28051,12 @@ void WindowsWindow::PinnedGlanceController::FinishClose() {
 }
 
 void WindowsWindow::PinnedGlanceController::Retire() {
+  // Only an ordinary foreground dismissal returns to its source. Live
+  // adoption already activated the destination, and a saved reload will
+  // publish there when its prepared close completes.
+  const bool return_to_parent = Preview() && phase_ == Phase::kClosing &&
+                                !reload_saved_ &&
+                                GetForegroundWindow() == Window();
   if (external_wake_)
     external_wake_.Run();
   const auto self = Pin(ContextToken());
@@ -26680,6 +28077,7 @@ void WindowsWindow::PinnedGlanceController::Retire() {
   if (page_ && destination_mount_)
     RollbackDestination();
   phase_ = Phase::kRetiring;
+  RefreshPermission();
   DetachViewport();
   adoption_lease_.RunAndReset();
   if (page_) {
@@ -26691,7 +28089,22 @@ void WindowsWindow::PinnedGlanceController::Retire() {
   if (Preview()) {
     const auto parent = preview_parent_.lock();
     const auto window = Window();
+    const auto source = preview_key_.source;
     RestorePreviewSource();
+    const auto can_return = [&] {
+      return return_to_parent && parent && !ApplicationQuitPending() &&
+             !parent->prepared_ && !parent->retire_running_ &&
+             parent->Matches(source) && parent->phase_ == Phase::kLive &&
+             preview_source_document_ &&
+             parent->MatchesDocument(*preview_source_document_) &&
+             IsWindowEnabled(source.window) && IsWindowVisible(source.window) &&
+             !IsIconic(source.window) && !GetCapture();
+    };
+    // Transfer before DestroyWindow lets Windows pick another application.
+    if (can_return() && parent->preview_child_.get() == this && window &&
+        GetWindow(window, GW_OWNER) == source.window &&
+        GetForegroundWindow() == window)
+      SetForegroundWindow(source.window);
     const bool closed =
         !window ||
         (links_ui_ && links_ui_->close_preview(ContextToken(), preview_key_) &&
@@ -26705,12 +28118,9 @@ void WindowsWindow::PinnedGlanceController::Retire() {
       preview_key_ = {};
       Registry().erase(ContextToken());
     }
-    if (parent && parent->Current() && !ApplicationQuitPending() &&
-        !parent->prepared_ && preview_source_document_ &&
-        parent->MatchesDocument(*preview_source_document_)) {
-      SetForegroundWindow(parent->Window());
+    if (closed && can_return() && !parent->preview_child_ &&
+        GetForegroundWindow() == source.window)
       parent->FocusPage();
-    }
     FinishPrepared(closed);
     return;
   }
@@ -26786,9 +28196,9 @@ void WindowsWindow::PinnedGlanceController::BeginReload(
             self->widget_->Hide();
         } else if (self->Current() && self->AccessAllowed() &&
                    !self->access_parked_) {
+          // Restoring a hidden viewport must not reclaim foreground from
+          // another app after a dismissed or invalidated prompt.
           self->Layout();
-          if (!ApplicationQuitPending())
-            SetForegroundWindow(self->Window());
         }
       });
   if (!opened)
@@ -26796,12 +28206,52 @@ void WindowsWindow::PinnedGlanceController::BeginReload(
         u"Could not show the destination confirmation. The source was kept "
         u"open.");
 }
+// The confirmation lives on the parent while the owned preview is hidden.
+// The destination factory requires that same preview to be foreground. Never
+// reclaim activation from a third window after the dialog yielded.
+bool WindowsWindow::PinnedGlanceController::ResumeReloadPreview() {
+  const auto parent = preview_parent_.lock();
+  const auto key = preview_key_;
+  const HWND preview = key.view.window;
+  const HWND source = key.source.window;
+  const auto eligible = [&] {
+    return parent && parent->preview_child_.get() == this &&
+           parent->Matches(key.source) && !parent->prepared_ &&
+           !parent->retire_running_ && parent->phase_ == Phase::kLive &&
+           preview_source_document_ &&
+           parent->MatchesDocument(*preview_source_document_) && Current() &&
+           preview_key_ == key && preview_revealed_ && !retire_running_ &&
+           !access_parked_ && !prepared_ && !prompt_ && !dialog_ &&
+           !quick_view_source_suspended_ && AccessAllowed() &&
+           !ApplicationQuitPending() && !GetCapture() &&
+           key.view.owner == source && GetWindow(preview, GW_OWNER) == source &&
+           IsWindowVisible(source) && !IsIconic(source) &&
+           IsWindowEnabled(source) && IsWindowVisible(preview) &&
+           !IsIconic(preview) && IsWindowEnabled(preview) &&
+           PinnedGlancePopupsClear(preview);
+  };
+  if (!eligible())
+    return false;
+  if (GetForegroundWindow() == preview)
+    return true;
+  return GetForegroundWindow() == source && SetForegroundWindow(preview) &&
+         eligible() && GetForegroundWindow() == preview;
+}
+
 void WindowsWindow::PinnedGlanceController::ReloadConfirmed(bool allowed) {
   if (!reload_plan_)
     return;
-  if (!allowed || ApplicationQuitPending() || !Current() || !AccessAllowed() ||
-      access_parked_ || !promotion_document_ ||
-      !MatchesDocument(*promotion_document_) || !reload_plan_->valid.Run()) {
+  const auto plan = reload_plan_;
+  const auto current = [&] {
+    return phase_ == Phase::kPreparing && !ApplicationQuitPending() &&
+           Current() && AccessAllowed() && !access_parked_ &&
+           promotion_document_ && MatchesDocument(*promotion_document_) &&
+           reload_plan_ == plan && plan->valid.Run();
+  };
+  if (!allowed || !current() ||
+      (Preview() && (!ResumeReloadPreview() || !current()))) {
+    if (reload_plan_ != plan)
+      return;
     CancelReload(
         allowed
             ? u"The source or destination changed. The source was kept open."
@@ -26951,16 +28401,26 @@ void WindowsWindow::PinnedGlanceController::Promote(std::string space) {
     FinishPromotion();
     return;
   }
-  if (phase_ != Phase::kLive || !PublishReady()) {
+  if (phase_ != Phase::kLive || !published_ready_ || !published_document_ ||
+      presented_generation_ != document_generation_ ||
+      !MatchesDocument(*published_document_)) {
     Report(
         u"Wait for this page to finish loading before opening it in a Space.");
     return;
   }
-  const auto document = ReadyDocument();
-  if (!document || std::ranges::none_of(targets_, [&](const auto& target) {
-        return target.id == space && target.enabled;
-      }))
+  const auto document = published_document_;
+  // Re-query Core before opening a destination window or requesting consent.
+  // A choice can outlive a Space lock, removal or profile change.
+  const auto targets = session_->targets.Run();
+  if (!CanInteract() || phase_ != Phase::kLive)
     return;
+  if (!document || !MatchesDocument(*document) ||
+      std::ranges::none_of(targets, [&](const auto& target) {
+        return target.id == space && target.enabled;
+      })) {
+    Report(u"The page or destination changed. Try Open in Space again.");
+    return;
+  }
   selected_space_ = space;
   if (session_->reload_target)
     if (auto reload = session_->reload_target.Run(space)) {
@@ -26992,12 +28452,15 @@ void WindowsWindow::PinnedGlanceController::DestinationReady(std::string space,
       phase_ != Phase::kPreparing)
     return;
   if (!ready || !MatchesDocument(document)) {
+    promotion_document_.reset();
     phase_ = Phase::kLive;
     Report(u"The page or destination changed. Try Open in Space again.");
     return;
   }
   promotion_ = session_->prepare.Run(space);
   if (!promotion_ || promotion_->url != document.url.spec()) {
+    promotion_.reset();
+    promotion_document_.reset();
     phase_ = Phase::kLive;
     Report(u"This page cannot open in that Space without changing profiles.");
     return;
@@ -27032,6 +28495,9 @@ void WindowsWindow::PinnedGlanceController::ProfilesReady(std::string space,
     return;
   if (!prepared || !promotion_ ||
       prepared->destination != promotion_->destination ||
+      prepared->workspace_revision != promotion_->workspace_revision ||
+      prepared->rows_revision != promotion_->rows_revision ||
+      prepared->navigation_revision != promotion_->navigation_revision ||
       prepared->url != document.url.spec() || !MatchesDocument(document)) {
     promotion_.reset();
     promotion_document_.reset();
@@ -27489,6 +28955,7 @@ content::WebContents* WindowsWindow::PinnedGlanceController::PresentLink(
       std::shared_ptr<PinnedGlanceController>(new PinnedGlanceController(
           nullptr, nullptr, root->ui_, root->factory_, std::move(session)));
   self->links_ui_ = root->links_ui_;
+  self->permission_ui_ = root->permission_ui_;
   self->shortcuts_ui_ = root->shortcuts_ui_;
   self->external_wake_ = root->external_wake_;
   self->preview_parent_ = root;
@@ -27670,8 +29137,7 @@ void WindowsWindow::PinnedGlanceController::DidFinishNavigation(
   if (!self || !navigation || !navigation->IsInPrimaryMainFrame() ||
       navigation->GetWebContents() != page_.get())
     return;
-  if (navigation->HasCommitted() && navigation->IsErrorPage())
-    error_ = u"This page could not load. Reload to try again.";
+  // A committed error document owns its explanation and Reload action.
   QueueRefresh();
 }
 
@@ -27896,8 +29362,18 @@ DebuggingSession& DebuggingSession::Get() {
   return *session;
 }
 
+void OfferLocalForm(content::WebContents* page,
+                    LocalFormType type,
+                    std::u16string summary,
+                    LocalFormReply reply,
+                    LocalFormPending pending) {
+  WindowsWindow::BeginLocalForm(page, type, std::move(summary),
+                                std::move(reply), std::move(pending));
+}
+
 bool IsRegularDebuggingPage(content::WebContents* page) {
-  return SitePermissionPage::Get(page) &&
+  const auto* state = SitePermissionPage::Get(page);
+  return state && !state->auxiliary &&
          !page->GetBrowserContext()->IsOffTheRecord();
 }
 

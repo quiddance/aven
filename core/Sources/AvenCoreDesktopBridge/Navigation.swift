@@ -122,26 +122,38 @@ public func visitDesktopTabFavicon(
     _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ tab: UnsafePointer<CChar>?,
     _ context: UnsafeMutableRawPointer?, _ visitor: DesktopFaviconVisitor?
 ) -> Int32 {
-    guard let handle, let tab, let id = String(validatingCString: tab).flatMap(UUID.init(uuidString:)),
-        let visitor
-    else { return WorkspaceStatus.invalid.rawValue }
+    guard let handle, let tab, let key = String(validatingCString: tab), let visitor else {
+        return WorkspaceStatus.invalid.rawValue
+    }
+    // Archive row IDs and open tab IDs belong to separate namespaces.
+    let archive = key.hasPrefix("archive:")
+    guard let id = UUID(uuidString: archive ? String(key.dropFirst("archive:".count)) : key) else {
+        return WorkspaceStatus.invalid.rawValue
+    }
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
     let window = child.flatMap(owner.regularWindow(for:))
     guard child == nil || window != nil else { return WorkspaceStatus.invalid.rawValue }
     var status = WorkspaceStatus.invalid
-    owner.visitSnapshot(in: window?.id) { workspace in
-        guard let position = workspace.tabLocation(id), let profile = workspace.profile(forTab: id),
-            workspace.profiles.contains(where: { $0.id == profile })
-        else { return }
-        let stored = workspace.spaces[position.space].tabs[position.tab].faviconData ?? Data()
+    func publish(_ source: AvenTab) {
+        let stored = source.faviconData ?? Data()
         // Unusable saved image bytes must not hide a valid custom text icon.
         let data = stored.count <= desktopFaviconByteLimit ? stored : Data()
-        (workspace.spaces[position.space].tabs[position.tab].icon ?? "").withCString { icon in
+        (source.icon ?? "").withCString { icon in
             data.withUnsafeBytes { bytes in
                 visitor(context, icon, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(data.count))
             }
         }
         status = .ok
+    }
+    if archive {
+        owner.visitArchiveIcon(id, in: window?.id, publish)
+    } else {
+        owner.visitSnapshot(in: window?.id) { workspace in
+            guard let position = workspace.tabLocation(id), let profile = workspace.profile(forTab: id),
+                workspace.profiles.contains(where: { $0.id == profile })
+            else { return }
+            publish(workspace.spaces[position.space].tabs[position.tab])
+        }
     }
     return status.rawValue
 }

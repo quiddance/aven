@@ -90,6 +90,7 @@ final class LiveFolderTests: XCTestCase {
                 transfer.decide(in: workspace, isPrivate: false, hasLivePage: false), .rejected(.unavailable))
         }
         XCTAssertFalse(workspace.renameFolder(folder, name: "Other", inSpace: space))
+        XCTAssertFalse(workspace.setFolderIcon(folder, icon: "folder", inSpace: space))
         XCTAssertFalse(workspace.removeFolder(folder, inSpace: space))
         XCTAssertFalse(workspace.editPinnedURL(managed, address: regular.url.absoluteString))
         let kept = try XCTUnwrap(workspace.keepLiveItemAsPin(managed))

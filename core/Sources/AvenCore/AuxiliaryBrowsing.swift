@@ -36,6 +36,15 @@ package enum AuxiliaryBrowsing {
         case ignore, highlight, close
     }
 
+    // The caller supplies its eligible site binding. Protected destinations
+    // always use their own profile, even when the public site has a binding.
+    package static func destination(
+        in space: AvenSpace, websiteProfile: UUID?
+    ) -> (profile: UUID, binding: UUID?) {
+        let binding = space.protection == nil ? websiteProfile : nil
+        return (binding ?? space.profileID, binding)
+    }
+
     package static func promotion(
         sourceProfile: UUID, destinationProfile: UUID, isQuickView: Bool, isMaximized: Bool
     ) -> Promotion {
@@ -112,16 +121,24 @@ extension Workspace {
         return spaces.first { $0.profileID == record.profileID }
     }
 
+    package func auxiliaryDestinationProfile(for url: URL, inSpace id: UUID, isPrivate: Bool) -> UUID? {
+        guard let index = spaceIndex(id) else { return nil }
+        let destination = AuxiliaryBrowsing.destination(
+            in: spaces[index], websiteProfile: websiteProfile(for: url, isPrivate: isPrivate))
+        return canUseProfile(destination.profile, inSpace: id) ? destination.profile : nil
+    }
+
     package mutating func adoptAuxiliaryTab(
         _ tabID: UUID, url: URL?, title: String, profile: UUID, inSpace id: UUID, isPrivate: Bool, visitedAt: Date
     ) -> Bool {
         guard let index = spaceIndex(id), tabLocation(tabID) == nil, canUseProfile(profile, inSpace: id) else { return false }
         let url = url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
-        let binding = spaces[index].protection == nil ? websiteProfile(for: url, isPrivate: isPrivate) : nil
-        guard profile == (binding ?? spaces[index].profileID) else { return false }
+        let destination = AuxiliaryBrowsing.destination(
+            in: spaces[index], websiteProfile: websiteProfile(for: url, isPrivate: isPrivate))
+        guard profile == destination.profile else { return false }
         var tab = AvenTab(id: tabID, url: url, title: title)
         tab.lastVisitedAt = visitedAt
-        tab.profileID = binding
+        tab.profileID = destination.binding
         glances?.removeAll { $0.id == tabID }
         spaces[index].tabs.append(tab)
         return true

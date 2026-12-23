@@ -1,0 +1,29 @@
+--- a/chrome/browser/ui/views/picture_in_picture/document_pip_host.cc
++++ b/chrome/browser/ui/views/picture_in_picture/document_pip_host.cc
+@@ -694,5 +694,17 @@
+     const std::string& frame_name,
+     const GURL& target_url,
+     content::WebContents* new_contents) {
+-  // No-op - popup tracking is handled by AddNewContents.
++  // Aven authenticates the initiating document before adopting a renderer tab.
++  content::WebContents* opener = GetOpenerWebContents();
++  if (opener && opener->GetDelegate()) {
++    opener->GetDelegate()->WebContentsCreated(
++        source_contents, opener_id, frame_name, target_url, new_contents);
++  }
++}
++
++bool DocumentPipHost::ShouldResumeRequestsForCreatedWindow() {
++  // Let the owning window finish adoption before Chromium loads or focuses.
++  content::WebContents* opener = GetOpenerWebContents();
++  auto* delegate = opener ? opener->GetDelegate() : nullptr;
++  return delegate && delegate->ShouldResumeRequestsForCreatedWindow();
+ }
+--- a/chrome/browser/ui/views/picture_in_picture/document_pip_host.h
++++ b/chrome/browser/ui/views/picture_in_picture/document_pip_host.h
+@@ -171,4 +171,5 @@
+   // content::WebContentsDelegate - New Windows & Popups:
++  bool ShouldResumeRequestsForCreatedWindow() override;
+   content::WebContents* AddNewContents(
+       content::WebContents* source,
+       std::unique_ptr<content::WebContents> new_contents,

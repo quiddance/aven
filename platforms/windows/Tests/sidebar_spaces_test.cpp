@@ -4202,42 +4202,67 @@ struct SidebarSpacesTest {
     const auto close_value = [](float a, float b) {
       return std::abs(a - b) < 0.001f;
     };
-    Check(visual->root.Width() == 22 && visual->root.Height() == 22 &&
-              visual->back.Glyph() == L"\uE8B7" &&
+    Check(visual->root.Width() == 22 && visual->root.Height() == 24 &&
+              visual->back.Data()
+                      .as<PathGeometry>()
+                      .Figures()
+                      .GetAt(0)
+                      .Segments()
+                      .Size() == 9 &&
               visual->front.StrokeThickness() == 1.5 &&
               visual->front.StrokeLineJoin() == PenLineJoin::Round &&
               visual->figure.IsClosed() &&
               visual->figure.Segments().Size() == 8 &&
               visual->badge.Children().Size() == 0 &&
-              close_value(visual->figure.StartPoint().X, 3.32f) &&
-              close_value(visual->figure.StartPoint().Y, 7.48f) &&
-              visual->back.Opacity() == 1 && visual->badge_offset.Y() == 2,
+              close_value(visual->figure.StartPoint().X, 3.82f) &&
+              close_value(visual->figure.StartPoint().Y, 7.2f) &&
+              visual->back_stroke.Opacity() == 1 &&
+              close_value(visual->mark_projection.Matrix().OffsetY -
+                              visual->front_projection.Matrix().OffsetY,
+                          2.5f),
           "Closed folder lost the authored front/outline endpoint");
     Inert(visual->root);
+    Check(
+        Automation::AutomationProperties::GetItemStatus(button) == L"Collapsed",
+        "A closed folder must expose its disclosure status");
     rows[1].collapsed = false;
     publish();
     sidebar.SettleFolderIcons();
+    Check(Automation::AutomationProperties::GetItemStatus(button) ==
+              L"Expanded, 0 pins",
+          "An open empty folder must expose its child count");
     Check(retained() && visual->expanded && !visual->motion &&
-              close_value(visual->figure.StartPoint().X, 1.56f) &&
-              close_value(visual->figure.StartPoint().Y, 9.68f) &&
-              close_value(visual->top_right.Point2().X, 22.44f) &&
-              close_value(visual->top_right.Point2().Y, 11.68f) &&
-              close_value(static_cast<float>(visual->back.Opacity()), 0.55f) &&
-              visual->badge_offset.Y() == 3 && actions == 0,
+              close_value(visual->figure.StartPoint().X, 7.0f) &&
+              close_value(visual->figure.StartPoint().Y, 10.32f) &&
+              close_value(visual->top_right.Point2().X, 23.54f) &&
+              close_value(visual->top_right.Point2().Y, 11.82f) &&
+              visual->back_stroke.Opacity() == 0.75 &&
+              visual->back_projection.Matrix().M21 > 0 &&
+              visual->mark_projection.Matrix().M21 < 0 &&
+              visual->front_projection.Matrix().M11 == 0.94 && actions == 0,
           "Expanded folder lost its immediate endpoint or changed identity");
     const std::pair<const wchar_t*, const wchar_t*> symbols[] = {
-        {L"💻", L"\uE943"}, {L"👨‍💻", L"\uE943"}, {L"🔖", L"\uE8A4"},
-        {L"🛠️", L"\uE90F"},  {L"🔧", L"\uE90F"},          {L"⚡", L"\uE8B2"},
-        {L"⚡️", L"\uE8B2"}, {L"🎬", L"\uE945"},          {L"🎵", L"\uE8D6"},
-        {L"⭐", L"\uE735"}, {L"🌟", L"\uE735"},
+        {L"💻", L"chevron.left.forwardslash.chevron.right"},
+        {L"👨‍💻", L"chevron.left.forwardslash.chevron.right"},
+        {L"🔖", L"bookmark.fill"},
+        {L"🛠️", L"wrench.and.screwdriver.fill"},
+        {L"🔧", L"wrench.and.screwdriver.fill"},
+        {L"⚡", L"bolt.fill"},
+        {L"⚡️", L"bolt.fill"},
+        {L"🎬", L"film"},
+        {L"🎵", L"music.note"},
+        {L"⭐", L"star.fill"},
+        {L"🌟", L"star.fill"},
     };
-    for (const auto& [symbol, glyph] : symbols) {
+    for (const auto& [symbol, key] : symbols) {
       rows[1].icon = symbol;
       publish();
-      Check(
-          retained() && visual->badge.Children().Size() == 1 &&
-              visual->badge.Children().GetAt(0).as<FontIcon>().Glyph() == glyph,
-          "Folder semantic symbol did not use the native Windows glyph");
+      Check(retained() && visual->badge.Children().Size() == 1,
+            "Folder badge missing");
+      const auto badge = visual->badge.Children().GetAt(0).as<FontIcon>();
+      Check(badge.Glyph() == icons::FontGlyph(key, true) &&
+                badge.FontSize() == 12,
+            "Folder badge lost its shared bold icon");
       Inert(visual->root);
     }
     rows[1].icon = L"🧭";
@@ -4251,16 +4276,15 @@ struct SidebarSpacesTest {
     style.Apply({255, 255, 255, 255}, true);
     sidebar.ApplyTheme({255, 0, 0, 0});
     Check(retained() && visual->badge.Children().GetAt(0) == mark &&
-              visual->fill.Color() == Windows::UI::Color{204, 0, 0, 0} &&
+              visual->fill.Color() == Windows::UI::Color{255, 0, 0, 0} &&
               visual->front.Stroke().as<SolidColorBrush>().Color() ==
                   style.primary().Color() &&
               actions == 0,
           "Folder theme refresh replaced resources or retained stale colors");
-    visual->figure.StartPoint({4, 8});
-    visual->back.Opacity(0.7);
-    visual->badge_offset.Y(2.4);
-    const double source_opacity = visual->back.Opacity();
-    const double source_offset = visual->badge_offset.Y();
+    visual->Paint(0.4);
+    const auto start = visual->figure.StartPoint();
+    const auto projection = visual->mark_projection.Matrix();
+    const double source_opacity = visual->back_stroke.Opacity();
     sidebar.SnapshotSpace();
     const auto snapshot = sidebar.outgoing_space_.Child().as<StackPanel>();
     const auto copied_rows = snapshot.Children()
@@ -4275,21 +4299,24 @@ struct SidebarSpacesTest {
     const auto icon = copy.Content().as<Grid>().Children().GetAt(0).as<Grid>();
     const auto front =
         icon.Children().GetAt(1).as<Microsoft::UI::Xaml::Shapes::Path>();
+    const auto back =
+        icon.Children().GetAt(0).as<Microsoft::UI::Xaml::Shapes::Path>();
+    visual->Paint(0.8);
     Check(copy != button && icon != visual->root && front.Fill() != fill &&
               front.Data().as<PathGeometry>().Figures().GetAt(0).StartPoint() ==
-                  Windows::Foundation::Point{4, 8} &&
-              icon.Children().GetAt(0).Opacity() == source_opacity &&
+                  start &&
+              back.Stroke().Opacity() == source_opacity &&
               icon.Children()
                       .GetAt(2)
                       .RenderTransform()
-                      .as<TranslateTransform>()
-                      .Y() == source_offset &&
+                      .as<MatrixTransform>()
+                      .Matrix() == projection &&
               actions == 0,
           "Outgoing folder did not freeze the current visual independently");
     Inert(snapshot);
     sidebar.CancelMotion();
     Check(retained() && !visual->motion &&
-              close_value(visual->figure.StartPoint().X, 1.56f) && actions == 0,
+              close_value(visual->figure.StartPoint().X, 7.0f) && actions == 0,
           "Folder motion cancellation did not settle without a command");
   }
 
@@ -4929,7 +4956,18 @@ struct SidebarSpacesTest {
       Check(!candidate.Valid(folder),
             "Invalid borrowed folder row was admitted");
     };
+    auto managed = header;
+    managed.flags |= kPinnedFolderManaged;
+    FolderPreview::Snapshot managed_snapshot;
+    managed_snapshot.Append(managed);
+    managed_snapshot.Append(row);
+    Check(managed_snapshot.Valid(folder) &&
+              !FolderPreview::SameScope(snapshot, managed_snapshot),
+          "Changing folder ownership must retire the old header session");
     auto invalid = row;
+    invalid.flags |= kPinnedFolderManaged;
+    refuses(invalid);
+    invalid = row;
     invalid.flags &= ~kPinnedFolderPinned;
     refuses(invalid);
     invalid = row;
@@ -5091,9 +5129,10 @@ struct SidebarSpacesTest {
     const auto begin = [&] {
       editor.phase_ = FolderPreview::Phase::kIcon;
       editor.dialog_ = ContentDialog();
-      editor.icon_input_ = TextBox();
-      editor.icon_input_.Text(L"⭐");
-      editor.dialog_.Content(editor.icon_input_);
+      editor.icon_picker_ =
+          IconPicker::Create(L"⭐", L"Use Default", L"folder");
+      editor.icon_input_ = editor.icon_picker_->emoji;
+      editor.dialog_.Content(editor.icon_picker_->view);
       editor.WatchComposition(editor.icon_input_, FolderPreview::Phase::kIcon);
       editor.WatchIconDraft();
       editor.RefreshIconSave();
@@ -5486,6 +5525,128 @@ struct SidebarSpacesTest {
                   Automation::Peers::AccessibilityView::Content,
           "Quick View close poisoned the legacy immediate presentation");
     preview.ClosePinned();
+  }
+
+  static void SpaceOverflow(OwnedWindow& owner, const Grid& application_host) {
+    using Automation::AutomationProperties;
+    SidebarStyle style;
+    style.Apply({255, 24, 24, 24}, false);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    unsigned actions = 0;
+    SpacePicker picker(style, hwnd);
+    SidebarSpaces sidebar(
+        style, [](auto, auto, auto) {}, [] {}, [] { return true; }, [](bool) {},
+        [](const Button&) {}, true, nullptr);
+    std::vector<std::string> ids;
+    std::vector<std::wstring> titles;
+    for (size_t i = 0; i < 75; ++i) {
+      ids.push_back("overflow-" + std::to_string(i));
+      titles.push_back(L"Item " + std::to_wstring(i));
+    }
+    std::vector<SidebarRowDisplay> spaces;
+    for (size_t i = 0; i < 15; ++i)
+      spaces.push_back({SidebarRowKind::kSpace, ids[i].c_str(),
+                        titles[i].c_str(), L"globe", i == 14, false, false});
+    const auto publish_spaces = [&] {
+      picker.Update(
+          spaces, &actions,
+          +[](void* state, const char*) { ++*static_cast<unsigned*>(state); },
+          true);
+    };
+    publish_spaces();
+    std::vector<SidebarRowDisplay> rows{
+        spaces.back(),
+        {SidebarRowKind::kDivider, "", L"", L"", false, false, false},
+        {SidebarRowKind::kNewTab, "", L"", L"", false, false, false}};
+    std::vector<PinnedSidebarTarget> targets{{spaces.back().id, 1}};
+    for (size_t i = 15; i < ids.size(); ++i) {
+      rows.push_back({SidebarRowKind::kRegular, ids[i].c_str(),
+                      titles[i].c_str(), L"", i == 74, false, false,
+                      "profile"});
+      targets.push_back({ids[i].c_str(), i + 2});
+    }
+    const auto publish_rows = [&] {
+      sidebar.Update(rows, targets, [&](auto, auto) { ++actions; }, hwnd);
+    };
+    publish_rows();
+    StackPanel host;
+    sidebar.Root().Width(300);
+    sidebar.Root().Height(300);
+    host.Children().Append(sidebar.Root());
+    const auto strip = picker.Strip();
+    strip.Width(176);
+    strip.Height(36);
+    host.Children().Append(strip);
+    owner.value.Content(host);
+    try {
+      PumpUntil(
+          [&] {
+            return strip.ScrollableWidth() > 0 &&
+                   std::abs(strip.HorizontalOffset() -
+                            strip.ScrollableWidth()) <= 1 &&
+                   sidebar.reveal_direction_ == 1;
+          },
+          "Overflowing Spaces or the selected tab did not settle");
+      Check(std::ranges::count_if(picker.controls_,
+                                  [](const auto& item) {
+                                    return AutomationProperties::GetItemStatus(
+                                               item.button) == L"Selected";
+                                  }) == 1,
+            "Footer announced multiple selections");
+      strip.ChangeView(0.0, nullptr, nullptr, true);
+      const auto edge = picker.controls_[4].button;
+      PumpUntil(
+          [&] { return strip.HorizontalOffset() == 0 && edge.Opacity() < 1; },
+          "The trailing Space did not fade");
+      spaces[1].title = L"Renamed";
+      publish_spaces();
+      Check(!picker.reveal_pending_ && strip.HorizontalOffset() == 0,
+            "A title refresh recentered the manually scrolled footer");
+      Check(edge.Focus(FocusState::Keyboard), "Edge Space refused focus");
+      PumpUntil([&] { return edge.Opacity() == 1; },
+                "Stationary focused Space remained faded");
+      Check(picker.controls_[2].button.Focus(FocusState::Keyboard),
+            "Adjacent Space refused focus");
+      PumpUntil([&] { return edge.Opacity() < 1; },
+                "Leaving a stationary Space did not restore its fade");
+      for (bool left : {true, false}) {
+        sidebar.SetLeft(left);
+        for (int direction : {1, -1}) {
+          rows[3].selected = direction < 0;
+          rows.back().selected = direction > 0;
+          publish_rows();
+          PumpUntil(
+              [&] {
+                return sidebar.reveal_direction_ == direction &&
+                       sidebar.reveal_.Visibility() == Visibility::Visible;
+              },
+              "Missing offscreen selected tab cue");
+          const size_t index = direction > 0 ? rows.size() - 1 : 3;
+          Check(AutomationProperties::GetFullDescription(sidebar.reveal_) ==
+                    hstring((direction > 0 ? L"Scroll down to "
+                                           : L"Scroll up to ") +
+                            std::wstring(rows[index].title)),
+                "Selected tab cue lost its direction or destination");
+          Check(sidebar.reveal_.Focus(FocusState::Keyboard),
+                "Selected tab cue refused keyboard focus");
+          sidebar.RevealSelectedTab();
+          PumpUntil(
+              [&] {
+                return sidebar.reveal_.Visibility() == Visibility::Collapsed &&
+                       Input::FocusManager::GetFocusedElement(
+                           host.XamlRoot()) == sidebar.controls_[index].button;
+              },
+              "Reveal did not focus the same visible selected tab");
+          Check(!actions, "Reveal dispatched a Space or tab command");
+        }
+      }
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !host.IsLoaded(); });
+    } catch (...) {
+      owner.value.Content(application_host);
+      throw;
+    }
   }
 
   static void FooterSpaceSettings(OwnedWindow& owner,
@@ -8896,6 +9057,8 @@ struct SidebarSpacesTest {
     column.tint = L"";
     column.selected = true;
     column.ticket = 11;
+    column.capabilities =
+        SpacesManagerCapability(SpacesManagerAction::kEditSpace);
     column.style = {column.id, column.name, column.symbol, column.tint};
     column.rows = rows.data();
     column.row_count = rows.size();
@@ -8935,6 +9098,9 @@ struct SidebarSpacesTest {
               "Programmatic Spaces entry emitted a search command");
         library.Root().UpdateLayout();
         auto& card = *library.spaces_manager_.entries_.at(column.id);
+        PumpUntil(
+            [&] { return card.edit.FocusState() != FocusState::Unfocused; },
+            "Spaces did not focus the selected column's mounted Edit button");
         const auto row = card.sidebar->RowRoot("pin");
         const auto transitions = card.sidebar->rows_.ChildrenTransitions();
         const auto essential_transitions =
@@ -10027,8 +10193,11 @@ struct SidebarSpacesTest {
         std::fflush(stdout);
       };
       log_lifecycle("retired_invoke_done");
+      constexpr wchar_t retained_query[] = L"retained search";
+      const auto mounted_editor = library.search_;
+      library.SelectSection(LibrarySection::kDownloads, retained_query);
+      mounted_editor.Select(2, 5);
       if (animated) {
-        library.SelectSection(LibrarySection::kDownloads, L"");
         const auto rapid_outgoing = library.outgoing_;
         const auto source_panel = library.section_panel_;
         library.section_motion_.Pause();
@@ -10036,7 +10205,7 @@ struct SidebarSpacesTest {
             std::chrono::milliseconds(60));
         const double source_opacity = source_panel.Opacity();
         const double source_x = library.section_offsets_[0].X();
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         const auto fresh = library.section_motion_.Children();
         Check(source_opacity > 0 && source_opacity < 1 &&
                   (!animated || (source_x > 0 && source_x < 12)) &&
@@ -10085,8 +10254,7 @@ struct SidebarSpacesTest {
               "Library section completion cleared its incoming controls or "
               "dispatched an action");
       } else {
-        library.SelectSection(LibrarySection::kDownloads, L"");
-        library.SelectSection(LibrarySection::kMedia, L"");
+        library.SelectSection(LibrarySection::kMedia, retained_query);
         Check(!library.outgoing_ && !library.outgoing_motion_ &&
                   !library.section_motion_ &&
                   library.section_panel_.Opacity() == 1 &&
@@ -10094,7 +10262,12 @@ struct SidebarSpacesTest {
                   library.section_offsets_[0].X() == 0,
               "Reduced-motion section replacement retained old visuals");
       }
-      library.SelectSection(LibrarySection::kArchive, L"");
+      library.SelectSection(LibrarySection::kArchive, retained_query);
+      Check(library.search_ == mounted_editor &&
+                mounted_editor.Text() == retained_query &&
+                mounted_editor.SelectionStart() == 2 &&
+                mounted_editor.SelectionLength() == 5,
+            "Rapid Library switches changed the mounted editor or selection");
       const auto before_close = library.outgoing_;
       const auto closed_search = library.search_;
       library.Close();
@@ -10265,11 +10438,28 @@ struct SidebarSpacesTest {
       manager.AppendWebsiteProfile(menu, button, first.id, pane);
       button.ContextFlyout(menu);
     };
-    const auto verify = [&](std::optional<bool> assigned) {
+    const auto verify = [&](std::optional<bool> assigned,
+                            bool accepts = false) {
       const auto menu = button.ContextFlyout().as<MenuFlyout>();
       menu.ShowAt(button);
       PumpUntil([&] { return menu.IsOpen(); });
       const auto profiles = menu.Items().GetAt(1).as<MenuFlyoutSubItem>();
+      const auto move = menu.Items().GetAt(2).as<MenuFlyoutSubItem>();
+      const bool movable = !first.panes.empty();
+      Check(move.Text() == L"Move to" &&
+                move.Visibility() ==
+                    (movable ? Visibility::Visible : Visibility::Collapsed) &&
+                move.Items().Size() == (movable ? 4u : 0u),
+            "Move to followed a missing split pane or a website rule");
+      if (movable) {
+        const auto current = move.Items().GetAt(0).as<ToggleMenuFlyoutItem>();
+        Check(current.IsChecked() && !current.IsEnabled() &&
+                  move.Items().GetAt(1).as<MenuFlyoutItem>().IsEnabled() ==
+                      accepts &&
+                  move.Items().GetAt(3).as<MenuFlyoutItem>().Text() ==
+                      L"New Space…",
+              "Move to lost the current or available Spaces");
+      }
       Check(profiles.Text() == L"Website Profile" &&
                 profiles.Visibility() ==
                     (assigned ? Visibility::Visible : Visibility::Collapsed) &&
@@ -10288,7 +10478,7 @@ struct SidebarSpacesTest {
       PumpUntil([&] { return !menu.IsOpen(); });
     };
     attach(std::nullopt);
-    verify(false);
+    verify(false, true);
     attach(1);
     verify(true);
     const auto ticket = second.ticket++;
@@ -10319,6 +10509,13 @@ struct SidebarSpacesTest {
         hwnd, &returns,
         [](void* context, const SpacesManagerRequest& request) {
           auto& state = *static_cast<ReturnState*>(context);
+          if (request.action == SpacesManagerAction::kCheckMoveTab) {
+            Check(std::string_view(request.destination_space) == "space-b" &&
+                      request.placement == SpacesManagerPlacement::kUnchanged,
+                  "The menu validated the wrong destination or placement");
+            // Simulate a full destination refusing the second pane.
+            return std::string_view(request.row) == "tab-a";
+          }
           if (request.action == SpacesManagerAction::kReturnPinnedURL) {
             Check(state.manager->CanInvoke(request.request),
                   "Manager Return lost current invocation admission");
@@ -10352,6 +10549,7 @@ struct SidebarSpacesTest {
         row.pin_away = index == 0;
         row.capabilities =
             SpacesManagerCapability(SpacesManagerAction::kMoveTab) |
+            SpacesManagerCapability(SpacesManagerAction::kCheckMoveTab) |
             SpacesManagerCapability(SpacesManagerAction::kReturnPinnedURL);
       }
       auto& value = columns[column];
@@ -10538,7 +10736,60 @@ struct SidebarSpacesTest {
               empty_tabs->placement == SpacesManagerPlacement::kTabs &&
               empty_tabs->bounds.Y >= empty_pins.Y + empty_pins.Height,
           "An empty column's Pins target swallowed Tabs");
-    manager.FinishDrag(false);
+    Check(manager.CancelDrag() && !manager.drag_ && !manager.drop_,
+          "Escape left the manager gesture or its insertion target active");
+
+    auto folder = rows[1];
+    folder[0].display = {
+        SidebarRowKind::kFolder, "folder", L"Folder", L"", false, false, false};
+    for (size_t i : {size_t{1}, size_t{2}}) {
+      folder[i].display = {SidebarRowKind::kFolderTab,
+                           i == 1 ? "one" : "two",
+                           L"Child",
+                           L"",
+                           false,
+                           false,
+                           true,
+                           profile.id};
+      folder[i].folder_id = "folder";
+    }
+    folder[3].display = {SidebarRowKind::kPin,
+                         "next",
+                         L"Next",
+                         L"",
+                         false,
+                         false,
+                         true,
+                         profile.id};
+    columns[1].rows = folder.data();
+    columns[1].row_count = folder.size();
+    publish();
+    manager.Root().UpdateLayout();
+    manager.drag_.emplace();
+    manager.drag_->space = columns[0].id;
+    manager.drag_->row = ids[0][0];
+    manager.drag_->started = true;
+    const auto header = manager.Bounds(empty.controls_.at(1).button);
+    const auto child = manager.Bounds(empty.controls_.at(3).root);
+    const auto inside = manager.ResolveDrop(center(header));
+    Check(inside && inside->placement == SpacesManagerPlacement::kFolder &&
+              inside->folder == "folder" && inside->anchor == "folder",
+          "An expanded folder header lost the first child insertion");
+    auto point = center(child);
+    point.Y = child.Y + 3;
+    const auto before = manager.ResolveDrop(point);
+    Check(before && before->folder == "folder" && before->anchor == "two",
+          "A child insertion detached a pin from its folder");
+    point.Y = child.Y + child.Height - 1;
+    manager.drop_ = manager.ResolveDrop(point);
+    Check(manager.drop_ &&
+              manager.drop_->placement == SpacesManagerPlacement::kPins &&
+              manager.drop_->anchor == "next",
+          "The lower edge of a populated folder swallowed the next root pin");
+    ++columns[1].ticket;
+    publish();
+    Check(!manager.drag_ && !manager.drop_,
+          "A stale destination survived publication from another window");
     std::vector<std::string> overflow_ids;
     std::vector<SpacesManagerRow> overflow_rows(81);
     overflow_ids.reserve(overflow_rows.size());
@@ -10681,6 +10932,7 @@ struct SidebarSpacesTest {
         std::puts("sidebar_component=drag_faces_after");
         MountedSpringWitness(owner, application_host);
         MountedContinuity(owner, application_host);
+        SpaceOverflow(owner, application_host);
         FooterSpaceSettings(owner, application_host);
         QuickViewMotion(owner);
         RegularPinContinuity(owner, application_host);

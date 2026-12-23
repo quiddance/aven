@@ -56,7 +56,45 @@ std::wstring UTF16ToWide(const std::wstring& text) {
 }  // namespace base
 
 struct WindowsWindow;
+namespace blink::mojom {
+enum class PageVisibilityState { kVisible, kHidden, kHiddenButPainting };
+}
+using Visibility = blink::mojom::PageVisibilityState;
+struct Renderer {
+  Visibility visibility = Visibility::kVisible;
+  Visibility actual = Visibility::kVisible;
+  Visibility applied = Visibility::kVisible;
+  bool captured = false, focused = true;
+  int blurred = 0, restored = 0;
+  bool IsBeingVisiblyCaptured() { return captured; }
+  auto* GetRenderViewHost() { return this; }
+  auto* GetRenderWidgetHostView() { return this; }
+  auto* GetRenderWidgetHost() { return this; }
+  bool HasFocus() { return focused; }
+  void Blur() { ++blurred; }
+  void Focus() { ++restored; }
+  HWND GetNativeView() { return 7; }
+  auto* GetPageLifecycleStateManager() { return this; }
+  auto& last_acknowledged_state() { return *this; }
+  Visibility GetPageVisibilityState() { return actual; }
+  void SetFrameTreeVisibility(Visibility value) { applied = value; }
+  bool IsActive() const { return true; }
+};
+namespace views {
+HWND HWNDForNativeView(HWND hwnd) {
+  return hwnd;
+}
+}  // namespace views
+constexpr int GA_ROOT = 1;
+HWND GetAncestor(HWND hwnd, int) {
+  return hwnd;
+}
+HWND GetParent(HWND) {
+  return 1;
+}
 namespace content {
+using RenderViewHostImpl = Renderer;
+using WebContentsImpl = Renderer;
 using MediaPlayerId = int;
 struct NavigationHandle {
   bool primary = false;
@@ -67,12 +105,15 @@ struct WebContentsObserver {
 };
 struct WebContents;
 struct MediaSession {
+  int requests = 0;
+  bool registered = false;
   bool previous = false, next = false;
   int step = 0;
   static MediaSession* GetIfExists(WebContents*);
   void NextTrack() { ++step; }
   void PreviousTrack() { --step; }
 };
+using MediaSessionImpl = MediaSession;
 }  // namespace content
 struct Controller {
   bool supported = true, playing = true;
@@ -89,12 +130,22 @@ struct Controller {
     return true;
   }
 };
+struct PictureInPictureWindowManager {
+  content::WebContents *opener = nullptr, *child = nullptr;
+  auto* GetWebContents() { return opener; }
+  auto* GetChildWebContents() { return child; }
+  static auto* GetInstance() {
+    static PictureInPictureWindowManager manager;
+    return &manager;
+  }
+};
 struct PictureSession {
   content::WebContents* source;
   bool Current(content::WebContents* page) const;
   bool Exit() const;
 };
 namespace tools {
+#include "visit.h"
 #include "request.h"
 struct Players : content::WebContentsObserver {
   static Players* FromWebContents(content::WebContents*);
@@ -104,8 +155,14 @@ struct Players : content::WebContentsObserver {
   uint64_t token = 0;
   bool returning = false, away = true, dismissed_picture = false;
   int dismissal = 0;
-  bool meeting = false, present = true;
-  bool Eligible() const { return present && !meeting; }
+  MeetingVisit visit;
+  content::WebContents* page = nullptr;
+  content::WebContents* web_contents() { return page; }
+  base::OneShotTimer meeting_timer;
+  void WakeMeeting(int) { meeting_timer.running = true; }
+  bool call = false, present = true;
+  bool meeting() const { return call; }
+  bool Eligible() const { return present && !call; }
   bool HasSource() const { return present; }
   std::optional<PictureSession> automatic, exit;
   std::optional<int> video;
@@ -115,8 +172,15 @@ struct Players : content::WebContentsObserver {
 #include "navigation.h"
 }  // namespace tools
 namespace content {
-struct WebContents {
-  explicit WebContents(WindowsWindow* owner) : owner(owner) {}
+struct WebContents : Renderer {
+  explicit WebContents(WindowsWindow* owner) : owner(owner) {
+    players.page = this;
+  }
+  bool document = false, blocked = false, recent = false;
+  bool HasPictureInPictureDocument() const { return document; }
+  bool HasRecentInteraction() const { return recent; }
+  base::TimeTicks interaction{0};
+  auto GetLastInteractionTimeTicks() const { return interaction; }
   WindowsWindow* owner;
   bool pending = false, valid = true, locked = false, floating = false,
        muted = false;
@@ -150,16 +214,19 @@ MediaSession* MediaSession::GetIfExists(WebContents* page) {
   return &page->session;
 }
 }  // namespace content
+namespace tools {
+#include "visibility.h"
+}
 tools::Players* tools::Players::FromWebContents(content::WebContents* page) {
   return &page->players;
 }
 bool PictureSession::Current(content::WebContents* page) const {
-  return page == source && page->floating;
+  return page == source && (page->floating || page->document);
 }
 bool PictureSession::Exit() const {
   assert(Current(source));
   ++source->exits;
-  source->floating = false;
+  source->floating = source->document = false;
   return true;
 }
 enum class MediaAction { kPreviousTrack, kNextTrack };
@@ -171,10 +238,28 @@ int minimized = 0;
 bool IsIconic(int) {
   return minimized != 0;
 }
-struct Delegate {
+content::MediaSession* MeetingPictureHandler(content::WebContents* page,
+                                             bool automatic) {
+  assert(automatic);
+  return page->session.registered && !page->blocked ? &page->session : nullptr;
+}
+void DispatchMeetingPicture(content::MediaSession* session, bool automatic) {
+  assert(automatic && session);
+  ++session->requests;
+}
+struct Desktop {
+  enum class DocumentEntry { kReject, kManual, kAutomatic };
+  virtual DocumentEntry AdmitDocumentPicture(content::WebContents* page) {
+    return page == active() ? DocumentEntry::kManual : DocumentEntry::kReject;
+  }
+  virtual content::WebContents* active() const = 0;
+  virtual void AutomaticDocumentEntered(content::WebContents*) {}
   virtual bool ActivatePlayback(content::WebContents* page) = 0;
 };
-struct WindowsWindow : Delegate {
+struct WindowsWindow : Desktop {
+  HWND focus = 1;
+  HWND GetFocus() const { return focus; }
+  bool IsRendererFocusChild(HWND, HWND) { return false; }
   using Page = content::WebContents;
   struct WindowPresentationContext {};
   struct Pane {
@@ -220,7 +305,7 @@ struct WindowsWindow : Delegate {
     *value = h == 2 ? 2 : 1;
   }
   DWORD GetCurrentProcessId() const { return 1; }
-  Page* active() const { return selected; }
+  Page* active() const override { return selected; }
   void QueuePlayback() {}
   bool ReturnToPlayback(Page* page) {
     selected = page;
@@ -272,7 +357,142 @@ struct WindowsWindow : Delegate {
 #include "native.h"
 };
 
+void CheckMeeting() {
+  using Entry = Desktop::DocumentEntry;
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  WindowsWindow window;
+  auto source = std::make_shared<content::WebContents>(&window);
+  auto other = std::make_shared<content::WebContents>(&window);
+  auto& state = source->players;
+  auto& visit = state.visit;
+  auto& requests = source->session.requests;
+  state.call = true;
+  window.playback_pages_ = {source};
+  window.selected = source.get();
+  auto publish = [&](int front) {
+    window.front = front;
+    window.PublishPlayback();
+    assert(window.tokens.empty());
+  };
+  auto respond = [&] { return window.AdmitDocumentPicture(source.get()); };
+  publish(1);
+  assert(respond() == Entry::kManual);  // Own site controls need no handler.
+  publish(2);
+  assert(!requests && !source->blurred);
+  source->session.registered = true;
+  source->blocked = true;
+  publish(1);
+  publish(2);
+  assert(!requests && !source->blurred);
+  source->blocked = false;
+  publish(1);
+  publish(2);
+  publish(2);
+  assert(!requests && source->blurred == 1 && visit.waiting_until &&
+         source->applied == Visibility::kHiddenButPainting);
+  source->visibility = Visibility::kHiddenButPainting;
+  publish(2);
+  publish(2);
+  assert(visit.Live() && requests == 1 && respond() == Entry::kAutomatic);
+  manager->opener = source.get();
+  manager->child = other.get();
+  source->document = true;
+  window.AutomaticDocumentEntered(source.get());
+  publish(7);  // Compact widget receives activation. Do not oscillate.
+  assert(state.automatic && !source->exits && !source->restored);
+  publish(1);
+  assert(source->exits == 1 && source->restored == 1 &&
+         source->applied == Visibility::kVisible && !visit.Active());
+  manager->opener = manager->child = nullptr;
+  assert(respond() == Entry::kReject);  // Late duplicate.
+  // A site can decline without sending a notification.
+  publish(2);
+  assert(requests == 2 && visit.pending);
+  base::TimeTicks::tick += 3;
+  publish(2);
+  publish(2);
+  assert(requests == 2 && !visit.pending && !visit.background &&
+         source->applied == Visibility::kVisible &&
+         respond() == Entry::kReject);
+  window.focus = 8;
+  publish(1);
+  assert(source->restored == 1);  // Focus has moved to another control.
+  window.focus = 1;
+  // A manual window survives both departure and return.
+  source->recent = true;
+  source->interaction = base::TimeTicks::Now();
+  assert(respond() == Entry::kManual);
+  source->document = true;
+  publish(2);
+  publish(1);
+  assert(source->document && requests == 2 && source->exits == 1);
+  source->document = false;
+  source->recent = false;
+
+  window.selected = other.get();
+  publish(1);
+  assert(requests == 3 && visit.Live());
+  source->blocked = true;
+  assert(respond() == Entry::kReject && !visit.pending);
+  source->blocked = false;
+  assert(respond() == Entry::kReject);
+  auto depart = [&] {
+    window.selected = source.get();
+    publish(1);
+    window.selected = other.get();
+    publish(1);
+    assert(visit.Live());
+  };
+  depart();
+  source->session.registered = false;
+  assert(respond() == Entry::kReject);
+  source->session.registered = true;
+  depart();
+  manager->opener = other.get();
+  assert(respond() == Entry::kReject);
+  manager->opener = nullptr;
+  depart();
+  source->locked = true;
+  assert(respond() == Entry::kReject);
+  source->locked = false;
+  depart();
+  content::NavigationHandle navigation{true};
+  state.DidStartNavigation(&navigation);
+  assert(!visit.Live() && respond() == Entry::kReject);
+  depart();
+  window.selected = source.get();
+  assert(respond() == Entry::kReject);
+  publish(1);
+  source->visibility = Visibility::kVisible;
+  publish(2);
+  int previous = requests;
+  ++base::TimeTicks::tick;
+  publish(2);
+  assert(!visit.waiting_until && source->applied == Visibility::kVisible &&
+         requests == previous);
+  publish(1);
+  source->captured = true;
+  publish(2);
+  assert(!visit.background && visit.Live() && requests == previous + 1);
+  publish(1);
+  source->captured = false;
+  source->visibility = Visibility::kHidden;
+  depart();
+  assert(respond() == Entry::kAutomatic);
+  source->document = true;
+  manager->opener = source.get();
+  manager->child = other.get();
+  window.AutomaticDocumentEntered(source.get());
+  window.front = 2;
+  assert(!window.ReturningFromDocument(source.get()));
+  window.front = 7;
+  assert(window.ActivatePlayback(source.get()) &&
+         window.selected == source.get());
+  manager->opener = manager->child = nullptr;
+}
+
 int main() {
+  CheckMeeting();
   using Cmd = PlaybackCommand;
   WindowsWindow window;
   auto first = std::make_shared<content::WebContents>(&window);
@@ -281,12 +501,12 @@ int main() {
   window.playback_pages_ = {first, other};
   window.selected = first.get();
   state.playback.player = 8;
-  other->players.meeting = true;
+  other->players.call = true;
   window.PublishPlayback();
   assert(window.tokens.size() == 1 && !window.auto_requests);
   auto token = window.tokens.front();
   auto run = [&](Cmd action) { return window.invoke(&window, token, action); };
-  other->players.meeting = false;
+  other->players.call = false;
   window.selected = other.get();
   WindowsWindow::Pane::Frame frame;
   WindowsWindow::Pane::Web web{first.get()};
@@ -308,9 +528,9 @@ int main() {
   state.playback.supported = true;
   assert(run(Cmd::kPause) && state.playback.toggles == 1);
   assert(window.selected == other.get());
-  state.meeting = true;
+  state.call = true;
   assert(!run(Cmd::kDismiss) && !run(Cmd::kMute));
-  state.meeting = false;
+  state.call = false;
   first->pending = true;
   assert(!run(Cmd::kPause));
   first->pending = false;

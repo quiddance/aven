@@ -2,6 +2,7 @@
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/extension_routes.h"
+#include "aven_desktop/picture_in_picture.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #endif
 #include "aven_desktop/workspace_create.h"
@@ -169,6 +170,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
+#include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -182,6 +184,8 @@
 
 namespace aven {
 #if BUILDFLAG(IS_WIN)
+uint64_t video_picture_generation = 0;
+
 scoped_refptr<base::SequencedTaskRunner> WindowsPrivateSpaceWorker() {
   static const base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>>
       worker(base::ThreadPool::CreateCOMSTATaskRunner(
@@ -2097,6 +2101,15 @@ class Desktop::SwiftWorkspace {
 
     visit_workspace_ = Symbol<&aven_core_workspace_visit>(
         library, "aven_core_workspace_visit");
+#if BUILDFLAG(IS_WIN)
+    visit_live_manager_ =
+        Symbol<&aven_core_workspace_visit_spaces_manager_with_pages>(
+            library, "aven_core_workspace_visit_spaces_manager_with_pages");
+    visit_sidebar_ = Symbol<&aven_core_workspace_visit_sidebar>(
+        library, "aven_core_workspace_visit_sidebar");
+    sidebar_shortcut_ = Symbol<&aven_core_workspace_sidebar_shortcut_intent>(
+        library, "aven_core_workspace_sidebar_shortcut_intent");
+#endif
     open_regular_ = Symbol<&aven_core_regular_window_open>(
         library, "aven_core_regular_window_open");
     close_regular_ = Symbol<&aven_core_regular_window_close>(
@@ -2769,15 +2782,26 @@ class Desktop::SwiftWorkspace {
   }
 #endif
   std::optional<SpacesManagerSnapshot> ReadSpacesManager(
-      const RegularWindow* window) const {
+      const RegularWindow* window,
+      const Desktop* owner = nullptr) const {
     if (!SupportsSpacesManager())
       return std::nullopt;
     SpacesManagerSnapshot result;
-    const auto status = visit_spaces_manager_(
-        workspace_, window ? window->handle.get() : nullptr, &result,
-        [](void* value, const char* id, const char* profile,
-           const char* name, const char* symbol, const char* profile_name,
-           const char* tint, uint32_t flags, int32_t method) {
+    const auto visit = [&](auto... visitors) {
+      const auto child = window ? window->handle.get() : nullptr;
+      if (owner && visit_live_manager_ && visit_sidebar_ && sidebar_shortcut_) {
+        SidebarPages pages{raw_ref<const Desktop>(*owner)};
+        return visit_live_manager_(workspace_, child, &result, visitors...,
+                                   &result.revision, &result.rows_revision,
+                                   &pages, &SidebarPages::Loaded);
+      }
+      return visit_spaces_manager_(workspace_, child, &result, visitors...,
+                                   &result.revision, &result.rows_revision);
+    };
+    const auto status = visit(
+        [](void* value, const char* id, const char* profile, const char* name,
+           const char* symbol, const char* profile_name, const char* tint,
+           uint32_t flags, int32_t method) {
           auto& data = *static_cast<SpacesManagerSnapshot*>(value);
           data.columns.push_back(
               {id, profile, base::UTF8ToUTF16(name),
@@ -2825,8 +2849,7 @@ class Desktop::SwiftWorkspace {
           }
           if (index >= 0 && static_cast<size_t>(index) == group->panes.size())
             group->panes.emplace_back(pane);
-        },
-        &result.revision, &result.rows_revision);
+        });
     if (status != AVEN_WORKSPACE_OK)
       return std::nullopt;
     for (auto& column : result.columns)
@@ -4093,7 +4116,8 @@ class Desktop::SwiftWorkspace {
             if (kind == AVEN_WORKSPACE_SPACE) {
               static_cast<std::vector<SpaceDisplay>*>(context)->push_back(
                   {id, base::UTF8ToUTF16(title), base::UTF8ToUTF16(symbol),
-                   !!(flags & AVEN_WORKSPACE_SELECTED)});
+                   !!(flags & AVEN_WORKSPACE_SELECTED),
+                   !!(flags & AVEN_WORKSPACE_COLLAPSED)});
             }
           });
     return spaces;
@@ -4163,66 +4187,86 @@ class Desktop::SwiftWorkspace {
     }
   }
 
-  SidebarDisplay Sidebar(const RegularWindow* window) const {
+  bool SupportsLiveSidebar(const Desktop& owner) const {
+    // Detached tab windows have no folder rows. Preserve their existing
+    // shortcut route instead of inserting live pins from a different window.
+    return visit_sidebar_ && sidebar_shortcut_ && !owner.IsDetachedWindow();
+  }
+
+  struct SidebarPages {
+    raw_ref<const Desktop> owner;
+    static int32_t Loaded(void* context, const char* id) {
+      const auto& host = static_cast<SidebarPages*>(context)->owner;
+#if BUILDFLAG(IS_WIN)
+      if (host->HasPendingTabRestore(id))
+        return 1;
+#endif
+      return host->HasLiveTabInAnyWindow(id, /*include_pending=*/true);
+    }
+  };
+
+  SidebarDisplay Sidebar(const RegularWindow* window,
+                         const Desktop& owner) const {
     SidebarDisplay sidebar;
-    Visit(window, &sidebar,
-          [](void* context, int32_t kind, const char* id, const char* container,
-             const char* profile_id, const char* title, const char*,
-             const char* icon, uint32_t flags) {
-            auto& sidebar = *static_cast<SidebarDisplay*>(context);
-            if (kind == AVEN_WORKSPACE_SPACE &&
-                (flags & AVEN_WORKSPACE_SELECTED)) {
-              sidebar.space_id = id;
-              sidebar.space_title = base::UTF8ToUTF16(title);
-              sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+    Visit(
+        window, &sidebar,
+        [](void* context, int32_t kind, const char* id, const char* container,
+           const char* profile_id, const char* title, const char*,
+           const char* icon, uint32_t flags) {
+          auto& sidebar = *static_cast<SidebarDisplay*>(context);
+          if (kind == AVEN_WORKSPACE_SPACE &&
+              (flags & AVEN_WORKSPACE_SELECTED)) {
+            sidebar.space_id = id;
+            sidebar.space_title = base::UTF8ToUTF16(title);
+            sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+            return;
+          }
+          if (kind == AVEN_WORKSPACE_TAB && (flags & AVEN_WORKSPACE_SELECTED) &&
+              container == sidebar.space_id) {
+            sidebar.selected_tab_id = id;
+            return;
+          }
+          if (kind == AVEN_WORKSPACE_ESSENTIAL) {
+            sidebar.essentials.push_back(
+                {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
+            sidebar.essentials.back().profile_id = profile_id;
+            return;
+          }
+          using Kind = SidebarEntry::Kind;
+          Kind entry;
+          switch (kind) {
+            case AVEN_WORKSPACE_PIN:
+              entry = Kind::kPin;
+              break;
+            case AVEN_WORKSPACE_FOLDER:
+              entry = Kind::kFolder;
+              break;
+            case AVEN_WORKSPACE_FOLDER_TAB:
+              entry = Kind::kFolderTab;
+              break;
+            case AVEN_WORKSPACE_DIVIDER:
+              entry = Kind::kDivider;
+              break;
+            case AVEN_WORKSPACE_NEW_TAB:
+              entry = Kind::kNewTab;
+              break;
+            case AVEN_WORKSPACE_REGULAR:
+              entry = Kind::kTab;
+              break;
+            default:
               return;
-            }
-            if (kind == AVEN_WORKSPACE_TAB &&
-                (flags & AVEN_WORKSPACE_SELECTED) &&
-                container == sidebar.space_id) {
-              sidebar.selected_tab_id = id;
-              return;
-            }
-            if (kind == AVEN_WORKSPACE_ESSENTIAL) {
-              sidebar.essentials.push_back(
-                  {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
-              sidebar.essentials.back().profile_id = profile_id;
-              return;
-            }
-            using Kind = SidebarEntry::Kind;
-            Kind entry;
-            switch (kind) {
-              case AVEN_WORKSPACE_PIN:
-                entry = Kind::kPin;
-                break;
-              case AVEN_WORKSPACE_FOLDER:
-                entry = Kind::kFolder;
-                break;
-              case AVEN_WORKSPACE_FOLDER_TAB:
-                entry = Kind::kFolderTab;
-                break;
-              case AVEN_WORKSPACE_DIVIDER:
-                entry = Kind::kDivider;
-                break;
-              case AVEN_WORKSPACE_NEW_TAB:
-                entry = Kind::kNewTab;
-                break;
-              case AVEN_WORKSPACE_REGULAR:
-                entry = Kind::kTab;
-                break;
-              default:
-                return;
-            }
-            sidebar.entries.push_back({entry,
-                                       id,
-                                       {},
-                                       base::UTF8ToUTF16(title),
-                                       base::UTF8ToUTF16(icon),
-                                       !!(flags & AVEN_WORKSPACE_COLLAPSED)});
-            auto& row = sidebar.entries.back();
-            if (row.IsTab() && profile_id)
-              row.profile_id = profile_id;
-          });
+          }
+          sidebar.entries.push_back({entry,
+                                     id,
+                                     {},
+                                     base::UTF8ToUTF16(title),
+                                     base::UTF8ToUTF16(icon),
+                                     !!(flags & AVEN_WORKSPACE_COLLAPSED)});
+          auto& row = sidebar.entries.back();
+          if (row.IsTab() && profile_id)
+            row.profile_id = profile_id;
+        },
+        &owner);
     return sidebar;
   }
 
@@ -4292,7 +4336,7 @@ class Desktop::SwiftWorkspace {
       const std::string& page,
       const GURL& address,
       const std::u16string& title,
-      bool foreground,
+      int32_t presentation,
       const RegularWindow* window) const {
     if (!SupportsRendererTabs())
       return {};
@@ -4302,7 +4346,7 @@ class Desktop::SwiftWorkspace {
         adopt_renderer_tab_(workspace_, window ? window->handle.get() : nullptr,
                             space.c_str(), opener.c_str(), profile.c_str(),
                             page.c_str(), address.spec().c_str(),
-                            base::UTF16ToUTF8(title).c_str(), foreground,
+                            base::UTF16ToUTF8(title).c_str(), presentation,
                             &status, &message),
         dispose_);
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
@@ -4683,6 +4727,7 @@ class Desktop::SwiftWorkspace {
            set_shortcut_ && visit_shortcuts_;
   }
   std::optional<std::string> BrowserShortcutIntentJSON(
+      const Desktop& owner,
       RegularWindow* child,
       const std::string& command,
       const std::string& selected,
@@ -4690,9 +4735,15 @@ class Desktop::SwiftWorkspace {
       int32_t library) const {
     if (!SupportsBrowserShortcuts())
       return std::nullopt;
+    SidebarPages pages{raw_ref<const Desktop>(owner)};
+    const auto window = child ? child->handle.get() : nullptr;
     const std::unique_ptr<char, decltype(dispose_)> text(
-        shortcut_intent_(workspace_, child ? child->handle.get() : nullptr,
-                         command.c_str(), selected.c_str(), flags, library),
+        SupportsLiveSidebar(owner)
+            ? sidebar_shortcut_(workspace_, window, command.c_str(),
+                                selected.c_str(), flags, library, &pages,
+                                &SidebarPages::Loaded)
+            : shortcut_intent_(workspace_, window, command.c_str(),
+                               selected.c_str(), flags, library),
         dispose_);
     return text ? std::optional<std::string>(text.get()) : std::nullopt;
   }
@@ -5313,7 +5364,8 @@ class Desktop::SwiftWorkspace {
             if (result.header || id != result.folder.id ||
                 container != result.folder.space ||
                 profile != result.folder.profile || *url || has_visited ||
-                (flags & ~AVEN_WORKSPACE_COLLAPSED)) {
+                (flags &
+                 ~(AVEN_WORKSPACE_COLLAPSED | AVEN_WORKSPACE_MANAGED_FOLDER))) {
               invalid();
               return;
             }
@@ -5321,6 +5373,7 @@ class Desktop::SwiftWorkspace {
             result.folder.title = std::move(text);
             result.folder.icon = std::move(glyph);
             result.folder.collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+            result.folder.managed = flags & AVEN_WORKSPACE_MANAGED_FOLDER;
             return;
           }
           constexpr uint32_t allowed = AVEN_WORKSPACE_SELECTED |
@@ -5563,7 +5616,14 @@ class Desktop::SwiftWorkspace {
 
   void Visit(const RegularWindow* window,
              void* context,
-             AvenCoreWorkspaceVisitor visitor) const {
+             AvenCoreWorkspaceVisitor visitor,
+             const Desktop* sidebar_owner = nullptr) const {
+    if (sidebar_owner && SupportsLiveSidebar(*sidebar_owner)) {
+      SidebarPages pages{raw_ref<const Desktop>(*sidebar_owner)};
+      visit_sidebar_(workspace_, window ? window->handle.get() : nullptr,
+                     &pages, &SidebarPages::Loaded, context, visitor);
+      return;
+    }
     if (window)
       visit_regular_(window->handle.get(), context, visitor);
     else
@@ -5654,6 +5714,11 @@ class Desktop::SwiftWorkspace {
       visit_page_action_presentation_ = nullptr;
   decltype(&aven_core_display_address) display_address_ = nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
+  decltype(&aven_core_workspace_visit_sidebar) visit_sidebar_ = nullptr;
+  decltype(&aven_core_workspace_sidebar_shortcut_intent) sidebar_shortcut_ =
+      nullptr;
+  decltype(&aven_core_workspace_visit_spaces_manager_with_pages)
+      visit_live_manager_ = nullptr;
   decltype(&aven_core_workspace_pinned_return_url) pinned_return_url_ = nullptr;
   decltype(&aven_core_regular_window_open) open_regular_ = nullptr;
   decltype(&aven_core_workspace_profile_accessible) profile_accessible_ = nullptr;
@@ -8618,17 +8683,9 @@ class Desktop::TabState final
     auto* page = web_contents();
     if (!media_observed_from_creation_ || !page || page->IsBeingDestroyed())
       return std::nullopt;
-    const bool active_media =
-        !playing_media_.empty() || !capturing_frames_.empty();
-    auto* session = content::MediaSession::GetIfExists(page);
-    const auto actions =
-        session ? session->GetMediaSessionActionsSync()
-                : std::vector<media_session::mojom::MediaSessionAction>{};
-    const bool meeting =
-        active_media &&
-        (!connections_.empty() ||
-         std::ranges::contains(
-             actions, media_session::mojom::MediaSessionAction::kHangUp));
+    const bool meeting = IsMediaMeeting(
+        page, !playing_media_.empty() || !capturing_frames_.empty(),
+        connections_, MeetingDetection::kIncludeQuietCalls);
     return (page->IsCurrentlyAudible() ? AVEN_TAB_CLEAR_AUDIBLE : 0) |
            (meeting ? AVEN_TAB_CLEAR_MEETING : 0) |
            (page->HasPictureInPictureVideo() ||
@@ -8703,6 +8760,14 @@ class Desktop::TabState final
   std::optional<content::WeakDocumentPtr> selected_close_document;
   bool save_error = false;
   bool load_saved_url = true;
+  void MarkPresented() {
+    if (!std::exchange(unpresented_placeholder, false))
+      return;
+#if BUILDFLAG(IS_WIN)
+    if (desktop_)
+      desktop_->QueueFolderProjectionUpdate();
+#endif
+  }
   bool unpresented_placeholder = false;
   bool renderer_adopted = false;
   bool pending_web_navigation = false;
@@ -8742,15 +8807,7 @@ class Desktop::TabState final
     if (!host ||
         content::WebContents::FromRenderFrameHost(host) != web_contents())
       return;
-    if (type == "onconnectionstatechange" || type == "connectionstatechange") {
-      if (value == "connected" || value == "\"connected\"")
-        connections_.insert({frame, lid});
-      else if (value == "closed" || value == "failed" ||
-               value == "\"closed\"" || value == "\"failed\"")
-        connections_.erase({frame, lid});
-    } else if (type == "close") {
-      connections_.erase({frame, lid});
-    }
+    UpdateMeetingPeer(connections_, frame, lid, type, value);
     RefreshClearAvailability();
   }
   void OnPeerConnectionRemoved(content::GlobalRenderFrameHostId frame,
@@ -8805,7 +8862,7 @@ class Desktop::TabState final
   mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{
       this};
   std::set<content::MediaPlayerId> playing_media_;
-  std::set<std::pair<content::GlobalRenderFrameHostId, int>> connections_;
+  MeetingPeers connections_;
 #endif
 
   history::HistoryService* HistoryService() const {
@@ -8821,7 +8878,7 @@ class Desktop::TabState final
     if (!handle->IsInPrimaryMainFrame())
       return;
     pending_pin_return_prompt.reset();
-    unpresented_placeholder = false;
+    MarkPresented();
     navigation_id = handle->GetNavigationId();
     if (pending_initiator && !pending_navigation_id &&
         handle->GetURL() == saved_url &&
@@ -8831,9 +8888,64 @@ class Desktop::TabState final
     }
   }
 
+#if BUILDFLAG(IS_WIN)
+  // A failed cross-profile load keeps its original navigation lease. A
+  // renderer reload cannot use it. Bind the hint to this error document only.
+  content::WeakDocumentPtr pending_profile_error_;
+  base::WeakPtr<Desktop> pending_profile_error_owner_;
+
+  void TrackPendingProfileError(content::NavigationHandle& navigation) {
+    pending_profile_error_ = {};
+    pending_profile_error_owner_.reset();
+    if (!desktop_ || !pending_web_navigation || !attempted_pending_load ||
+        !pending_navigation_id || pending_navigation_id != navigation_id ||
+        navigation.GetNavigationId() != pending_navigation_id ||
+        navigation.IsSameDocument() || !navigation.IsErrorPage() ||
+        navigation.IsPost() || navigation.GetRequestMethod() != "GET" ||
+        !navigation.GetURL().SchemeIsHTTPOrHTTPS())
+      return;
+    const auto error = navigation.GetNetErrorCode();
+    if (error == net::OK || error == net::ERR_ABORTED ||
+        net::IsCertificateError(error) ||
+        net::IsClientCertificateError(error) ||
+        net::IsRequestBlockedError(error))
+      return;
+    auto* frame = navigation.GetRenderFrameHost();
+    if (frame && frame == web_contents()->GetPrimaryMainFrame() &&
+        frame->IsErrorDocument()) {
+      pending_profile_error_ = frame->GetWeakDocumentPtr();
+      pending_profile_error_owner_ = desktop_;
+    }
+  }
+
+  void DOMContentLoaded(content::RenderFrameHost* frame) override {
+    if (!frame || frame != pending_profile_error_.AsRenderFrameHostIfValid())
+      return;
+    pending_profile_error_ = {};
+    auto* page = web_contents();
+    if (!desktop_ || pending_profile_error_owner_.get() != desktop_.get() ||
+        !page || close_committed || page->GetDelegate() != desktop_.get() ||
+        !pending_web_navigation || !attempted_pending_load ||
+        !pending_navigation_id || pending_navigation_id != navigation_id ||
+        page->GetPrimaryMainFrame() != frame || !frame->IsActive() ||
+        !frame->IsRenderFrameLive() || !frame->IsErrorDocument() ||
+        page->GetController().GetPendingEntry() ||
+        !desktop_->IsWorkspacePageAccessible(page))
+      return;
+    const auto* security =
+        security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
+            page);
+    if (!security || !security->HasPendingOrActiveInterstitial())
+      desktop_->PresentPendingProfileError(frame);
+  }
+#endif
+
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
       return;
+#if BUILDFLAG(IS_WIN)
+    TrackPendingProfileError(*handle);
+#endif
     if (pending_web_navigation && desktop_)
       desktop_->AcknowledgeProfileReplacement(*handle);
     if (!save_history_)
@@ -9915,8 +10027,11 @@ void Desktop::QuickViewSession::DidFinishNavigation(
     content::NavigationHandle* navigation) {
   if (Current() && navigation->IsInPrimaryMainFrame() &&
       navigation->HasCommitted()) {
+#if !BUILDFLAG(IS_WIN)
+    // Windows displays the renderer error document in the preview.
     if (navigation->IsErrorPage())
       error_ = u"This preview could not load the page.";
+#endif
     desktop_->RefreshQuickViewPresentation();
   }
 }
@@ -14031,6 +14146,9 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     }
     owner->retiring_space_pages_.push_back(std::move(*slot));
     *slot = std::move(current.replacement);
+#if BUILDFLAG(IS_WIN)
+    owner->QueueFolderProjectionUpdate();
+#endif
   }
   for (const auto& owner : request->owners) {
     if (owner)
@@ -16516,7 +16634,7 @@ void Desktop::SelectManagerTab(const SpacesManagerSnapshot& expected,
 std::optional<Desktop::SpacesManagerSnapshot> Desktop::ReadSpacesManager()
     const {
   return SupportsSpacesManager()
-             ? swift_workspace_->ReadSpacesManager(regular_window_.get())
+             ? swift_workspace_->ReadSpacesManager(regular_window_.get(), this)
              : std::nullopt;
 }
 
@@ -16636,10 +16754,10 @@ std::optional<std::string> Desktop::BrowserShortcutIntentJSON(
     const std::string& selected,
     int32_t flags,
     int32_t library) const {
-  return swift_workspace_
-             ? swift_workspace_->BrowserShortcutIntentJSON(
-                   regular_window_.get(), command, selected, flags, library)
-             : std::nullopt;
+  return swift_workspace_ ? swift_workspace_->BrowserShortcutIntentJSON(
+                                *this, regular_window_.get(), command, selected,
+                                flags, library)
+                          : std::nullopt;
 }
 std::optional<Desktop::BrowserShortcutBinding>
 Desktop::NormalizeBrowserShortcut(const std::string& key,
@@ -17932,6 +18050,7 @@ void Desktop::SelectSpace(std::string id, bool focus_page) {
   if (IsDetachedWindow())
     return;
 #endif
+  const bool was_accessible = IsWorkspaceSpaceAccessible(id);
   if (switching_space_ || id.empty() || id == active_space_id_ ||
       !CanSwitchSpace() || !PrepareSpaceSwitch()) {
     return;
@@ -17948,14 +18067,16 @@ void Desktop::SelectSpace(std::string id, bool focus_page) {
   LoadWorkspaceProfiles(
       std::move(*pending),
       base::BindOnce(&Desktop::FinishSpaceSwitch, weak_.GetWeakPtr(),
-                     std::move(id), focus_page));
+                     std::move(id), focus_page, was_accessible));
 }
 
 void Desktop::FinishSpaceSwitch(const std::string& id,
                                 bool focus_page,
+                                bool was_accessible,
                                 std::string error) {
   switching_space_ = false;
   if (space_switch_canceled_ || !CanSwitchSpace() ||
+      (was_accessible && !IsWorkspaceSpaceAccessible(id)) ||
       swift_workspace_->Space({}, regular_window_.get()).space_id !=
           active_space_id_) {
     return;
@@ -18158,6 +18279,7 @@ void Desktop::RestoreTab(const std::string& id,
     if (!LoadedProfile(creation_profile)) {
       if (!restoring_tab_ids_.insert(id).second)
         return;
+      QueueFolderProjectionUpdate();
       LoadWorkspaceProfiles(
           {creation_profile},
           base::BindOnce(
@@ -18169,6 +18291,7 @@ void Desktop::RestoreTab(const std::string& id,
                 if (!owner)
                   return;
                 owner->restoring_tab_ids_.erase(id);
+                owner->QueueFolderProjectionUpdate();
                 if (owner->closing_ || !error.empty() ||
                     !owner->swift_workspace_ ||
                     owner->active_space_id_ != space ||
@@ -18244,6 +18367,9 @@ void Desktop::RestoreTab(const std::string& id,
     state->saved_url = url;
     state->saved_title = restored_title;
     state->pending_web_navigation = true;
+#if BUILDFLAG(IS_WIN)
+    QueueFolderProjectionUpdate();
+#endif
     return;
   }
 
@@ -18473,6 +18599,9 @@ void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
     active_ = replacement_page;
   retiring_profile_page_ = std::move(*slot);
   *slot = std::move(replacement);
+#if BUILDFLAG(IS_WIN)
+  QueueFolderProjectionUpdate();
+#endif
   FocusActive(false);
   if (active_ == replacement_page && CanFocusAfterSpaceSwitch())
     replacement_page->Focus();
@@ -18483,7 +18612,7 @@ void Desktop::LoadVisiblePage(content::WebContents* page) {
   auto* state = TabState::Get(page);
   if (!state)
     return;
-  state->unpresented_placeholder = false;
+  state->MarkPresented();
   if (!state->pending_web_navigation) {
     if (state->load_saved_url)
       page->GetController().LoadIfNecessary();
@@ -19511,7 +19640,7 @@ std::optional<std::u16string> Desktop::ChangeSidebarPin(
     return std::nullopt;
   }
   const auto& id = TabState::Get(page.get())->id;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != space_id)
     return std::nullopt;
   if (expected_essential) {
@@ -19569,7 +19698,7 @@ std::optional<Desktop::SidebarMetadataTarget> Desktop::CaptureSidebarMetadata(
   const auto profile = TabPlacementProfile(space_id, id);
   if (!profile || !swift_workspace_->ProfileIDs().contains(*profile))
     return std::nullopt;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   const auto space = swift_workspace_->Space(space_id, regular_window_.get());
   const auto tab = std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);
   using Kind = SidebarEntry::Kind;
@@ -19782,7 +19911,7 @@ PinnedFolderEditResult Desktop::EditSidebarFolder(
     std::u16string_view value) {
   using Result = PinnedFolderEditResult;
   const auto current = ReadSidebarFolder(expected.space, expected.id);
-  if (!current || *current != expected)
+  if (!current || current->managed || *current != expected)
     return Result::kStale;
   std::string text;
   if (!base::UTF16ToUTF8(value.data(), value.size(), &text) ||
@@ -20114,7 +20243,7 @@ std::optional<std::u16string> Desktop::RenameSidebarTab(
     return std::nullopt;
   }
   const auto& id = TabState::Get(page)->id;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != space_id)
     return std::nullopt;
   std::u16string_view current_title;
@@ -20449,6 +20578,31 @@ void Desktop::PerformSidebarPinAction(base::WeakPtr<content::WebContents> page,
 }
 
 #if BUILDFLAG(IS_WIN)
+// FocusActive publishes the sidebar before presenting restored pages. A
+// placeholder becoming visible or pending can therefore change disclosure
+// without a workspace revision or another navigation. Re-read live state on
+// the next UI turn, once per owner, outside the current restore or observer.
+void Desktop::QueueFolderProjectionUpdate() {
+  const auto enqueue = [](base::WeakPtr<Desktop> owner) {
+    if (!owner || owner->closing_ || owner->folder_projection_queued_)
+      return;
+    owner->folder_projection_queued_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<Desktop> current) {
+                         if (!current)
+                           return;
+                         current->folder_projection_queued_ = false;
+                         if (!current->closing_)
+                           current->Update();
+                       },
+                       owner));
+  };
+  enqueue(weak_.GetWeakPtr());
+  for (const auto& other : RegularWindowOwners())
+    enqueue(other);
+}
+
 bool Desktop::HasPendingTabRestore(std::string_view id) const {
   if (restoring_tab_ids_.contains(id))
     return true;
@@ -20929,7 +21083,7 @@ SidebarDisplay Desktop::Sidebar() const {
   if (!swift_workspace_)
     return {};
 
-  auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != active_space_id_)
     return {};
   sidebar.supports_pin_return =
@@ -21278,7 +21432,8 @@ void Desktop::BeginChildTabClose(content::WebContents* page,
         }))
       return;
   } else {
-    const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+    const auto sidebar =
+        swift_workspace_->Sidebar(regular_window_.get(), *this);
     if (sidebar.space_id != active_space_id_ ||
         std::ranges::none_of(sidebar.entries, [&](const auto& row) {
           return row.kind == SidebarEntry::Kind::kTab && row.id == state->id;
@@ -21443,12 +21598,15 @@ bool Desktop::IsCurrentSelectedClose(content::WebContents* page) const {
              AVEN_SELECTED_CLOSE_TAB;
 }
 
-bool Desktop::HasLiveTabInAnyWindow(std::string_view id) const {
-  const auto owns = [id](const Desktop& owner) {
+bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
+                                    bool include_pending) const {
+  const auto owns = [id, include_pending](const Desktop& owner) {
     return std::ranges::any_of(owner.tabs_, [&](const auto& page) {
       const auto* state = TabState::Get(page.get());
       return page->GetDelegate() == &owner && state && state->id == id &&
-             !state->unpresented_placeholder && !state->close_committed;
+             !state->close_committed &&
+             (!state->unpresented_placeholder ||
+              (include_pending && state->pending_web_navigation));
     });
   };
   if (owns(*this))
@@ -21508,6 +21666,53 @@ void Desktop::RequestWindowClose() {
   } else if (owner && !owner->closing_) {
     owner->CancelRegularRestoreCloseIntent();
   }
+}
+
+Desktop::ReloadAction Desktop::PageReloadAction(content::WebContents* page,
+                                                bool saved_retry) {
+  if (!page || page->IsBeingDestroyed())
+    return ReloadAction::kUnavailable;
+  // A crashed renderer can retain its last loading bit. It cannot Stop.
+  if (page->IsLoading() && !page->IsCrashed())
+    return ReloadAction::kStop;
+  if (saved_retry)
+    return ReloadAction::kReload;
+  auto& controller = page->GetController();
+  const auto* entry = controller.GetLastCommittedEntry();
+  if (const auto* pending = controller.GetPendingEntry()) {
+    // Chromium retains an aborted first request on an unmodified blank tab.
+    // Reload reuses that exact entry. Never retry a hidden or history target.
+    if (!page->IsLoading() && !page->IsCrashed() && entry &&
+        entry->IsInitialEntry() && controller.IsInitialBlankNavigation() &&
+        controller.GetPendingEntryIndex() == -1 &&
+        controller.GetVisibleEntry() == pending && !pending->IsInitialEntry() &&
+        IsPageURL(pending->GetURL()) &&
+        pending->GetURL() == page->GetVisibleURL())
+      return ReloadAction::kRetryInitial;
+    return ReloadAction::kUnavailable;
+  }
+  if (!entry || entry->IsInitialEntry())
+    return ReloadAction::kUnavailable;
+  return ReloadAction::kReload;
+}
+
+Desktop::ReloadAction Desktop::SelectedReloadAction() const {
+  if (!IsWorkspacePageAccessible(active_))
+    return ReloadAction::kUnavailable;
+#if BUILDFLAG(IS_WIN)
+  const auto* state = TabState::Get(active_);
+  if (state && state->close_committed)
+    return ReloadAction::kUnavailable;
+  const auto action =
+      PageReloadAction(active_, state && state->pending_web_navigation &&
+                                    state->attempted_pending_load);
+  if (action == ReloadAction::kRetryInitial &&
+      !CanNavigate(active_->GetVisibleURL(), active_))
+    return ReloadAction::kUnavailable;
+  return action;
+#else
+  return PageReloadAction(active_);
+#endif
 }
 
 bool Desktop::CanGoBack(content::WebContents* page) const {
@@ -21607,6 +21812,15 @@ void Desktop::Run(Command command) {
     return;
   }
 
+#if BUILDFLAG(IS_WIN)
+  if (command == Command::kReload || command == Command::kExplicitReload) {
+    const auto action = SelectedReloadAction();
+    if (action == ReloadAction::kUnavailable)
+      return;
+    if (action == ReloadAction::kReload && active_->IsCrashed())
+      command = Command::kExplicitReload;
+  }
+#endif
   if (command == Command::kExplicitReload &&
       (!CanTraversePageFocus() || IsCommandBarOpen() ||
        !InActiveSpace(active_) || active_->IsBeingDestroyed())) {
@@ -22415,6 +22629,50 @@ void Desktop::ReloadPendingWebNavigation(
   page->GetController().Reload(content::ReloadType::NORMAL, true);
 }
 
+bool Desktop::PrepareMeetingLinkHost() {
+  return false;
+}
+
+void Desktop::ActivateMeetingLink(content::WebContents* page) {}
+
+// DocumentPipHost forwards the actual child. Match both ends of its live
+// session and the opener document captured when Chromium created that child.
+// A hidden or minimized call must not be remounted to prove ownership.
+content::WebContents* Desktop::MeetingLinkOpener(
+    content::WebContents* child) const {
+  if (!child || !PictureInPictureWindowManager::IsChildWebContents(child) ||
+      child->IsBeingDestroyed() || child->IsCrashed() ||
+      !child->GetPictureInPictureOptions() ||
+      !child->GetPrimaryMainFrame()->IsRenderFrameLive())
+    return nullptr;
+  auto* opener = PictureInPictureWindowManager::GetInstance()->GetWebContents();
+  const auto* entry = static_cast<const RendererCreatedSource*>(
+      child->GetUserData(&kRendererCreatedSourceKey));
+  if (!opener || !entry || entry->page.get() != opener ||
+      entry->primary.AsRenderFrameHostIfValid() !=
+          opener->GetPrimaryMainFrame() ||
+      !opener->HasPictureInPictureDocument() || opener->IsCrashed() ||
+      child->GetBrowserContext() != opener->GetBrowserContext() ||
+      !CanRetainRegularPage(opener) || !CanTraversePageFocus())
+    return nullptr;
+  if (synchronizing_quick_views_)
+    return nullptr;
+  return opener;
+}
+
+bool Desktop::CanParkPreviewForMeetingLink() const {
+  // A minimized source need not be showing. Check before selecting the
+  // destination, as switching Spaces can itself lock the old Space.
+  const auto* preview = quick_view_.get();
+  return !preview ||
+         (preview->phase_ == QuickViewSession::Phase::kLive &&
+          !preview->access_changing_ && !preview->access_parked_ &&
+          !preview->presentation_failed_ && !preview->prompt_resume_pending_ &&
+          !preview->close_page_requested_ && !preview->checking_source_ &&
+          MatchesQuickViewSource(preview->source_, false) &&
+          MatchesQuickViewProfile(preview->source_, preview->page()));
+}
+
 void Desktop::WebContentsCreated(
     content::WebContents* source,
     const content::GlobalRenderFrameHostId& opener_id,
@@ -22423,7 +22681,7 @@ void Desktop::WebContentsCreated(
     content::WebContents* created) {
   auto* creator = content::RenderFrameHost::FromID(opener_id);
   if (!SupportsRendererTabAdoption() || !source || !created || !creator ||
-      source->GetDelegate() != this ||
+      (source->GetDelegate() != this && !MeetingLinkOpener(source)) ||
       content::WebContents::FromRenderFrameHost(creator) != source ||
       !creator->IsRenderFrameLive() ||
       source->GetBrowserContext() != created->GetBrowserContext())
@@ -22489,6 +22747,12 @@ content::WebContents* Desktop::AdoptRendererTab(
     std::unique_ptr<content::WebContents> page,
     bool foreground,
     bool resume_created) {
+  auto* initiator = source;
+  const bool picture = source && source->GetPictureInPictureOptions();
+  if (picture) {
+    source = MeetingLinkOpener(initiator);
+    foreground = true;
+  }
   auto* frame = source ? source->GetPrimaryMainFrame() : nullptr;
   auto* state = source ? TabState::Get(source) : nullptr;
   const auto* profile = source ? ProfileID(source) : nullptr;
@@ -22497,7 +22761,7 @@ content::WebContents* Desktop::AdoptRendererTab(
       page->IsBeingDestroyed() || page->IsCrashed() ||
       page->GetBrowserContext() != source->GetBrowserContext() ||
       page->GetUserData(&kNavigationCheckKey) || page->GetDelegate() ||
-      !frame->IsRenderFrameLive() || !InActiveSpace(source) ||
+      !frame->IsRenderFrameLive() || (!picture && !InActiveSpace(source)) ||
       !CanTraversePageFocus() || state->close_committed ||
       state->pending_web_navigation || state->child_close_lease ||
       state->selected_close_document ||
@@ -22511,12 +22775,11 @@ content::WebContents* Desktop::AdoptRendererTab(
   const auto space_id = state->space_id;
   const auto* witness = static_cast<const RendererCreatedSource*>(
       page->GetUserData(&kRendererCreatedSourceKey));
-  if ((resume_created && !witness) ||
-      (witness && (witness->page.get() != source ||
-                   witness->primary.AsRenderFrameHostIfValid() != frame)))
+  if (!witness || witness->page.get() != initiator ||
+      witness->primary.AsRenderFrameHostIfValid() !=
+          initiator->GetPrimaryMainFrame())
     return nullptr;
-  const auto creator =
-      witness ? witness->creator : std::optional<content::WeakDocumentPtr>();
+  const auto creator = witness->creator;
   const auto source_current = [&] {
     return owner && opener && source_state && !closing_ &&
            !opener->IsBeingDestroyed() && !opener->IsCrashed() &&
@@ -22528,22 +22791,40 @@ content::WebContents* Desktop::AdoptRendererTab(
            !source_state->selected_close_document &&
            !source_state->pending_web_navigation &&
            LoadedProfile(source_profile) == opener->GetBrowserContext() &&
+           witness->page &&
+           witness->primary.AsRenderFrameHostIfValid() ==
+               witness->page->GetPrimaryMainFrame() &&
+           (!picture ||
+            (source_state->space_id == space_id &&
+             MeetingLinkOpener(witness->page.get()) == opener.get())) &&
            (!creator ||
             (creator->AsRenderFrameHostIfValid() &&
              content::WebContents::FromRenderFrameHost(
-                 creator->AsRenderFrameHostIfValid()) == opener.get()));
+                 creator->AsRenderFrameHostIfValid()) == witness->page.get()));
   };
-  if (!RegularPageMounted(source) || !source_current())
-    return nullptr;
-  if (!CanFocusAfterSpaceSwitch() || !source_current())
-    return nullptr;
-  if (!PrepareRegularTabHost() || !source_current())
-    return nullptr;
+  if (picture) {
+    if (!source_current() || !CanParkPreviewForMeetingLink() ||
+        !PrepareMeetingLinkHost() || !source_current())
+      return nullptr;
+    DismissFind(false);
+    if (!source_current() || !CanParkPreviewForMeetingLink())
+      return nullptr;
+  } else {
+    if (!RegularPageMounted(source) || !source_current())
+      return nullptr;
+    if (!CanFocusAfterSpaceSwitch() || !source_current())
+      return nullptr;
+    if (!PrepareRegularTabHost() || !source_current())
+      return nullptr;
+  }
   const std::string proposed =
       base::ToUpperASCII(base::Uuid::GenerateRandomV4().AsLowercaseString());
   auto [id, error] = swift_workspace_->AdoptRendererTab(
       space_id, state->id, source_profile, proposed, page->GetVisibleURL(),
-      page->GetTitle(), foreground, regular_window_.get());
+      page->GetTitle(),
+      picture ? AVEN_RENDERER_TAB_DOCUMENT_PIP
+              : static_cast<int32_t>(foreground),
+      regular_window_.get());
   if (!owner)
     return nullptr;
   if (id.empty()) {
@@ -22578,6 +22859,13 @@ content::WebContents* Desktop::AdoptRendererTab(
     return nullptr;
   if (!foreground)
     retained->WasHidden();
+  if (picture && active_space_id_ != space_id) {
+    // Core selected the destination atomically. Restoring before adoption
+    // would briefly present the call and cancel its automatic PiP.
+    RestoreSpace(snapshot, false);
+    if (!owner || !retained || !IsOwnedRendererTab(retained.get()))
+      return nullptr;
+  }
   NotifyOtherWindowOfWorkspaceChange();
   if (!owner || !retained)
     return nullptr;
@@ -22586,6 +22874,11 @@ content::WebContents* Desktop::AdoptRendererTab(
     return nullptr;
   if (foreground && active_ == retained.get() &&
       InActiveSpace(retained.get())) {
+    if (picture) {
+      ActivateMeetingLink(retained.get());
+      if (!owner || !retained || !IsOwnedRendererTab(retained.get()))
+        return nullptr;
+    }
     const bool focused_owner = RegularWindowHasForeground();
     if (!owner || !retained)
       return nullptr;
@@ -23160,6 +23453,8 @@ content::WebContents* Desktop::FinishBackgroundLink(
   state->saved_url = tab.url;
   state->saved_title = tab.title;
   state->pending_web_navigation = tab.pending_web_navigation;
+  if (tab.pending_web_navigation)
+    load_owner->QueueFolderProjectionUpdate();
   content::NavigationController::LoadURLParams load =
       tab.pending_web_navigation
           ? content::NavigationController::LoadURLParams(tab.url)
@@ -23188,8 +23483,19 @@ content::WebContents* Desktop::OpenURLFromTab(
     const content::OpenURLParams& incoming,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
 #if BUILDFLAG(IS_WIN)
-  if (source && !IsWorkspacePageAccessible(source))
+  const bool picture = source && source->GetPictureInPictureOptions();
+  if (picture) {
+    if (!incoming.user_gesture || incoming.started_from_context_menu ||
+        incoming.post_data || !incoming.url.SchemeIsHTTPOrHTTPS() ||
+        !ui::PageTransitionCoreTypeIs(incoming.transition,
+                                      ui::PAGE_TRANSITION_LINK) ||
+        (incoming.disposition != WindowOpenDisposition::kNewForegroundTab &&
+         incoming.disposition != WindowOpenDisposition::kNewBackgroundTab) ||
+        !SupportsRendererTabAdoption() || !MeetingLinkOpener(source))
+      return nullptr;
+  } else if (source && !IsWorkspacePageAccessible(source)) {
     return nullptr;
+  }
   if (extension_open == &incoming) {
     // Do this before adopting a foreground tab or committing a background
     // one. Normal link routing may replace a tab in another profile.
@@ -23217,6 +23523,7 @@ content::WebContents* Desktop::OpenURLFromTab(
   }
   const auto& params = background ? *background : incoming;
 #else
+  constexpr bool picture = false;
   const auto& params = incoming;
 #endif
   if (closing_ || (source && source == retiring_profile_page_.get()) ||
@@ -23238,7 +23545,7 @@ content::WebContents* Desktop::OpenURLFromTab(
   int link_transition = -1, link_disposition = -1, link_context = -1;
   const bool quick_view_eligible =
 #if BUILDFLAG(IS_WIN)
-      extension_open != &params &&
+      !picture && extension_open != &params &&
 #endif
       (link_source = source != nullptr) &&
       (link_gesture = params.user_gesture) &&
@@ -23285,12 +23592,13 @@ content::WebContents* Desktop::OpenURLFromTab(
             << " platform=-1 core=-1 disposition="
             << static_cast<int>(params.disposition);
   }
-  if (quick_view_ && opens_new_page)
+  if (quick_view_ && opens_new_page && !picture)
     return nullptr;
 
 #if BUILDFLAG(IS_WIN)
   if (swift_workspace_ && SupportsRendererTabAdoption() &&
-      params.disposition == WindowOpenDisposition::kNewForegroundTab) {
+      (picture ||
+       params.disposition == WindowOpenDisposition::kNewForegroundTab)) {
     if (!source || (!params.user_gesture && extension_open != &params) ||
         (params.source_site_instance &&
          params.source_site_instance->GetBrowserContext() !=
@@ -23709,6 +24017,11 @@ void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
 }
 
 #if BUILDFLAG(IS_WIN)
+Desktop::DocumentEntry Desktop::AdmitDocumentPicture(
+    content::WebContents* source) {
+  return source == active() ? DocumentEntry::kManual : DocumentEntry::kReject;
+}
+
 bool Desktop::ActivatePlayback(content::WebContents*) {
   return false;
 }
@@ -23894,6 +24207,17 @@ content::WebContents* Desktop::AddNewContents(
     bool user_gesture,
     bool* was_blocked) {
 #if BUILDFLAG(IS_WIN)
+  if (source && source->GetPictureInPictureOptions()) {
+    auto* adopted =
+        user_gesture && target_url.SchemeIsHTTPOrHTTPS() &&
+                (disposition == WindowOpenDisposition::kNewForegroundTab ||
+                 disposition == WindowOpenDisposition::kNewBackgroundTab)
+            ? AdoptRendererTab(source, std::move(page), true, true)
+            : nullptr;
+    if (was_blocked)
+      *was_blocked = !adopted;
+    return adopted;
+  }
   if (source && !IsWorkspacePageAccessible(source)) {
     if (was_blocked)
       *was_blocked = true;
@@ -23901,13 +24225,18 @@ content::WebContents* Desktop::AddNewContents(
   }
   if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
     auto* manager = PictureInPictureWindowManager::GetInstance();
-    if (closing_ || !source || source != active() ||
-        source->IsBeingDestroyed() ||
+    if (closing_ || !source || source->IsBeingDestroyed() ||
         !source->GetPrimaryMainFrame()->IsRenderFrameLive() || !page ||
         page->GetBrowserContext() != source->GetBrowserContext() ||
         !page->GetPictureInPictureOptions() ||
         !manager->IsSupportedForDocumentPictureInPicture(
             source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    const auto entry = AdmitDocumentPicture(source);
+    if (entry == DocumentEntry::kReject) {
       if (was_blocked)
         *was_blocked = true;
       return nullptr;
@@ -23918,12 +24247,19 @@ content::WebContents* Desktop::AddNewContents(
     const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     const auto owner = weak_.GetWeakPtr();
     manager->EnterStandaloneDocumentPictureInPicture(
-        source, std::move(page), std::move(options), user_gesture);
+        source, std::move(page), std::move(options),
+        user_gesture && entry == DocumentEntry::kManual);
     if (!child) {
       if (was_blocked)
         *was_blocked = true;
       return nullptr;
     }
+    if (entry == DocumentEntry::kAutomatic && owner && opener &&
+        manager->GetWebContents() == opener.get() &&
+        manager->GetChildWebContents() == child.get() &&
+        document.AsRenderFrameHostIfValid() == opener->GetPrimaryMainFrame() &&
+        owner->CanRetainRegularPage(opener.get()))
+      owner->AutomaticDocumentEntered(opener.get());
     // Like renderer-created tabs, this child is pending resume. Wait for
     // ownership transfer to finish before allowing its first frame to paint.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

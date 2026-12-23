@@ -162,8 +162,10 @@ class PrivateSplitSurface {
   }
   Grid Sidebar() const { return sidebar_.Root(); }
   Canvas Board() const { return board_.Root(); }
+  void InterruptSelectedTabReveal() { sidebar_.InterruptReveal(); }
   void Cancel() {
     const auto life = std::weak_ptr<int>(lifetime_);
+    InterruptSelectedTabReveal();
     sidebar_.CancelSplitGrip();
     if (life.expired())
       return;
@@ -261,6 +263,14 @@ class PrivateSplitSurface {
     return ResizeForeground() && resize_.Captured(serial, capture, released);
   }
   bool InvalidateResize(uint64_t serial) { return resize_.Invalidate(serial); }
+
+  bool OwnsIdlePopup(HWND owner,
+                     const Controls::Primitives::Popup& popup) const {
+    return owner == owner_ && Available() && !sidebar_.DragActive() &&
+           !board_.GestureActive() && !board_.MenuOpen() && !resize_.Active() &&
+           (resize_.OwnsIdlePopup(owner, popup) ||
+            board_.OwnsIdlePopup(owner, popup));
+  }
 
   bool Favicons(std::span<const SidebarFaviconDisplay> rows) {
     std::vector<SidebarFaviconDisplay> copied(rows.begin(), rows.end());

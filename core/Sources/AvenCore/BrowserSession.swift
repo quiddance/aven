@@ -205,12 +205,17 @@ public final class BrowserSession<PageID: Equatable> {
     }
 
     public func command(
-        _ command: BrowserCommand, in window: UUID, context: BrowserCommandContext
+        _ command: BrowserCommand, in window: UUID, context: BrowserCommandContext,
+        accessibleArchiveProfiles: Set<UUID>? = nil
     ) -> BrowserCommandIntent {
         guard var snapshot = snapshot(in: window) else { return .none }
         let intent = snapshot.commandIntent(command, context: context, isPrivate: isPrivate)
         if intent == .persist {
-            snapshot.archivedTabs = []
+            let accessible =
+                accessibleArchiveProfiles
+                ?? Set(
+                    snapshot.profiles.map(\.id).filter { snapshot.protectedSpace(forProfile: $0) == nil })
+            snapshot.clearArchivedTabs(in: accessible)
             updateWorkspace(snapshot, in: window)
         }
         return intent

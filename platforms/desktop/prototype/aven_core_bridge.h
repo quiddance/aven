@@ -175,6 +175,9 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
+  AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
+  // Only folder detail and Spaces Manager header rows.
+  AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
 };
 
@@ -360,6 +363,8 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_DISSOLVE_SPLIT,
   AVEN_SPACES_DUPLICATE_TAB,
   AVEN_SPACES_WEBSITE_PROFILE,
+  AVEN_SPACES_REPLACE_WEBSITE_PROFILE,
+  AVEN_SPACES_CLEAR_ARCHIVE,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);
@@ -387,6 +392,10 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CREATE_SPACE,
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
+  AVEN_SPACE_CHANGE_MOVE_TO_SPACE = 8,
+  // Phase 0 only. Check transfer eligibility without issuing a ticket,
+  // calling the visitor, or replacing a pending change.
+  AVEN_SPACE_CHANGE_CHECK_TRANSFER = 9,
   AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
   AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
 };
@@ -693,12 +702,14 @@ char* aven_core_workspace_open_background_link_in_window(
 // replacement operation must be present before the host enables adoption.
 // Null child is the actual primary; a nonnull child must remain registered to
 // this exact workspace. The new native UUID must be unused. Core authenticates
-// the visible opener, its Space and actual regular profile, inherits its
-// binding, and applies the shared allowed-URL/about:blank policy. Foreground
-// selects the new tab in the same save; background preserves all selections and
-// visits. Only success authorizes publishing the supplied live WebContents. No
+// the opener, its Space and actual regular profile, inherits its binding, and
+// applies the shared allowed-URL/about:blank policy. Background (0) and
+// foreground (1) require a visible opener. A verified document PiP (2) may
+// have a hidden opener. Both foreground routes select directly in the same
+// save. Only success authorizes publishing the supplied live WebContents. No
 // native reload, clone or profile switch is implied. Dispose returned
 // UUID/error.
+enum { AVEN_RENDERER_TAB_DOCUMENT_PIP = 2 };
 char* aven_core_workspace_adopt_renderer_tab_in_window(
     AvenCoreWorkspaceHandle workspace,
     AvenCoreRegularWindowHandle child,
@@ -1211,6 +1222,39 @@ typedef void (*AvenCoreWorkspaceVisitor)(void* context,
 void aven_core_workspace_visit(AvenCoreWorkspaceHandle workspace,
                                void* context,
                                AvenCoreWorkspaceVisitor visitor);
+
+// Optional Spaces Manager projection with live pins in accessible columns.
+int32_t aven_core_workspace_visit_spaces_manager_with_pages(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    void*,
+    AvenCoreSpacesManagerColumnVisitor,
+    AvenCoreSpacesManagerRowVisitor,
+    AvenCoreSpacesManagerProfileVisitor,
+    AvenCoreSpacesManagerSplitVisitor,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    void* pages,
+    AvenCoreTabLoaded loaded);
+
+// Optional paired projections. Both borrow the same type of live-page
+// predicate synchronously, without retaining the host or changing disclosure.
+// The sidebar visitor emits ordinary workspace rows with open folder pins.
+void aven_core_workspace_visit_sidebar(AvenCoreWorkspaceHandle workspace,
+                                       AvenCoreRegularWindowHandle child,
+                                       void* pages,
+                                       AvenCoreTabLoaded loaded,
+                                       void* context,
+                                       AvenCoreWorkspaceVisitor visitor);
+char* aven_core_workspace_sidebar_shortcut_intent(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* command,
+    const char* selected,
+    int32_t context_flags,
+    int32_t library,
+    void* pages,
+    AvenCoreTabLoaded loaded);
 
 // Optional folder snapshot. The exact registered regular owner must still have
 // expected_space/profile selected. Query never saves, selects, expands rows or
@@ -2396,6 +2440,8 @@ char* aven_core_workspace_open_profile_search_settings(
     char** error);
 
 // Optional sidebar favicon data, using existing AvenTab.faviconData storage.
+// Tab keys are open tab UUIDs or "archive:<archive record UUID>" for
+// an accessible saved record. Archive keys never resolve live tabs.
 // Borrowed bytes may be TIFF or another native image encoding; copy in visitor.
 // Registered regular child or null primary only; private handles never qualify.
 // No mutation or handle retirement during visitor. At most 1 MiB per image.

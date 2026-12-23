@@ -98,6 +98,7 @@ using Launch = void (*)(void*);
 Launch launch;
 void* launch_context;
 thread_local bool regular_window_application_active;
+bool OwnsLocalFormPopup(HWND, const XamlRoot&, const UIElement&);
 thread_local bool regular_window_application_quitting;
 thread_local bool pinned_browser_application;
 
@@ -746,6 +747,9 @@ class SidebarDragGhost {
 
 void RepositionApplicationQuitDialogs(HWND owner);
 
+class AvenWindow;
+std::shared_ptr<AvenWindow> FindPinnedRegularOwner(HWND owner, void* context);
+
 class AvenWindow {
  public:
   explicit AvenWindow(UiCallbacks callbacks) : callbacks_(callbacks) {}
@@ -1077,14 +1081,14 @@ class AvenWindow {
                        void* context,
                        const wchar_t* message,
                        PinnedToastSymbol symbol,
-                       std::function<void()> activate = {}) {
+                       winui::ToastTabAction target = {}) {
     if (!OwnsPinnedRegularRegistration(owner, context) || !primary_ready_ ||
         primary_close_queued_ || regular_close_queued_ || !view_ ||
         (IsRegularSecondary() && !full_regular_window_) ||
         !IsWindowVisible(owner) || !IsWindowEnabled(owner) || IsIconic(owner)) {
       return false;
     }
-    return view_->ShowToast(message, symbol, std::move(activate));
+    return view_->ShowToast(message, symbol, std::move(target));
   }
 
   bool ShowPinnedTabToast(HWND owner,
@@ -1099,17 +1103,19 @@ class AvenWindow {
     const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
     return ShowPinnedToast(
         owner, context, message, symbol,
-        [this, lifetime, owner, context, space = std::string(space),
-         tab = std::string(tab), activate] {
-          if (!lifetime.expired() &&
-              OwnsPinnedRegularRegistration(owner, context) && primary_ready_ &&
-              !primary_close_queued_ && !regular_close_queued_ && view_ &&
-              IsWindowVisible(owner) && IsWindowEnabled(owner) &&
-              !IsIconic(owner) && !settings_.open() && !unload_dialog_ &&
-              PrimaryOwnsActivation(GetForegroundWindow()) &&
-              view_->CanUsePageHistory())
-            activate(context, space.c_str(), tab.c_str());
-        });
+        {space, tab,
+         [this, lifetime, owner, context, activate](const char* space_id,
+                                                    const char* tab_id) {
+           if (!lifetime.expired() &&
+               OwnsPinnedRegularRegistration(owner, context) &&
+               primary_ready_ && !primary_close_queued_ &&
+               !regular_close_queued_ && view_ && IsWindowVisible(owner) &&
+               IsWindowEnabled(owner) && !IsIconic(owner) &&
+               !settings_.open() && !unload_dialog_ &&
+               PrimaryOwnsActivation(GetForegroundWindow()) &&
+               view_->CanActivateToastTab())
+             activate(context, space_id, tab_id);
+         }});
   }
 
   bool CanOpenPinnedRegular(HWND owner, void* context, bool restoring) const {
@@ -2853,6 +2859,15 @@ class AvenWindow {
     return true;
   }
 
+  bool BindClearArchive(HWND owner,
+                        void* context,
+                        ClearArchiveMenuCallback clear) {
+    if (!OwnsPinnedLibrary(owner, context) || !clear)
+      return false;
+    view_->BindClearArchive(context, clear);
+    return true;
+  }
+
   bool CanPresentPinnedLibrary(HWND owner, void* context) const {
     return OwnsPinnedLibrary(owner, context) &&
            GetForegroundWindow() == owner && IsWindowVisible(owner) &&
@@ -2981,6 +2996,14 @@ class AvenWindow {
       view_->BindLibraryRail(context, action);
   }
 
+  bool UpdateBackgroundDownloadsQuery(HWND owner,
+                                      void* context,
+                                      const wchar_t* query) {
+    return OwnsPinnedLibrary(owner, context) && IsWindowVisible(owner) &&
+           IsWindowEnabled(owner) && !IsIconic(owner) && !settings_.open() &&
+           GetForegroundWindow() != owner && view_->UpdateDownloadsQuery(query);
+  }
+
   void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
     if (view_)
       view_->SelectLibrarySection(section, query);
@@ -3043,9 +3066,11 @@ class AvenWindow {
   void UpdateArchive(const ArchiveRowDisplay* rows,
                      size_t count,
                      const wchar_t* message,
-                     bool restoring) {
+                     bool restoring,
+                     const SidebarFaviconDisplay* icons = nullptr,
+                     const double* closed = nullptr) {
     if (view_)
-      view_->UpdateArchive(rows, count, message, restoring);
+      view_->UpdateArchive(rows, count, message, restoring, icons, closed);
   }
 
   void ShowWorkspaceStatus(const wchar_t* message) {
@@ -3481,6 +3506,14 @@ class AvenWindow {
   bool CanRestorePageFocus(HWND owner) const {
     return owner && owner == hwnd_ && Windowed() && view_ &&
            !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
+  }
+
+  bool SetReloadEligibility(void* context, bool enabled) {
+    if (!context || callbacks_.context != context || !view_ ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    view_->SetReloadEligibility(enabled);
+    return true;
   }
 
   bool CanUsePageHistory(HWND owner) const {
@@ -4293,6 +4326,7 @@ class AvenWindow {
             (!IsRegularSecondary() || full_regular_window_),
         pinned_browser_owner_ && IsPrimaryIsland() && IsRegularSecondary() &&
             !full_regular_window_);
+    view_->BindFormPopupOwner(OwnsLocalFormPopup);
     if (detached_window_) {
       view_->ConfigureDetachedWindow(regular_right_, regular_sidebar_visible_);
     } else if (full_regular_window_) {
@@ -4528,7 +4562,41 @@ class AvenWindow {
     return (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME));
   }
 
+  void StopWatchingLibraryPopup() {
+    if (const auto popup = std::exchange(library_popup_, nullptr))
+      RemoveWindowSubclass(popup, LibraryPopupActivation,
+                           reinterpret_cast<UINT_PTR>(hwnd_));
+  }
+
+  static LRESULT CALLBACK LibraryPopupActivation(HWND popup,
+                                                 UINT message,
+                                                 WPARAM wparam,
+                                                 LPARAM lparam,
+                                                 UINT_PTR id,
+                                                 DWORD_PTR context) {
+    if ((message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) ||
+        message == WM_NCDESTROY) {
+      RemoveWindowSubclass(popup, LibraryPopupActivation, id);
+      try {
+        const auto owner = FindPinnedRegularOwner(
+            reinterpret_cast<HWND>(id), reinterpret_cast<void*>(context));
+        if (owner && owner->library_popup_ == popup) {
+          owner->library_popup_ = nullptr;
+          const HWND next = message == WM_ACTIVATE
+                                ? reinterpret_cast<HWND>(lparam)
+                                : GetForegroundWindow();
+          if (owner->primary_ready_ && next != owner->hwnd_)
+            owner->HandlePrimaryDeactivation(next == popup ? nullptr : next);
+        }
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+      }
+    }
+    return DefSubclassProc(popup, message, wparam, lparam);
+  }
+
   void DeferPinnedLibraryActivation() {
+    StopWatchingLibraryPopup();
     const auto queue =
         Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
     const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
@@ -4544,19 +4612,49 @@ class AvenWindow {
     }
   }
 
-  void DeferPrimaryDeactivation() {
+  void HandlePrimaryDeactivation(HWND next) {
+    StopWatchingLibraryPopup();
+    const bool owned = PrimaryOwnsActivation(next);
+    // A popup can pass activation outside the owner chain without the host
+    // receiving a second WM_ACTIVATE. Follow pending Library actions.
+    // If it cannot be observed, cancel pending actions conservatively.
+    const bool watch = owned && next != hwnd_ && pinned_library_activation_ &&
+                       view_ && view_->WatchLibraryPopup();
+    if (watch &&
+        SetWindowSubclass(next, LibraryPopupActivation,
+                          reinterpret_cast<UINT_PTR>(hwnd_),
+                          reinterpret_cast<DWORD_PTR>(callbacks_.context))) {
+      library_popup_ = next;
+    }
+    // WM_ACTIVATE identifies the next owner before the foreground query is
+    // reliable. Revoke pending Library actions even on a quick round trip.
+    const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+    const bool notified =
+        pinned_library_activation_ && (!owned || (watch && !library_popup_));
+    if (notified) {
+      pinned_library_activation_(callbacks_.context, false);
+      if (lifetime.expired())
+        return;
+    }
+    // A rapid return must not restore an in-flight sidebar reveal, even if
+    // this window handed activation to its own Downloads popup.
+    if (view_)
+      view_->InterruptSelectedTabReveal();
+    if (lifetime.expired() || library_popup_)
+      return;
     const auto queue =
         Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
-    const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
     if (queue) {
-      queue.TryEnqueue([this, lifetime] {
+      queue.TryEnqueue([this, lifetime, notified] {
         if (!lifetime.lock() || !primary_ready_ || !view_)
           return;
         if (PrimaryOwnsActivation(GetForegroundWindow()))
           return;
         try {
           view_->Deactivate(true);
-          if (pinned_library_activation_)
+          if (!notified && lifetime.lock() && primary_ready_ &&
+              pinned_library_activation_ &&
+              !PrimaryOwnsActivation(GetForegroundWindow()))
             pinned_library_activation_(callbacks_.context, false);
         } catch (const hresult_error& error) {
           OutputDebugStringW(error.message().c_str());
@@ -4709,7 +4807,7 @@ class AvenWindow {
         }
         case WM_ACTIVATE:
           if (LOWORD(wparam) == WA_INACTIVE && self->primary_ready_)
-            self->DeferPrimaryDeactivation();
+            self->HandlePrimaryDeactivation(reinterpret_cast<HWND>(lparam));
           else if (self->primary_ready_)
             self->DeferPinnedLibraryActivation();
           break;
@@ -4734,6 +4832,7 @@ class AvenWindow {
           return 0;
         }
         case WM_NCDESTROY: {
+          self->StopWatchingLibraryPopup();
           self->RetirePinnedQuickView();
           SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
           self->hwnd_ = nullptr;
@@ -4857,6 +4956,7 @@ class AvenWindow {
   bool regular_closed_ = false;
   bool regular_callbacks_armed_ = false;
   PinnedLibraryActivation pinned_library_activation_ = nullptr;
+  HWND library_popup_ = nullptr;
   std::optional<PinnedQuickViewPresentation> pinned_quick_view_;
   PinnedRecentTabsKey pinned_recent_{};
   uint64_t pinned_recent_generation_ = 0;
@@ -4871,7 +4971,6 @@ thread_local std::unordered_map<RegularWindowHandle,
 std::atomic<RegularWindowHandle> next_regular_window{0};
 
 std::shared_ptr<AvenWindow> FindRegularOwner(HWND owner);
-std::shared_ptr<AvenWindow> FindPinnedRegularOwner(HWND owner, void* context);
 bool HasPinnedGlances();
 
 RegularWindowHandle NextRegularWindowHandle() {
@@ -8142,6 +8241,37 @@ const CommandPresentationApi command_presentation_api = {
       }
     }};
 
+const ArchiveTools archive_tools = {
+    1, sizeof(ArchiveTools),
+    [](HWND owner, void* context, ClearArchiveMenuCallback clear) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->BindClearArchive(owner, context, clear);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](void* token) { EndPrompt(token, false); },
+    [](HWND owner,
+       void* context,
+       const ArchiveRowDisplay* rows,
+       const SidebarFaviconDisplay* icons,
+       const double* closed,
+       size_t count,
+       const wchar_t* message,
+       bool restoring) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        if (!target || (count && (!rows || !icons || !closed)) || !message ||
+            !target->CanPresentPinnedLibrary(owner, context))
+          return false;
+        target->UpdateArchive(rows, count, message, restoring, icons, closed);
+        return true;
+      } catch (...) {
+        return false;
+      }
+    }};
+
 const PinnedLibraryApi pinned_library_api = {
     [](HWND owner,
        void* context,
@@ -8220,9 +8350,11 @@ const PinnedLibraryApi pinned_library_api = {
               (section == LibrarySection::kMedia &&
                !(child->MediaLibraryBound() || child->MediaPanelBound())))
             return false;
-          child->SelectLibrarySection(section, query);
-          return true;
+          return child->SelectLibrarySection(section, query);
         }
+        if (section == LibrarySection::kDownloads &&
+            GetForegroundWindow() != owner)
+          return target->UpdateBackgroundDownloadsQuery(owner, context, query);
         if (!query ||
             (section != LibrarySection::kArchive &&
              section != LibrarySection::kDownloads &&
@@ -8913,6 +9045,27 @@ AvenSetPinnedPageActionCertificate1(HWND owner, void* context, bool available) {
   }
 }
 
+extern "C" __declspec(dllexport) bool AvenSetGlanceSitePermission1(
+    aven::ShortcutRouteKey key,
+    const aven::SitePermissionDisplay* display,
+    bool auto_open,
+    aven::GlancePermissionCallback reply) {
+  try {
+    if (key.scope == 5) {
+      const auto view = aven::FindGlanceQuickView(key);
+      return view && view->SetPermission(key, display, auto_open, reply);
+    }
+    if (key.scope != 2)
+      return false;
+    const auto window = aven::FindPinnedGlance(
+        key.context, {key.parent, key.window, key.generation});
+    return window && window->SetPermission(key, display, auto_open, reply);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenSetPinnedSitePermission1(
     HWND owner,
     void* context,
@@ -8993,6 +9146,23 @@ extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(
   try {
     const auto owner = aven::FindPinnedRegularOwner(key.window, key.context);
     return owner && owner->CanReloadSidebar(key, input);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenSetPageReloadEligibility1(
+    HWND owner,
+    void* context,
+    uint64_t private_generation,
+    bool enabled) {
+  try {
+    if (private_generation) {
+      const auto child = aven::FindPrivateWindow({owner, private_generation});
+      return child && child->SetReloadEligibility(context, enabled);
+    }
+    const auto target = aven::FindRegularOwner(owner);
+    return target && target->SetReloadEligibility(context, enabled);
   } catch (const winrt::hresult_error&) {
     return false;
   }
@@ -9357,6 +9527,11 @@ extern "C" __declspec(dllexport) void AvenBindWebsiteProfileSettings1(
 extern "C" __declspec(dllexport) const aven::ReopenArchiveApi*
 AvenGetReopenArchiveApi1() {
   return &aven::reopen_archive_api;
+}
+
+extern "C" __declspec(dllexport) const aven::ArchiveTools*
+AvenGetArchiveTools1() {
+  return &aven::archive_tools;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedLibraryApi*

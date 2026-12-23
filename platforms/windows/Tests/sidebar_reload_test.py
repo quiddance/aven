@@ -136,6 +136,8 @@ int main(){
     *blocked=true;assert(!priv.CanBrowserShortcut("reload"));*blocked=false;
   }
   Private::Surface library{true};priv.library_=&library;assert(!priv.CanBrowserShortcut("reload"));
+  assert(!priv.CanBrowserShortcut("dismissFeature") && !priv.CanBrowserShortcut("closeTab"));
+  library.active=false;assert(priv.CanBrowserShortcut("dismissFeature"));
 }
 """
         for token, content, marker in (
@@ -207,12 +209,15 @@ struct WebContents {
   const void* owner=nullptr;
   std::string tab="one";
   int reloads=0;
-  bool pending=false;
+  bool pending=false,crashed=false;
+  int entry=77;
+  WebContents* GetLastCommittedEntry(){return this;}
+  int GetUniqueID(){return entry;}
   Frame* GetPrimaryMainFrame(){return &frame;}
   WebContents& GetController(){return *this;}
   bool GetPendingEntry(){return pending;}
   const void* GetDelegate()const{return owner;}
-  bool IsCrashed()const{return false;}
+  bool IsCrashed()const{return crashed;}
   bool IsBeingDestroyed()const{return false;}
   Visibility GetVisibility()const{return Visibility::VISIBLE;}
   base::WeakPtr<WebContents> GetWeakPtr(){return {this};}
@@ -253,7 +258,7 @@ struct Owner {
   bool InActiveSpace(Page*)const{return true;}
   bool IsPinnedRegularOwner()const{return regular;}
   bool RegularBrowsingContainerAvailable()const{return regular;}
-  bool RegularPageMounted(Page*)const{return mounted;}
+  bool RegularViewportMounted(Page*)const{return mounted;}
   bool ApplicationQuitPending()const{return false;}
   bool RecentTabsComposition(bool)const{return false;}
   bool ShortcutRecording()const{return recording;}
@@ -350,6 +355,14 @@ int main(){
   Owner replaced;
   replaced.can_reload_sidebar_=[&](auto,auto){++replaced.first.frame.version;return true;};
   assert(!replaced.Dispatch(&sidebar) && !replaced.first.reloads);
+  Owner crashed;
+  crashed.first.crashed=true;
+  assert(!crashed.ReloadPinnedSelectedPage(&crashed.first)); // no renderer dispatch
+  assert(crashed.ReloadPinnedSelectedPage()&&crashed.first.reloads==1);
+  crashed.can_use_page_history_=[&](HWND){++crashed.first.entry;return true;};
+  assert(!crashed.ReloadPinnedSelectedPage()&&crashed.first.reloads==1);
+  crashed.can_use_page_history_=[&](HWND){crashed.first.crashed=false;return true;};
+  assert(!crashed.ReloadPinnedSelectedPage()&&crashed.first.reloads==1);
 }
 """
         start = shortcut.index("std::optional<SidebarReloadInput> sidebar_reload;")

@@ -20,6 +20,7 @@ struct NativeMediaPageClose {
   PrivateWindowKey key;
   base::WeakPtr<views::Widget> widget;
   base::WeakPtr<content::WebContents> page;
+  base::OnceClosure restore_focus;
 };
 struct NativeMediaState {
   std::vector<windows::MediaRecord> files, downloads;
@@ -269,6 +270,24 @@ bool NativeMediaCurrent(bool is_private) const {
   return is_private ? NativePrivateMediaOpen() && PrivateLibraryCurrent()
                     : NativeMediaOpen() && PinnedLibraryCurrent();
 }
+bool CanDismissLegacyMediaFromPage(const MSG& message) const {
+  // A bound shortcut dispatcher has already had its chance. Its refusal
+  // leaves Escape to the editor, menu, preview or IME that owns it.
+  if (shortcut_regular_bound_ || message.message != WM_KEYDOWN ||
+      message.wParam != VK_ESCAPE || (message.lParam & (1L << 30)) ||
+      windows::ShortcutModifiers() || !NativeMediaCurrent(false) ||
+      command_open_ || pinned_recent_ || native_media_.preview ||
+      native_media_.focus_return || native_media_.privacy_preview ||
+      shortcut_composing_ || RecentTabsComposition(false) ||
+      ShortcutRecording() || ApplicationQuitPending() || GetCapture() ||
+      GetForegroundWindow() != host_ || message.hwnd != GetFocus() ||
+      !SamePinnedLibrarySource(pinned_library_->source))
+    return false;
+  const ShortcutRouteKey key{host_};
+  const auto page = ShortcutPage(key);
+  return page && page.get() == pinned_library_->source.page.get() &&
+         ShortcutPageHasFocus(key, *page);
+}
 bool NativeMediaPageClosing(bool is_private) const {
   const auto& close =
       (is_private ? native_private_media_ : native_media_).page_close;
@@ -286,8 +305,8 @@ bool NativeMediaPageClosing(bool is_private) const {
              active() != close->page.get() || !close->page ||
              !IsWorkspacePageAccessible(close->page.get())))
     return false;
-  return !close->page ||
-         (!close->page->IsBeingDestroyed() && !close->page->IsCrashed());
+  return close->page && !close->page->IsBeingDestroyed() &&
+         !close->page->IsCrashed();
 }
 bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
   if (!token)
@@ -299,7 +318,12 @@ bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
         close->context != NativeMediaContext(is_private) ||
         (is_private && close->key != private_key_))
       return false;
+    auto restore = std::move(close->restore_focus);
     close.reset();
+    // Finish the WinUI layout and publish the unblocked viewport first.
+    if (restore)
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::move(restore));
     return true;
   }
   if (is_private
@@ -319,7 +343,9 @@ bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
       is_private ? private_page_->RecentTabsWidget() : renderer_->GetWeakPtr();
   const auto page = is_private ? private_page_->RecentTabsPage()
                                : closing_media_source_->page;
-  if (!widget || widget->IsClosed())
+  // An empty private window can retain the widget after its last tab closes.
+  // No renderer needs a closing lease in that case. WinUI owns empty focus.
+  if (!page || !widget || widget->IsClosed())
     return false;
   const HWND owner = NativeMediaOwner(is_private);
   const HWND viewport = views::HWNDForWidget(widget.get());
@@ -331,7 +357,8 @@ bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
                                NativeMediaContext(is_private),
                                is_private ? private_key_ : PrivateWindowKey{},
                                widget,
-                               page};
+                               page,
+                               {}};
   return true;
 }
 bool NativeMediaFixture() const {
@@ -599,10 +626,10 @@ bool SetNativeMediaModal(bool is_private, bool presented) {
   }
   return true;
 }
-std::optional<PinnedLibrarySource> CaptureNativeMediaFocus(bool is_private) {
-  if (!is_private)
-    return CapturePinnedLibrarySource();
-  if (!NativeMediaCurrent(true))
+std::optional<PinnedLibrarySource> CapturePrivateLibraryFocus() {
+  // Downloads holds the viewport disabled. PrivateLibraryCurrent validates
+  // its retained document, whereas Media follows the live selection.
+  if (!private_media_ || !private_media_->open || !PrivateLibraryCurrent())
     return std::nullopt;
   const auto page = private_page_->RecentTabsPage();
   const auto widget = private_page_->RecentTabsWidget();
@@ -622,6 +649,11 @@ std::optional<PinnedLibrarySource> CaptureNativeMediaFocus(bool is_private) {
                              {},
                              {},
                              IsWindowEnabled(viewport) != FALSE};
+}
+std::optional<PinnedLibrarySource> CaptureNativeMediaFocus(bool is_private) {
+  if (!is_private)
+    return CapturePinnedLibrarySource();
+  return NativePrivateMediaOpen() ? CapturePrivateLibraryFocus() : std::nullopt;
 }
 bool NativeMediaFocusCurrent(bool is_private,
                              const NativeMediaFocusReturn& saved) const {

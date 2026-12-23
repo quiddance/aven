@@ -28,6 +28,8 @@
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+#include "content/browser/renderer_host/page_lifecycle_state_manager.h"
+#include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/eye_dropper.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -432,6 +434,53 @@ inline void ExtensionPanel::OnVisibilityChanged(
   if (visibility == content::Visibility::HIDDEN && widget_)
     widget_->Close();
 }
+// This state belongs to the opener document, never the window or child.
+// Keep a dispatch timestamp even after cancellation to reject a late reply.
+struct MeetingVisit {
+  std::optional<base::TimeTicks> waiting_until;
+  std::optional<base::TimeTicks> sent;
+  bool pending = false;
+  bool background = false;
+  bool blurred = false;
+
+  bool Active() const {
+    return waiting_until || pending || background || blurred;
+  }
+  bool Live() const {
+    return pending && sent && *sent + base::Seconds(3) > base::TimeTicks::Now();
+  }
+
+  void SetBackground(content::WebContents* page, bool away);
+  void Cancel(content::WebContents* page) {
+    waiting_until.reset();
+    pending = false;
+    SetBackground(page, false);
+  }
+};
+
+// The Aura view may remain visible when the user switches applications.
+// Signal occlusion to the renderer without hiding its live surface or
+// overriding Chromium's visible-capture requirement.
+inline void MeetingVisit::SetBackground(content::WebContents* page, bool away) {
+  if (!away && !background)
+    return;
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!frame || !frame->IsActive())
+    return;
+  auto* contents = static_cast<content::WebContentsImpl*>(page);
+  auto* view =
+      static_cast<content::RenderViewHostImpl*>(frame->GetRenderViewHost());
+  const auto actual = contents->GetPageVisibilityState();
+  using Visibility = blink::mojom::PageVisibilityState;
+  if (away && !contents->IsBeingVisiblyCaptured()) {
+    background = true;
+    if (actual == Visibility::kVisible)
+      view->SetFrameTreeVisibility(Visibility::kHiddenButPainting);
+  } else if (std::exchange(background, false)) {
+    view->SetFrameTreeVisibility(actual);
+  }
+}
+
 // Track players from page creation, including silent video and streams that
 // don't publish a Media Session. A meeting must opt in to its own action.
 struct VideoRequest {
@@ -465,7 +514,18 @@ class Players final : public content::WebContentsObserver,
   std::optional<PictureSession> automatic;
   std::optional<PictureSession> exit;
   std::optional<content::MediaPlayerId> video;
-  bool HasSource() const { return !playback.empty() || video_picture; }
+  MeetingVisit visit;
+  base::OneShotTimer meeting_timer;
+  bool HasSource() const {
+    return !playback.empty() || video_picture || !peers_.empty() ||
+           visit.Active() || automatic ||
+           web_contents()->HasPictureInPictureDocument() ||
+           HasCallControls(web_contents());
+  }
+  void WakeMeeting(base::TimeDelta delay) {
+    meeting_timer.Start(FROM_HERE, delay, this, &Players::Notify);
+  }
+  void OnVisibilityChanged(content::Visibility) override;
 
   void DidStartNavigation(content::NavigationHandle* navigation) override;
   void MediaMutedStatusChanged(const content::MediaPlayerId&, bool) override;
@@ -503,7 +563,8 @@ class Players final : public content::WebContentsObserver,
   void RenderFrameDeleted(content::RenderFrameHost* frame) override;
   void PrimaryPageChanged(content::Page&) override;
   bool meeting() const {
-    return IsMediaMeeting(web_contents(), playback.playing(), peers_);
+    return IsMediaMeeting(web_contents(), playback.playing(), peers_,
+                          MeetingDetection::kIncludeQuietCalls);
   }
   bool Eligible() const {
     return playback.MediaKind(web_contents(), meeting()) !=
@@ -536,8 +597,12 @@ inline Players::Players(content::WebContents* page)
     : content::WebContentsObserver(page),
       content::WebContentsUserData<Players>(*page) {}
 inline void Players::DidStartNavigation(content::NavigationHandle* navigation) {
-  if (request && navigation->IsInPrimaryMainFrame())
+  if (!navigation->IsInPrimaryMainFrame())
+    return;
+  if (request)
     request->Cancel();
+  visit.Cancel(web_contents());
+  meeting_timer.Stop();
 }
 inline void Players::MediaStartedPlaying(const MediaPlayerInfo& info,
                                          const content::MediaPlayerId& id) {
@@ -564,10 +629,16 @@ inline void Players::MediaMutedStatusChanged(const content::MediaPlayerId& id,
   playback.Mute(id, muted);
   Notify();
 }
+inline void Players::OnVisibilityChanged(content::Visibility) {
+  if (visit.Active())
+    Notify();
+}
 inline void Players::MediaPictureInPictureChanged(bool floating) {
-  if (!floating && video_picture) {
+  if (!floating) {
     automatic.reset();
     dismissed_picture = away;
+  }
+  if (!floating && video_picture) {
     // Chromium closes before synchronously activating the video source for
     // Return to Tab. Never extend that permission to a later task or a call.
     returning = true;
@@ -637,6 +708,8 @@ inline void Players::PrimaryPageChanged(content::Page&) {
   Reset();
 }
 inline void Players::Reset() {
+  meeting_timer.Stop();
+  visit = {};
   peers_.clear();
   playback = {};
   away = true;
@@ -689,19 +762,26 @@ struct PictureTarget {
       return false;
     if (exit)
       return exit->Exit();
+    // Both Page Actions routes are trusted foreground commands, including
+    // ordinary video after a call ended on this same document.
+    if (auto* players = Players::FromWebContents(page)) {
+      players->visit.Cancel(page);
+      players->visit.sent.reset();
+    }
     if (video)
       return EnterPlayingVideo(page, *video);
-    auto* session = PictureHandler(page);
+    auto* session = MeetingPictureHandler(page, false);
     if (!session)
       return false;
-    session->EnterPictureInPicture();
+    DispatchMeetingPicture(session, false);
     return true;
   }
 };
 
 inline PictureTarget Media(content::WebContents* page,
                            PageToolState& state,
-                           uint64_t token) {
+                           uint64_t token,
+                           bool allow_document_picture) {
   PictureTarget target;
   target.token = token;
   state.picture =
@@ -715,6 +795,10 @@ inline PictureTarget Media(content::WebContents* page,
   if (!players)
     return target;
   state.meeting = players->meeting();
+  // Pinned private contexts forbid renderer-created windows. Video PiP
+  // has a separate controller and remains available.
+  if (state.meeting && !allow_document_picture)
+    return target;
   if (!state.meeting)
     target.video = players->Video();
   auto* session = PictureHandler(page);

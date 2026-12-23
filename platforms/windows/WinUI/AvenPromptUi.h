@@ -7,9 +7,25 @@ struct PromptSession {
   CheckBox grant{nullptr};
   bool cancelled = false;
   Microsoft::UI::Dispatching::DispatcherQueueTimer consent_delay{nullptr};
+  bool local_form = false;
 };
 
 std::map<void*, PromptSession> active_prompts;
+
+// A resize can ask for a fresh page layout beneath the modal. Only admit
+// this exact panel for paint. History, input and other popups remain blocked.
+bool OwnsLocalFormPopup(HWND owner,
+                        const XamlRoot& root,
+                        const UIElement& child) {
+  for (const auto& [token, session] : active_prompts) {
+    if (session.local_form && !session.cancelled &&
+        session.source.window == owner && session.overlay->root == root &&
+        session.overlay->panel == child &&
+        ApplicationQuitRoot(session.source) == root)
+      return true;
+  }
+  return false;
+}
 
 void FinishPrompt(void* token, bool accepted) noexcept {
   auto item = active_prompts.extract(token);
@@ -47,9 +63,14 @@ bool ShowPrompt(ShortcutRouteKey source,
                 bool offer_hosts,
                 void* token,
                 PromptReply reply) noexcept {
-  if (kind != PromptKind::kExtensionConsent || source.scope != 0 || !cancel ||
-      initial || length || !token || !reply || !title || !message || !accept ||
-      !*accept || !*cancel || active_prompts.contains(token) ||
+  const bool destructive =
+      kind == PromptKind::kDestructive && !offer_hosts && !origin;
+  const bool local_form = kind == PromptKind::kFormSave && origin && *origin &&
+                          !offer_hosts && count;
+  if ((!destructive && !local_form && kind != PromptKind::kExtensionConsent) ||
+      source.scope != 0 || !cancel || initial || length || !token || !reply ||
+      !title || !message || !accept || !*accept || !*cancel ||
+      active_prompts.contains(token) ||
       application_quit_dialogs.contains(source.context))
     return false;
   try {
@@ -69,7 +90,7 @@ bool ShowPrompt(ShortcutRouteKey source,
     body.Spacing(12);
     if (count) {
       ScrollViewer scroll;
-      scroll.MaxHeight(132);
+      scroll.MaxHeight(local_form ? 248 : 132);
       scroll.HorizontalScrollMode(ScrollMode::Disabled);
       scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
       scroll.Content(
@@ -85,7 +106,8 @@ bool ShowPrompt(ShortcutRouteKey source,
     }
     sheet.Content(body);
     winui::AvenPrompt::Apply(sheet, kind, false, origin);
-    winui::AvenPrompt::FocusOverlay(sheet);
+    winui::AvenPrompt::FocusOverlay(sheet, nullptr,
+                                    local_form ? source.window : nullptr);
     auto overlay = std::make_shared<ApplicationQuitDialog>(
         PreparedCloseKey{}, sheet, source.window, root);
     // Wait until the sheet is visible before starting the click-through guard.
@@ -98,8 +120,8 @@ bool ShowPrompt(ShortcutRouteKey source,
         dialog.IsPrimaryButtonEnabled(true);
     });
     sheet.Opened([delay](auto&&, auto&&) { delay.Start(); });
-    active_prompts.emplace(
-        token, PromptSession{overlay, source, reply, grant, false, delay});
+    active_prompts.emplace(token, PromptSession{overlay, source, reply, grant,
+                                                false, delay, local_form});
     application_quit_dialogs.emplace(source.context, overlay);
     auto operation = overlay->Show();
     operation.Completed([token](auto const& done, auto status) {
@@ -119,7 +141,7 @@ bool ShowPrompt(ShortcutRouteKey source,
   }
 }
 
-// A programmatic close cannot authorize an extension.
+// A programmatic close cannot authorize a request.
 void EndPrompt(void* token, bool /*approved*/) noexcept {
   auto found = active_prompts.find(token);
   if (found == active_prompts.end())

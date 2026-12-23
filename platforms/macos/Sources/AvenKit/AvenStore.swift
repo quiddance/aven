@@ -748,7 +748,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             selectedTab: selectedTab?.id, commandBarOpen: commandBarPresented, library: librarySection,
             findOpen: findPresented, canAddSplit: canAddSplit, canControlSplit: canControlSplit,
             hasLivePage: selectedPage != nil)
-        switch session.command(command, in: sessionWindowID, context: context) {
+        let archiveProfiles =
+            command == .clearArchive ? Set(workspace.profiles.map(\.id).filter(isProfileAccessible)) : nil
+        switch session.command(
+            command, in: sessionWindowID, context: context, accessibleArchiveProfiles: archiveProfiles
+        ) {
         case .none: break
         case .persist: persist()
         case .selectTab(let id): selectFromShortcut(id)
@@ -1722,8 +1726,12 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
         // Only a tab-backed meeting can supply the Space for a standalone child.
         let openerID = UUID(uuidString: openerIdentifier)
-        let fromPiP = page.openedFromPictureInPicture == true && openerID.flatMap { tab($0) } != nil
-        if !fromPiP, auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
+        let presentation = RendererTabPresentation(
+            foreground: foreground, fromPictureInPicture: page.openedFromPictureInPicture == true,
+            hasTabOpener: openerID.flatMap { tab($0) } != nil)
+        if presentation != .pictureInPicture, auxiliaryPageCreated?(page, profileID, openerIdentifier) == true {
+            return
+        }
         guard let id = UUID(uuidString: page.identifier) else { engine?.closePage(page.identifier); return }
         let adoption = applyWorkspace {
             $0.adoptRendererTab(
@@ -1740,11 +1748,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 session.recordOpener(forTab: id, opener: opener, in: sessionWindowID)
             }
             engineOwner.pages[id] = page
-            if fromPiP {
-                // Select directly across Spaces. Showing the call first would exit automatic PiP.
+            if presentation == .pictureInPicture {
                 librarySection = nil
                 pageRequestedActivation(page.identifier)
-            } else if foreground {
+            } else if presentation.selectsTab {
                 selectSpace(spaceID)
                 selectTab(id)
             } else {

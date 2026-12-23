@@ -146,6 +146,21 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
+        # Share the trusted web anchor target and forward the actual PiP
+        # source. The host's floating-widget changes are gated by IS_MAC.
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch", client / "chromium/meeting_link.patch"],
+            include=(
+                "chrome/browser/ui/views/picture_in_picture/document_pip_host.cc",
+                "chrome/browser/ui/views/picture_in_picture/document_pip_host.h",
+                "third_party/blink/renderer/core/html/html_anchor_element.cc",
+            ),
+        )
+        # Independently stage the renderer hook on existing desktop checkouts.
+        apply_patch_series(chromium, [client / "chromium/network_error_page.patch"])
+        # This integration also upgrades trees with password_prompts already applied.
+        apply_patch_series(chromium, [client / "chromium/local_form_offers.patch"])
         # Keep shared component patches independently upgradable on an
         # existing Windows checkout with the media hook already applied.
         apply_patch_series(
@@ -204,7 +219,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         copy_if_changed(
             DESKTOP / "prototype/content_blocking_core_bridge.h", overlay / "content_blocking_core_bridge.h"
         )
-        for name in ("aven_youtube_player.h", "aven_youtube_player_script.inc"):
+        for name in ("aven_error_page.h", "aven_youtube_player.h", "aven_youtube_player_script.inc"):
             copy_if_changed(PLATFORMS / "macos/chromium/embedder" / name, overlay / name)
         target = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
         blocker = PLATFORMS.parent / ".local/adblock-target" / target / "release/aven_adblock.dll"

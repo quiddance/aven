@@ -119,6 +119,88 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testClearArchiveRequiresRegularOwnerAndDoesNotMutateOnRequest() throws {
+        try withWorkspace { owner, _ in
+            XCTAssertEqual(
+                edit(owner, token: try catalog(owner).token, command: .clearArchive, key: "k", modifiers: control), 0)
+            let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+            for scope in DesktopShortcutScope.allCases {
+                XCTAssertEqual(desktopWindowsShortcuts(nil, scope: scope)[.clearArchive], [])
+                XCTAssertEqual(
+                    desktopWindowsShortcuts(overrides, scope: scope)[.clearArchive],
+                    scope == .regular ? [ShortcutBinding("k", modifiers: control)] : [])
+            }
+            func intent(flags: Int32 = 0, library: Int32 = -1, isPrivate: Bool = false) throws -> String? {
+                let workspace = try XCTUnwrap(owner.snapshot)
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "clearArchive",
+                        selected: workspace.spaces[0].selectedTabID?.uuidString ?? "",
+                        flags: flags, library: library, isPrivate: isPrivate)
+                else { return nil }
+                defer { text.deallocate() }
+                let object = try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+                return object?["kind"] as? String
+            }
+            XCTAssertNil(try intent())
+            let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://closed.test/")))
+            try owner.mutate {
+                $0.archivedTabs = [ArchivedTab(tab: tab, spaceID: $0.spaces[0].id, profileID: $0.profiles[0].id)]
+            }
+            let before = owner.rawSnapshot
+            XCTAssertEqual(try intent(), "clearArchive")
+            XCTAssertEqual(try intent(library: 3), "clearArchive")
+            XCTAssertNil(try intent(library: 0))
+            XCTAssertNil(try intent(flags: 1))
+            XCTAssertNil(try intent(isPrivate: true))
+            XCTAssertEqual(owner.rawSnapshot, before)
+        }
+    }
+
+    func testClearArchiveCommitsAllProfilesOnlyAtExpectedRevision() throws {
+        try withWorkspace { owner, path in
+            let primary = try XCTUnwrap(owner.rawSnapshot?.profiles.first)
+            let space = try XCTUnwrap(owner.rawSnapshot?.spaces.first?.id)
+            let other = AvenProfile(name: "Other")
+            let url = try XCTUnwrap(URL(string: "https://archive.example.test/"))
+            let first = ArchivedTab(tab: AvenTab(url: url), spaceID: space, profileID: primary.id)
+            let second = ArchivedTab(tab: AvenTab(url: url), spaceID: space, profileID: other.id)
+            var pin = AvenTab(url: url)
+            pin.pinned = true
+            pin.pinnedURL = url
+            let navigation = try XCTUnwrap(
+                TabNavigation(snapshot: [
+                    "urls": ["https://archive.example.test/before", url.absoluteString], "selectedIndex": 1,
+                ]))
+            try owner.mutate {
+                $0.profiles.append(other)
+                $0.spaces[0].tabs = [pin]
+                $0.spaces[0].selectedTabID = pin.id
+                $0.archivedTabs = [first]
+                $0.tabNavigation = [pin.id: navigation, first.tab.id: navigation]
+            }
+            func clear(_ revision: UInt64) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: revision, operation: .clearArchive, space: space,
+                    row: nil, target: nil, text: "")
+            }
+            XCTAssertEqual(DesktopSpacesManagerOperation.replaceWebsiteProfile.rawValue, 21)
+            XCTAssertEqual(DesktopSpacesManagerOperation.clearArchive.rawValue, 22)
+            let stale = owner.revision
+            try owner.mutate { $0.archivedTabs?.append(second) }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertThrowsError(try clear(stale))
+            XCTAssertEqual(owner.rawSnapshot, before)
+            try clear(owner.revision)
+            let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: path))
+            XCTAssertTrue((saved.archivedTabs ?? []).isEmpty)
+            XCTAssertEqual(saved.spaces, before.spaces)
+            XCTAssertEqual(saved.profiles, before.profiles)
+            XCTAssertEqual(saved.tabNavigation, [pin.id: navigation])
+            XCTAssertThrowsError(try clear(owner.revision))
+        }
+    }
+
     func testSharePageUsesTheSelectedLiveTabAndAssignedBinding() throws {
         let binding = ShortcutBinding("k", modifiers: control)
         try withWorkspace { owner, _ in

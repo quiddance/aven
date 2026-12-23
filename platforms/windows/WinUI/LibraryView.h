@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <ctime>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -33,7 +34,10 @@
 #include "../chromium/pinned_library_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "MediaPanel.h"
+#include "RelativeAge.h"
+#include "SidebarIcons.h"
 #include "SpacesManager.h"
+#include "SpaceSwipe.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -94,11 +98,10 @@ class LibraryView {
     KeyboardAccelerator escape;
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
-      if (!open())
+      if (!open() || composing() || FolderEditor())
         return;
       args.Handled(true);
-      if (!spaces_manager_.DismissModal() && !DismissMediaPreview())
-        Dismiss();
+      Dismiss();
     });
     root_.KeyboardAccelerators().Append(escape);
     while (root_.ColumnDefinitions().Size()) {
@@ -225,6 +228,10 @@ class LibraryView {
 
   bool open() const { return open_; }
   LibrarySection section() const { return section_; }
+  void FocusAfterOwnerLayout(LibrarySection section) {
+    if (open() && section_ == section && !composing())
+      FocusSearchWhenReady();
+  }
   bool RequestShortcutSection(LibrarySection section) {
     if (!open() || !rail_action_)
       return false;
@@ -251,6 +258,72 @@ class LibraryView {
     return media_close_accepted_ ||
            (open_ && (!media_open() || media_panel_.previewing()));
   }
+  void BindSwipeBack(std::function<double()> width,
+                     std::function<void()> accepted = {},
+                     std::function<void(bool)> preview = {}) {
+    return_preview_ = std::move(preview);
+    return_width_ = std::move(width);
+    return_accepted_ = std::move(accepted);
+    const auto life = std::weak_ptr<int>(lifetime_);
+    root_.AddHandler(
+        UIElement::PointerWheelChangedEvent(),
+        box_value(Input::PointerEventHandler(
+            [this, life](auto&&, const Input::PointerRoutedEventArgs& args) {
+              if (!life.expired())
+                TrackReturn(args);
+            })),
+        true);
+    root_.AddHandler(
+        UIElement::PointerPressedEvent(),
+        box_value(Input::PointerEventHandler([this, life](auto&&, auto&&) {
+          if (!life.expired())
+            CancelReturn();
+        })),
+        true);
+    root_.PreviewKeyDown(
+        [this, life](auto&&, const Input::KeyRoutedEventArgs& args) {
+          if (!life.expired() && !FolderEditor() && CancelReturn() &&
+              args.Key() == Windows::System::VirtualKey::Escape)
+            args.Handled(true);
+        });
+  }
+
+  bool CancelReturn(bool animate = false, bool interrupted = true) {
+    if (!return_swipe_)
+      return false;
+    StopReturn(interrupted);
+    if (open_) {
+      if (animate && root_.Opacity() < 1)
+        PresentMotion(root_.Opacity(), panel_.Width(), true, BrowserOpacity());
+      else
+        SettleMotion(false);
+    }
+    return true;
+  }
+
+  double DownloadsWidth(double width) const {
+    return media_action_ ? std::min(540.0, std::max(280.0, width - 240.0))
+                         : StandardWidth(width);
+  }
+
+  static Microsoft::UI::Xaml::Media::Animation::Storyboard
+  DrawerReturn(const Border& cue, const Grid& browser, double sidebar) {
+    Microsoft::UI::Xaml::Media::Animation::Storyboard motion;
+    auto size = LayoutAnimation(cue, L"Width", cue.Width(), sidebar);
+    size.EnableDependentAnimation(true);
+    motion.Children().Append(size);
+    motion.Children().Append(
+        LayoutAnimation(cue, L"Opacity", cue.Opacity(), 0));
+    motion.Children().Append(
+        LayoutAnimation(browser, L"Opacity", browser.Opacity(), 1));
+    return motion;
+  }
+
+  bool CanSwipeBack() const {
+    return open_ && !composing_ && spaces_manager_.CanSwipeBack() &&
+           !media_resize_start_ && !media_panel_.previewing() && !motion_ &&
+           !section_motion_;
+  }
   bool DismissMediaPreview() { return media_panel_.DismissPreview(); }
   bool OwnsMediaPreviewPopup(const UIElement& child) const {
     return media_panel_.OwnsPreviewPopup(child);
@@ -262,12 +335,16 @@ class LibraryView {
     return {fraction * (80 + panel_.Width() + 6) + (1 - fraction) * left,
             (1 - fraction) * right};
   }
+  using IdleSplitPopup =
+      std::function<bool(HWND, const Controls::Primitives::Popup&)>;
   void BindMediaPanel(HWND owner,
                       void* context,
                       MediaPanelCallback action,
-                      std::function<void()> layout) {
+                      std::function<void()> layout,
+                      IdleSplitPopup idle_split = {}) {
     media_panel_.Bind(owner, context, action);
     media_layout_ = std::move(layout);
+    idle_split_popup_ = std::move(idle_split);
     UpdateRail();
   }
   bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
@@ -288,6 +365,12 @@ class LibraryView {
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
   }
+  const FolderPreview* FolderEditor() const {
+    return open() && section_ == LibrarySection::kSpaces
+               ? spaces_manager_.FolderEditor()
+               : nullptr;
+  }
+  bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
   void AppendWebsiteProfile(const MenuFlyout& menu,
@@ -309,6 +392,18 @@ class LibraryView {
   }
   Grid LockedSpaceRoot() const { return spaces_manager_.LockedRoot(); }
   void FocusLockedSpace() { spaces_manager_.FocusLockedSpace(); }
+  bool CanPreview(const std::string& id) const {
+    return spaces_manager_.CanPreview(id);
+  }
+
+  const SpaceStyleDisplay* SwipeTheme(const std::string& id) const {
+    return spaces_manager_.SwipeTheme(id);
+  }
+
+  UIElement PreviewSpace(const std::string& id, const SidebarSpaces& source) {
+    return spaces_manager_.PreviewSpace(id, source);
+  }
+
   std::vector<std::string> LockedSpaces() const {
     return spaces_manager_.LockedSpaces();
   }
@@ -435,7 +530,17 @@ class LibraryView {
     for (const auto& visual : visuals)
       browser_visuals_.push_back({make_weak(visual), visual.Visibility()});
   }
+
+  void UpdateBrowsingVisibility(const UIElement& element) {
+    for (auto& visual : browser_visuals_) {
+      if (visual.element.get() == element)
+        visual.visibility = element.Visibility();
+    }
+  }
   bool downloads_open() const { return open() && downloads_; }
+  bool archive_restoring() const {
+    return open() && section_ == LibrarySection::kArchive && archive_restoring_;
+  }
 
   void Bind(void* context, ArchiveActionCallback action) {
     context_ = context;
@@ -461,7 +566,8 @@ class LibraryView {
   bool Open(bool downloads = false,
             double sidebar_width = 0,
             HWND owner = nullptr,
-            std::optional<LibrarySection> initial = {}) {
+            std::optional<LibrarySection> initial = {},
+            double progress = 0) {
     const auto life = std::weak_ptr<int>(lifetime_);
     struct Preparation {
       LibraryView& library;
@@ -475,13 +581,13 @@ class LibraryView {
     const Preparation preparation{*this, life};
     focus_owner_ = owner ? owner : media_owner_;
     const bool was_presented = root_.Visibility() == Visibility::Visible;
-    const double from = was_presented ? root_.Opacity() : 0;
+    const double from = was_presented ? root_.Opacity() : progress;
     const bool media =
         initial == LibrarySection::kMedia && media_panel_.bound();
     const double width = was_presented
                              ? panel_.Width()
                              : std::max(0.0, sidebar_width - (media ? 86 : 80));
-    const double browser_from = was_presented ? BrowserOpacity() : 1;
+    const double browser_from = was_presented ? BrowserOpacity() : 1 - progress;
     if (!was_presented) {
       for (auto& visual : browser_visuals_) {
         if (const auto element = visual.element.get())
@@ -522,7 +628,11 @@ class LibraryView {
         return !life.expired() && open_;
       }
     }
-    PresentMotion(from, width, true, browser_from);
+    const double start =
+        !was_presented && downloads && progress > 0
+            ? SpaceSwipe::DrawerWidth(sidebar_width, pane_width_, progress)
+            : width;
+    PresentMotion(from, start, true, browser_from);
     FocusSearchWhenReady();
     return !life.expired() && open_;
   }
@@ -546,7 +656,25 @@ class LibraryView {
     }
   }
 
+  bool UpdateDownloadsQuery(const wchar_t* query) {
+    if (!open() || section_ != LibrarySection::kDownloads || composing() ||
+        !search_.IsLoaded() || !query)
+      return false;
+    if (search_.Text() != query) {
+      // This is a filter publication, not a user edit or rail selection.
+      // Do not request focus or replay the change into the native adapter.
+      last_search_text_ = query;
+      search_.Text(query);
+      ++media_revision_;
+      rows_.Children().Clear();
+      ClearPreview();
+      SetStatus(L"Loading downloads…");
+    }
+    return true;
+  }
+
   void SelectSection(LibrarySection section, const wchar_t* query) {
+    CancelReturn();
     const auto life = std::weak_ptr<int>(lifetime_);
     const hstring requested_query(query);
     const bool changed = section_ != section;
@@ -569,6 +697,8 @@ class LibraryView {
   }
 
   void Dismiss() {
+    if (!open() || composing() || DismissSpacesModal() || DismissMediaPreview())
+      return;
     if (open() && section_ == LibrarySection::kSpaces) {
       if (download_action_)
         download_action_(download_context_, DownloadLibraryAction::kClose, L"");
@@ -607,6 +737,8 @@ class LibraryView {
     RestoreBrowsingInput();
     composing_ = false;
     spaces_manager_.DismissForms();
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     ++media_revision_;
     SetInput(false);
@@ -634,14 +766,15 @@ class LibraryView {
         section_ == LibrarySection::kSpaces && spaces_manager_.bound() ? width
         : section_ == LibrarySection::kMedia && media_panel_.bound()
             ? std::min(media_width_, std::max(240.0, width - 286.0))
-        : downloads_ && media_action_
-            ? std::min(540.0, std::max(280.0, width - 240.0))
-            : std::min(540.0, compact ? width : std::max(360.0, width - 280));
+        : downloads_ ? DownloadsWidth(width)
+                     : StandardWidth(width);
     const double next_pane = std::max(0.0, pane - 80);
     const bool changed_pane = next_pane != pane_width_;
     const double from = root_.Opacity(), previous = panel_.Width();
     const double browser_from = BrowserOpacity();
     pane_width_ = next_pane;
+    if (return_swipe_ && (geometry || changed_pane))
+      CancelReturn();
     if (geometry && (motion_ || section_motion_ || outgoing_motion_)) {
       SettleMotion();
     } else if (changed_pane && open_ && !media_resize_start_) {
@@ -649,7 +782,8 @@ class LibraryView {
       PresentMotion(from, previous, true, browser_from);
     }
     archive_column_.Width({1, GridUnitType::Auto});
-    panel_.Width(pane_width_);
+    if (!return_swipe_)
+      panel_.Width(pane_width_);
     if (MediaPresented()) {
       root_.HorizontalAlignment(HorizontalAlignment::Left);
       root_.Width(80 + panel_.Width() + 6);
@@ -672,12 +806,27 @@ class LibraryView {
     media_grid_.MaximumRowsOrColumns(tile_columns_);
   }
 
+  void AnnounceArchiveResults(const std::wstring& status) {
+    Automation::AutomationProperties::SetItemStatus(list_, status);
+    using namespace Automation::Peers;
+    auto peer = FrameworkElementAutomationPeer::FromElement(list_);
+    if (!peer)
+      peer = FrameworkElementAutomationPeer::CreatePeerForElement(list_);
+    if (peer)
+      peer.RaiseNotificationEvent(AutomationNotificationKind::Other,
+                                  AutomationNotificationProcessing::MostRecent,
+                                  status, L"Aven.ArchiveCount");
+  }
+
   void Update(const ArchiveRowDisplay* rows,
               size_t count,
               const wchar_t* message,
-              bool restoring) {
+              bool restoring,
+              const SidebarFaviconDisplay* icons = nullptr,
+              const double* closed = nullptr) {
     if (!open() || downloads_)
       return;
+    archive_restoring_ = restoring;
     const auto revision = ++archive_rows_revision_;
     const std::wstring_view status(message);
     const bool empty =
@@ -691,7 +840,13 @@ class LibraryView {
             .try_as<Button>();
     const auto focused_id =
         focused ? unbox_value_or<hstring>(focused.Tag(), hstring()) : hstring();
+    archive_icons_.Clear();
     rows_.Children().Clear();
+    const auto result =
+        !empty && !status.empty()
+            ? std::wstring(status)
+            : std::to_wstring(count) +
+                  (count == 1 ? L" archived tab" : L" archived tabs");
     if (!count) {
       const bool searching = !search_.Text().empty();
       if (empty) {
@@ -707,8 +862,19 @@ class LibraryView {
         list_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         rows_.Children().Append(message);
       }
+      if (!focused_id.empty())
+        search_.Focus(FocusState::Programmatic);
+      AnnounceArchiveResults(result);
       return;
     }
+    if (icons) {
+      size_t index = 0;
+      archive_icons_.Replace({icons, count}, [&](const auto& image) {
+        return !image.live_size && !image.tab_token &&
+               to_string(hstring(rows[index++].id)) == image.id;
+      });
+    }
+    Button restore_focus{nullptr};
     for (size_t i = 0; i < count; ++i) {
       const auto& row = rows[i];
       const std::wstring title = row.title;
@@ -733,21 +899,23 @@ class LibraryView {
       ColumnDefinition trailing;
       trailing.Width({1, GridUnitType::Auto});
       item.ColumnDefinitions().Append(trailing);
-      auto globe = Glyph(L"\uE774", 14);
-      globe.Foreground(style_.secondary());
-      globe.VerticalAlignment(VerticalAlignment::Center);
-      item.Children().Append(globe);
+      auto symbol = archive_icons_.Make(to_string(hstring(row.id)), 0, 0, {},
+                                        16, style_.secondary());
+      symbol.VerticalAlignment(VerticalAlignment::Center);
+      item.Children().Append(symbol);
       StackPanel content;
       content.Spacing(3);
       content.Children().Append(Label(row.title, 13, false));
       std::wstring detail = row.origin;
-      if (*row.date) {
+      const auto age = closed ? RelativeAge(closed[i]) : std::wstring(row.date);
+      if (!age.empty()) {
         if (!detail.empty())
           detail.append(L"  ·  ");
-        detail.append(row.date);
+        detail.append(age);
       }
       if (!row.enabled)
         detail.append(detail.empty() ? L"Unavailable" : L"  ·  Unavailable");
+      Automation::AutomationProperties::SetItemStatus(button, detail);
       content.Children().Append(Label(detail.c_str(), 11, true));
       Grid::SetColumn(content, 1);
       item.Children().Append(content);
@@ -767,10 +935,13 @@ class LibraryView {
       });
       rows_.Children().Append(button);
       if (row.enabled && !restoring && focused_id == row.id)
-        button.Focus(FocusState::Programmatic);
+        restore_focus = button;
     }
-    if (restoring)
+    if (restore_focus)
+      restore_focus.Focus(FocusState::Programmatic);
+    else if (restoring || !focused_id.empty())
       search_.Focus(FocusState::Programmatic);
+    AnnounceArchiveResults(result);
   }
 
   void UpdateDownloads(const CompletedDownloadDisplay* rows,
@@ -1214,6 +1385,121 @@ class LibraryView {
   }
 
  private:
+  static double StandardWidth(double width) {
+    return std::min(540.0, width < 620 ? width : std::max(360.0, width - 280));
+  }
+
+  void StopReturn(bool interrupted = true) {
+    if (return_swipe_)
+      return_axis_.Finish(interrupted);
+    if (return_swipe_ && return_preview_)
+      return_preview_(false);
+    return_swipe_.reset();
+    if (return_timer_) {
+      return_timer_.Stop();
+      return_timer_ = nullptr;
+    }
+  }
+
+  void TrackReturn(const Input::PointerRoutedEventArgs& args) {
+    const auto point = args.GetCurrentPoint(root_);
+    const bool across = point.Properties().IsHorizontalMouseWheel();
+    const int delta = point.Properties().MouseWheelDelta();
+    const auto now = SpaceSwipe::Clock::now();
+    const double width = return_width_();
+    if (args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None ||
+        !CanSwipeBack() || width <= 0) {
+      return_axis_.Reject(now);
+      CancelReturn();
+      return;
+    }
+    if (!return_axis_.Accept(across, delta, now, return_swipe_.has_value())) {
+      if (return_axis_.blocked)
+        CancelReturn();
+      else if (return_swipe_)
+        args.Handled(true);
+      return;
+    }
+    if (!return_swipe_) {
+      // Leave nested horizontal scrolling (particularly the Spaces manager)
+      // and text selection with the controls that own the pointer.
+      for (auto node = args.OriginalSource().try_as<DependencyObject>();
+           node && node != root_;
+           node = Media::VisualTreeHelper::GetParent(node)) {
+        const auto scroll = node.try_as<ScrollViewer>();
+        if (node.try_as<TextBox>() ||
+            (scroll && scroll.HorizontalScrollMode() != ScrollMode::Disabled &&
+             scroll.ScrollableWidth() > 0)) {
+          return_axis_.Reject(now);
+          return;
+        }
+      }
+      if (delta <= 0)
+        return;
+      return_timer_ = root_.DispatcherQueue().CreateTimer();
+      return_timer_.IsRepeating(false);
+      return_timer_.Interval(SpaceSwipe::idle);
+      return_timer_.Tick([this, life = std::weak_ptr<int>(lifetime_),
+                          section = section_](const auto& timer, auto&&) {
+        if (life.expired() || timer != return_timer_ || !return_swipe_)
+          return;
+        const double width = return_width_();
+        if (section != section_ || !CanSwipeBack() || width <= 0 ||
+            !return_swipe_->ShouldCommit(return_sample_)) {
+          CancelReturn(true, false);
+          return;
+        }
+        // Keep the tracked width through an owner's temporary sidebar
+        // reveal. Its layout pass still belongs to this gesture.
+        if (return_accepted_)
+          return_accepted_();
+        if (life.expired() || !open_ || !return_swipe_)
+          return;
+        StopReturn(false);
+        if (return_accepted_)
+          closed_pane_width_ = std::max(0.0, width - 80);
+        Dismiss();
+        // A declined close must not leave a partly hidden Library.
+        if (!life.expired() && open_ && !motion_)
+          SettleMotion(false);
+      });
+      return_swipe_.emplace(SpaceSwipe{{}, width});
+    }
+    args.Handled(true);
+    if (!across || return_swipe_->AtLimit(delta))
+      return;
+    return_sample_ = now;
+    return_swipe_->Track(delta, now);
+    if (return_swipe_->distance <= 0) {
+      CancelReturn(false, false);
+      return;
+    }
+    return_timer_.Stop();
+    return_timer_.Start();
+    if (!SidebarAnimationsEnabled())
+      return;
+    if (return_preview_)
+      return_preview_(true);
+    const double progress = return_swipe_->Progress();
+    root_.Opacity(1 - progress);
+    panel_.Width(SpaceSwipe::DrawerWidth(width, pane_width_, 1 - progress));
+    for (const auto& visual : browser_visuals_) {
+      if (const auto element = visual.element.get()) {
+        element.Visibility(visual.visibility);
+        element.Opacity(progress);
+      }
+    }
+    MaskBrowsing();
+  }
+
+  std::function<double()> return_width_;
+  std::function<void()> return_accepted_;
+  std::function<void(bool)> return_preview_;
+  SpaceSwipeAxis return_axis_;
+  SpaceSwipe::Clock::time_point return_sample_{};
+  std::optional<SpaceSwipe> return_swipe_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer return_timer_{nullptr};
+
   friend struct SidebarSpacesTest;
 
   void InitializeSearchHeader() {
@@ -1244,7 +1530,7 @@ class LibraryView {
         media_panel_.Query(text);
       else if (downloads_open())
         SendDownload(DownloadLibraryAction::kSearch, text.c_str());
-      else if (open())
+      else if (open() && section_ == LibrarySection::kArchive)
         Send(ArchiveAction::kSearch, text.c_str());
     });
     search_header_.ColumnSpacing(0);
@@ -1904,6 +2190,8 @@ class LibraryView {
     media_tokens_.clear();
     ClearPreview();
     setting_section_ = true;
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     downloads_ = downloads;
     const bool media =
@@ -2127,18 +2415,21 @@ class LibraryView {
   }
 
   void FocusSearchWhenReady() {
-    if (section_ == LibrarySection::kSpaces && spaces_manager_.bound()) {
-      spaces_manager_.Focus();
-      return;
-    }
     CancelSearchFocus();
     const auto root = root_.XamlRoot();
     if (!open_ || !root)
       return;
+    const bool spaces =
+        section_ == LibrarySection::kSpaces && spaces_manager_.bound();
     if (!focus_owner_) {
-      search_.Focus(FocusState::Programmatic);
+      if (spaces)
+        spaces_manager_.Focus();
+      else
+        search_.Focus(FocusState::Programmatic);
       return;
     }
+    const auto target = spaces ? spaces_manager_.Root().as<FrameworkElement>()
+                               : search_.as<FrameworkElement>();
     using Input::FocusManager;
     const auto focused = FocusManager::GetFocusedElement(root);
     const auto previous = focused
@@ -2146,30 +2437,49 @@ class LibraryView {
                               : weak_ref<Windows::Foundation::IInspectable>{};
     const auto selected = section_;
     const auto trigger =
-        make_weak(selected == LibrarySection::kMedia       ? media_section_
+        make_weak(spaces                                   ? spaces_section_
+                  : selected == LibrarySection::kMedia     ? media_section_
                   : selected == LibrarySection::kDownloads ? downloads_section_
                                                            : archive_section_);
     search_focus_ticket_ = std::make_shared<int>(0);
     const auto ticket = std::weak_ptr<int>(search_focus_ticket_);
     const auto focus = [this, ticket, life = std::weak_ptr<int>(lifetime_),
-                        field = make_weak(search_), root, previous, trigger,
-                        selected, had_focus = static_cast<bool>(focused),
+                        field = make_weak(target), root, previous, trigger,
+                        spaces, native_focus = GetFocus(), selected,
+                        had_focus = static_cast<bool>(focused),
                         owner = focus_owner_] {
       if (life.expired() || ticket.expired())
         return;
       try {
-        const auto search = field.get();
-        if (!open_ || section_ != selected || !search || search != search_ ||
-            !search.IsLoaded() || search.XamlRoot() != root ||
-            focus_owner_ != owner ||
-            (owner && (GetForegroundWindow() != owner ||
-                       !IsWindowVisible(owner) || !IsWindowEnabled(owner))))
+        const auto target = field.get();
+        const auto eligible = [&] {
+          return !life.expired() && !ticket.expired() && open_ &&
+                 section_ == selected && !composing() && target &&
+                 target.IsLoaded() && target.XamlRoot() == root &&
+                 focus_owner_ == owner && GetForegroundWindow() == owner &&
+                 IsWindowVisible(owner) && IsWindowEnabled(owner) &&
+                 !IsIconic(owner) && !GetCapture();
+        };
+        if (!eligible())
+          return;
+        target.UpdateLayout();
+        if (!eligible())
           return;
         const auto popups =
             Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root);
         if (life.expired() || ticket.expired())
           return;
+        // Live split pages keep their divider popups mounted. Only the
+        // presenting window can identify its own idle controls.
+        const auto idle_split = media_open() && !blocks_page()
+                                    ? idle_split_popup_
+                                    : IdleSplitPopup{};
         for (const auto& popup : popups) {
+          const bool idle = idle_split && idle_split(owner, popup);
+          if (!eligible())
+            return;
+          if (idle)
+            continue;
           const auto tooltip = popup.Child().try_as<ToolTip>();
           if (life.expired() || ticket.expired() || !tooltip)
             return;
@@ -2181,17 +2491,46 @@ class LibraryView {
             return;
         }
         const auto current = FocusManager::GetFocusedElement(root);
-        if (life.expired() || ticket.expired())
+        if (!eligible() ||
+            (media_open() && GetFocus() != native_focus &&
+             current != trigger.get()) ||
+            (current != target && current != trigger.get() &&
+             (static_cast<bool>(current) != had_focus ||
+              current != previous.get()) &&
+             (current || !takeover())))
           return;
-        if (current != search && current != trigger.get() &&
-            (static_cast<bool>(current) != had_focus ||
-             current != previous.get()))
-          return;
-        if (life.expired() || ticket.expired() || section_ != selected)
-          return;
+        // Disabling the invoking control can leave keyboard focus on the
+        // Island's input site with no focused XAML control.
+        if (takeover()) {
+          if (const auto island = root.ContentIsland()) {
+            const auto controller =
+                Microsoft::UI::Input::InputFocusController::GetForIsland(
+                    island);
+            if (!controller || !eligible() || !controller.TrySetFocus() ||
+                !eligible())
+              return;
+          }
+        }
         CancelSearchFocus();
-        if (current != search)
-          search.Focus(FocusState::Programmatic);
+        if (spaces) {
+          spaces_manager_.Focus();
+          return;
+        }
+        const auto search = search_;
+        if (current != search || search.FocusState() == FocusState::Unfocused) {
+          const auto text = search.Text();
+          const auto start = search.SelectionStart();
+          const auto length = search.SelectionLength();
+          const auto revision = content_generation_;
+          if (search.Focus(FocusState::Programmatic) && !life.expired() &&
+              open_ && section_ == selected &&
+              content_generation_ == revision && !composing() &&
+              search.Text() == text &&
+              FocusManager::GetFocusedElement(root) == search &&
+              (search.SelectionStart() != start ||
+               search.SelectionLength() != length))
+            search.Select(start, length);
+        }
       } catch (const hresult_error& error) {
         OutputDebugStringW(error.message().c_str());
       }
@@ -2208,11 +2547,11 @@ class LibraryView {
       if (!queued)
         CancelSearchFocus();
     };
-    if (search_.IsLoaded())
+    if (target.IsLoaded())
       queue();
     else
       search_loaded_ =
-          search_.Loaded(auto_revoke, [queue](auto&&, auto&&) { queue(); });
+          target.Loaded(auto_revoke, [queue](auto&&, auto&&) { queue(); });
   }
 
   void SetInput(bool enabled) {
@@ -2309,6 +2648,7 @@ class LibraryView {
   }
 
   void SettleMotion(bool stop_section = true) {
+    StopReturn();
     const bool media = MediaPresented();
     ++motion_generation_;
     root_.Opacity(open_ ? 1 : 0);
@@ -2585,6 +2925,8 @@ class LibraryView {
     ClearPreview(true);
     setting_section_ = true;
     MakeSectionContent();
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     ++media_revision_;
     thumbnails_.clear();
@@ -2725,6 +3067,7 @@ class LibraryView {
          media_last_opacity_ = -1;
   std::optional<double> media_resize_start_;
   std::function<void()> media_layout_;
+  IdleSplitPopup idle_split_popup_;
   uint64_t media_close_serial_ = 0, media_close_ = 0;
   bool media_close_accepted_ = false;
   unsigned media_preparing_ = 0;
@@ -2775,7 +3118,9 @@ class LibraryView {
   DownloadLibraryCallback download_action_ = nullptr;
   void* rail_context_ = nullptr;
   LibrarySectionCallback rail_action_ = nullptr;
+  SidebarIcons archive_icons_;
   uint64_t archive_rows_revision_ = 0;
+  bool archive_restoring_ = false;
   bool downloads_ = false;
   bool downloads_available_ = false;
   bool setting_section_ = false;

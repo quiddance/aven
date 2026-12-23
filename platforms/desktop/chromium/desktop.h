@@ -283,6 +283,7 @@ struct SpaceDisplay {
   std::u16string title;
   std::u16string symbol;
   bool selected;
+  bool pins_collapsed = false;
 };
 
 struct SidebarPreferences {
@@ -334,6 +335,10 @@ class Desktop : public content::WebContentsDelegate {
  public:
   explicit Desktop(Profile* profile);
   ~Desktop() override;
+
+  enum class ReloadAction { kUnavailable, kStop, kReload, kRetryInitial };
+  static ReloadAction PageReloadAction(content::WebContents* page,
+                                       bool saved_retry = false);
 
   virtual bool Show() = 0;
   virtual void ShowPrimary(base::OnceCallback<void(bool)> ready);
@@ -475,10 +480,11 @@ class Desktop : public content::WebContentsDelegate {
     bool collapsed = false;
     uint64_t revision = 0, rows_revision = 0;
     std::vector<SidebarFolderMember> members;
-    bool manager = false;
+    bool manager = false, managed = false;
     bool operator==(const SidebarFolderSnapshot&) const = default;
     bool SameAuthority(const SidebarFolderSnapshot& other) const {
-      if (manager != other.manager || space != other.space || profile != other.profile || id != other.id ||
+      if (manager != other.manager || managed != other.managed ||
+          space != other.space || profile != other.profile || id != other.id ||
           selected != other.selected || collapsed != other.collapsed ||
           members.size() != other.members.size())
         return false;
@@ -682,6 +688,9 @@ class Desktop : public content::WebContentsDelegate {
   bool CanRetainRegularPage(content::WebContents* page) const;
   bool ReturnToPlayback(content::WebContents* page);
   virtual bool ActivatePlayback(content::WebContents*);
+  enum class DocumentEntry { kReject, kManual, kAutomatic };
+  virtual DocumentEntry AdmitDocumentPicture(content::WebContents*);
+  virtual void AutomaticDocumentEntered(content::WebContents*) {}
   bool SupportsDeviceCaptures() const;
   bool CanRetainDeviceCapture(content::WebContents* page) const;
   std::optional<std::vector<DeviceCapture>> DeviceCaptures();
@@ -692,6 +701,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual void DeviceCaptureChanged() {}
   virtual void ConfigureSitePermissionPage(content::WebContents*);
   virtual void ConfigureCredentialPage(content::WebContents*);
+  virtual void PresentPendingProfileError(content::RenderFrameHost*) {}
 #endif
   bool IsWorkspacePageAccessible(content::WebContents* page) const;
   SidebarFaviconData ManagerSidebarFavicon(const std::string& space,
@@ -1522,6 +1532,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool RegularWindowHasForeground() const;
   virtual bool RegularPageMounted(content::WebContents* page) const;
   bool SelectCreatedTab(const std::string& space, const std::string& tab);
+  ReloadAction SelectedReloadAction() const;
   bool CanGoBack(content::WebContents* page) const;
   virtual void ShowCreatedTabToast(const std::string& space,
                                    const std::string& tab,
@@ -1633,6 +1644,10 @@ class Desktop : public content::WebContentsDelegate {
                           const std::string& frame_name,
                           const GURL& target_url,
                           content::WebContents* created) override;
+  content::WebContents* MeetingLinkOpener(content::WebContents* child) const;
+  bool CanParkPreviewForMeetingLink() const;
+  virtual bool PrepareMeetingLinkHost();
+  virtual void ActivateMeetingLink(content::WebContents* page);
   bool SupportsRendererTabAdoption() const;
   bool IsOwnedRendererTab(content::WebContents* page,
                           bool completing_close = false) const;
@@ -1802,6 +1817,7 @@ class Desktop : public content::WebContentsDelegate {
 
   void FinishSpaceSwitch(const std::string& id,
                          bool focus_page,
+                         bool was_accessible,
                          std::string error);
   void RestoreSpace(const WorkspaceSpace& space, bool focus_page);
   Profile* LoadedProfile(const std::string& id) const;
@@ -1865,7 +1881,8 @@ class Desktop : public content::WebContentsDelegate {
   void BeginChildTabClose(content::WebContents* page,
                           bool prior_consent = false);
   bool IsCurrentSelectedClose(content::WebContents* page) const;
-  bool HasLiveTabInAnyWindow(std::string_view id) const;
+  bool HasLiveTabInAnyWindow(std::string_view id,
+                             bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)
   std::optional<SidebarFolderPage> CaptureSidebarFolderPage(
       const SidebarFolderSnapshot& snapshot,
@@ -1880,6 +1897,7 @@ class Desktop : public content::WebContentsDelegate {
   bool MatchesSelectedSidebarFolderMember(
       const SidebarFolderSelection& expected,
       bool restoring_here = false) const;
+  void QueueFolderProjectionUpdate();
   bool HasPendingTabRestore(std::string_view id) const;
   bool SavedPinPageAbsent(const std::string& id,
                           bool restoring_here = false) const;
@@ -2097,6 +2115,7 @@ class Desktop : public content::WebContentsDelegate {
   std::shared_ptr<ClearTabsRequest> clear_tabs_;
   std::set<std::string> glance_adoptions_;
   std::set<std::string, std::less<>> restoring_tab_ids_;
+  bool folder_projection_queued_ = false;
   bool glance_replacement_pending_ = false;
 #endif
   bool reconciling_regular_pages_ = false;

@@ -105,10 +105,8 @@ extension AvenStore {
         guard !isPrivate, isProfileAccessible(profileID), workspace.profiles.contains(where: { $0.id == profileID }),
             let archive = workspace.archivedTabs
         else { return }
-        let retained = archive.filter { $0.profileID != profileID }
-        guard retained.count < archive.count else { return }
-        workspace.archivedTabs = retained.isEmpty ? nil : retained
-        pruneSavedNavigation()
+        guard archive.contains(where: { $0.profileID == profileID }) else { return }
+        workspace.clearArchivedTabs(profile: profileID)
         persist()
     }
     public func openProfileURL(_ url: URL, profileID: UUID) {

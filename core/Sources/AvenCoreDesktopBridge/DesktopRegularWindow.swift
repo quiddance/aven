@@ -8,18 +8,14 @@ private enum DesktopSelectedCloseAction: Int32 {
 public typealias DesktopTabLoaded =
     @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>) -> Int32
 
-private func visitCloseWorkspace(
+func visitRegularSnapshot(
     _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ visit: (Workspace) -> Void
 ) {
     guard let handle else { return }
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    var window: UUID?
-    if let child {
-        let source = DesktopRegularWindow.fromHandle(child)
-        guard source.owner === owner else { return }
-        window = source.id
-    }
-    owner.visitSnapshot(in: window, visit)
+    let window = child.flatMap(owner.regularWindow(for:))
+    guard child == nil || window != nil else { return }
+    owner.visitSnapshot(in: window?.id, visit)
 }
 
 @c(aven_core_workspace_matches_opener)
@@ -48,7 +44,7 @@ public func desktopSelectedCloseAction(
         expected = id
     }
     var result = DesktopSelectedCloseAction.unavailable
-    visitCloseWorkspace(handle, child) { workspace in
+    visitRegularSnapshot(handle, child) { workspace in
         guard let index = workspace.spaceIndex(workspace.selectedSpaceID),
             workspace.spaces[index].selectedTabID == expected,
             expected.map({ workspace.tabLocation($0) != nil }) ?? true
@@ -79,7 +75,7 @@ public func desktopHasOpenTabs(
         excluded = id
     }
     var result: Int32 = -1
-    visitCloseWorkspace(handle, child) { workspace in
+    visitRegularSnapshot(handle, child) { workspace in
         var valid = true
         let hasOpen = workspace.hasOpenTabs(excluding: excluded) { id in
             let loaded = id.uuidString.withCString { isLoaded(context, $0) }
@@ -704,7 +700,8 @@ public func desktopAdoptRendererTabInWindow(
         guard let workspace, let space = closeUUID(space), let opener = closeUUID(opener),
             let profile = closeUUID(profile), let page = closeUUID(page),
             let address = address.flatMap({ String(validatingCString: $0) }),
-            let title = title.flatMap({ String(validatingCString: $0) }), foreground == 0 || foreground == 1
+            let title = title.flatMap({ String(validatingCString: $0) }),
+            let presentation = RendererTabPresentation(rawValue: foreground)
         else { throw WorkspaceStatus.invalid }
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
         var window: UUID?
@@ -714,7 +711,7 @@ public func desktopAdoptRendererTabInWindow(
         }
         let result = try owner.adoptRendererTab(
             in: window, expectedSpace: space, opener: opener, sourceProfile: profile, page: page,
-            address: address, title: title, foreground: foreground == 1)
+            address: address, title: title, presentation: presentation)
         outcome(.ok, status: status, error: error)
         return copyString(result.uuidString)
     } catch let failure {

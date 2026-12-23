@@ -38,6 +38,16 @@ enum class Action {
 // Private callbacks have their own independently scoped argument protocol.
 inline constexpr size_t kRegularExplicitReloadArgument = 1;
 
+// Optional presentation hint for the existing regular/private page update.
+// A zero generation denotes the regular window identified by owner/context.
+// The controller still checks the selected page when the command runs.
+using SetPageReloadEligibility = bool (*)(HWND owner,
+                                          void* context,
+                                          uint64_t private_generation,
+                                          bool enabled);
+inline constexpr char kSetPageReloadEligibilitySymbol[] =
+    "AvenSetPageReloadEligibility1";
+
 enum class SidebarRowKind {
   kSidebar,
   kProfile,

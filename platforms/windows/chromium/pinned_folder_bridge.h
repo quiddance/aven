@@ -19,11 +19,13 @@ namespace aven {
 enum class PinnedFolderRowKind : uint32_t { kFolder, kMember };
 inline constexpr uint32_t kPinnedFolderSelected = 1u << 0;
 inline constexpr uint32_t kPinnedFolderCollapsed = 1u << 1;
+inline constexpr uint32_t kPinnedFolderManaged = 1u << 13;
 inline constexpr uint32_t kPinnedFolderPinned = 1u << 2;
 inline constexpr uint32_t kPinnedFolderUnsupported = 1u << 3;
 inline constexpr uint32_t kPinnedFolderPendingNavigation = 1u << 4;
 inline constexpr uint32_t kPinnedFolderSelectAvailable = 1u << 5;
-inline constexpr uint32_t kPinnedFolderFlags = (1u << 6) - 1;
+inline constexpr uint32_t kPinnedFolderFlags =
+    ((1u << 6) - 1) | kPinnedFolderManaged;
 inline constexpr size_t kPinnedFolderImageByteLimit = 1u << 20;
 
 // All pointers are borrowed for one synchronous visitor call. Header scope is
