@@ -111,6 +111,9 @@ struct DesktopPageActionPresentation {
   std::u16string security;
   int32_t zoom_percent;
   bool insecure;
+  std::u16string detail;
+  std::u16string symbol;
+  bool can_inspect = false;
 };
 
 struct PrimaryWindowPlacement {
@@ -683,7 +686,8 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<DesktopPageActionPresentation> PresentPageActions(
       const GURL& url,
       int32_t security,
-      double zoom_factor) const;
+      double zoom_factor,
+      bool has_certificate = false) const;
   bool SetSidebarVisible(bool visible);
   bool SetSidebarOnRight(bool right, std::u16string* save_error = nullptr);
   bool SupportsPrimaryWindowPlacement() const;

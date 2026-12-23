@@ -345,11 +345,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         refreshContentBlocking()
         refreshTransparency()
         observeAccessibleProfiles()
-        if !preferences.restoreSession { workspace.tabNavigation = nil }
         for si in workspace.spaces.indices {
-            if preferences.restoreSession == false {
-                workspace.spaces[si].selectedTabID = nil
-            }
             for ti in workspace.spaces[si].tabs.indices where workspace.spaces[si].tabs[ti].lastVisitedAt == nil {
                 workspace.spaces[si].tabs[ti].lastVisitedAt = Date()
             }

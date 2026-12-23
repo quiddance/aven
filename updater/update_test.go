@@ -105,8 +105,25 @@ func TestSignedReleaseAndArtifact(t *testing.T) {
 	if err := download(ctx, client, *item, archive); err != nil {
 		t.Fatal(err)
 	}
-	if err := unpack(ctx, archive, filepath.Join(dir, "candidate")); err != nil {
+	if err := unpackFiles(ctx, archive, filepath.Join(dir, "candidate"), make(archiveContents), item); err != nil {
 		t.Fatal(err)
+	}
+	// A different valid gzip stream can replace the download between the
+	// download and extraction steps. Changing only its header keeps its size.
+	changed := bytes.Clone(packageData)
+	changed[4] ^= 1
+	for name, data := range map[string][]byte{
+		"same-size": changed,
+		"trailing":  append(bytes.Clone(packageData), 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(archive, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := unpackFiles(ctx, archive, filepath.Join(dir, name), make(archiveContents), item); err == nil {
+				t.Fatal("accepted changed release bytes after download")
+			}
+		})
 	}
 	for name, modify := range map[string]func(*artifact){
 		"digest":   func(item *artifact) { item.SHA256 = fmt.Sprintf("%064x", 0) },

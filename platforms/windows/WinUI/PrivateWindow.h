@@ -225,9 +225,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     Layout();
     return true;
   }
-  void UpdatePageActions(const PageActionDisplay* display) {
+  void UpdatePageActions(const PageActionDisplay* display,
+                         const PageConnectionDisplay* connection = nullptr) {
     if (page_actions_ && page_action_)
-      page_actions_->Update(display);
+      page_actions_->Update(display, connection);
   }
   void SetPageActionDevTools(bool available) {
     if (page_actions_)
@@ -1802,8 +1803,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     Shortcut(VirtualKey::N,
              VirtualKeyModifiers::Control | VirtualKeyModifiers::Shift,
              Action::kSelect);
-    Update({L"", L"Search or enter a URL", L"", false, false, false, false,
-            false});
+    Update(
+        {L"", L"Search or Enter URL…", L"", false, false, false, false, false});
     ApplyTheme();
   }
 
@@ -2300,6 +2301,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
                                 : Color(appearance::kPrivateBackground);
     root_.Background(Brush(background));
     style_.Apply(foreground, high_contrast);
+    address_.Theme(true, high_contrast);
     if (title_bar_)
       title_bar_->ApplyTheme(foreground);
     if (title_input_) {

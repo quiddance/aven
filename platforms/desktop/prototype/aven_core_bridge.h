@@ -56,6 +56,28 @@ char* aven_core_page_action_presentation(const char* committed_url,
                                          int32_t* zoom_percent,
                                          int32_t* insecure);
 
+// Optional rich presentation. Strings are borrowed during a single synchronous
+// callback. Same validation as above, plus chrome:// hosts with UNKNOWN for
+// read-only information. Invalid inputs never call the visitor.
+typedef void (*AvenCorePageActionVisitor)(void* context,
+                                          const char* title,
+                                          const char* detail,
+                                          const char* symbol,
+                                          int32_t zoom_percent,
+                                          int32_t insecure,
+                                          int32_t can_inspect);
+void aven_core_visit_page_action_presentation(const char* committed_url,
+                                              int32_t security,
+                                              double zoom_factor,
+                                              int32_t has_certificate,
+                                              void* context,
+                                              AvenCorePageActionVisitor visit);
+
+// Visible label only. Release with aven_core_dispose_string. Invalid inputs and
+// URLs with credentials return null. Never use the display label for
+// navigation.
+char* aven_core_display_address(const char* visible_url, int32_t show_full_url);
+
 typedef void* AvenCoreDownloadsHandle;
 
 enum AvenCoreDownloadState {

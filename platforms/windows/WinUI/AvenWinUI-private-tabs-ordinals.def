@@ -106,4 +106,15 @@ EXPORTS
   AvenShowPinnedTabToast1 @104
   AvenBindPrivateCopy1 @105
     AvenGetContentBlockingSettingsApi1 @106
+    AvenBindGlanceArchiveSettings1 @107
+    AvenBindGlanceModifierSettings1 @108
+    AvenBindGlanceShortcutSettings1 @109
+    AvenGetDebuggingSettings1 @110
+    AvenGetGlanceLauncherSettingsApi1 @111
+    AvenGetPinnedLinksSettingsApi1 @112
+    AvenGetPinnedSettings3 @113
+    AvenGetPinnedWebsiteSettingsApi1 @114
+    AvenOpenExternalGlance1 @115
+    AvenUpdateDownloadOpenability1 @116
+    AvenUpdatePinnedPageActions2 @117
     AvenGetPinnedDeviceCaptureApi1 @119

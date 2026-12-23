@@ -15,8 +15,38 @@ package enum PageSecurity: Int {
         case .dangerous: return "Connection is dangerous"
         case .unknown:
             if isInsecure(for: pageURL ?? tabURL) { return "Connection is not secure" }
-            return tabURL?.scheme == "chrome" ? "Aven internal page" : "Connection information unavailable"
+            return (pageURL ?? tabURL)?.scheme?.lowercased() == "chrome"
+                ? "Aven internal page" : "Connection information unavailable"
         }
+    }
+}
+
+package struct PageConnection {
+    package let security: PageSecurity
+    package let symbol: String
+    package let title: String
+    package let detail: String
+    package let canInspect: Bool
+
+    init(_ page: PageActionPresentation) {
+        let scheme = (page.pageURL ?? page.tabURL)?.scheme?.lowercased()
+        security = page.security == .secure && scheme != "https" ? .unknown : page.security
+        symbol =
+            switch security {
+            case .secure: "connection.secure"
+            case .dangerous: "exclamationmark.triangle.fill"
+            case .warning where scheme != "http": "exclamationmark.triangle"
+            default: scheme == "http" ? "connection.insecure" : "info.circle"
+            }
+        title = security.title(tabURL: page.tabURL, pageURL: page.pageURL)
+        if security == .secure {
+            detail = "Your connection to this site is encrypted."
+        } else if page.insecure {
+            detail = "Avoid entering sensitive information here."
+        } else {
+            detail = ""
+        }
+        canInspect = scheme == "https" && page.hasCertificate
     }
 }
 
@@ -35,7 +65,8 @@ package struct PageActionPresentation {
     package init() {}
 
     package var insecure: Bool { security.isInsecure(for: pageURL ?? tabURL) }
-    package var securityTitle: String { security.title(tabURL: tabURL, pageURL: pageURL) }
+    package var connection: PageConnection { PageConnection(self) }
+    package var securityTitle: String { connection.title }
     package var readerTitle: String { reading ? "Exit Reader Mode" : "Reader Mode" }
     package var pictureInPictureTitle: String { meeting ? "Float Meeting" : "Picture in Picture" }
     package var zoomPercent: Int { Int((zoom * 100).rounded()) }
@@ -54,7 +85,9 @@ package struct PageActionPresentation {
     }
 
     package func displayAddress(showFullURL: Bool) -> String? {
-        showFullURL ? tabURL?.absoluteString : tabURL?.host ?? tabURL?.absoluteString
+        guard let tabURL else { return nil }
+        guard let host = tabURL.host, !host.isEmpty, !showFullURL else { return tabURL.absoluteString }
+        return host
     }
 }
 

@@ -1,4 +1,5 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/web_file_input.h"
 #include "aven_embedder/aven_network_browser.h"
 #include "aven_embedder/aven_content_blocking.h"
 #import "aven_embedder/aven_extensions.h"
@@ -1232,16 +1233,13 @@ class PageDelegate : public content::WebContentsObserver,
   void RunFileChooser(content::RenderFrameHost* frame,
                       scoped_refptr<content::FileSelectListener> listener,
                       const blink::mojom::FileChooserParams& params) override {
-    using Mode = blink::mojom::FileChooserParams::Mode;
     AVPageImpl* page = page_;
     NSView* view = web_contents()->GetNativeView().GetNativeNSView();
     NSWindow* window = view.window;
-    // Folder uploads require a separate tab-modal confirmation.
-    if ((params.mode != Mode::kOpen && params.mode != Mode::kOpenMultiple) ||
-        !page || page->_closing || page->_accessLocked || page->_linkPreview ||
+    if (!aven::CanChooseWebFiles(web_contents(), frame, params.mode) || !page ||
+        page->_closing || page->_accessLocked || page->_linkPreview ||
         !page->_visible || !window.isVisible || window.attachedSheet ||
-        view.isHiddenOrHasHiddenAncestor || !frame || !frame->IsActive() ||
-        content::WebContents::FromRenderFrameHost(frame) != web_contents()) {
+        view.isHiddenOrHasHiddenAncestor) {
       listener->FileSelectionCanceled();
       return;
     }

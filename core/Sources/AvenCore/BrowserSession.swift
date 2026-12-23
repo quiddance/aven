@@ -34,7 +34,8 @@ public final class BrowserSession<PageID: Equatable> {
     public init(workspace: Workspace, isPrivate: Bool = false) {
         self.workspace = workspace
         self.isPrivate = isPrivate
-        selections[primaryWindowID] = RegularWindowSelection(workspace: workspace)
+        if !isPrivate { self.workspace.applyStartupSelection() }
+        selections[primaryWindowID] = RegularWindowSelection(workspace: self.workspace)
     }
 
     public func openWindow(restoring state: RegularWindowState? = nil) -> UUID {
