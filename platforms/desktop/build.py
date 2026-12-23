@@ -121,7 +121,6 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/site_permissions.patch")
         patches.append(client / "chromium/debugging_approval.patch")
         patches.append(client / "chromium/password_prompts.patch")
-        patches.append(client / "chromium/web_prompts.patch")
         patches.append(client / "chromium/pinned_winui_input.patch")
         patches.append(client / "chromium/pinned_beforeunload_dialog.patch")
         patches.append(client / "chromium/pinned_private_window.patch")
@@ -137,6 +136,9 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         if sys.platform == "darwin":
             patches.append(client / "chromium/mac_host_gperf.patch")
     apply_patch_series(chromium, patches)
+    if platform == "windows":
+        # Prompt handlers can be added to an already staged desktop checkout.
+        apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
 
     overlay.mkdir(exist_ok=True)
     if not marker.exists():
