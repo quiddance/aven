@@ -125,6 +125,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/pinned_beforeunload_dialog.patch")
         patches.append(client / "chromium/pinned_private_window.patch")
         patches.append(client / "chromium/pinned_private_downloads.patch")
+        patches.append(client / "chromium/pinned_file_input.patch")
         patches.append(client / "chromium/protected_profiles.patch")
         patches.append(client / "chromium/private_profile_storage_queues.patch")
         patches.append(client / "chromium/private_profile_protodb_close.patch")
