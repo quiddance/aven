@@ -1,6 +1,8 @@
 import AvenBridge
 import AvenCore
 
+typealias CommandAction = AvenCore.CommandAction
+typealias CommandRow = AvenCore.CommandCatalogRow
 typealias CommandBarResult = AvenCore.CommandBarResult
 typealias EssentialsLayout = AvenCore.EssentialsLayout
 typealias SidebarRows = AvenCore.SidebarRows

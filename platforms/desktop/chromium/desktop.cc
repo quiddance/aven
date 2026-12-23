@@ -383,6 +383,8 @@ struct PrivateSwiftWorkspace {
       preview_quit_stamp = nullptr;
   decltype(&aven_core_private_window_split_sizing) split_sizing = nullptr;
   decltype(&aven_core_private_window_resize_split) resize_split = nullptr;
+  decltype(&aven_core_command_windows_catalog) catalog = nullptr;
+  decltype(&aven_core_command_is_local) local = nullptr;
 
   std::optional<std::vector<PinnedPrivateSplit>> ReadSplits() const {
     if (!visit_splits || !split)
@@ -2464,6 +2466,14 @@ class Desktop::SwiftWorkspace {
     visit_ =
         Symbol<&aven_core_command_visit>(library, "aven_core_command_visit");
 #if BUILDFLAG(IS_WIN)
+    command_settings_allowed_ = Symbol<&aven_core_command_settings_allowed>(
+        library, "aven_core_command_settings_allowed");
+    command_open_settings_ = Symbol<&aven_core_command_open_settings>(
+        library, "aven_core_command_open_settings");
+    command_catalog_ = Symbol<&aven_core_command_windows_catalog>(
+        library, "aven_core_command_windows_catalog");
+    command_local_ = Symbol<&aven_core_command_is_local>(
+        library, "aven_core_command_is_local");
     command_decoration_ = Symbol<&aven_core_command_visit_decoration1>(
         library, "aven_core_command_visit_decoration1");
 #endif
@@ -2942,7 +2952,9 @@ class Desktop::SwiftWorkspace {
         private_application_quit_stamp_,
         private_preview_quit_stamp_,
         private_split_sizing_,
-        private_resize_split_});
+        private_resize_split_,
+        command_catalog_,
+        command_local_});
   }
 #endif
 
@@ -3528,6 +3540,12 @@ class Desktop::SwiftWorkspace {
         }
       }
     }
+    // The same exact saved-tab/profile check below applies to command
+    // destinations. A typed chrome URL cannot create a tab through this path.
+    if (!settings_page && url.SchemeIs("chrome") && settings.pages_complete() &&
+        command_settings_allowed_ &&
+        command_settings_allowed_(url.spec().c_str()))
+      settings_page = true;
     if (settings_page && !tab_id.empty()) {
       struct Request {
         std::string_view tab;
@@ -5629,6 +5647,11 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_visit) visit_ = nullptr;
 #if BUILDFLAG(IS_WIN)
   decltype(&aven_core_command_visit_decoration1) command_decoration_ = nullptr;
+  decltype(&aven_core_command_settings_allowed) command_settings_allowed_ =
+      nullptr;
+  decltype(&aven_core_command_open_settings) command_open_settings_ = nullptr;
+  decltype(&aven_core_command_windows_catalog) command_catalog_ = nullptr;
+  decltype(&aven_core_command_is_local) command_local_ = nullptr;
 #endif
   decltype(&aven_core_command_submit) submit_ = nullptr;
   decltype(&aven_core_command_begin_history) begin_history_ = nullptr;
@@ -7772,9 +7795,11 @@ class Desktop::CommandSession {
                false,
                CommandRowType::kNavigation}};
 #if BUILDFLAG(IS_WIN)
-    if (!PrepareNative())
-      return {};
-    ScheduleSuggestions();
+    if (!LocalCommands()) {
+      if (!PrepareNative())
+        return {};
+      ScheduleSuggestions();
+    }
 #endif
     struct Projection {
       raw_ref<const Desktop> desktop;
@@ -7803,6 +7828,12 @@ class Desktop::CommandSession {
             case AVEN_COMMAND_NAVIGATION:
               break;
 #if BUILDFLAG(IS_WIN)
+            case AVEN_COMMAND_ACTION:
+              type = CommandRowType::kAction;
+              break;
+            case AVEN_COMMAND_BROWSE:
+              type = CommandRowType::kBrowse;
+              break;
             case AVEN_COMMAND_SUGGESTION:
               type = CommandRowType::kSuggestion;
               break;
@@ -7843,6 +7874,17 @@ class Desktop::CommandSession {
   }
 
 #if BUILDFLAG(IS_WIN)
+  void ConfigureCatalog(int32_t capabilities) {
+    if (!adding_split_ && workspace_->command_catalog_ &&
+        workspace_->command_local_)
+      workspace_->command_catalog_(command_.get(), capabilities);
+  }
+
+  bool LocalCommands() const {
+    return workspace_->command_local_ &&
+           workspace_->command_local_(command_.get());
+  }
+
   bool SupportsDecoration() const { return workspace_->command_decoration_; }
 
   std::optional<CommandDecoration> ProviderDecoration() const {
@@ -7860,7 +7902,7 @@ class Desktop::CommandSession {
                   !desktop_->MatchesRegularSplitSources(*split_source_)))
       return {AVEN_SPLIT_COMMAND_NONE, {}};
 #if BUILDFLAG(IS_WIN)
-    if (workspace_->SupportsNativeSearch()) {
+    if (!LocalCommands() && workspace_->SupportsNativeSearch()) {
       const auto epoch = native_epoch_;
       if (!PrepareNative() || !epoch || epoch != native_epoch_) {
         PostNativeUpdate();
@@ -8039,6 +8081,12 @@ class Desktop::CommandSession {
 
   void RequestHistory() {
     tasks_.TryCancelAll();
+#if BUILDFLAG(IS_WIN)
+    if (LocalCommands()) {
+      debounce_.Stop();
+      return;
+    }
+#endif
     debounce_.Start(FROM_HERE, base::Milliseconds(100), this,
                     &CommandSession::QueryHistory);
   }
@@ -10943,7 +10991,7 @@ Desktop::OpenPinnedPrivateSession() {
     session->open_command = base::BindRepeating(
         [](const std::shared_ptr<PrivateSwiftWorkspace>& workspace,
            bool edit_current,
-           bool /*allow_document*/) -> std::unique_ptr<PinnedPrivateCommand> {
+           bool allow_actions) -> std::unique_ptr<PinnedPrivateCommand> {
           struct State {
             std::shared_ptr<PrivateSwiftWorkspace> workspace;
             std::unique_ptr<void, decltype(&aven_core_command_close)> handle;
@@ -10959,6 +11007,15 @@ Desktop::OpenPinnedPrivateSession() {
           command->close = base::ScopedClosureRunner(base::BindOnce(
               [](std::shared_ptr<State> state) { state->handle.reset(); },
               state));
+          if (allow_actions && workspace->catalog && workspace->local) {
+            command->configure_catalog = base::BindRepeating(
+                [](std::shared_ptr<State> state, int32_t capabilities) {
+                  if (state->handle)
+                    state->workspace->catalog(state->handle.get(),
+                                              capabilities);
+                },
+                state);
+          }
           command->set_query = base::BindRepeating(
               [](std::shared_ptr<State> state, std::u16string_view query) {
                 if (!state->handle)
@@ -11002,9 +11059,12 @@ Desktop::OpenPinnedPrivateSession() {
                   bool valid = true;
                   std::vector<CommandRow> rows;
                 } result;
-                if (!state->handle || (state->workspace->set_native_search &&
-                                       !state->workspace->ProjectNativeSearch(
-                                           state->handle.get(), state->query)))
+                if (!state->handle ||
+                    (state->workspace->set_native_search &&
+                     !(state->workspace->local &&
+                       state->workspace->local(state->handle.get())) &&
+                     !state->workspace->ProjectNativeSearch(state->handle.get(),
+                                                            state->query)))
                   return result.rows;
                 state->workspace->visit(
                     state->handle.get(), &result,
@@ -11013,7 +11073,7 @@ Desktop::OpenPinnedPrivateSession() {
                        const char* action, int32_t selected, int32_t enabled) {
                       auto& result = *static_cast<Rows*>(context);
                       if (kind < AVEN_COMMAND_PROVIDER ||
-                          kind > AVEN_COMMAND_SUGGESTION || !id || !title ||
+                          kind > AVEN_COMMAND_BROWSE || !id || !title ||
                           !detail || !action || !base::IsStringUTF8(id) ||
                           !base::IsStringUTF8(title) ||
                           !base::IsStringUTF8(detail) ||
@@ -11021,13 +11081,14 @@ Desktop::OpenPinnedPrivateSession() {
                         result.valid = false;
                         return;
                       }
-                      constexpr std::array types = {
-                          CommandRowType::kProvider,
-                          CommandRowType::kNavigation,
-                          CommandRowType::kOpenTab,
-                          CommandRowType::kClosedTab,
-                          CommandRowType::kHistory,
-                          CommandRowType::kSuggestion};
+                      constexpr std::array types = {CommandRowType::kProvider,
+                                                    CommandRowType::kNavigation,
+                                                    CommandRowType::kOpenTab,
+                                                    CommandRowType::kClosedTab,
+                                                    CommandRowType::kHistory,
+                                                    CommandRowType::kSuggestion,
+                                                    CommandRowType::kAction,
+                                                    CommandRowType::kBrowse};
                       result.rows.push_back(
                           {base::UTF8ToUTF16(title), base::UTF8ToUTF16(detail),
                            base::UTF8ToUTF16(action), selected != 0,
@@ -12209,6 +12270,24 @@ std::vector<CommandRow> Desktop::CommandRows() const {
 }
 
 #if BUILDFLAG(IS_WIN)
+void Desktop::ConfigureCommandCatalog(int32_t capabilities) {
+  if (!command_)
+    return;
+  const auto core = GetProfileSettingsCore();
+  if (!core || !core->pages_complete() ||
+      !swift_workspace_->command_settings_allowed_ ||
+      !swift_workspace_->command_open_settings_)
+    capabilities &= ~AVEN_COMMAND_CHROMIUM;
+  command_->ConfigureCatalog(capabilities);
+}
+
+std::pair<int32_t, std::string> Desktop::SubmitCatalogCommand(
+    std::optional<size_t> row) {
+  if (!command_ || regular_restore_busy_ || closing_)
+    return {AVEN_COMMAND_NONE, {}};
+  return command_->Submit(row, false);
+}
+
 bool Desktop::SupportsCommandDecorations() const {
   return swift_workspace_ && swift_workspace_->command_decoration_;
 }
@@ -16612,7 +16691,8 @@ void Desktop::OpenProfileSettingsPage(
     std::string profile,
     int32_t page,
     base::RepeatingCallback<bool()> admitted,
-    base::OnceCallback<void(std::u16string)> done) {
+    base::OnceCallback<void(std::u16string)> done,
+    std::string command_address) {
   const auto core = GetProfileSettingsCore();
   if (!core || !core->pages_complete() || !admitted || !admitted.Run() ||
       !CanSwitchSpace() ||
@@ -16621,9 +16701,22 @@ void Desktop::OpenProfileSettingsPage(
         u"This profile or browser action is unavailable. Try again.");
     return;
   }
-  const std::unique_ptr<char, decltype(core->dispose)> address(
-      core->page_url(core->workspace, profile.c_str(), page), core->dispose);
-  if (!address || !GURL(address.get()).is_valid()) {
+  const bool catalog = !command_address.empty();
+  if (catalog &&
+      (profile != space_profile_id_ ||
+       !swift_workspace_->command_open_settings_ ||
+       !swift_workspace_->command_settings_allowed_ ||
+       !swift_workspace_->command_settings_allowed_(command_address.c_str()))) {
+    std::move(done).Run(u"This command destination is unavailable.");
+    return;
+  }
+  if (!catalog) {
+    const std::unique_ptr<char, decltype(core->dispose)> address(
+        core->page_url(core->workspace, profile.c_str(), page), core->dispose);
+    if (address)
+      command_address = address.get();
+  }
+  if (!GURL(command_address).is_valid()) {
     std::move(done).Run(u"This settings destination is unavailable.");
     return;
   }
@@ -16652,9 +16745,10 @@ void Desktop::OpenProfileSettingsPage(
       std::move(pending),
       base::BindOnce(
           [](base::WeakPtr<Desktop> owner, ProfileSettingsCore core,
-             std::string profile, int32_t page, std::string address,
-             std::string source_space, std::string source_profile,
-             std::string selected, base::RepeatingCallback<bool()> admitted,
+             std::string profile, int32_t page, bool catalog,
+             std::string address, std::string source_space,
+             std::string source_profile, std::string selected,
+             base::RepeatingCallback<bool()> admitted,
              base::OnceCallback<void(std::u16string)> done, std::string error) {
             if (!owner)
               return;
@@ -16671,13 +16765,15 @@ void Desktop::OpenProfileSettingsPage(
               if (tab.selected)
                 fresh_selected = tab.id;
             const std::unique_ptr<char, decltype(core.dispose)> fresh_address(
-                core.page_url(core.workspace, profile.c_str(), page),
+                catalog ? nullptr
+                        : core.page_url(core.workspace, profile.c_str(), page),
                 core.dispose);
             if (source.space_id != source_space || fresh_selected != selected ||
                 source.profile_id != source_profile ||
                 source_space != owner->active_space_id_ ||
-                source_profile != owner->space_profile_id_ || !fresh_address ||
-                address != fresh_address.get()) {
+                source_profile != owner->space_profile_id_ ||
+                (!catalog &&
+                 (!fresh_address || address != fresh_address.get()))) {
               std::move(done).Run(
                   u"The current profile, Space or destination changed. Select "
                   u"the action again.");
@@ -16685,14 +16781,18 @@ void Desktop::OpenProfileSettingsPage(
             }
             int32_t status = AVEN_WORKSPACE_INVALID;
             char* message = nullptr;
+            auto* child = owner->regular_window_
+                              ? owner->regular_window_->handle.get()
+                              : nullptr;
+            const char* tab_id = selected.empty() ? nullptr : selected.c_str();
             const std::unique_ptr<char, decltype(core.dispose)> created(
-                core.open_page(core.workspace,
-                               owner->regular_window_
-                                   ? owner->regular_window_->handle.get()
-                                   : nullptr,
-                               source_space.c_str(),
-                               selected.empty() ? nullptr : selected.c_str(),
-                               profile.c_str(), page, &status, &message),
+                catalog
+                    ? owner->swift_workspace_->command_open_settings_(
+                          core.workspace, child, source_space.c_str(), tab_id,
+                          profile.c_str(), address.c_str(), &status, &message)
+                    : core.open_page(core.workspace, child,
+                                     source_space.c_str(), tab_id,
+                                     profile.c_str(), page, &status, &message),
                 core.dispose);
             const std::unique_ptr<char, decltype(core.dispose)> failure(
                 message, core.dispose);
@@ -16730,8 +16830,8 @@ void Desktop::OpenProfileSettingsPage(
             owner->NotifyOtherWindowOfWorkspaceChange();
             std::move(done).Run({});
           },
-          weak_.GetWeakPtr(), *core, std::move(profile), page,
-          std::string(address.get()), source.space_id, source.profile_id,
+          weak_.GetWeakPtr(), *core, std::move(profile), page, catalog,
+          std::move(command_address), source.space_id, source.profile_id,
           std::move(selected), std::move(admitted), std::move(done)));
 }
 

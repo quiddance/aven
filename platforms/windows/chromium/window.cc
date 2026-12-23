@@ -793,6 +793,8 @@ CommandRowKind WinUICommandRowKind(CommandRowType type) {
       return CommandRowKind::kProvider;
     case CommandRowType::kNavigation:
     case CommandRowType::kSuggestion:
+    case CommandRowType::kAction:
+    case CommandRowType::kBrowse:
       return CommandRowKind::kNavigation;
     case CommandRowType::kOpenTab:
       return CommandRowKind::kOpenTab;
@@ -2335,7 +2337,9 @@ class WindowsWindow final : public Desktop,
                 library, kGetCommandPresentationApiSymbol));
     const auto* presentation =
         get_command_presentation ? get_command_presentation() : nullptr;
-    if (presentation && presentation->version == kCommandPresentationVersion &&
+    if (presentation &&
+        (presentation->version == 2 ||
+         presentation->version == kCommandPresentationVersion) &&
         presentation->size == sizeof(CommandPresentationApi) &&
         presentation->bind && presentation->private_bind)
       command_presentation_api_ = presentation;
@@ -3266,7 +3270,7 @@ class WindowsWindow final : public Desktop,
     }
     if (command_presentation_api_ && CanRankCommands() &&
         SupportsCommandDecorations()) {
-      command_presentation_api_->bind(
+      command_presentation_bound_ = command_presentation_api_->bind(
           host_, callback_context,
           {callback_context,
            [](void* context, const wchar_t* query, int move,
@@ -19106,6 +19110,38 @@ class WindowsWindow final : public Desktop,
     ranked_command_open_ = BeginCommandBar(
         new_tab, base::BindRepeating(&WindowsWindow::RefreshRankedCommand,
                                      weak_factory_.GetWeakPtr()));
+    pending_catalog_action_.Reset();
+    catalog_origin_.Reset();
+    if (ranked_command_open_ && command_presentation_bound_ &&
+        command_presentation_api_ && command_presentation_api_->version >= 3) {
+      catalog_origin_ = CaptureCatalogOrigin();
+      int32_t capabilities = 0;
+      if (pinned_library_bound_ && shortcut_regular_bound_ &&
+          (!private_key_.window || NativeMediaOpen())) {
+        capabilities |= AVEN_COMMAND_ARCHIVE;
+        if (pinned_library_downloads_ready_)
+          capabilities |= AVEN_COMMAND_DOWNLOADS;
+        if (pinned_media_library_bound_)
+          capabilities |= AVEN_COMMAND_MEDIA;
+      }
+      if (shortcut_regular_bound_ && NativeSpacesOwner() && !IsDetachedWindow())
+        capabilities |= AVEN_COMMAND_SPACES;
+      if (shortcut_regular_bound_) {
+        capabilities |= AVEN_COMMAND_SHORTCUTS;
+        if (pinned_pin_bound_)
+          capabilities |= AVEN_COMMAND_PIN;
+        if (pinned_duplicate_bound_)
+          capabilities |= AVEN_COMMAND_DUPLICATE;
+        if (pinned_split_bound_)
+          capabilities |= AVEN_COMMAND_SPLIT;
+      }
+      if (IsDetachedWindow())
+        capabilities |= AVEN_COMMAND_DETACHED;
+      if (shortcut_regular_bound_ && pinned_settings_bound_ &&
+          !IsDetachedWindow())
+        capabilities |= AVEN_COMMAND_SETTINGS | AVEN_COMMAND_CHROMIUM;
+      ConfigureCommandCatalog(capabilities);
+    }
     const std::wstring address =
         new_tab || !active()
             ? L""
@@ -19532,7 +19568,7 @@ class WindowsWindow final : public Desktop,
       }
       if (command_presentation_api_ && private_session_->open_command) {
         private_page_->SetCommandFactory(private_session_->open_command);
-        command_presentation_api_->private_bind(
+        const bool presentation_bound = command_presentation_api_->private_bind(
             key,
             {.context = private_tab_context_.get(),
              .query =
@@ -19569,6 +19605,22 @@ class WindowsWindow final : public Desktop,
                    return owner ? owner->private_page_->CommandSplitStatus()
                                 : CommandSplitState::kUnavailable;
                  }});
+        if (!weak || key != private_key_ || !private_page_)
+          return;
+        if (presentation_bound && command_presentation_api_->version >= 3) {
+          private_page_->SetCatalogAction(base::BindRepeating(
+              [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,
+                 const std::string& command) {
+                if (!owner || owner->private_key_ != key)
+                  return;
+                const auto route = owner->CurrentShortcutRoute();
+                if (owner && route && route->scope == 1 &&
+                    route->window == key.window &&
+                    route->generation == key.generation)
+                  owner->RunBrowserShortcut(*route, command);
+              },
+              weak_factory_.GetWeakPtr(), key));
+        }
       }
     }
     MarkNativePrivateClipboard();
@@ -19817,6 +19869,7 @@ class WindowsWindow final : public Desktop,
       return;
     }
     private_media_->bound = true;
+    private_page_->SetCatalogLibraryAvailable(true);
     BindNativePrivateMedia<Context>();
     pinned_library_api_->available(owner, context, true);
   }
@@ -20507,6 +20560,7 @@ class WindowsWindow final : public Desktop,
                                      PrivateLibraryContext(), false);
       RetirePrivateMediaLibrary();
     }
+    private_page_->SetCatalogLibraryAvailable(false);
     private_page_->SetDownloadsEnabled(false);
     private_downloads_.reset();
     sync_private_downloads_(private_key_, nullptr, 0, 0, -1, nullptr);
@@ -21807,6 +21861,93 @@ class WindowsWindow final : public Desktop,
                                              : CommandSplitState::kReady;
   }
 
+  base::RepeatingCallback<bool()> CaptureCatalogOrigin() {
+    auto* page = active();
+    auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+    return base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> owner, HWND host, std::string space,
+           std::string selected, content::WeakDocumentPtr document,
+           bool had_page) {
+          if (!owner || owner->host_ != host ||
+              owner->Sidebar().space_id != space ||
+              owner->Sidebar().selected_tab_id != selected)
+            return false;
+          auto* page = owner->active();
+          if (!had_page)
+            return !page;
+          return page && !page->IsBeingDestroyed() && !page->IsCrashed() &&
+                 !page->GetController().GetPendingEntry() &&
+                 document.AsRenderFrameHostIfValid() &&
+                 page->GetPrimaryMainFrame() ==
+                     document.AsRenderFrameHostIfValid();
+        },
+        weak_factory_.GetWeakPtr(), host_, Sidebar().space_id,
+        Sidebar().selected_tab_id,
+        frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr(),
+        !!page);
+  }
+
+  void DispatchCatalogAction(const std::string& id,
+                             base::RepeatingCallback<bool()> origin) {
+    if (!origin.Run() || command_open_ || ApplicationQuitPending() || !host_ ||
+        GetForegroundWindow() != host_ || !IsWindowEnabled(host_) ||
+        !IsWindowVisible(host_) || IsIconic(host_) || GetCapture() ||
+        RegularRestoreBusy() || !CanTraversePageFocus())
+      return;
+    if (id.starts_with("chrome://settings/")) {
+      const GURL url(id);
+      if (!url.is_valid() || !url.SchemeIs("chrome") ||
+          url.host() != "settings" || !CanUsePinnedSettings())
+        return;
+      const auto weak = weak_factory_.GetWeakPtr();
+      OpenProfileSettingsPage(
+          ActiveSpaceProfileID(), AVEN_PROFILE_PAGE_SETTINGS,
+          base::BindRepeating(
+              [](base::WeakPtr<WindowsWindow> owner,
+                 base::RepeatingCallback<bool()> origin) {
+                return owner && origin.Run() && owner->CanUsePinnedSettings() &&
+                       GetForegroundWindow() == owner->host_;
+              },
+              weak, origin),
+          base::BindOnce(
+              [](base::WeakPtr<WindowsWindow> owner, std::u16string error) {
+                if (owner && !error.empty())
+                  owner->ShowRegularTabCloseError(std::move(error));
+              },
+              weak),
+          id);
+      return;
+    }
+    const auto route = CurrentShortcutRoute();
+    if (route && route->scope == 0) {
+      if (id.starts_with("settings/")) {
+        const auto weak = weak_factory_.GetWeakPtr();
+        if (OpenPinnedSettings() && weak && origin.Run() &&
+            pinned_settings_shortcut_icon_)
+          pinned_settings_shortcut_icon_->perform_ui(*route, id.c_str());
+      } else {
+        RunBrowserShortcut(*route, id);
+      }
+    }
+  }
+
+  CommandResult AcceptCatalogAction(std::optional<size_t> index) {
+    const auto weak = weak_factory_.GetWeakPtr();
+    auto [kind, id] = SubmitCatalogCommand(index);
+    if (!weak || !CanUseCommandPresentation() || id.empty())
+      return CommandResult::kNone;
+    if (kind == AVEN_COMMAND_BROWSE_ACTIONS)
+      return CommandResult::kBrowse;
+    if (kind != AVEN_COMMAND_RUN_ACTION || pending_catalog_action_)
+      return CommandResult::kNone;
+    if (!catalog_origin_ || !catalog_origin_.Run())
+      return CommandResult::kNone;
+    pending_catalog_action_ =
+        base::BindOnce(&WindowsWindow::DispatchCatalogAction, weak,
+                       std::move(id), catalog_origin_);
+    return CommandResult::kDismiss;
+  }
+
   CommandResult SubmitCommandPresentation(uint64_t ticket,
                                           size_t index,
                                           bool use_index,
@@ -21817,6 +21958,16 @@ class WindowsWindow final : public Desktop,
         ((use_index || split) &&
          !NativeCommandPresentation::HasEnabledTarget(rows, index, use_index)))
       return CommandResult::kNone;
+    const auto target =
+        use_index ? rows.begin() + index
+                  : std::ranges::find(rows, true, &CommandRow::selected);
+    if (target != rows.end() && (target->type == CommandRowType::kAction ||
+                                 target->type == CommandRowType::kBrowse)) {
+      if (provider_only || split || !target->enabled || adding_split_command_)
+        return CommandResult::kNone;
+      return AcceptCatalogAction(use_index ? std::optional(index)
+                                           : std::nullopt);
+    }
     if (split && (provider_only ||
                   CommandSplitStatus() != CommandSplitState::kReady))
       return CommandResult::kNone;
@@ -22436,6 +22587,8 @@ class WindowsWindow final : public Desktop,
             command_open_ && IsPinnedRegularChildCommandOwner();
         auto target = std::exchange(command_focus_target_, std::nullopt);
         command_open_ = false;
+        auto run = std::move(pending_catalog_action_);
+        catalog_origin_.Reset();
         if (!index && active() && host_ && GetForegroundWindow() == host_ &&
             IsWindowVisible(host_) && IsWindowEnabled(host_) &&
             CanTraversePageFocus()) {
@@ -22455,6 +22608,11 @@ class WindowsWindow final : public Desktop,
           UpdatePinnedPageActions();
         if (window)
           WebsiteCommandDismissed();
+        // Restore the original page before a new surface takes focus.
+        if (window && run && !index && GetForegroundWindow() == host_) {
+          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, std::move(run));
+        }
         break;
       }
       case Action::kCloseWindow:
@@ -22965,6 +23123,9 @@ class WindowsWindow final : public Desktop,
   int pinned_split_hover_accepted_ = -1;
   std::array<uint64_t, 9> pinned_split_hover_last_{};
   std::optional<PinnedSplitRequest> pinned_split_request_;
+  bool command_presentation_bound_ = false;
+  base::RepeatingCallback<bool()> catalog_origin_;
+  base::OnceClosure pending_catalog_action_;
   bool ranked_command_open_ = false;
   bool command_open_ = false;
   std::optional<PinnedRendererFocusTarget> command_focus_target_;

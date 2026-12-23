@@ -104,7 +104,7 @@ enum class CommandRowKind {
   kClosedTab,
   kHistory
 };
-enum class CommandResult { kNone, kProvider, kDismiss };
+enum class CommandResult { kNone, kProvider, kDismiss, kBrowse };
 enum class DownloadAction { kPause, kResume, kCancel, kOpen };
 
 struct DownloadDisplay {

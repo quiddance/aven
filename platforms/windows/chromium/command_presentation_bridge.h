@@ -17,7 +17,9 @@ enum class CommandPresentationKind {
   kOpenTab,
   kClosedTab,
   kHistory,
-  kSuggestion
+  kSuggestion,
+  kAction,
+  kBrowse
 };
 
 // Every pointer is borrowed only for the synchronous result callback. Consumers
@@ -74,7 +76,7 @@ struct CommandPresentationCallbacks {
   CommandSplitState (*split_state)(void*) = nullptr;
 };
 
-inline constexpr uint32_t kCommandPresentationVersion = 2;
+inline constexpr uint32_t kCommandPresentationVersion = 3;
 struct CommandPresentationApi {
   uint32_t version;
   size_t size;

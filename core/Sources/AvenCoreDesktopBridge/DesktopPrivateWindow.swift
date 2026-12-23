@@ -224,6 +224,10 @@ final class DesktopPrivateWindow {
         Unmanaged<DesktopPrivateWindow>.fromOpaque(UnsafeRawPointer(handle)).takeUnretainedValue()
     }
 
+    var windowsShortcutOverrides: [String: ShortcutOverride]? {
+        owner?.snapshot?.shortcutOverrides(for: .windows)
+    }
+
     var snapshot: Workspace? {
         guard owner != nil else { return nil }
         return session.snapshot(in: session.primaryWindowID)

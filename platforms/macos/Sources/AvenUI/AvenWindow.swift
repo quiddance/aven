@@ -1467,11 +1467,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let tab = store.selectedTab
         if !store.isPrivate {
             actions += CommandAction.chromium
-            let hasSite = tab.flatMap { PageActionPresentation.siteSettingsURL(for: $0.url) } != nil
-            actions.append(
-                CommandAction(
-                    .siteSettings, "Settings for This Site", category: "Site",
-                    symbol: "gearshape", keywords: "permissions", unavailable: hasSite ? nil : "Open a website first"))
+            actions.append(CommandAction.siteSettings(for: tab))
         }
         guard store.hasSpaceSidebar else { return actions }
         let reason = tab == nil ? "Select a tab first" : tab?.liveItem != nil ? "Keep as a regular pin first" : nil
@@ -1480,7 +1476,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 actions.append(
                     CommandAction(
                         .move(target.id), "Move Tab to \(target.name)", category: "Space",
-                        symbol: "arrow.right", keywords: "move to space", unavailable: reason))
+                        keywords: "move to space", unavailable: reason))
             }
         }
         if tab?.liveItem != nil {
@@ -1490,12 +1486,12 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             actions.append(
                 CommandAction(
                     .folder(folder.id), "Move Tab to \(folder.name)", category: "Folder",
-                    symbol: "folder", keywords: "move to folder pin", unavailable: reason))
+                    keywords: "move to folder pin", unavailable: reason))
         }
         if tab?.folderID != nil {
             actions.append(CommandAction(.folder(nil), "Move Out of Folder", unavailable: reason))
         }
-        actions.append(CommandAction(.moveNew, "Move Tab to New Space…", symbol: "arrow.right", unavailable: reason))
+        actions.append(CommandAction(.moveNew, "Move Tab to New Space…", unavailable: reason))
         for target in workspace.spaceMenuRows.dropFirst(BrowserCommand.numberedSpaces.count) {
             actions.append(CommandAction(.focusSpace(target.id), "Go to “\(target.title)”", category: "Space"))
         }

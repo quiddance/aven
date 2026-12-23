@@ -62,7 +62,10 @@ class NativeCommandPresentation {
     for (size_t index = 0; index < rows.size(); ++index) {
       const auto& row = rows[index];
       const auto kind = Kind(row.type);
-      if ((row.enabled && !row.decoration) ||
+      const bool local = kind == CommandPresentationKind::kAction ||
+                         kind == CommandPresentationKind::kBrowse;
+      if ((row.enabled && !row.decoration && !local) ||
+          (local && (row.id.empty() || row.decoration)) ||
           (private_mode_ && (kind == CommandPresentationKind::kHistory ||
                              kind == CommandPresentationKind::kSuggestion)))
         return false;
@@ -207,6 +210,10 @@ class NativeCommandPresentation {
         return CommandPresentationKind::kClosedTab;
       case CommandRowType::kHistory:
         return CommandPresentationKind::kHistory;
+      case CommandRowType::kAction:
+        return CommandPresentationKind::kAction;
+      case CommandRowType::kBrowse:
+        return CommandPresentationKind::kBrowse;
       case CommandRowType::kSuggestion:
         return CommandPresentationKind::kSuggestion;
     }

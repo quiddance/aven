@@ -2410,7 +2410,9 @@ class AvenWindow {
              settings_.CanShortcutInput(key.window, key.context, command);
     return key.scope == 0 && !key.generation && !key.parent &&
            OwnsPinnedTabFocus(key.context, key.window) && view_ &&
-           view_->CanBrowserShortcut(command);
+           (std::string_view(command).starts_with("settings/")
+                ? settings_.CanSelectCommandSection(key.window, key.context)
+                : view_->CanBrowserShortcut(command));
   }
   bool PerformShortcutRoute(ShortcutRouteKey key, const char* command) {
     if (!CanShortcutRoute(key, command))
@@ -2420,6 +2422,9 @@ class AvenWindow {
     const auto window = native_ ? native_.AppWindow() : primary_app_window_;
     if (winui::PerformShortcutWindow(window, command))
       return true;
+    const std::string_view id(command);
+    if (id.starts_with("settings/"))
+      return settings_.SelectCommandSection(id.substr(9));
     return view_->PerformBrowserShortcut(command);
   }
   bool AdmitPinnedShortcuts(HWND owner,
