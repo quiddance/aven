@@ -23,6 +23,9 @@ namespace aven::winui {
 
 class PageActions {
  public:
+  static UIElement MediaArtwork(const std::vector<uint8_t>& png) {
+    return Artwork(png, L"globe");
+  }
   PageActions(const SidebarStyle& style, HWND owner)
       : owner_(owner),
         anchor_(

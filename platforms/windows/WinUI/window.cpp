@@ -1352,6 +1352,18 @@ class AvenWindow {
     return view_->BindCommandPresentation(callbacks);
   }
 
+  bool PublishPlayback(HWND owner,
+                       void* context,
+                       void* sender,
+                       PlaybackAction send,
+                       std::span<const PlaybackRow> rows) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_ || regular_close_queued_ || !view_)
+      return false;
+    view_->SetPlayback(sender, send, rows);
+    return true;
+  }
+
   bool UpdateCaptures(HWND owner,
                       void* context,
                       const DeviceCaptureDisplay* rows,
@@ -4268,11 +4280,14 @@ class AvenWindow {
   }
 
   void Resize() {
-    if (!view_ || !hwnd_)
+    // Minimized windows keep their last usable island and renderer geometry.
+    // A zero-size pass would also detach the pane starting automatic PiP.
+    if (!view_ || !hwnd_ || IsIconic(hwnd_))
       return;
     RECT rect{};
-    GetClientRect(hwnd_, &rect);
-    if (site_ && rect.right > 0 && rect.bottom > 0) {
+    if (!GetClientRect(hwnd_, &rect) || rect.right <= 0 || rect.bottom <= 0)
+      return;
+    if (site_) {
       site_.MoveAndResize({0, 0, rect.right, rect.bottom});
       site_.MoveInZOrderAtBottom();
     }
@@ -8670,6 +8685,31 @@ extern "C" __declspec(dllexport) bool AvenSetPinnedReader2(
            target->SetPinnedReaderContent(owner, context, *data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPlayback1(
+    HWND owner,
+    void* context,
+    void* sender,
+    aven::PlaybackAction send,
+    const aven::PlaybackRow* rows,
+    size_t count) {
+  try {
+    if (!sender || sender != context || !send || (count && !rows))
+      return false;
+    std::unordered_set<uint64_t> tokens;
+    for (size_t i = 0; i < count; ++i) {
+      const auto& row = rows[i];
+      if (!row.token || !tokens.insert(row.token).second || !row.title ||
+          (row.favicon_size && !row.favicon))
+        return false;
+    }
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PublishPlayback(owner, context, sender, send, {rows, count});
+  } catch (...) {
     return false;
   }
 }

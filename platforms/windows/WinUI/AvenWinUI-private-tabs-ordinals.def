@@ -125,3 +125,4 @@ EXPORTS
     AvenShowPrompt1 @128
     AvenEndPrompt1 @129
     AvenPromptKey1 @130
+    AvenWindowPlayback1 @131

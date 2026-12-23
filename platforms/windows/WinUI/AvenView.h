@@ -25,6 +25,7 @@
 #include "CommandBar.h"
 #include "CommandScrim.h"
 #include "DeviceCaptureList.h"
+#include "SidebarPlayback.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -201,7 +202,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 5; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -298,7 +299,9 @@ class AvenView {
     }
     Grid::SetRow(captures_.Root(), 2);
     sidebar_.Children().Append(captures_.Root());
-    Grid::SetRow(footer_, 3);
+    Grid::SetRow(playback_.Root(), 3);
+    sidebar_.Children().Append(playback_.Root());
+    Grid::SetRow(footer_, 4);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -1421,6 +1424,12 @@ class AvenView {
         args.Handled(true);
       }
     });
+  }
+
+  void SetPlayback(void* owner,
+                   PlaybackAction send,
+                   std::span<const PlaybackRow> rows) {
+    playback_.Update(background_.style(), owner, send, rows);
   }
 
   void UpdateCaptures(void* context,
@@ -4084,6 +4093,7 @@ class AvenView {
   std::function<bool()> resize_owner_;
   TabSidebar tabs_;
   DeviceCaptureList captures_;
+  SidebarPlayback playback_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;

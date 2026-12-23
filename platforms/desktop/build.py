@@ -62,14 +62,15 @@ def retire_windows_sources(overlay: Path) -> None:
         path.unlink()
 
 
-def apply_patch_series(chromium: Path, patches: list[Path]) -> None:
+def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[str, ...] = ()) -> None:
     """Compose dependent patches against the pin without touching the checkout's index."""
     # Later patches edit lines added by earlier ones. Checking each patch in
     # isolation cannot recognize either a fresh checkout or the finished series.
     with tempfile.TemporaryDirectory() as directory:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
         subprocess.run(["git", "read-tree", "HEAD"], cwd=chromium, env=env, check=True)
-        subprocess.run(["git", "apply", "--cached", *patches], cwd=chromium, env=env, check=True)
+        filters = [f"--include={path}" for path in include]
+        subprocess.run(["git", "apply", "--cached", *filters, *patches], cwd=chromium, env=env, check=True)
         combined = subprocess.check_output(
             ["git", "diff", "--cached", "--binary", "--no-ext-diff", "--no-renames", "HEAD"],
             cwd=chromium,
@@ -144,6 +145,17 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/pinned_save_page.patch"])
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
+        apply_patch_series(chromium, [client / "chromium/playback.patch"])
+        # Reuse the same per-player content type hook as macOS. Keep the
+        # allowlist exact so no platform UI patches enter the Windows build.
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch"],
+            include=(
+                "content/browser/media/media_web_contents_observer.cc",
+                "content/browser/media/media_web_contents_observer.h",
+            ),
+        )
 
     overlay.mkdir(exist_ok=True)
     if not marker.exists():

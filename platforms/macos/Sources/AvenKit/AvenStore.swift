@@ -94,7 +94,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             regularWindows?.publishPages(from: self)
         }
     }
-    var dismissedMedia: [UUID: (page: ObjectIdentifier, waitingForPause: Bool)] = [:]
+    var dismissedMedia: [UUID: (page: ObjectIdentifier, state: MediaDismissal)] = [:]
     @Published public var error: String?
     @Published public var tabSelection = TabSelection()
     @Published public private(set) var toast: AvenToast?

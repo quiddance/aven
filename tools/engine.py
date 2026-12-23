@@ -23,6 +23,7 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
     Path("platforms/desktop/chromium/picture_in_picture.h"),
     Path("platforms/desktop/chromium/reader_article.h"),
+    Path("platforms/desktop/chromium/sidebar_playback.h"),
     Path("platforms/desktop/chromium/web_file_input.h"),
     Path("platforms/desktop/chromium/web_prompt_text.h"),
 )

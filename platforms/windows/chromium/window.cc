@@ -2492,6 +2492,9 @@ class WindowsWindow final : public Desktop,
         // An older preview exported the Reader and PageTool functions
         // with a different PageAction enum. Require the new tools API too.
         if (update_page_tools_) {
+          set_playback_ = reinterpret_cast<SetPlayback>(
+              base::GetFunctionPointerFromNativeLibrary(library,
+                                                        "AvenWindowPlayback1"));
           set_page_tools_ = reinterpret_cast<SetPageTools>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, "AvenWindowPageTools2"));
@@ -4234,6 +4237,7 @@ class WindowsWindow final : public Desktop,
     UpdatePanes(selected && group != groups.end() ? &*group : nullptr);
     if (!preview_owner)
       return;
+    QueuePlayback();
     if (!pinned_quick_view_surface_ && selected && selected == active() &&
         HasRetainedQuickView(SidebarPageTabID(selected)) && renderer_ &&
         !renderer_->IsClosed()) {
@@ -7395,6 +7399,7 @@ class WindowsWindow final : public Desktop,
           weak_factory_.GetWeakPtr(), page->GetWeakPtr());
     }
     tools::PreparePage(page);
+    WatchPlayback(page);
     SiteStylePage::CreateForWebContents(page);
     auto* styles = SiteStyles();
     SiteStylePage::FromWebContents(page)->Configure(
@@ -14410,9 +14415,9 @@ class WindowsWindow final : public Desktop,
   content::PictureInPictureResult EnterPictureInPicture(
       content::WebContents* source) override {
     // A renderer request can arrive after the selected Space locks.
-    if (!source || source != active() || !IsWorkspacePageAccessible(source))
+    if (!source || !IsWorkspacePageAccessible(source))
       return content::PictureInPictureResult::kNotSupported;
-    return EnterVideoPicture(source);
+    return EnterPlaybackPicture(source);
   }
   void ExitPictureInPicture() override {
     auto* current =
@@ -14431,6 +14436,7 @@ class WindowsWindow final : public Desktop,
 
 #include "aven_desktop/reader_native.h"
 #include "aven_desktop/page_tools_native.h"
+#include "aven_desktop/playback_native.h"
 
   struct PinnedInspectorTarget {
     PinnedPageActionTarget inspected;

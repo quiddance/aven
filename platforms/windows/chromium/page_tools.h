@@ -9,6 +9,12 @@
 #include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/page_favicon.h"
 #include "aven_desktop/picture_in_picture.h"
+#include "aven_desktop/sidebar_playback.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "chrome/browser/extensions/chrome_extension_web_contents_observer.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/extensions/extension_action_dispatcher.h"
@@ -21,11 +27,13 @@
 #include "chrome/browser/ui/views/extensions/extension_view_views.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/browser/media/media_web_contents_observer.h"
+#include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/eye_dropper.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/peer_connection_tracker_host_observer.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -426,11 +434,58 @@ inline void ExtensionPanel::OnVisibilityChanged(
 }
 // Track players from page creation, including silent video and streams that
 // don't publish a Media Session. A meeting must opt in to its own action.
+struct VideoRequest {
+  content::MediaPlayerId player;
+  base::TimeTicks sent;
+  bool automatic;
+  // Keep a revoked request with its document. A late reply must not fall
+  // through to the ordinary foreground renderer path after a handoff.
+  std::optional<base::TimeTicks> cancelled = std::nullopt;
+  void Cancel() { cancelled = base::TimeTicks::Now(); }
+  bool Live() const {
+    return !cancelled && sent + base::Seconds(3) > base::TimeTicks::Now();
+  }
+};
+
 class Players final : public content::WebContentsObserver,
+                      public media_session::mojom::MediaSessionObserver,
                       public content::PeerConnectionTrackerHostObserver,
                       public content::WebContentsUserData<Players> {
  public:
   ~Players() override;
+  base::RepeatingClosure changed;
+  SidebarPlayers playback;
+  uint64_t token = 0;
+  int32_t dismissal = 0;
+  bool away = true;
+  bool dismissed_picture = false;
+  bool returning = false;
+  bool video_picture = false;
+  std::optional<VideoRequest> request;
+  std::optional<PictureSession> automatic;
+  std::optional<PictureSession> exit;
+  std::optional<content::MediaPlayerId> video;
+  bool HasSource() const { return !playback.empty() || video_picture; }
+
+  void DidStartNavigation(content::NavigationHandle* navigation) override;
+  void MediaMutedStatusChanged(const content::MediaPlayerId&, bool) override;
+  void MediaPictureInPictureChanged(bool floating) override;
+  void MediaEffectivelyFullscreenChanged(bool) override;
+  void DidUpdateAudioMutingState(bool) override;
+  void MediaSessionActionsChanged(
+      const std::vector<media_session::mojom::MediaSessionAction>&) override;
+  void MediaSessionInfoChanged(
+      media_session::mojom::MediaSessionInfoPtr) override;
+  void MediaSessionMetadataChanged(
+      const std::optional<media_session::MediaMetadata>&) override {}
+  void MediaSessionImagesChanged(
+      const base::flat_map<media_session::mojom::MediaSessionImageType,
+                           std::vector<media_session::MediaImage>>&) override {}
+  void MediaSessionPositionChanged(
+      const std::optional<media_session::MediaPosition>&) override {}
+  void WebContentsDestroyed() override;
+  void TitleWasSet(content::NavigationEntry*) override;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
   void MediaStartedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id) override;
   void MediaMetadataChanged(const MediaPlayerInfo& info,
@@ -448,28 +503,31 @@ class Players final : public content::WebContentsObserver,
   void RenderFrameDeleted(content::RenderFrameHost* frame) override;
   void PrimaryPageChanged(content::Page&) override;
   bool meeting() const {
-    return IsMediaMeeting(web_contents(), !playing_.empty(), peers_);
+    return IsMediaMeeting(web_contents(), playback.playing(), peers_);
+  }
+  bool Eligible() const {
+    return playback.MediaKind(web_contents(), meeting()) !=
+           SidebarPlayers::Kind::kNone;
+  }
+  void ObserveSession() {
+    if (!receiver_.is_bound())
+      content::MediaSession::Get(web_contents())
+          ->AddObserver(receiver_.BindNewPipeAndPassRemote());
   }
   std::optional<content::MediaPlayerId> Video() {
-    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
-                      ->media_web_contents_observer();
-    std::optional<content::MediaPlayerId> result;
-    for (const auto& [id, video] : playing_) {
-      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (!video || !frame || !frame->IsActive() ||
-          !media->IsMediaPlayerRemoteAvailable(id))
-        continue;
-      if (result)
-        return std::nullopt;
-      result = id;
-    }
-    return result;
+    return playback.Video(web_contents(),
+                          SidebarPlayers::VideoScope::kExplicitPageAction);
   }
 
  private:
   friend class content::WebContentsUserData<Players>;
   explicit Players(content::WebContents* page);
-  std::map<content::MediaPlayerId, bool> playing_;
+  void Notify() {
+    if (changed)
+      changed.Run();
+  }
+  void Reset();
+  mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
   MeetingPeers peers_;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
@@ -477,22 +535,79 @@ inline Players::~Players() = default;
 inline Players::Players(content::WebContents* page)
     : content::WebContentsObserver(page),
       content::WebContentsUserData<Players>(*page) {}
+inline void Players::DidStartNavigation(content::NavigationHandle* navigation) {
+  if (request && navigation->IsInPrimaryMainFrame())
+    request->Cancel();
+}
 inline void Players::MediaStartedPlaying(const MediaPlayerInfo& info,
                                          const content::MediaPlayerId& id) {
-  playing_.insert_or_assign(id, info.has_video);
+  playback.Start(info, id);
+  Notify();
 }
 inline void Players::MediaMetadataChanged(const MediaPlayerInfo& info,
                                           const content::MediaPlayerId& id) {
-  if (playing_.contains(id))
-    playing_[id] = info.has_video;
+  playback.Metadata(info, id);
+  Notify();
 }
 inline void Players::MediaStoppedPlaying(const MediaPlayerInfo&,
                                          const content::MediaPlayerId& id,
-                                         MediaStoppedReason) {
-  playing_.erase(id);
+                                         MediaStoppedReason reason) {
+  playback.Stop(id, reason);
+  Notify();
 }
 inline void Players::MediaDestroyed(const content::MediaPlayerId& id) {
-  playing_.erase(id);
+  playback.Destroy(id);
+  Notify();
+}
+inline void Players::MediaMutedStatusChanged(const content::MediaPlayerId& id,
+                                             bool muted) {
+  playback.Mute(id, muted);
+  Notify();
+}
+inline void Players::MediaPictureInPictureChanged(bool floating) {
+  if (!floating && video_picture) {
+    automatic.reset();
+    dismissed_picture = away;
+    // Chromium closes before synchronously activating the video source for
+    // Return to Tab. Never extend that permission to a later task or a call.
+    returning = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<content::WebContents> tab) {
+              if (tab && !tab->IsBeingDestroyed()) {
+                if (auto* players = Players::FromWebContents(tab.get()))
+                  players->returning = false;
+              }
+            },
+            web_contents()->GetWeakPtr()));
+  }
+  video_picture = floating && web_contents()->HasPictureInPictureVideo();
+  Notify();
+}
+inline void Players::MediaEffectivelyFullscreenChanged(bool) {
+  Notify();
+}
+inline void Players::DidUpdateAudioMutingState(bool) {
+  Notify();
+}
+inline void Players::MediaSessionActionsChanged(
+    const std::vector<media_session::mojom::MediaSessionAction>&) {
+  Notify();
+}
+inline void Players::MediaSessionInfoChanged(
+    media_session::mojom::MediaSessionInfoPtr) {
+  Notify();
+}
+inline void Players::TitleWasSet(content::NavigationEntry*) {
+  Notify();
+}
+inline void Players::WebContentsDestroyed() {
+  Notify();
+}
+inline void Players::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus) {
+  Reset();
 }
 inline void Players::OnPeerConnectionUpdated(
     content::GlobalRenderFrameHostId frame,
@@ -504,22 +619,37 @@ inline void Players::OnPeerConnectionUpdated(
       content::WebContents::FromRenderFrameHost(source) != web_contents())
     return;
   UpdateMeetingPeer(peers_, frame, id, type, value);
+  Notify();
 }
 inline void Players::OnPeerConnectionRemoved(
     content::GlobalRenderFrameHostId frame,
     int id) {
   peers_.erase({frame, id});
+  Notify();
 }
 inline void Players::RenderFrameDeleted(content::RenderFrameHost* frame) {
   std::erase_if(peers_,
                 [&](auto& p) { return p.first == frame->GetGlobalId(); });
-  std::erase_if(playing_, [&](auto& p) {
-    return p.first.frame_routing_id == frame->GetGlobalId();
-  });
+  playback.FrameDeleted(frame->GetGlobalId());
+  Notify();
 }
 inline void Players::PrimaryPageChanged(content::Page&) {
+  Reset();
+}
+inline void Players::Reset() {
   peers_.clear();
-  playing_.clear();
+  playback = {};
+  away = true;
+  returning = false;
+  video_picture = false;
+  dismissed_picture = false;
+  request.reset();
+  automatic.reset();
+  exit.reset();
+  video.reset();
+  dismissal = 0;
+  token = 0;
+  Notify();
 }
 inline void PreparePage(content::WebContents* page) {
   InitializeExtensionTab(page);

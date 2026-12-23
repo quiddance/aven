@@ -1967,6 +1967,8 @@ class Desktop::SwiftWorkspace {
     profile_accessible_ = Symbol<&aven_core_workspace_profile_accessible>(
         library, "aven_core_workspace_profile_accessible");
 #if BUILDFLAG(IS_WIN)
+    media_dismissal_ = Symbol<&aven_core_media_dismissal>(
+        library, "aven_core_media_dismissal");
     visit_captures_ = Symbol<&aven_core_workspace_visit_device_captures>(
         library, "aven_core_workspace_visit_device_captures");
 #endif
@@ -3509,6 +3511,7 @@ class Desktop::SwiftWorkspace {
     std::vector<DeviceCapture> rows;
   };
 
+  MediaDismissal PlaybackDismissal() const { return media_dismissal_; }
   bool SupportsDeviceCaptures() const { return visit_captures_ != nullptr; }
   bool ProjectDeviceCaptures(const RegularWindow* window,
                              CaptureSnapshot& snapshot) const {
@@ -5613,6 +5616,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_retire_encrypted_mount) retire_encrypted_ = nullptr;
 #endif
 #if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_media_dismissal) media_dismissal_ = nullptr;
   decltype(&aven_core_workspace_visit_device_captures) visit_captures_ =
       nullptr;
 #endif
@@ -23156,7 +23160,15 @@ bool Desktop::SupportsDeviceCaptures() const {
   return swift_workspace_ && swift_workspace_->SupportsDeviceCaptures();
 }
 
+Desktop::MediaDismissal Desktop::PlaybackDismissal() const {
+  return swift_workspace_ ? swift_workspace_->PlaybackDismissal() : nullptr;
+}
+
 bool Desktop::CanRetainDeviceCapture(content::WebContents* page) const {
+  return CanRetainRegularPage(page);
+}
+
+bool Desktop::CanRetainRegularPage(content::WebContents* page) const {
   if (!page || !swift_workspace_ || unloading_ ||
       page == retiring_profile_page_.get() || !IsWorkspacePageAccessible(page))
     return false;
@@ -23370,7 +23382,63 @@ void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
     Update();
 }
 
+#if BUILDFLAG(IS_WIN)
+bool Desktop::ActivatePlayback(content::WebContents*) {
+  return false;
+}
+
+bool Desktop::ReturnToPlayback(content::WebContents* page) {
+  if (closing_ || !CanRetainRegularPage(page) || !CanFocusAfterSpaceSwitch())
+    return false;
+  if (InActiveSpace(page)) {
+    if (!SelectPage(page))
+      return false;
+    FocusActive();
+    return true;
+  }
+  if (IsDetachedWindow() || !CanSwitchSpace() || switching_space_)
+    return false;
+  const auto* state = TabState::Get(page);
+  const auto* profile = ProfileID(page);
+  if (!state || !profile)
+    return false;
+  // Profile loading can outlive the document or the original selection.
+  // Use the same guarded Space transition as the recent-tabs picker.
+  auto current = base::BindRepeating(
+      [](base::WeakPtr<Desktop> owner, base::WeakPtr<content::WebContents> tab,
+         content::WeakDocumentPtr document, bool) {
+        return owner && tab && !owner->closing_ &&
+               owner->CanFocusAfterSpaceSwitch() &&
+               owner->CanRetainRegularPage(tab.get()) &&
+               document.AsRenderFrameHostIfValid() ==
+                   tab->GetPrimaryMainFrame();
+      },
+      weak_.GetWeakPtr(), page->GetWeakPtr(),
+      page->GetPrimaryMainFrame()->GetWeakDocumentPtr());
+  auto select = PrepareRecentTabSelection(
+      state->id, state->space_id, *profile, current,
+      base::BindOnce(
+          [](base::WeakPtr<Desktop> owner,
+             base::WeakPtr<content::WebContents> tab,
+             base::RepeatingCallback<bool(bool)> current,
+             std::u16string error) {
+            if (error.empty() && current.Run(true) &&
+                owner->active() == tab.get())
+              owner->FocusActive();
+          },
+          weak_.GetWeakPtr(), page->GetWeakPtr(), current));
+  if (!select)
+    return false;
+  std::move(select).Run();
+  return true;
+}
+#endif
+
 void Desktop::ActivateContents(content::WebContents* page) {
+#if BUILDFLAG(IS_WIN)
+  if (page && ActivatePlayback(page))
+    return;
+#endif
   if (page != active_ &&
       std::ranges::find(tabs_, page,
                         &std::unique_ptr<content::WebContents>::get) !=

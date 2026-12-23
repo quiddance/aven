@@ -1020,6 +1020,11 @@ typedef void (*AvenCoreDeviceCaptureVisitor)(void* context,
                                              const char* host,
                                              const char* devices,
                                              int32_t bits);
+// Zero means visible. A nonzero value belongs to the same live document.
+int32_t aven_core_media_dismissal(int32_t previous,
+                                  int32_t available,
+                                  int32_t playing,
+                                  int32_t dismiss);
 int32_t aven_core_workspace_visit_device_captures(
     AvenCoreWorkspaceHandle workspace,
     AvenCoreRegularWindowHandle child,

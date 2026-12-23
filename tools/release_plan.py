@@ -41,6 +41,7 @@ MAC = Target(
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
         "platforms/desktop/chromium/picture_in_picture.h",
         "platforms/desktop/chromium/reader_article.h",
+        "platforms/desktop/chromium/sidebar_playback.h",
         "platforms/desktop/chromium/web_file_input.h",
         "platforms/desktop/chromium/web_prompt_text.h",
         "tools/engine.py",
