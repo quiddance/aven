@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../chromium/settings_general_bridge.h"
+#include "DefaultBrowserStatus.h"
 #include "SettingsStyle.h"
 
 namespace aven::winui {
@@ -45,9 +46,11 @@ class GeneralSettings {
       Name(default_, L"Make Aven the default browser");
       root_.Children().Append(SettingsCard(
           SettingsRow(L"Open web links in Aven by default.", default_)));
-      root_.Children().Append(SettingsText(
-          L"Choose Aven for HTTP and HTTPS links in Windows Settings.", 13,
-          false, true));
+      default_status_ =
+          SettingsText(L"Checking the default browser\u2026", 13, false, true);
+      Automation::AutomationProperties::SetLiveSetting(
+          default_status_, Automation::Peers::AutomationLiveSetting::Polite);
+      root_.Children().Append(default_status_);
     }
     if (HasUpdates()) {
       updates_.Spacing(12);
@@ -120,6 +123,14 @@ class GeneralSettings {
            callbacks_.restart_update;
   }
 
+  void RefreshDefaultBrowser() {
+    if (!default_status_ || owner_.expired())
+      return;
+    default_check_ = std::make_shared<int>(0);
+    CheckDefaultBrowser(default_check_, default_status_.DispatcherQueue(),
+                        make_weak(default_status_));
+  }
+
   bool Refresh() {
     if (calling_ || owner_.expired())
       return false;
@@ -158,6 +169,29 @@ class GeneralSettings {
 
  private:
   friend struct SidebarSpacesTest;
+
+  static fire_and_forget CheckDefaultBrowser(
+      std::weak_ptr<int> check,
+      Microsoft::UI::Dispatching::DispatcherQueue queue,
+      weak_ref<TextBlock> label) {
+    try {
+      co_await resume_background();
+      const auto status = DefaultBrowserStatus();
+      queue.TryEnqueue([check, label, status] {
+        if (check.expired())
+          return;
+        if (const auto text = label.get()) {
+          text.Text(status);
+          if (auto peer = Automation::Peers::FrameworkElementAutomationPeer::
+                  FromElement(text))
+            peer.RaiseAutomationEvent(
+                Automation::Peers::AutomationEvents::LiveRegionChanged);
+        }
+      });
+    } catch (...) {
+      // The Settings dispatcher may have shut down while querying the shell.
+    }
+  }
 
   static TextBlock Label(const wchar_t* text, bool heading = false) {
     TextBlock label;
@@ -276,6 +310,8 @@ class GeneralSettings {
   StackPanel root_, updates_;
   ToggleSwitch restore_, quit_warning_, automatic_;
   Button default_, check_, restart_;
+  std::shared_ptr<int> default_check_;
+  TextBlock default_status_{nullptr};
   TextBlock status_{nullptr}, error_{nullptr}, update_status_{nullptr};
   std::wstring status_text_, error_text_, update_status_text_;
   bool calling_ = false, updating_ = false, readable_ = false;

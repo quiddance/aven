@@ -1,0 +1,242 @@
+diff --git a/chrome/install_static/user_data_dir.cc b/chrome/install_static/user_data_dir.cc
+--- a/chrome/install_static/user_data_dir.cc
++++ b/chrome/install_static/user_data_dir.cc
+@@ -12,6 +12,7 @@
+ #include <optional>
+
+ #include "chrome/chrome_elf/nt_registry/nt_registry.h"
++#include "aven_desktop/installed_browser.h"
+ #include "chrome/install_static/install_details.h"
+ #include "chrome/install_static/install_util.h"
+ #include "chrome/install_static/policy_path_parser.h"
+@@ -80,12 +81,16 @@
+ // http://crbug.com/604923
+ // Unify this with the Browser Distribution code.
+ bool GetDefaultUserDataDirectory(const InstallConstants& mode,
++                                 bool installed_aven,
+                                  std::wstring* result) {
+   // This environment variable should be set on Windows Vista and later
+   // (https://msdn.microsoft.com/library/windows/desktop/dd378457.aspx).
+   std::wstring user_data_dir = GetEnvironmentString(L"LOCALAPPDATA");
+
+   if (user_data_dir.empty()) {
++    if (installed_aven) {
++      return false;
++    }
+     // LOCALAPPDATA was not set; fallback to the temporary files path.
+     DWORD size = ::GetTempPath(0, nullptr);
+     if (!size)
+@@ -100,7 +105,11 @@
+   result->swap(user_data_dir);
+   if ((*result)[result->length() - 1] != L'\\')
+     result->push_back(L'\\');
+-  AppendChromeInstallSubDirectory(mode, true /* include_suffix */, result);
++  if (installed_aven) {
++    result->append(aven::kInstalledDataFolder);
++  } else {
++    AppendChromeInstallSubDirectory(mode, true /* include_suffix */, result);
++  }
+   result->push_back(L'\\');
+   result->append(L"User Data");
+   return true;
+@@ -151,7 +160,12 @@
+   if (!got_valid_directory) {
+     set_by_policy = false;
+     *invalid_supplied_directory = user_data_dir;
+-    got_valid_directory = GetDefaultUserDataDirectory(mode, &user_data_dir);
++    // chrome_elf chooses the profile before ChromeMain can supply switches.
++    const bool installed_aven =
++        !GetCommandLineSwitch(command_line, kProcessType).has_value() &&
++        !IsHeadlessMode(command_line) && aven::IsInstalledAvenExecutable();
++    got_valid_directory =
++        GetDefaultUserDataDirectory(mode, installed_aven, &user_data_dir);
+   }
+
+   // The Chrome implementation CHECKs() here in the browser process. We
+diff --git a/chrome/common/chrome_paths_win.cc b/chrome/common/chrome_paths_win.cc
+--- a/chrome/common/chrome_paths_win.cc
++++ b/chrome/common/chrome_paths_win.cc
+@@ -10,6 +10,7 @@
+
+ #include <set>
+
++#include "aven_desktop/installed_browser.h"
+ #include "base/no_destructor.h"
+ #include "base/synchronization/lock.h"
+ #include "base/files/file_path.h"
+@@ -54,6 +55,16 @@
+ }  // namespace
+
+ bool GetDefaultUserDataDirectory(base::FilePath* result) {
++  // The EXE's fast singleton notification must target chrome_elf's root.
++  if (aven::IsInstalledAvenExecutable()) {
++    const base::FilePath local(
++        install_static::GetEnvironmentString(L"LOCALAPPDATA"));
++    if (!local.IsAbsolute()) {
++      return false;
++    }
++    *result = local.Append(aven::kInstalledDataFolder).Append(kUserDataDirname);
++    return true;
++  }
+   if (!base::PathService::Get(base::DIR_LOCAL_APP_DATA, result))
+     return false;
+   *result = result->Append(install_static::GetChromeInstallSubDirectory());
+diff --git a/chrome/app/chrome_main.cc b/chrome/app/chrome_main.cc
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -58,6 +58,9 @@
+ #include "chrome/install_static/install_details.h"
+
+ #if defined(AVEN_PINNED_WINUI)
++#include <shobjidl.h>
++
++#include "aven_desktop/installed_browser.h"
+ #include "aven_desktop/pinned_browser_bridge.h"
+ #include "base/files/file_path.h"
+ #include "base/path_service.h"
+@@ -257,6 +260,31 @@
+   int rv;
+ #if BUILDFLAG(IS_WIN) && defined(AVEN_PINNED_WINUI)
+   if (!command_line->HasSwitch(switches::kProcessType) &&
++      !headless_mode_handle && aven::IsInstalledAvenExecutable()) {
++    // Explorer, shortcuts and the updater relaunch Aven.exe without switches.
++    // Use the same resolved profile for the browser and its child processes.
++    wchar_t data[MAX_PATH] = {}, invalid[MAX_PATH] = {};
++    if (command_line->HasSwitch(switches::kUserDataDir) &&
++        command_line->GetSwitchValueNative(switches::kUserDataDir).empty()) {
++      return CHROME_RESULT_CODE_MISSING_DATA;
++    }
++    if (!GetUserDataDirectoryThunk(data, std::size(data), invalid,
++                                   std::size(invalid), nullptr) ||
++        !data[0] || invalid[0] ||
++        FAILED(::SetCurrentProcessExplicitAppUserModelID(aven::kInstalledAppId))) {
++      return CHROME_RESULT_CODE_MISSING_DATA;
++    }
++    command_line->RemoveSwitch(switches::kUserDataDir);
++    command_line->AppendSwitchPath(switches::kUserDataDir,
++                                   base::FilePath(data));
++    for (const char* flag : {"aven-desktop", aven::kPinnedWinUiSwitch,
++                             "aven-desktop-swift", "aven-pinned-private-window"}) {
++      if (!command_line->HasSwitch(flag)) {
++        command_line->AppendSwitch(flag);
++      }
++    }
++  }
++  if (!command_line->HasSwitch(switches::kProcessType) &&
+       !headless_mode_handle && command_line->HasSwitch("aven-desktop") &&
+       command_line->HasSwitch(aven::kPinnedWinUiSwitch)) {
+     rv = RunAvenBrowser(params);
+diff --git a/chrome/browser/shell_integration_win.cc b/chrome/browser/shell_integration_win.cc
+--- a/chrome/browser/shell_integration_win.cc
++++ b/chrome/browser/shell_integration_win.cc
+@@ -56,6 +56,7 @@
+ #include "chrome/common/chrome_paths_internal.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/grit/branded_strings.h"
++#include "aven_desktop/installed_browser.h"
+ #include "chrome/install_static/install_util.h"
+ #include "chrome/installer/util/install_util.h"
+ #include "chrome/installer/util/shell_util.h"
+@@ -901,6 +902,9 @@
+ }
+
+ std::wstring GetAppUserModelIdForBrowser(const base::FilePath& profile_path) {
++  if (aven::IsInstalledAvenExecutable()) {
++    return aven::kInstalledAppId;
++  }
+   return GetAppUserModelIdImpl(
+       std::wstring(),
+       ShellUtil::GetBrowserModelId(InstallUtil::IsPerUserInstall()),
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -99,6 +99,7 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
++#include "aven_desktop/installed_browser.h"
+ #include "chrome/install_static/install_details.h"
+ #include "chrome/installer/util/helper.h"
+ #include "chrome/installer/util/install_util.h"
+@@ -372,6 +373,10 @@
+ }
+
+ void MigratePinnedTaskBarShortcutsIfNeeded() {
++  // Aven pins are owned by the Aven installation, never by Chromium.
++  if (aven::IsInstalledAvenExecutable()) {
++    return;
++  }
+   PrefService* local_state = g_browser_process->local_state();
+   if (!local_state) {
+     return;
+diff --git a/chrome/browser/win/jumplist.cc b/chrome/browser/win/jumplist.cc
+--- a/chrome/browser/win/jumplist.cc
++++ b/chrome/browser/win/jumplist.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/common/chrome_icon_resources_win.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/grit/generated_resources.h"
++#include "aven_desktop/installed_browser.h"
+ #include "chrome/install_static/install_util.h"
+ #include "components/enterprise/isolated_mode/prefs.h"
+ #include "components/favicon/core/favicon_service.h"
+@@ -239,7 +240,8 @@
+
+ // static
+ bool JumpList::Enabled() {
+-  return JumpListUpdater::IsEnabled();
++  // Chromium's profile tasks would launch unsupported browser commands.
++  return !aven::IsInstalledAvenExecutable() && JumpListUpdater::IsEnabled();
+ }
+
+ void JumpList::Shutdown() {
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/chrome_content_browser_client.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/installed_browser_path.h"
++#endif
+
+ #if defined(AVEN_DESKTOP)
+ #include "aven_desktop/desktop_navigation.h"
+@@ -1405,11 +1409,12 @@
+
+ #if BUILDFLAG(IS_WIN) && !defined(COMPONENT_BUILD) && \
+     !defined(ADDRESS_SANITIZER)
+-// Returns true if the current process was launched from `chrome.exe`.
++// Preserve Chromium child-process mitigations for the installed Aven launcher.
+ bool IsLaunchedFromChromeExe() {
+   base::FilePath exe_path;
+   return base::PathService::Get(base::FILE_EXE, &exe_path) &&
+-         exe_path.BaseName().value() == chrome::kBrowserProcessExecutableName;
++         (exe_path.BaseName().value() == chrome::kBrowserProcessExecutableName ||
++          aven::IsInstalledAvenPath(exe_path.value()));
+ }
+
+ // Returns the full path to `module_name` in the current module's directory
+diff --git a/chrome/browser/profiles/profile_shortcut_manager_win.cc b/chrome/browser/profiles/profile_shortcut_manager_win.cc
+--- a/chrome/browser/profiles/profile_shortcut_manager_win.cc
++++ b/chrome/browser/profiles/profile_shortcut_manager_win.cc
+@@ -14,6 +14,7 @@
+ #include <string_view>
+ #include <vector>
+
++#include "aven_desktop/installed_browser.h"
+ #include "base/command_line.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+@@ -873,7 +874,8 @@
+
+ // static
+ bool ProfileShortcutManager::IsFeatureEnabled() {
+-  if (disabled_for_unit_tests)
++  // Aven Spaces create profiles but must leave the installed shortcut alone.
++  if (disabled_for_unit_tests || aven::IsInstalledAvenExecutable())
+     return false;
+
+   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();

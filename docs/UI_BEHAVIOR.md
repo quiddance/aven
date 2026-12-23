@@ -1615,7 +1615,7 @@ Turning off the switch stops the crash subscription, cancels all outstanding rep
 
 The isolated pinned Windows General extension uses the existing shared Swift preference for **Show full URL in the address bar**. The primary window keeps its working sidebar position control and offers the full-URL switch when both preference functions and the optional owner-scoped Settings host are available. A regular child offers only the full-URL switch. Unsupported macOS General actions and Quick View controls remain outside this pinned surface. The existing native labels, scrolling layout, system palette and immediate control updates remain in use. Its own native build and browser replay remain pending. [Pinned Settings host](../platforms/windows/chromium/window.cc) · [Native Settings controls](../platforms/windows/WinUI/SettingsWindow.h) · [Shared persisted preference](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserPreferences.swift)
 
-Windows General follow-up, source prepared 30 November 2026: optional `AvenGetPinnedSettingsGeneralApi1` adds **Restore browsing windows when Aven opens** and **Make Default…** to the existing General pane, retaining sidebar/full-URL and existing optional Profiles/Search/Downloads controls. Restore reads the actual shared `restoreSession` preference, defaults on for older workspaces, saves through the existing shared preference effect and rereads the effective value. Turning it off clears retained tab navigation and uses the existing session/placement restore policy; it does not close the current pages. A failed write preserves the effective switch state and reports an inline polite error. **Make Default…** opens the Windows-owned Default Apps chooser; it does not claim to assign a handler or register Aven. Failure to launch that surface is reported inline. Missing optional explanatory status text does not disable otherwise working controls.
+Windows General follow-up, source prepared 30 November 2026: optional `AvenGetPinnedSettingsGeneralApi1` adds **Restore browsing windows when Aven opens** and **Make Default…** to the existing General pane, retaining sidebar/full-URL and existing optional Profiles/Search/Downloads controls. Restore reads the actual shared `restoreSession` preference, defaults on for older workspaces, saves through the existing shared preference effect and rereads the effective value. Turning it off clears retained tab navigation and uses the existing session/placement restore policy; it does not close the current pages. A failed write preserves the effective switch state and reports an inline polite error. **Make Default…** opens the Windows-owned Default Apps chooser. The later [installed-browser setup](#windows-installed-browser-and-activation--23-december-2026) registers the current executable before opening the chooser. Failure to launch that surface is reported inline. Missing optional explanatory status text does not disable otherwise working controls.
 
 The Windows navigation now uses stable identifiers for all ten planned sections rather than positional indexes. This slice renders General and its already bound Profiles pane; sections acquire a visible entry when their working adapter is connected. No blank sections, implementation-status copy, or inactive feature switches are added. Primary and eligible regular-child owners retain exact owner/context/thread/lifetime and action-time foreground checks. The private-window Settings route remains unavailable. Mac `AvenWindowController.showSettings` has no explicit private-entry guard and retains its own store/controller, while `AvenSettings` gates inaccessible profiles; that source difference does not authorize broadening the Windows route. Native control sizes, focus, scrolling, close keys, system appearance and reduced-motion behavior remain in use; this slice adds no animation or shortcut. The three [General bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/GeneralBrowserPreferencesTests.swift) pass for defaults, persistence, old-key compatibility, navigation/session effects and invalid inputs. `GeneralSettingsControls` in the [WinUI component suite](../platforms/windows/Tests/sidebar_spaces_test.cpp) prepares effective-value/error/capability, optional-status, malformed-snapshot and retired-owner assertions. Windows compilation, physical control/OS-chooser interaction, restart, regular-child/private matrix and assistive-technology verification remain pending. This is the first General slice, not acceptance of the full Settings port. [General module](../platforms/windows/WinUI/GeneralSettings.h) · [Additive contract](../platforms/windows/chromium/settings_general_bridge.h) · [Desktop preference bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserPreferences.swift)
 
@@ -4126,6 +4126,51 @@ Delivery: the verified native `0196EACA…` / UI `F5612D6F…` cohort normally r
 With restore on, regular windows retain independent Space and tab selections. If a saved child’s frame cannot be decoded or converted to a nonempty Windows rectangle, that child uses normal placement. Other windows still restore. Windows fits valid rectangles to the nearest monitor’s work area and applies the target DPI before showing the window. If a visible child and the hidden primary both select a page, the child hosts it from startup. When the last child closes and the primary returns without an active page, Aven restores its selection if the window is ready. Existing live pages keep their state. The fallback requests no extra keyboard focus. Native activation, command field focus for New Window, sidebar selection and accessibility cues are unchanged. There is no new shortcut or animation, including with reduced motion.
 
 Source and checks for QUI-2 on 23 December 2026 used Aven’s [macOS restore test](../platforms/macos/Tests/AvenKitTests/AvenStoreTests.swift), [desktop lifecycle](../platforms/desktop/chromium/desktop.cc), [Windows frame conversion](../platforms/windows/chromium/window.cc) and [WinUI placement](../platforms/windows/WinUI/window.cpp) at `5c717513`. [Swift startup tests](../core/Tests/AvenCoreDesktopBridgeTests/RegularWindowStartupTests.swift) exercise saved workspaces, independent selections, private exclusion and page routing. [Native startup](../platforms/windows/Tests/regular_restore_startup_test.py) and [geometry](../platforms/windows/Tests/regular_restore_geometry_test.py) tests exercise the production methods with controlled window and monitor inputs. The host checks do not verify real Windows activation, renderer and form lifetime, display removal, keyboard and pointer focus, Narrator or system motion settings.
+
+### Windows installed browser and activation — 23 December 2026
+
+Launching installed `Aven.exe` from Explorer, a shortcut or the updater starts
+the WinUI browser with the Swift workspace. Bare launches and Chromium's fast
+second-launch lookup use `%LOCALAPPDATA%\Aven\User Data`. A registered link
+retains its explicit data directory. Windows policy still takes precedence.
+A failed profile lookup or invalid supplied directory stops installed startup.
+The development launcher continues to use `chrome.exe` and its separate Aven Dev
+directory. Browser UI startup excludes child processes and headless invocations.
+
+While Aven is open, launching it again without a link requests foreground for
+the active surviving regular window or another published regular window. It
+restores a minimized window and respects visible owned dialogs. Windows grants
+or denies foreground. Aven leaves drafts, tab selection and keyboard focus
+within that window alone. A link still enters the existing queue once per
+HTTP or HTTPS argument. The shared Traffic Control decision precedes any
+regular-window activation. A regular link waits for a usable window, focus
+and the existing destination access checks. Glance receives its own foreground
+request without raising a regular window first. The existing cold windowless
+route and normal startup readiness gate remain in use.
+
+In **Settings → General → Default browser**, keyboard or pointer activation of
+**Make Default…** opens Windows Settings after per-user registration. On
+opening or returning to Aven Settings, a polite status below the button
+reports whether this copy handles both protocols, one, neither or whether
+the check failed. Choosing another browser or dismissing the chooser leaves
+Windows in charge of both associations. Registration and launch failures remain
+inline. There are no new shortcuts, dialogs or animations, including with
+reduced motion enabled. The process and installed URL registration share
+`Quiddance.Aven` across updates. Chromium's shortcut migration and profile
+Jump List tasks are disabled for this installed executable.
+
+Sources reviewed 23 December 2026 include [QUI-150](https://linear.app/quiddance/issue/QUI-150),
+Aven's `updater/platform.go`, `platforms/windows/run.ps1`, `DesktopExternalLinks.swift`
+and Chromium [159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/chrome/).
+Microsoft documents [process and shortcut identity](https://learn.microsoft.com/en-us/windows/win32/shell/appids),
+[ProgID values](https://learn.microsoft.com/en-us/windows/win32/shell/fa-progids)
+and [effective association queries](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-assocquerystringw).
+Implementation spans `installed_browser.patch`, `browser_registration.h`,
+`register_browser.ps1`, Desktop's external queue, the Windows window adapter
+and WinUI General Settings. Host tests in `installed_browser_test.py` and
+`browser_registration_test.py` use controlled OS peers. The
+[disposable Windows checks](../platforms/windows/README.md#installed-release-activation)
+are still pending.
 
 ### Windows default-browser setup — 8 December 2026
 

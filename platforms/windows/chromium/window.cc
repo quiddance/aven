@@ -1980,6 +1980,30 @@ class WindowsWindow final : public Desktop,
     return false;
   }
 
+  bool CanActivateExternalWindow() const override {
+    return !WindowClosePending() && !parked_ && !primary_ready_ &&
+           !regular_child_ready_ && !pinned_close_queued_ &&
+           !pinned_retire_failed_ && host_ && IsPinnedRegularOwner() &&
+           IsWindowVisible(host_);
+  }
+
+  void ActivateExternalWindow() override {
+    if (!CanActivateExternalWindow() || ApplicationQuitPending())
+      return;
+    const HWND owner = host_;
+    const auto window = weak_factory_.GetWeakPtr();
+    if (IsIconic(owner))
+      ShowWindow(owner, SW_RESTORE);
+    if (!window || host_ != owner || !CanActivateExternalWindow() ||
+        ApplicationQuitPending() || IsIconic(owner))
+      return;
+    // Keep an owned Settings window or prompt in front of the browser.
+    const HWND popup = GetLastActivePopup(owner);
+    const HWND target = popup && IsWindowVisible(popup) ? popup : owner;
+    if (IsWindowEnabled(target) && GetForegroundWindow() != target)
+      SetForegroundWindow(target);
+  }
+
   bool CanReceiveExternalLinks() const override {
     if (!host_ || !IsPinnedRegularOwner() || !CanTraversePageFocus() ||
         primary_ready_ || regular_child_ready_ || pinned_close_queued_ ||
