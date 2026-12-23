@@ -1,4 +1,5 @@
 #include "aven_desktop/desktop.h"
+#include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/ui_bridge.h"
 #include "aven_desktop/settings_websites_bridge.h"
 #include "aven_desktop/settings_pinned_links_bridge.h"
@@ -120,6 +121,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/case_conversion.h"
 #include "base/logging.h"
@@ -482,6 +484,177 @@ void SplitSelectionOverlay::OnPaint(gfx::Canvas* canvas) {
     flags.setColor(GetColorProvider()->GetColor(ui::kColorSysPrimary));
   canvas->DrawRoundRect(stroke, radius, flags);
 }
+
+void PageLoadingBadge::Install(views::WebView& web) {
+  auto badge = std::make_unique<PageLoadingBadge>();
+  auto* view = web.parent()->AddChildView(std::move(badge));
+  view->host_.Observe(&web);
+  view->attached_ = web.AddWebContentsAttachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Attach, base::Unretained(view)));
+  view->detached_ = web.AddWebContentsDetachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Detach, base::Unretained(view)));
+  view->Attach(&web);
+}
+
+PageLoadingBadge::PageLoadingBadge() {
+  SetProperty(views::kViewIgnoredByLayoutKey, true);
+  SetVisible(false);
+  SetCanProcessEventsWithinSubtree(false);
+  GetViewAccessibility().SetRole(ax::mojom::Role::kProgressIndicator);
+  GetViewAccessibility().SetName(u"Loading page");
+  SetPaintToLayer();
+  layer()->SetFillsBoundsOpaquely(false);
+}
+
+PageLoadingBadge::~PageLoadingBadge() = default;
+
+void PageLoadingBadge::Attach(views::WebView* web) {
+  Observe(web->web_contents());
+  Refresh();
+}
+
+void PageLoadingBadge::Detach(views::WebView*) {
+  Observe(nullptr);
+  Hide();
+}
+
+void PageLoadingBadge::OnViewIsDeleting(views::View*) {
+  host_.Reset();
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::OnViewBoundsChanged(views::View*) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnViewVisibilityChanged(views::View*,
+                                               views::View*,
+                                               bool) {
+  Refresh();
+}
+
+void PageLoadingBadge::WebContentsDestroyed() {
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::DidStartLoading() {
+  // Never interpolate a new navigation from the preceding estimate.
+  Hide();
+  Refresh();
+}
+
+void PageLoadingBadge::DidStopLoading() {
+  Hide();
+}
+
+void PageLoadingBadge::LoadProgressChanged(double) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnVisibilityChanged(content::Visibility) {
+  Refresh();
+}
+
+void PageLoadingBadge::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
+    Refresh();
+}
+
+void PageLoadingBadge::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus) {
+  Hide();
+}
+
+void PageLoadingBadge::Hide() {
+  tick_.Stop();
+  arc_ = {};
+  SetVisible(false);
+}
+
+double PageLoadingBadge::Elapsed() const {
+  return (base::TimeTicks::Now() - started_).InMillisecondsF();
+}
+
+void PageLoadingBadge::Refresh() {
+  auto* view = host_.GetSource();
+  auto* page = web_contents();
+  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+  if (!view || !frame || view->web_contents() != page || !view->IsDrawn() ||
+      !page->IsLoading() ||
+      page->GetVisibility() == content::Visibility::HIDDEN ||
+      page->IsCrashed() || frame->IsErrorDocument() || view->width() < 56 ||
+      view->height() < 56) {
+    Hide();
+    return;
+  }
+  // Leave room for the small shadow without enlarging the input surface.
+  SetBounds(view->bounds().right() - 56, view->y() + 12, 44, 44);
+  if (!GetVisible())
+    started_ = base::TimeTicks::Now();
+  motion_ = !gfx::Animation::PrefersReducedMotion() &&
+            gfx::Animation::ShouldRenderRichAnimation();
+  const double now = Elapsed();
+  arc_.Update(page->GetLoadProgress(), now, motion_);
+  if (arc_.fraction) {
+    GetViewAccessibility().SetValue(base::FormatPercent(
+        std::clamp(static_cast<int>(*arc_.fraction * 100), 1, 99)));
+  } else {
+    GetViewAccessibility().RemoveValue();
+  }
+  SetVisible(true);
+  SchedulePaint();
+  if (!arc_.Moving(now, motion_))
+    tick_.Stop();
+  else if (!tick_.IsRunning())
+    tick_.Start(FROM_HERE, base::Seconds(1) / 30, this,
+                &PageLoadingBadge::Tick);
+}
+
+void PageLoadingBadge::Tick() {
+  if (motion_ && (gfx::Animation::PrefersReducedMotion() ||
+                  !gfx::Animation::ShouldRenderRichAnimation())) {
+    Refresh();
+    return;
+  }
+  if (!arc_.Moving(Elapsed(), motion_))
+    tick_.Stop();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnPaint(gfx::Canvas* canvas) {
+  const auto* colors = GetColorProvider();
+  if (!colors)
+    return;
+  const auto ink = colors->GetColor(ui::kColorSysOnSurface);
+  const gfx::Point center(22, 22);
+  cc::PaintFlags paint;
+  paint.setAntiAlias(true);
+  for (int i = 3; i >= 0; --i) {
+    paint.setColor(SkColorSetARGB(6 + (3 - i) * 3, 0, 0, 0));
+    canvas->DrawCircle(gfx::Point(22, 23), 18 + i, paint);
+  }
+  paint.setColor(colors->GetColor(ui::kColorWindowBackground));
+  canvas->DrawCircle(center, 18, paint);
+  paint.setStyle(cc::PaintFlags::kStroke_Style);
+  paint.setStrokeWidth(2.5f);
+  paint.setColor(SkColorSetA(ink, 36));
+  canvas->DrawCircle(center, 9, paint);
+  paint.setColor(ink);
+  paint.setStrokeCap(cc::PaintFlags::kRound_Cap);
+  const double now = Elapsed();
+  canvas->sk_canvas()->drawArc(SkRect::MakeXYWH(13, 13, 18, 18),
+                               arc_.Angle(now, motion_), 360 * arc_.Sweep(now),
+                               paint);
+}
+
+BEGIN_METADATA(PageLoadingBadge)
+END_METADATA
 
 BEGIN_METADATA(SplitSelectionOverlay)
 END_METADATA
@@ -1103,8 +1276,11 @@ class WindowsWindow final : public Desktop,
                      bool windowless = false,
                      bool global_entry = false);
     static bool OpenFromGlance(PinnedGlanceController&);
-    static bool ReuseExternalLink(const GURL&, const std::string& profile);
-    bool MatchesExternalLink(const GURL&, const std::string& profile) const;
+    static std::shared_ptr<PinnedGlanceController> ReuseLink(
+        const GURL&,
+        const std::string& profile,
+        base::FunctionRef<bool()> admitted);
+    bool MatchesLink(const GURL&, const std::string& profile) const;
     static content::WebContents* OpenLink(
         WindowsWindow&,
         const ModifierGlanceRequest&,
@@ -1129,7 +1305,7 @@ class WindowsWindow final : public Desktop,
     static bool HasLive();
     static void ArchiveInactiveAll();
     static void ShutdownAll();
-    static void UpdateAccessAll();
+    static void UpdateAccessAll(bool profiles_changed);
     static void SealProfiles(const std::set<std::string>& profiles);
     static aura::Window* DialogParent(content::WebContents*);
     ~PinnedGlanceController() override;
@@ -1175,6 +1351,18 @@ class WindowsWindow final : public Desktop,
     bool AccessAllowed() const;
     void UpdateAccess();
     void ParkAccess();
+    SetGlanceSitePermission permission_ui_ = nullptr;
+    base::WeakPtr<SitePermissionPrompt> CurrentPermission() const;
+    void RefreshPermission();
+    static bool PermissionReply(ShortcutRouteKey,
+                                uint64_t,
+                                const SitePermissionDecision*,
+                                bool explicit_choice);
+    struct PermissionFocus {
+      ShortcutRouteKey route;
+      Document document;
+      uint64_t epoch, owner, token;
+    };
     bool Matches(PinnedGlanceKey) const;
     bool CanInteract() const;
     bool BuildViewport();
@@ -1184,7 +1372,9 @@ class WindowsWindow final : public Desktop,
     void QueueRefresh();
     void Refresh();
     void Invalidate();
+    std::optional<Document> PresentableDocument() const;
     std::optional<Document> ReadyDocument() const;
+    static bool SameDocument(const std::optional<Document>&, const Document&);
     bool MatchesDocument(const Document&) const;
     bool PublishReady();
     bool Navigate(std::wstring);
@@ -1192,7 +1382,8 @@ class WindowsWindow final : public Desktop,
     bool PreTranslate(const MSG&);
     bool PreTranslateBrowserShortcut(const MSG&);
     bool Shortcut(int32_t);
-    void FocusPage();
+    void QueuePagePointerFocus(const MSG&, HWND viewport);
+    void FocusPage(const PermissionFocus* permission = nullptr);
     void RequestClose(bool archive = false);
     bool ArchiveDocumentSafe() const;
     void CancelClose();
@@ -1236,6 +1427,7 @@ class WindowsWindow final : public Desktop,
     }
     bool ViewportUi(RECT*) const;
     bool UpdateUi(const PinnedGlanceDisplay&);
+    void PresentGlance(PinnedGlanceDisplay);
     bool PromptUi(uint64_t, bool);
     bool OpeningLinkAdmitted() const;
     bool PreviewFrame(double, bool);
@@ -1322,6 +1514,7 @@ class WindowsWindow final : public Desktop,
     std::optional<content::WebContents::ScopedIgnoreInputEvents> reload_input_;
     std::unique_ptr<views::WebView::ScopedAxDisconnectLock> reload_ax_;
     void BeginReload(std::shared_ptr<PinnedGlanceReload>, Document);
+    bool ResumeReloadPreview();
     void ReloadConfirmed(bool);
     void ReloadDestinationReady(bool);
     void ReloadPrepared(std::shared_ptr<Desktop>, std::string);
@@ -1389,7 +1582,6 @@ class WindowsWindow final : public Desktop,
     const raw_ptr<const PinnedGlanceUiApi> ui_;
     const raw_ptr<const PinnedGlanceRegularFactoryApi> factory_;
     std::unique_ptr<PinnedGlanceSession> session_;
-    bool from_external_link_ = false;
     PinnedGlanceKey key_{};
     uintptr_t context_token_ = 0;
     void* ContextToken() const {
@@ -1408,6 +1600,7 @@ class WindowsWindow final : public Desktop,
     std::unique_ptr<views::Widget> widget_;
     raw_ptr<views::WebView> web_ = nullptr;
     std::optional<Document> published_document_;
+    uint64_t document_generation_ = 0, presented_generation_ = 0;
     std::optional<Document> close_document_;
     std::optional<Document> promotion_document_;
     std::optional<PinnedGlancePromotion> promotion_;
@@ -2551,6 +2744,9 @@ class WindowsWindow final : public Desktop,
             base::GetFunctionPointerFromNativeLibrary(
                 library, kSetPinnedPasswordPromptSymbol));
       }
+      set_glance_site_permission_ = reinterpret_cast<SetGlanceSitePermission>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kSetGlanceSitePermissionSymbol));
       set_web_prompt_ = reinterpret_cast<SetWebPrompt>(
           base::GetFunctionPointerFromNativeLibrary(library,
                                                     kSetWebPromptSymbol));
@@ -19244,22 +19440,9 @@ class WindowsWindow final : public Desktop,
     return state->prompt;
   }
 
-  void PublishSitePermission(const PinnedPageActionTarget& target) {
-    if (!set_pinned_site_permission_)
-      return;
-    const auto prompt = CurrentSitePermission(target.page.get());
-    if (pinned_permission_.get() != prompt.get()) {
-      const auto window = weak_factory_.GetWeakPtr();
-      ClosePinnedPageActions(false);
-      if (!window)
-        return;
-      pinned_permission_ = prompt;
-    }
-    if (!prompt) {
-      set_pinned_site_permission_(host_, PresentationContext(), nullptr,
-                                  nullptr);
-      return;
-    }
+  static void WithPermissionDisplay(
+      base::WeakPtr<SitePermissionPrompt> prompt,
+      base::FunctionRef<void(const SitePermissionDisplay&)> publish) {
     auto* delegate = prompt->delegate();
     if (!delegate)
       return;
@@ -19289,12 +19472,34 @@ class WindowsWindow final : public Desktop,
         prompt->token(),      origin.c_str(),     embedding.c_str(),
         message.c_str(),      allow.c_str(),      block.c_str(),
         prompt->AllowsOnce(), prompt->CanDecide()};
-    set_pinned_site_permission_(
-        host_, PresentationContext(), &display,
-        [](void* context, uint64_t token, SitePermissionDecision decision) {
-          if (auto* owner = CallbackWindow<WindowPresentationContext>(context))
-            owner->RunSitePermission(token, decision);
-        });
+    publish(display);
+  }
+
+  void PublishSitePermission(const PinnedPageActionTarget& target) {
+    if (!set_pinned_site_permission_)
+      return;
+    const auto prompt = CurrentSitePermission(target.page.get());
+    if (pinned_permission_.get() != prompt.get()) {
+      const auto window = weak_factory_.GetWeakPtr();
+      ClosePinnedPageActions(false);
+      if (!window)
+        return;
+      pinned_permission_ = prompt;
+    }
+    if (!prompt) {
+      set_pinned_site_permission_(host_, PresentationContext(), nullptr,
+                                  nullptr);
+      return;
+    }
+    WithPermissionDisplay(prompt, [&](const SitePermissionDisplay& display) {
+      set_pinned_site_permission_(
+          host_, PresentationContext(), &display,
+          [](void* context, uint64_t token, SitePermissionDecision decision) {
+            if (auto* owner =
+                    CallbackWindow<WindowPresentationContext>(context))
+              owner->RunSitePermission(token, decision);
+          });
+    });
   }
 
   void RunSitePermission(uint64_t token, SitePermissionDecision decision) {
@@ -24635,6 +24840,7 @@ class WindowsWindow final : public Desktop,
   std::wstring page_tools_error_;
   SetPinnedPageActionCertificate set_pinned_page_action_certificate_ = nullptr;
   SetPinnedSitePermission set_pinned_site_permission_ = nullptr;
+  SetGlanceSitePermission set_glance_site_permission_ = nullptr;
   SetPinnedPasswordPrompt set_pinned_password_prompt_ = nullptr;
   base::WeakPtr<PasswordPage> pinned_password_;
   uint64_t pinned_password_token_ = 0;
@@ -24930,13 +25136,20 @@ bool WindowsWindow::PinnedGlanceController::HasLive() {
   return !Registry().empty();
 }
 
-void WindowsWindow::PinnedGlanceController::UpdateAccessAll() {
+void WindowsWindow::PinnedGlanceController::UpdateAccessAll(
+    bool profiles_changed) {
   std::vector<std::shared_ptr<PinnedGlanceController>> controllers;
   for (const auto& [context, controller] : Registry())
     controllers.push_back(controller);
   for (const auto& controller : controllers) {
-    if (Pin(controller->ContextToken()) == controller)
-      controller->UpdateAccess();
+    if (Pin(controller->ContextToken()) != controller)
+      continue;
+    controller->UpdateAccess();
+    // Locking a different Space can change this window's menu without
+    // changing access to the page itself. Refresh on unlock as well.
+    if (profiles_changed && controller->phase_ == Phase::kLive &&
+        !controller->access_parked_)
+      controller->QueueRefresh();
   }
 }
 
@@ -25054,12 +25267,12 @@ WindowsWindow::PinnedGlanceController::~PinnedGlanceController() {
   session_.reset();
 }
 
-bool WindowsWindow::PinnedGlanceController::MatchesExternalLink(
+bool WindowsWindow::PinnedGlanceController::MatchesLink(
     const GURL& url,
     const std::string& profile) const {
-  if (!from_external_link_ || phase_ != Phase::kLive || access_parked_ ||
-      !Current() || !page_ || page_->IsCrashed() ||
-      session_->profile_id != profile || !AccessAllowed())
+  if (Preview() || phase_ != Phase::kLive || access_parked_ || !Current() ||
+      !page_ || page_->IsCrashed() || session_->profile_id != profile ||
+      !AccessAllowed())
     return false;
   // Use the live navigation, never a cached launch URL after navigating away.
   const auto* entry = page_->GetController().GetVisibleEntry();
@@ -25068,47 +25281,57 @@ bool WindowsWindow::PinnedGlanceController::MatchesExternalLink(
           entry->GetRedirectChain().size() > 1);
 }
 
-bool WindowsWindow::PinnedGlanceController::ReuseExternalLink(
+std::shared_ptr<WindowsWindow::PinnedGlanceController>
+WindowsWindow::PinnedGlanceController::ReuseLink(
     const GURL& url,
-    const std::string& profile) {
+    const std::string& profile,
+    base::FunctionRef<bool()> admitted) {
   // COM and window activation can synchronously run window callbacks.
   std::vector<std::shared_ptr<PinnedGlanceController>> candidates;
   for (const auto& [_, current] : Registry()) {
-    if (current->from_external_link_)
+    if (!current->Preview())
       candidates.push_back(current);
   }
   Microsoft::WRL::ComPtr<IVirtualDesktopManager> desktops;
   for (const auto& current : candidates) {
-    if (!current->MatchesExternalLink(url, profile))
+    if (!current->MatchesLink(url, profile))
       continue;
     if (!desktops &&
         FAILED(CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr,
                                 CLSCTX_ALL, IID_PPV_ARGS(&desktops))))
-      return false;
+      return nullptr;
     const HWND hwnd = current->key_.window;
     BOOL here = FALSE;
-    if (FAILED(desktops->IsWindowOnCurrentVirtualDesktop(hwnd, &here)) ||
-        !here || current->key_.window != hwnd ||
-        !current->MatchesExternalLink(url, profile) || !IsWindowVisible(hwnd))
+    const auto matches = [&] {
+      return current->key_.window == hwnd &&
+             current->MatchesLink(url, profile) && IsWindowVisible(hwnd);
+    };
+    if (!hwnd ||
+        FAILED(desktops->IsWindowOnCurrentVirtualDesktop(hwnd, &here)) ||
+        !here || !matches())
       continue;
-    // A blocked activation must not create a duplicate or schedule a later
-    // foreground grab. Leave pending consent and keyboard focus intact.
-    if (ApplicationQuitPending() || current->prepared_ || current->prompt_ ||
-        current->dialog_ || GetCapture() || !IsWindowEnabled(hwnd) ||
-        !PinnedGlancePopupsClear(hwnd) ||
-        javascript_dialogs::AppModalDialogQueue::GetInstance()
-            ->HasActiveDialog())
-      return true;
+    // Finding an existing window consumes the request, even if a modal,
+    // closing page or Windows foreground policy prevents activation.
+    const auto blocked = [&] {
+      return ApplicationQuitPending() || current->prepared_ ||
+             current->prompt_ || current->dialog_ || current->preview_child_ ||
+             GetCapture() || !IsWindowEnabled(hwnd) ||
+             !PinnedGlancePopupsClear(hwnd) ||
+             javascript_dialogs::AppModalDialogQueue::GetInstance()
+                 ->HasActiveDialog();
+    };
+    if (!admitted() || !matches() || blocked())
+      return current;
     if (IsIconic(hwnd))
-      ShowWindow(hwnd, SW_RESTORE);
-    if (GetForegroundWindow() != hwnd && current->Current() &&
-        current->key_.window == hwnd)
+      ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (admitted() && matches() && !blocked() && !IsIconic(hwnd) &&
+        GetForegroundWindow() != hwnd)
       SetForegroundWindow(hwnd);
-    if (current->CanInteract() && current->ui_->focus)
+    if (matches() && current->CanInteract() && current->ui_->focus)
       current->ui_->focus(current->ContextToken(), current->key_);
-    return true;
+    return current;
   }
-  return false;
+  return nullptr;
 }
 
 bool WindowsWindow::PinnedGlanceController::Open(
@@ -25127,8 +25350,11 @@ bool WindowsWindow::PinnedGlanceController::Open(
       (initial.is_valid() && !initial.SchemeIsHTTPOrHTTPS()))
     return false;
   const auto window = owner.weak_factory_.GetWeakPtr();
-  const bool link = !external_profile.empty() && !global_entry;
-  if (link && ReuseExternalLink(initial, external_profile))
+  const HWND foreground = GetForegroundWindow();
+  if (external && !global_entry && ReuseLink(initial, external_profile, [&] {
+        return window && foreground == GetForegroundWindow() &&
+               !window->ApplicationQuitPending();
+      }))
     return true;
   if (!window || owner.ApplicationQuitPending())
     return false;
@@ -25154,7 +25380,6 @@ bool WindowsWindow::PinnedGlanceController::Open(
   self->external_windowless_ = windowless || global_entry || external;
   self->global_entry_ = global_entry;
   self->global_generation_ = global_entry ? ShortcutGeneration() : 0;
-  self->from_external_link_ = link;
   self->external_ui_ =
       self->external_windowless_ ? owner.pinned_traffic_ : nullptr;
   self->external_source_ = self->external_windowless_
@@ -25162,6 +25387,7 @@ bool WindowsWindow::PinnedGlanceController::Open(
                                : base::WeakPtr<WindowsWindow>{};
   self->shortcuts_ui_ = owner.pinned_settings_shortcut_icon_;
   self->links_ui_ = owner.pinned_settings_links_;
+  self->permission_ui_ = owner.set_glance_site_permission_;
   self->external_wake_ = owner.ExternalLinkWake();
   self->context_token_ = reinterpret_cast<uintptr_t>(NextPresentationToken());
   if (!self->ContextToken() ||
@@ -25185,20 +25411,19 @@ content::WebContents* WindowsWindow::PinnedGlanceController::OpenLink(
                   !ui::PageTransitionCoreTypeIs(params->transition,
                                                 ui::PAGE_TRANSITION_LINK))))
     return nullptr;
-  if (!created)
-    for (const auto& [_, current] : Registry()) {
-      if (current->Current() && current->AccessAllowed() &&
-          current->phase_ == Phase::kLive &&
-          current->session_->profile_id == request.profile &&
-          current->page_->GetLastCommittedURL() == request.url &&
-          current->ReadyDocument()) {
-        ShowWindow(current->Window(), SW_RESTORE);
-        SetForegroundWindow(current->Window());
-        current->ui_->focus(current->ContextToken(), current->key_);
-        return current->page_.get();
-      }
-    }
   const auto origin = owner.weak_factory_.GetWeakPtr();
+  if (!created) {
+    const auto admitted = [&] {
+      return origin && origin->MatchesModifierGlance(request);
+    };
+    if (auto current = ReuseLink(request.url, request.profile, admitted))
+      return current->MatchesLink(request.url, request.profile) &&
+                     current->CanInteract()
+                 ? current->page_.get()
+                 : nullptr;
+    if (!admitted())
+      return nullptr;
+  }
   auto session = owner.OpenModifierGlanceSession(request);
   if (!session ||
       (created && (created->GetBrowserContext() != session->profile ||
@@ -25211,6 +25436,7 @@ content::WebContents* WindowsWindow::PinnedGlanceController::OpenLink(
           owner.pinned_glance_factory_, std::move(session)));
   self->shortcuts_ui_ = owner.pinned_settings_shortcut_icon_;
   self->links_ui_ = owner.pinned_settings_links_;
+  self->permission_ui_ = owner.set_glance_site_permission_;
   self->external_wake_ = owner.ExternalLinkWake();
   self->context_token_ = reinterpret_cast<uintptr_t>(NextPresentationToken());
   if (!self->ContextToken() ||
@@ -25283,6 +25509,7 @@ bool WindowsWindow::PinnedGlanceController::OpenFromGlance(
           source.factory_, std::move(session)));
   self->shortcuts_ui_ = source.shortcuts_ui_;
   self->links_ui_ = source.links_ui_;
+  self->permission_ui_ = source.permission_ui_;
   if (source.Preview()) {
     self->link_ownerless_ = true;
     self->preview_parent_ = source.preview_parent_;
@@ -25351,6 +25578,18 @@ bool WindowsWindow::PinnedGlanceController::Initialize(
               },
               weak)))
     return false;
+  if (permission_ui_) {
+    SitePermissionPage::Configure(
+        page_.get(),
+        base::BindRepeating(
+            [](std::weak_ptr<PinnedGlanceController> weak) {
+              const auto self = weak.lock();
+              if (self && Pin(self->ContextToken()) == self)
+                self->RefreshPermission();
+            },
+            weak),
+        true);
+  }
   const auto profile = base::UTF16ToWide(session_->profile_title);
   const auto address = base::UTF8ToWide(initial.spec());
   bindings_ = session_->shortcuts.Run();
@@ -25692,6 +25931,12 @@ void WindowsWindow::PinnedGlanceController::ParkAccess() {
   if (first) {
     access_was_visible_ = IsWindowVisible(Window());
     access_parked_ = true;
+    if (auto* state = SitePermissionPage::Get(page_.get());
+        state && state->auxiliary)
+      state->RotateOwner(page_.get());
+    RefreshPermission();
+    if (!Current(phase_ == Phase::kCommitted))
+      return;
   }
   // Hiding removes this HWND from the system window switcher. Redact the
   // retained native controls too, rather than leaving private UIA metadata.
@@ -25822,6 +26067,88 @@ bool WindowsWindow::PinnedGlanceController::CanInteract() const {
               ->HasActiveDialog();
 }
 
+// An open permission flyout is itself a popup. Enforce popup and capture
+// admission before opening it, without treating the active flyout as a rival
+// on every prompt tick. Decisions always recheck the live foreground owner.
+base::WeakPtr<SitePermissionPrompt>
+WindowsWindow::PinnedGlanceController::CurrentPermission() const {
+  if (!permission_ui_ || phase_ != Phase::kLive || retire_running_ ||
+      ApplicationQuitPending() || prepared_ || application_hold_ ||
+      preview_child_ || (Preview() && !preview_revealed_) ||
+      !PresentableDocument() || !widget_ || widget_->IsClosed() ||
+      !widget_->IsVisible() || !web_ || !web_->GetVisible() ||
+      web_->web_contents() != page_.get() ||
+      GetForegroundWindow() != Window() || IsIconic(Window()) ||
+      !IsWindowVisible(Window()) || !IsWindowEnabled(Window()) ||
+      javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog())
+    return nullptr;
+  const auto* state = SitePermissionPage::Get(page_.get());
+  return state && state->auxiliary && state->prompt && state->prompt->Current()
+             ? state->prompt
+             : nullptr;
+}
+
+void WindowsWindow::PinnedGlanceController::RefreshPermission() {
+  if (!permission_ui_ || !Window() || ui_retired_)
+    return;
+  const auto prompt = CurrentPermission();
+  if (!prompt) {
+    permission_ui_(QuitRoute(), nullptr, false, nullptr);
+    return;
+  }
+  const bool auto_open = !prompt->quiet() && CanInteract();
+  if (prompt)
+    WithPermissionDisplay(prompt, [&](const SitePermissionDisplay& display) {
+      permission_ui_(QuitRoute(), &display, auto_open, &PermissionReply);
+    });
+}
+
+bool WindowsWindow::PinnedGlanceController::PermissionReply(
+    ShortcutRouteKey key,
+    uint64_t token,
+    const SitePermissionDecision* decision,
+    bool explicit_choice) {
+  const auto self = Pin(key.context);
+  if (!self || self->QuitRoute() != key)
+    return false;
+  const auto document =
+      explicit_choice ? self->PresentableDocument() : std::nullopt;
+  const auto prompt = self->CurrentPermission();
+  if (!prompt || prompt->token() != token)
+    return false;
+  if (!decision) {
+    prompt->Shown();
+    return true;
+  }
+  if (!prompt->shown() ||
+      (*decision != SitePermissionDecision::kDismiss && !prompt->CanDecide()) ||
+      (*decision == SitePermissionDecision::kAllowOnce &&
+       !prompt->AllowsOnce()))
+    return false;
+  // Closed has fired. Snapshot before Respond can synchronously navigate,
+  // retire this owner or replace its prompt. Never retain the prompt itself.
+  const auto* state = SitePermissionPage::Get(self->page_.get());
+  if (!state ||
+      (!explicit_choice && *decision != SitePermissionDecision::kDismiss))
+    return false;
+  const auto owner = state->owner;
+  const auto epoch = self->input_epoch_;
+  prompt->Respond(static_cast<int>(*decision));
+  if (document) {
+    TraceChildCancelFocus(key.window, 1, 62);
+    self->RefreshPermission();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](PermissionFocus focus) {
+                         if (const auto target = Pin(focus.route.context);
+                             target && target->QuitRoute() == focus.route)
+                           target->FocusPage(&focus);
+                       },
+                       PermissionFocus{key, *document, epoch, owner, token}));
+  }
+  return true;
+}
+
 bool WindowsWindow::PinnedGlanceController::BuildViewport() {
   if (!Current() || !AccessAllowed() || access_parked_ ||
       (widget_ && !widget_->IsClosed()))
@@ -25866,6 +26193,8 @@ bool WindowsWindow::PinnedGlanceController::BuildViewport() {
       std::make_unique<views::WebView>(session_->profile));
   web_->SetPaintToLayer();
   web_->layer()->SetFillsBoundsOpaquely(false);
+  if (!Preview())
+    PageLoadingBadge::Install(*web_);
   web_->SetWebContents(page_.get());
   if (auto* style = SiteStylePage::FromWebContents(page_.get())) {
     style->SetBackdropChanged(base::BindRepeating(
@@ -25974,7 +26303,8 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       },
       self));
   if (phase_ == Phase::kLive) {
-    PublishReady();
+    if (!PublishReady() && published_ready_)
+      Invalidate();
     if (!Current() || !AccessAllowed() || access_parked_) {
       UpdateAccess();
       return;
@@ -26001,12 +26331,17 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   const auto address = base::UTF8ToWide(url.host());
   const auto committed =
       base::UTF8ToWide(url.SchemeIsHTTPOrHTTPS() ? url.spec() : "");
+  // A permitted, committed page can paint while subresources are pending.
+  // Publishing the document for promotion still requires full readiness.
+  const bool show_loading_page = !Preview() && phase_ == Phase::kLive &&
+                                 page->IsLoading() && error_.empty() &&
+                                 PresentableDocument();
   const auto status = base::UTF16ToWide(
       !error_.empty() ? error_
       : page->IsCrashed()
           ? u"This page stopped responding. Reload to try again."
-      : page->IsLoading() ? u"Loading…"
-                          : std::u16string());
+      : page->IsLoading() && !show_loading_page ? u"Loading…"
+                                                : std::u16string());
   const auto location_key = Label(AVEN_GLANCE_LOCATION);
   const auto promote_key = Label(AVEN_GLANCE_PROMOTE);
   const auto reload_key = Label(AVEN_GLANCE_RELOAD);
@@ -26039,16 +26374,35 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       targets.size(),
       url.SchemeIs("http") || security == AVEN_PAGE_SECURITY_WARNING ||
           security == AVEN_PAGE_SECURITY_DANGEROUS,
-      published_ready_,
+      published_ready_ || show_loading_page,
       live && page->GetController().CanGoBack(),
       live && page->GetController().CanGoForward(),
       live && !committed.empty(),
       live,
       promotable,
       phase_ != Phase::kLive && phase_ != Phase::kCommitted};
-  UpdateUi(display);
+  PresentGlance(display);
   if (!AccessAllowed())
     UpdateAccess();
+}
+
+void WindowsWindow::PinnedGlanceController::PresentGlance(
+    PinnedGlanceDisplay display) {
+  // A single refresh may span a complete same-URL navigation. Revoke the
+  // old menu and its queued clicks before allowing the replacement page to
+  // promote, even when every visible field is identical. Keep the existing
+  // display ABI and keep the page itself visible during this transition.
+  const auto generation = document_generation_;
+  const bool revoke = display.can_promote && phase_ == Phase::kLive &&
+                      presented_generation_ &&
+                      presented_generation_ != generation;
+  if (revoke)
+    display.can_promote = false;
+  if (!UpdateUi(display))
+    return;
+  presented_generation_ = display.can_promote ? generation : 0;
+  if (revoke)
+    QueueRefresh();
 }
 
 void WindowsWindow::PinnedGlanceController::Invalidate() {
@@ -26063,14 +26417,21 @@ void WindowsWindow::PinnedGlanceController::Invalidate() {
 
 std::optional<WindowsWindow::PinnedGlanceController::Document>
 WindowsWindow::PinnedGlanceController::ReadyDocument() const {
+  if (!page_ || page_->IsLoading() ||
+      !page_->IsDocumentOnLoadCompletedInPrimaryMainFrame())
+    return std::nullopt;
+  return PresentableDocument();
+}
+
+std::optional<WindowsWindow::PinnedGlanceController::Document>
+WindowsWindow::PinnedGlanceController::PresentableDocument() const {
   if (!AccessAllowed() || access_parked_)
     return std::nullopt;
   auto* page = page_.get();
   auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
   auto* entry = page ? page->GetController().GetLastCommittedEntry() : nullptr;
   if (!Current() || !frame || !entry || !frame->IsRenderFrameLive() ||
-      frame->IsErrorDocument() || page->IsCrashed() || page->IsLoading() ||
-      !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
+      frame->IsErrorDocument() || page->IsCrashed() ||
       page->GetController().GetPendingEntry() ||
       page->GetController().NeedsReload() ||
       !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
@@ -26085,7 +26446,12 @@ WindowsWindow::PinnedGlanceController::ReadyDocument() const {
 
 bool WindowsWindow::PinnedGlanceController::MatchesDocument(
     const Document& expected) const {
-  const auto actual = ReadyDocument();
+  return SameDocument(ReadyDocument(), expected);
+}
+
+bool WindowsWindow::PinnedGlanceController::SameDocument(
+    const std::optional<Document>& actual,
+    const Document& expected) {
   return actual && actual->page && expected.page &&
          actual->page.get() == expected.page.get() &&
          actual->document.AsRenderFrameHostIfValid() ==
@@ -26103,7 +26469,11 @@ bool WindowsWindow::PinnedGlanceController::PublishReady() {
   if (published_ready_ && published_document_ &&
       MatchesDocument(*published_document_))
     return true;
+  if (document_generation_ == std::numeric_limits<uint64_t>::max())
+    return false;
   published_ready_ = session_->update.Run(actual->url, actual->title, true);
+  if (published_ready_)
+    ++document_generation_;
   published_document_ = published_ready_ ? actual : std::nullopt;
   return published_ready_;
 }
@@ -26372,6 +26742,8 @@ bool WindowsWindow::PinnedGlanceController::PreTranslate(const MSG& message) {
     return true;
   if (!renderer && pretranslate_ && pretranslate_(&message))
     return true;
+  if (renderer && message.message == WM_LBUTTONUP)
+    QueuePagePointerFocus(message, viewport);
   if (!CanInteract() || composing_ || message.message != WM_KEYDOWN ||
       (message.lParam & (1L << 30)) ||
       ((GetKeyState(VK_RMENU) & 0x8000) && (GetKeyState(VK_CONTROL) & 0x8000)))
@@ -26432,13 +26804,87 @@ bool WindowsWindow::PinnedGlanceController::Shortcut(int32_t action) {
   }
 }
 
-void WindowsWindow::PinnedGlanceController::FocusPage() {
-  const auto self = Pin(ContextToken());
-  if (!self || !CanInteract() || phase_ != Phase::kLive || !published_ready_ ||
-      focus_running_ || !widget_ || widget_->IsClosed() || !web_ ||
-      web_->web_contents() != page_.get())
+// A dismissed flyout can leave the WinUI input site focused even after
+// Chromium gives DOM focus to the clicked field. As in the regular window,
+// let the viewport release capture before handing off native keyboard input.
+void WindowsWindow::PinnedGlanceController::QueuePagePointerFocus(
+    const MSG& message,
+    HWND viewport) {
+  const HWND owner = Window();
+  TraceChildCancelFocus(owner, 63, 1);
+  const HWND origin = GetFocus();
+  const HWND capture = GetCapture();
+  if (phase_ != Phase::kLive || composing_ || GetForegroundWindow() != owner ||
+      !origin || (origin != owner && !IsPrimarySiteFocus(owner, origin)) ||
+      !widget_ || widget_->IsClosed() || GetParent(viewport) != owner)
     return;
-  const auto document = ReadyDocument();
+  TraceChildCancelFocus(owner, 63, 2);
+  const HWND hit = WindowFromPoint(message.pt);
+  if (!IsRendererFocusChild(hit, viewport) ||
+      (capture && capture != viewport && capture != hit) ||
+      (message.hwnd != hit &&
+       (message.hwnd != viewport || capture != viewport)))
+    return;
+  TraceChildCancelFocus(owner, 63, 3);
+  const auto document = PresentableDocument();
+  auto* view = document ? page_->GetRenderWidgetHostView() : nullptr;
+  if (!view || !view->GetNativeView() ||
+      static_cast<content::RenderWidgetHostViewBase*>(view)
+              ->AccessibilityGetAcceleratedWidget() != hit)
+    return;
+
+  TraceChildCancelFocus(owner, 63, 4);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::weak_ptr<PinnedGlanceController> weak, uint64_t epoch,
+             Document document, base::WeakPtr<views::Widget> widget,
+             base::WeakPtr<aura::Window> native_view, HWND owner, HWND origin,
+             HWND viewport, HWND hit, POINT point) {
+            const auto self = weak.lock();
+            TraceChildCancelFocus(owner, 63, 5);
+            if (!self || self->input_epoch_ != epoch ||
+                self->phase_ != Phase::kLive || self->Window() != owner ||
+                !SameDocument(self->PresentableDocument(), document) ||
+                !self->CanInteract() || !document.page || !widget ||
+                widget->IsClosed() || self->widget_.get() != widget.get() ||
+                !self->web_ ||
+                self->web_->web_contents() != document.page.get() ||
+                views::HWNDForWidget(widget.get()) != viewport ||
+                GetParent(viewport) != owner || !IsWindowVisible(viewport) ||
+                !IsWindowEnabled(viewport) ||
+                !IsRendererFocusChild(hit, viewport))
+              return;
+            TraceChildCancelFocus(owner, 63, 6);
+            auto* view = document.page->GetRenderWidgetHostView();
+            if (view && native_view &&
+                view->GetNativeView() == native_view.get() &&
+                static_cast<content::RenderWidgetHostViewBase*>(view)
+                        ->AccessibilityGetAcceleratedWidget() == hit &&
+                WindowFromPoint(point) == hit && GetFocus() == origin &&
+                (origin == owner || IsPrimarySiteFocus(owner, origin)))
+              SetFocus(hit);
+            TraceChildCancelFocus(owner, 63, GetFocus() == hit ? 7 : 8);
+          },
+          weak_from_this(), input_epoch_, *document, widget_->GetWeakPtr(),
+          view->GetNativeView()->GetWeakPtrAsWindow(), owner, origin, viewport,
+          hit, message.pt));
+}
+
+void WindowsWindow::PinnedGlanceController::FocusPage(
+    const PermissionFocus* permission) {
+  const auto self = Pin(ContextToken());
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 1);
+  if (!self || !CanInteract() || phase_ != Phase::kLive ||
+      (!permission && !published_ready_) || focus_running_ || !widget_ ||
+      widget_->IsClosed() || !web_ || web_->web_contents() != page_.get())
+    return;
+  const auto document = permission
+                            ? std::optional<Document>(permission->document)
+                            : ReadyDocument();
+  if (!document)
+    return;
   const auto widget = widget_->GetWeakPtr();
   auto* view = page_->GetRenderWidgetHostView();
   const HWND viewport = views::HWNDForWidget(widget_.get());
@@ -26447,15 +26893,32 @@ void WindowsWindow::PinnedGlanceController::FocusPage() {
                  ->AccessibilityGetAcceleratedWidget()
            : nullptr;
   const auto can_focus = [&] {
-    return document && MatchesDocument(*document) && CanInteract() &&
-           phase_ == Phase::kLive && widget && !widget->IsClosed() &&
-           widget_.get() == widget.get() && web_ &&
+    if (permission) {
+      if (!SameDocument(PresentableDocument(), *document))
+        return false;
+      const auto* state = SitePermissionPage::Get(page_.get());
+      const HWND origin = GetFocus();
+      if (!state || !state->auxiliary || state->owner != permission->owner ||
+          (state->prompt && state->prompt->token() != permission->token) ||
+          QuitRoute() != permission->route ||
+          input_epoch_ != permission->epoch || composing_ ||
+          application_hold_ || retire_running_ ||
+          (origin != Window() && origin != viewport && origin != endpoint &&
+           !IsPrimarySiteFocus(Window(), origin)))
+        return false;
+    } else if (!MatchesDocument(*document)) {
+      return false;
+    }
+    return CanInteract() && phase_ == Phase::kLive && widget &&
+           !widget->IsClosed() && widget_.get() == widget.get() && web_ &&
            web_->web_contents() == page_.get() && endpoint && viewport &&
            GetParent(viewport) == Window() && IsWindowVisible(viewport) &&
            IsWindowEnabled(viewport) &&
            IsRendererFocusChild(endpoint, viewport) &&
            page_->GetRenderWidgetHostView() == view;
   };
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 2);
   if (!can_focus())
     return;
   focus_running_ = true;
@@ -26464,16 +26927,24 @@ void WindowsWindow::PinnedGlanceController::FocusPage() {
         self->focus_running_ = false;
       },
       self));
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 3);
   web_->RequestFocus();
   if (!can_focus())
     return;
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 4);
   page_->Focus();
   if (!can_focus())
     return;
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, 5);
   const HWND focus = GetFocus();
   if (focus && focus != endpoint &&
       (focus == Window() || IsChild(Window(), focus)))
     SetFocus(endpoint);
+  if (permission)
+    TraceChildCancelFocus(Window(), 62, GetFocus() == endpoint ? 6 : 7);
 }
 
 bool WindowsWindow::PinnedGlanceController::ArchiveDocumentSafe() const {
@@ -27031,6 +27502,12 @@ void WindowsWindow::PinnedGlanceController::FinishClose() {
 }
 
 void WindowsWindow::PinnedGlanceController::Retire() {
+  // Only an ordinary foreground dismissal returns to its source. Live
+  // adoption already activated the destination, and a saved reload will
+  // publish there when its prepared close completes.
+  const bool return_to_parent = Preview() && phase_ == Phase::kClosing &&
+                                !reload_saved_ &&
+                                GetForegroundWindow() == Window();
   if (external_wake_)
     external_wake_.Run();
   const auto self = Pin(ContextToken());
@@ -27051,6 +27528,7 @@ void WindowsWindow::PinnedGlanceController::Retire() {
   if (page_ && destination_mount_)
     RollbackDestination();
   phase_ = Phase::kRetiring;
+  RefreshPermission();
   DetachViewport();
   adoption_lease_.RunAndReset();
   if (page_) {
@@ -27062,7 +27540,22 @@ void WindowsWindow::PinnedGlanceController::Retire() {
   if (Preview()) {
     const auto parent = preview_parent_.lock();
     const auto window = Window();
+    const auto source = preview_key_.source;
     RestorePreviewSource();
+    const auto can_return = [&] {
+      return return_to_parent && parent && !ApplicationQuitPending() &&
+             !parent->prepared_ && !parent->retire_running_ &&
+             parent->Matches(source) && parent->phase_ == Phase::kLive &&
+             preview_source_document_ &&
+             parent->MatchesDocument(*preview_source_document_) &&
+             IsWindowEnabled(source.window) && IsWindowVisible(source.window) &&
+             !IsIconic(source.window) && !GetCapture();
+    };
+    // Transfer before DestroyWindow lets Windows pick another application.
+    if (can_return() && parent->preview_child_.get() == this && window &&
+        GetWindow(window, GW_OWNER) == source.window &&
+        GetForegroundWindow() == window)
+      SetForegroundWindow(source.window);
     const bool closed =
         !window ||
         (links_ui_ && links_ui_->close_preview(ContextToken(), preview_key_) &&
@@ -27076,12 +27569,9 @@ void WindowsWindow::PinnedGlanceController::Retire() {
       preview_key_ = {};
       Registry().erase(ContextToken());
     }
-    if (parent && parent->Current() && !ApplicationQuitPending() &&
-        !parent->prepared_ && preview_source_document_ &&
-        parent->MatchesDocument(*preview_source_document_)) {
-      SetForegroundWindow(parent->Window());
+    if (closed && can_return() && !parent->preview_child_ &&
+        GetForegroundWindow() == source.window)
       parent->FocusPage();
-    }
     FinishPrepared(closed);
     return;
   }
@@ -27157,9 +27647,9 @@ void WindowsWindow::PinnedGlanceController::BeginReload(
             self->widget_->Hide();
         } else if (self->Current() && self->AccessAllowed() &&
                    !self->access_parked_) {
+          // Restoring a hidden viewport must not reclaim foreground from
+          // another app after a dismissed or invalidated prompt.
           self->Layout();
-          if (!ApplicationQuitPending())
-            SetForegroundWindow(self->Window());
         }
       });
   if (!opened)
@@ -27167,12 +27657,52 @@ void WindowsWindow::PinnedGlanceController::BeginReload(
         u"Could not show the destination confirmation. The source was kept "
         u"open.");
 }
+// The confirmation lives on the parent while the owned preview is hidden.
+// The destination factory requires that same preview to be foreground. Never
+// reclaim activation from a third window after the dialog yielded.
+bool WindowsWindow::PinnedGlanceController::ResumeReloadPreview() {
+  const auto parent = preview_parent_.lock();
+  const auto key = preview_key_;
+  const HWND preview = key.view.window;
+  const HWND source = key.source.window;
+  const auto eligible = [&] {
+    return parent && parent->preview_child_.get() == this &&
+           parent->Matches(key.source) && !parent->prepared_ &&
+           !parent->retire_running_ && parent->phase_ == Phase::kLive &&
+           preview_source_document_ &&
+           parent->MatchesDocument(*preview_source_document_) && Current() &&
+           preview_key_ == key && preview_revealed_ && !retire_running_ &&
+           !access_parked_ && !prepared_ && !prompt_ && !dialog_ &&
+           !quick_view_source_suspended_ && AccessAllowed() &&
+           !ApplicationQuitPending() && !GetCapture() &&
+           key.view.owner == source && GetWindow(preview, GW_OWNER) == source &&
+           IsWindowVisible(source) && !IsIconic(source) &&
+           IsWindowEnabled(source) && IsWindowVisible(preview) &&
+           !IsIconic(preview) && IsWindowEnabled(preview) &&
+           PinnedGlancePopupsClear(preview);
+  };
+  if (!eligible())
+    return false;
+  if (GetForegroundWindow() == preview)
+    return true;
+  return GetForegroundWindow() == source && SetForegroundWindow(preview) &&
+         eligible() && GetForegroundWindow() == preview;
+}
+
 void WindowsWindow::PinnedGlanceController::ReloadConfirmed(bool allowed) {
   if (!reload_plan_)
     return;
-  if (!allowed || ApplicationQuitPending() || !Current() || !AccessAllowed() ||
-      access_parked_ || !promotion_document_ ||
-      !MatchesDocument(*promotion_document_) || !reload_plan_->valid.Run()) {
+  const auto plan = reload_plan_;
+  const auto current = [&] {
+    return phase_ == Phase::kPreparing && !ApplicationQuitPending() &&
+           Current() && AccessAllowed() && !access_parked_ &&
+           promotion_document_ && MatchesDocument(*promotion_document_) &&
+           reload_plan_ == plan && plan->valid.Run();
+  };
+  if (!allowed || !current() ||
+      (Preview() && (!ResumeReloadPreview() || !current()))) {
+    if (reload_plan_ != plan)
+      return;
     CancelReload(
         allowed
             ? u"The source or destination changed. The source was kept open."
@@ -27322,16 +27852,26 @@ void WindowsWindow::PinnedGlanceController::Promote(std::string space) {
     FinishPromotion();
     return;
   }
-  if (phase_ != Phase::kLive || !PublishReady()) {
+  if (phase_ != Phase::kLive || !published_ready_ || !published_document_ ||
+      presented_generation_ != document_generation_ ||
+      !MatchesDocument(*published_document_)) {
     Report(
         u"Wait for this page to finish loading before opening it in a Space.");
     return;
   }
-  const auto document = ReadyDocument();
-  if (!document || std::ranges::none_of(targets_, [&](const auto& target) {
-        return target.id == space && target.enabled;
-      }))
+  const auto document = published_document_;
+  // Re-query Core before opening a destination window or requesting consent.
+  // A choice can outlive a Space lock, removal or profile change.
+  const auto targets = session_->targets.Run();
+  if (!CanInteract() || phase_ != Phase::kLive)
     return;
+  if (!document || !MatchesDocument(*document) ||
+      std::ranges::none_of(targets, [&](const auto& target) {
+        return target.id == space && target.enabled;
+      })) {
+    Report(u"The page or destination changed. Try Open in Space again.");
+    return;
+  }
   selected_space_ = space;
   if (session_->reload_target)
     if (auto reload = session_->reload_target.Run(space)) {
@@ -27363,12 +27903,15 @@ void WindowsWindow::PinnedGlanceController::DestinationReady(std::string space,
       phase_ != Phase::kPreparing)
     return;
   if (!ready || !MatchesDocument(document)) {
+    promotion_document_.reset();
     phase_ = Phase::kLive;
     Report(u"The page or destination changed. Try Open in Space again.");
     return;
   }
   promotion_ = session_->prepare.Run(space);
   if (!promotion_ || promotion_->url != document.url.spec()) {
+    promotion_.reset();
+    promotion_document_.reset();
     phase_ = Phase::kLive;
     Report(u"This page cannot open in that Space without changing profiles.");
     return;
@@ -27403,6 +27946,9 @@ void WindowsWindow::PinnedGlanceController::ProfilesReady(std::string space,
     return;
   if (!prepared || !promotion_ ||
       prepared->destination != promotion_->destination ||
+      prepared->workspace_revision != promotion_->workspace_revision ||
+      prepared->rows_revision != promotion_->rows_revision ||
+      prepared->navigation_revision != promotion_->navigation_revision ||
       prepared->url != document.url.spec() || !MatchesDocument(document)) {
     promotion_.reset();
     promotion_document_.reset();
@@ -27860,6 +28406,7 @@ content::WebContents* WindowsWindow::PinnedGlanceController::PresentLink(
       std::shared_ptr<PinnedGlanceController>(new PinnedGlanceController(
           nullptr, nullptr, root->ui_, root->factory_, std::move(session)));
   self->links_ui_ = root->links_ui_;
+  self->permission_ui_ = root->permission_ui_;
   self->shortcuts_ui_ = root->shortcuts_ui_;
   self->external_wake_ = root->external_wake_;
   self->preview_parent_ = root;
@@ -28268,7 +28815,8 @@ DebuggingSession& DebuggingSession::Get() {
 }
 
 bool IsRegularDebuggingPage(content::WebContents* page) {
-  return SitePermissionPage::Get(page) &&
+  const auto* state = SitePermissionPage::Get(page);
+  return state && !state->auxiliary &&
          !page->GetBrowserContext()->IsOffTheRecord();
 }
 

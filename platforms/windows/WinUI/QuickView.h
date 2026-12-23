@@ -412,6 +412,20 @@ class QuickView {
            (target == site || IsChild(site, target));
   }
 
+  void BindGlancePermission(const Button& anchor) {
+    permission_ = anchor;
+    permission_.HorizontalAlignment(HorizontalAlignment::Left);
+    permission_.Height(kHeaderHeight);
+    header_.Children().InsertAt(0, permission_);
+  }
+
+  void UpdatePermissionInset() {
+    const bool pending =
+        permission_ && permission_.Visibility() == Visibility::Visible;
+    origin_.Margin({pending ? 34.0 : 10.0, 0,
+                    vertical_ ? 10.0 : (promote_ ? 70.0 : 42.0), 0});
+  }
+
   void SetOrigin(const wchar_t* origin) {
     origin_text_ = origin;
     RefreshHeader();
@@ -547,8 +561,9 @@ class QuickView {
   void ArrangeActions(bool vertical) {
     if (vertical != vertical_) {
       if (vertical) {
-        header_.Children().RemoveAt(2);
-        header_.Children().RemoveAt(1);
+        const unsigned offset = permission_ ? 1 : 0;
+        header_.Children().RemoveAt(offset + 2);
+        header_.Children().RemoveAt(offset + 1);
         actions_.Children().Append(close_);
         actions_.Children().Append(maximize_);
       } else {
@@ -564,7 +579,7 @@ class QuickView {
     maximize_.Margin({0, 0, vertical ? 0.0 : 28.0, 0});
     origin_.TextAlignment(vertical ? TextAlignment::Center
                                    : TextAlignment::Left);
-    origin_.Margin({10, 0, vertical ? 10.0 : (promote_ ? 70.0 : 42.0), 0});
+    UpdatePermissionInset();
   }
 
   void RefreshHeader() {
@@ -634,6 +649,7 @@ class QuickView {
   TextBlock origin_;
   Button close_{nullptr};
   Button maximize_{nullptr};
+  Button permission_{nullptr};
   hstring origin_text_, promotion_error_;
   RECT source_{};
   void* context_ = nullptr;

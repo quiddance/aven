@@ -129,3 +129,4 @@ EXPORTS
     AvenGetSidebarSelectionApi1 @132
     AvenCanReloadSidebar1 @133
     AvenGetArchiveTools1 @134
+    AvenSetGlanceSitePermission1 @135

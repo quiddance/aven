@@ -5170,6 +5170,130 @@ normal Core components after a normal quit and relaunch. A full hour of
 wall-clock inactivity and live meeting capture were not exercised. The
 meeting guard was checked with controlled observer events.
 
+### Glance loading, reuse and Space selection — 24 December 2026
+
+On Windows, **Settings → Links → Open Glance** opens a blank resizable
+window with the address field focused. An incoming link routed to Glance
+or an eligible **Ctrl+Alt-click** can reuse a live Glance for the same
+address and profile on the current virtual desktop. This preserves the
+page, history and form edits. A redirect can match its original request.
+Quick Views and Glances on other desktops are excluded. A new renderer
+page keeps its own creation path. Aven restores a minimized match and
+does not activate a regular window. A blocked activation leaves the
+matching window in place. The initial focus request runs once and is
+discarded if foreground moves elsewhere before the window loads.
+
+The compact header keeps the address and Space buttons in place. Before
+a permitted web document commits, the status reads **Loading…**. The page
+can then appear in its normal colors while resources continue to load.
+A noninteractive ring in the upper right exposes **Loading page** and the
+available percentage to accessibility tools. It eases between estimates
+over 160 ms or rotates once per 1.1 seconds while indeterminate. Reduced
+motion shows the current estimate or a stationary arc. A new load resets
+progress. Hiding, detaching or losing the page, an error or completion
+removes the ring. Window motion remains native. The existing six-hour
+inactivity default, **Never** setting and close safeguards above still apply.
+
+**Open in [Space]** and its keyboard action require a completed page.
+The adjacent menu refreshes when profile access changes. A queued choice
+expires if the page or choices change, including after a reload at the
+same address. Windows checks the selected Space
+again before preparing a window and rejects changed revisions before
+adoption. A refusal leaves the source available to retry. A same-profile
+transfer keeps the live page and focuses it only while the receiving
+window is foreground and that page is selected. A different profile
+requires confirmation to reload with its cookies and logins. Cancel
+keeps the source. Dismissing the dialog does not reclaim foreground from
+another app. A lock and unlock requires a fresh confirmation. If a row
+was already saved, the old consent cannot automatically open it.
+
+Closing a foreground Quick View returns focus to its unchanged Glance
+page. Moving the preview into a Space leaves focus with the selected
+regular tab. For a cross-profile move the confirmation temporarily hides
+the preview. Approval can restore foreground to the same visible preview
+from its own Glance so that a destination can open even after the last
+regular window closed. If another app has focus when confirmation returns,
+the user cancels or Aven starts quitting, the handoff stops and the preview
+stays available while its owner remains open. Switching apps later during
+profile preparation does not necessarily cancel the move.
+
+On macOS and Windows a protected destination uses its own profile
+regardless of public site bindings. A public destination uses an eligible
+website binding or its own profile. The shared resolver retains the macOS
+store’s existing eligibility rules, including the suppression of website
+bindings while a protected Space is selected. The macOS close and reopen
+sequence is unchanged. The Windows revalidation above is specific to its
+desktop bridge.
+
+**Site permissions.** Glance and a Quick View opened from it each show
+an accent **Site Permission Request** button in their own header. The
+preview uses its Glance window’s live theme colors, including the
+foreground color in high contrast. The foreground page opens the flyout automatically for ordinary requests
+when it can interact. Quiet requests wait for a button click or keyboard
+activation. Editing the address, covering the page with its preview,
+losing foreground or showing a competing dialog defers the request.
+Returning to the eligible page can show it again. The panel uses native
+flyout motion, focus and dismissal, with no custom animation. The button
+has an accessible name and a polite live region. Text wraps at 336 DIPs
+and identifies the requesting origin, embedding site when different,
+and the requested capabilities. The initial action is **Cancel**. Escape,
+outside dismissal and Cancel dismiss the request without setting a grant.
+Chromium’s block and allow actions, including **Allow This Time** when
+supported for the whole group, wait 500 ms after the panel actually opens.
+
+Choosing a button, including **Cancel**, closes the flyout before the
+page receives the answer. Glance drops the choice if the request has
+changed during dismissal. Once the button disappears, keyboard focus
+returns to the same foreground page, even while it finishes loading
+resources. A replacement permission request, change of owner, loss of
+access or a competing dialog stops that return.
+Escape and outside dismissal leave focus to WinUI.
+
+When a left click reaches the page while WinUI still holds focus,
+Glance also checks the foreground window, document, renderer, hit
+location and previous focus after pointer capture ends. Only a matching
+release transfers keyboard input. A key press or a left, middle or
+right mouse button press during either queued transfer cancels it.
+
+The request belongs to its window, live primary and requesting documents,
+and current permission owner. A navigation or closed window invalidates
+old callbacks. Locking the source removes the panel and invalidates the
+request even if access returns. On same-profile adoption the regular
+window attaches its own permission owner to the live page. The old
+Glance cannot answer on its behalf. Cross-profile reload starts with a
+separate page. The optional WinUI permission export is required. This
+does not add camera or microphone capture, passwords, autofill or
+debugging to Glance, or change permission handling in regular windows,
+independent Quick Views or private windows.
+
+**Basis and coverage.** QUI-62, Aven macOS `Glance.swift` and
+`GlancePromotionFocus.swift` at `2a0206f5`, and Aven Windows `be6aa146`
+were reviewed on 24 December 2026. Implementation uses AvenCore
+`AuxiliaryBrowsing.swift`, `DesktopGlanceReload.swift`, `WorkspaceBridge.swift`,
+macOS `Glance.swift` and Windows `GlanceWindow.h`, `spaces_manager_native.h`,
+`page_loading_badge.h` and `window.cc`. The shared bridge suites including
+`TrafficControlBridgeTests` and Windows host tests `glance_foreground_test.py`,
+`glance_links_test.py`, `glance_promotion_access_test.py` and
+`page_loading_badge_test.py` exercise routing, lock changes, presentation,
+activation and handoff with disposable workspaces and controlled peers.
+They do not verify Windows desktop switching, live form preservation,
+physical input, Narrator or actual compositor motion. The permission
+work follows Aven’s own macOS `PermissionBubble.swift` and Windows
+auxiliary request scope in `04a6bb21`, reviewed on 24 December 2026.
+`site_permission.h`, `page_actions_bridge.h`, `window.cc`, `window.cpp`,
+`GlancePermission.h`, `GlanceQuickView.h` and `QuickView.h` use the
+existing Chromium request and shared document checks. The host peers
+`glance_permission_test.py`, `site_permission_test.py` and
+`device_capture_test.py` exercise request, focus, visibility, stale
+callbacks and regular capture boundaries with controlled substitutes.
+Aven’s disposable Windows `wave-gl6` run reproduced a split between
+document focus and native keyboard focus after denying a loopback location
+request. The `wave-gl7` and `wave-gl8` runs reproduced it even after a
+direct renderer click. The delayed closure and focus checks in
+`glance_permission_test.py` and release checks in `glance_foreground_test.py`
+exercise the two handoffs with controlled native peers. These checks do not
+verify live WinUI popup placement, OS permission dialogs or physical devices.
+
 ### Windows private link hover previews — 14 December 2026
 
 A private window uses the modifier and Shift-click preferences from

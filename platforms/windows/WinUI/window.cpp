@@ -9033,6 +9033,27 @@ AvenSetPinnedPageActionCertificate1(HWND owner, void* context, bool available) {
   }
 }
 
+extern "C" __declspec(dllexport) bool AvenSetGlanceSitePermission1(
+    aven::ShortcutRouteKey key,
+    const aven::SitePermissionDisplay* display,
+    bool auto_open,
+    aven::GlancePermissionCallback reply) {
+  try {
+    if (key.scope == 5) {
+      const auto view = aven::FindGlanceQuickView(key);
+      return view && view->SetPermission(key, display, auto_open, reply);
+    }
+    if (key.scope != 2)
+      return false;
+    const auto window = aven::FindPinnedGlance(
+        key.context, {key.parent, key.window, key.generation});
+    return window && window->SetPermission(key, display, auto_open, reply);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenSetPinnedSitePermission1(
     HWND owner,
     void* context,

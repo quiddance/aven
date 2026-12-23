@@ -126,7 +126,8 @@ void UpdateNativeSpaceAccess() {
   std::set<std::string> profiles;
   for (const auto& profile : PinnedLibraryProfiles())
     profiles.insert(profile.id);
-  if (profiles != native_space_access_profiles_) {
+  const bool profiles_changed = profiles != native_space_access_profiles_;
+  if (profiles_changed) {
     const bool revoked =
         !std::ranges::includes(profiles, native_space_access_profiles_);
     native_space_access_profiles_ = profiles;
@@ -187,7 +188,7 @@ void UpdateNativeSpaceAccess() {
     native_spaces_.query_source.reset();
     native_spaces_.filter = {};
   }
-  PinnedGlanceController::UpdateAccessAll();
+  PinnedGlanceController::UpdateAccessAll(profiles_changed);
   if (!lifetime)
     return;
   UpdateProtectedQuickView();

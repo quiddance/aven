@@ -4,6 +4,7 @@ import Foundation
 final class DesktopGlanceReload {
     weak var owner: DesktopWorkspace?
     let source: UUID, page: UUID, profile: UUID, revision: UInt64
+    private let accessRevision: UInt64
     let url: URL, title: String, space: UUID, target: UUID, spaceTitle: String
     struct Saved {
         let window: UUID?, tab: AvenTab, selectedSpace: UUID, selectedTab: UUID?
@@ -15,27 +16,22 @@ final class DesktopGlanceReload {
         guard !owner.visiting, owner.profileIsAccessible(profile), let workspace = owner.snapshot,
             let session = owner.glances.openContext(for: source, page: page), session.profile == profile,
             let navigation = session.navigation, let index = workspace.spaceIndex(space),
-            let target = Self.target(in: workspace, space: space, url: navigation.url),
-            owner.profileIsAccessible(target),
+            let target = workspace.auxiliaryDestinationProfile(for: navigation.url, inSpace: space, isPrivate: false),
+            owner.spaceIsAccessible(space), owner.profileIsAccessible(target),
             case .reload = AuxiliaryBrowsing.promotion(
                 sourceProfile: profile, destinationProfile: target, isQuickView: session.kind.isQuickView,
                 isMaximized: true)
         else { return nil }
         self.owner = owner; self.source = source; self.page = page; self.profile = profile
+        accessRevision = owner.protectedAccessRevision
         revision = session.navigationRevision; url = navigation.url; title = navigation.title
         self.space = space; self.target = target; spaceTitle = workspace.spaces[index].name
     }
-    static func target(in workspace: Workspace, space: UUID, url: URL) -> UUID? {
-        guard let index = workspace.spaceIndex(space) else { return nil }
-        let item = workspace.spaces[index]
-        let target =
-            item.protection == nil
-            ? workspace.websiteProfile(for: url, isPrivate: false) ?? item.profileID : item.profileID
-        return workspace.canUseProfile(target, inSpace: space) ? target : nil
-    }
     func targetValid() -> Bool {
-        guard let owner, !owner.visiting, let workspace = owner.snapshot, owner.profileIsAccessible(target),
-            Self.target(in: workspace, space: space, url: url) == target
+        guard let owner, !owner.visiting, let workspace = owner.snapshot,
+            owner.protectedAccessRevision == accessRevision,
+            owner.spaceIsAccessible(space), owner.profileIsAccessible(target),
+            workspace.auxiliaryDestinationProfile(for: url, inSpace: space, isPrivate: false) == target
         else { return false }
         return true
     }
@@ -55,7 +51,7 @@ final class DesktopGlanceReload {
         let priorSpace = before.selectedSpaceID, priorTab = before.spaces[index].selectedTabID
         var created: AvenTab?
         try owner.mutate(in: destination?.id ?? owner.primaryWindowID) { workspace in
-            guard Self.target(in: workspace, space: space, url: url) == target,
+            guard workspace.auxiliaryDestinationProfile(for: url, inSpace: space, isPrivate: false) == target,
                 let index = workspace.spaceIndex(space)
             else { throw WorkspaceStatus.invalid }
             guard workspace.tabLocation(pendingTabID) == nil else { throw WorkspaceStatus.invalid }

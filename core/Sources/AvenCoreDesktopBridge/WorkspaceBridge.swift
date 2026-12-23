@@ -142,6 +142,7 @@ final class DesktopWorkspace {
         didSet { archiveIconIndex = nil }
     }
     private(set) var commandContextRevision: UInt64 = 0
+    private(set) var protectedAccessRevision: UInt64 = 0
     var protectedAccess = ProtectedSpaceAccess()
     let supportsProtection: Bool
     let supportsEncryptedStorage: Bool
@@ -252,12 +253,11 @@ final class DesktopWorkspace {
                     && navigationRevision == glance.navigationRevision && preparedURL == navigation.url.absoluteString)
         else { throw WorkspaceStatus.invalid }
         func apply(to workspace: inout Workspace) throws {
-            guard workspace.profiles.contains(where: { $0.id == profile }),
-                let destination = workspace.spaces.first(where: { $0.id == space }),
+            guard spaceIsAccessible(space),
+                let target = workspace.auxiliaryDestinationProfile(
+                    for: navigation.url, inSpace: space, isPrivate: false),
                 case .adopt = AuxiliaryBrowsing.promotion(
-                    sourceProfile: profile,
-                    destinationProfile: workspace.websiteProfile(for: navigation.url, isPrivate: false)
-                        ?? destination.profileID,
+                    sourceProfile: profile, destinationProfile: target,
                     isQuickView: glance.kind.isQuickView, isMaximized: true)
             else { throw WorkspaceStatus.unsupported }
             let now = Date()
@@ -1241,6 +1241,7 @@ final class DesktopWorkspace {
     }
 
     func protectedAccessChanged() {
+        protectedAccessRevision &+= 1
         integrations.reads.prune(self)
         revision &+= 1
         commandContextRevision &+= 1

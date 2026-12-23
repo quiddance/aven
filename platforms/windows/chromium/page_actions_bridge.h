@@ -272,6 +272,21 @@ using SetPinnedSitePermission = bool (*)(HWND,
 inline constexpr char kSetPinnedSitePermissionSymbol[] =
     "AvenSetPinnedSitePermission1";
 
+// Optional, independent of regular Page Actions. A null decision reports
+// actual presentation. Only an explicit button choice may request focus
+// restoration after Closed. Display data is borrowed for this call only.
+struct ShortcutRouteKey;
+using GlancePermissionCallback = bool (*)(ShortcutRouteKey,
+                                          uint64_t,
+                                          const SitePermissionDecision*,
+                                          bool explicit_choice);
+using SetGlanceSitePermission = bool (*)(ShortcutRouteKey,
+                                         const SitePermissionDisplay*,
+                                         bool auto_open,
+                                         GlancePermissionCallback);
+inline constexpr char kSetGlanceSitePermissionSymbol[] =
+    "AvenSetGlanceSitePermission1";
+
 struct PasswordPromptDisplay {
   uint64_t token;
   const wchar_t* origin;

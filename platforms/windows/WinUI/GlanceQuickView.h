@@ -10,17 +10,20 @@ namespace aven::winui {
 class GlanceQuickView final
     : public std::enable_shared_from_this<GlanceQuickView> {
  public:
-  GlanceQuickView(std::weak_ptr<PinnedGlanceWindow> source,
+  GlanceQuickView(const std::shared_ptr<PinnedGlanceWindow>& source,
                   void* source_context,
                   PinnedGlanceKey key,
                   void* context,
                   GlanceQuickViewCallbacks callbacks)
-      : source_(std::move(source)),
+      : source_(source),
         source_context_(source_context),
         context_(context),
         callbacks_(callbacks),
-        view_(style_, key.window) {
+        // Retain the same live brushes updated by the parent on theme changes.
+        view_(source->QuickViewStyle(), key.window),
+        permission_(source->QuickViewStyle()) {
     key_.source = key;
+    view_.BindGlancePermission(permission_.Anchor());
   }
   ~GlanceQuickView() { Close(); }
   Microsoft::UI::Xaml::XamlRoot QuitRoot() const {
@@ -97,6 +100,16 @@ class GlanceQuickView final
                           display.error ? display.error : L"");
     return true;
   }
+  bool SetPermission(ShortcutRouteKey key,
+                     const SitePermissionDisplay* display,
+                     bool auto_open,
+                     GlancePermissionCallback reply) {
+    if (dialog_ || prompt_ || !SourceCurrent())
+      display = nullptr;
+    const bool result = permission_.Update(key, display, auto_open, reply);
+    view_.UpdatePermissionInset();
+    return result;
+  }
   bool Prompt(uint64_t token, bool reload) {
     if (!SourceCurrent())
       return false;
@@ -171,8 +184,8 @@ class GlanceQuickView final
   void* context_;
   GlanceQuickViewCallbacks callbacks_;
   GlanceQuickViewKey key_{};
-  SidebarStyle style_;
   QuickView view_;
+  GlancePermission permission_;
   ContentDialog dialog_{nullptr};
   uint64_t prompt_ = 0;
   bool cancelled_ = false;
