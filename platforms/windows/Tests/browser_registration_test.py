@@ -29,6 +29,12 @@ class BrowserRegistrationTest(unittest.TestCase):
 #include <tuple>
 #include <vector>
 using HWND=void*;using INT_PTR=intptr_t;
+using DWORD=unsigned;
+constexpr int TRUE=1,CSTR_EQUAL=2;
+int CompareStringOrdinal(const wchar_t* a,int n,const wchar_t* b,int m,int ignore){
+  assert(ignore);return std::wstring(a,n)==std::wstring(b,m)?CSTR_EQUAL:0;
+}
+DWORD GetModuleFileNameW(void*,wchar_t*,DWORD){return 0;}
 constexpr uintptr_t HKEY_CURRENT_USER=1;
 constexpr int KEY_SET_VALUE=2,ERROR_SUCCESS=0,SW_SHOWNORMAL=1;
 struct Write {std::wstring key,name,value;};
@@ -95,17 +101,25 @@ void reset(){writes.clear();opened.clear();creates=0;fail_create=fail_write=reti
  foreground=reinterpret_cast<HWND>(1);shell_result=33;}
 int main(){
  const base::FilePath exe(L"C:\\Aven App\\chrome.exe"),data(L"C:\\Browser Data");
- assert(RegisterAvenBrowser(exe,data));assert(writes.size()==11);
+ assert(RegisterAvenBrowser(exe,data));assert(writes.size()==12);
  unsigned protocols=0,commands=0;
  for(const auto& row:writes){
   assert(row.key.find(L"UserChoice")==std::wstring::npos);
   assert(row.key!=L"Software\\Classes\\http"&&row.key!=L"Software\\Classes\\https");
   if(row.key.ends_with(L"URLAssociations")){assert(row.value==L"AvenURL"&&(row.name==L"http"||row.name==L"https"));++protocols;}
   if(row.key.ends_with(L"shell\\open\\command")){
-   assert(row.value==L"\"C:\\Aven App\\chrome.exe\" --aven-desktop --aven-desktop-swift --aven-winui-island --user-data-dir=\"C:\\Browser Data\" \"%1\"");++commands;
+   assert(row.value==L"\"C:\\Aven App\\chrome.exe\" --aven-desktop --aven-desktop-swift --aven-winui-island --user-data-dir=\"C:\\Browser Data\" -- \"%1\"");++commands;
   }
  }
  assert(protocols==2&&commands==1);
+ reset();assert(RegisterAvenBrowser(base::FilePath(L"C:\\Installed Aven\\Aven.exe"),data));
+ bool id=false,run=false;
+ for(const auto& row:writes){
+   if(row.name==L"AppUserModelID") id=row.key==L"Software\\Classes\\AvenURL"&&row.value==L"Quiddance.Aven";
+   if(row.key.ends_with(L"shell\\open\\command"))
+     run=row.value==L"\"C:\\Installed Aven\\Aven.exe\" --aven-desktop --aven-desktop-swift --aven-winui-island --user-data-dir=\"C:\\Browser Data\" -- \"%1\"";
+ }
+ assert(id&&run);
  for(const auto& bad:{L"relative",L"C:\\Aven App",L"C:\\Aven App\\Data",L"C:\\bad\"path"}){
   reset();assert(!RegisterAvenBrowser(exe,base::FilePath(bad)));assert(creates==0&&writes.empty());
  }
@@ -126,7 +140,7 @@ int main(){
         with tempfile.TemporaryDirectory(prefix="aven-registration-") as tmp:
             root = Path(tmp)
             (root / "peer.h").write_text(peer)
-            for header in ("base/files/file_path.h", "base/win/registry.h"):
+            for header in ("windows.h", "base/files/file_path.h", "base/win/registry.h"):
                 path = root / header
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#include "peer.h"\n')
