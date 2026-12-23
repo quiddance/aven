@@ -13,6 +13,8 @@ def main():
     lifetime = lifetime[: lifetime.index("\nbool AvenShowExternalProtocolDialog")]
     policy = source[source.index("bool AvenAllowsCredentialUse(") : source.index("bool AvenOfferPasswordSave(")]
     implementation = source[source.index("void AvenOfferAddressSave(") : source.index("bool AvenUpdateDevTools(")]
+    shared = (ROOT / "platforms/desktop/chromium/local_form_policy.h").read_text()
+    policy += shared[shared.index("namespace aven {") : shared.index("inline void DismissPasswordSuggestions")] + "}\n"
     patch = (ROOT / "platforms/macos/chromium/patches/native-ui.patch").read_text()
     assert "+    AvenOfferAddressSave(web_contents(), profile, original_profile," in patch
     assert "+                         save_address_bubble_type, std::move(callback));\n+    return;" in patch
