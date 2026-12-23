@@ -683,6 +683,9 @@ class Desktop : public content::WebContentsDelegate {
   bool CanRetainRegularPage(content::WebContents* page) const;
   bool ReturnToPlayback(content::WebContents* page);
   virtual bool ActivatePlayback(content::WebContents*);
+  enum class DocumentEntry { kReject, kManual, kAutomatic };
+  virtual DocumentEntry AdmitDocumentPicture(content::WebContents*);
+  virtual void AutomaticDocumentEntered(content::WebContents*) {}
   bool SupportsDeviceCaptures() const;
   bool CanRetainDeviceCapture(content::WebContents* page) const;
   std::optional<std::vector<DeviceCapture>> DeviceCaptures();

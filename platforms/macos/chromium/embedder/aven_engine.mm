@@ -2021,7 +2021,7 @@ class PageDelegate : public content::WebContentsObserver,
 - (BOOL)canFloatMeeting {
   if (!_contents || _closing || _accessLocked || _linkPreview)
     return NO;
-  return self.meeting && aven::PictureHandler(_contents.get());
+  return self.meeting && aven::MeetingPictureHandler(_contents.get(), false);
 }
 - (void)setAudioMuted:(BOOL)muted {
   if (!_contents)
@@ -2563,28 +2563,11 @@ class PageDelegate : public content::WebContentsObserver,
       self.pictureInPicture || (automatic && _pipDismissed))
     return;
   if (self.meeting) {
-    if (!self.canFloatMeeting)
+    auto* session = aven::MeetingPictureHandler(_contents.get(), automatic);
+    if (!session)
       return;
-    auto* session = content::MediaSession::GetIfExists(_contents.get());
-    if (automatic) {
-      auto* frame = session->GetRoutedFrame();
-      if (!frame || !frame->IsInPrimaryMainFrame())
-        return;
-      auto* profile =
-          Profile::FromBrowserContext(_contents->GetBrowserContext());
-      auto* settings = HostContentSettingsMapFactory::GetForProfile(profile);
-      if (settings->GetContentSetting(
-              _contents->GetLastCommittedURL(), GURL(),
-              ContentSettingsType::AUTO_PICTURE_IN_PICTURE) ==
-          CONTENT_SETTING_BLOCK) {
-        return;
-      }
-    }
     _pipAutomatic = automatic;
-    if (automatic)
-      session->EnterAutoPictureInPicture();
-    else
-      session->EnterPictureInPicture();
+    aven::DispatchMeetingPicture(session, automatic);
   } else {
     _pipAutomatic = automatic;
     if (!_delegate->EnterPlayingVideoPictureInPicture())
