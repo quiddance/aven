@@ -21560,6 +21560,53 @@ void Desktop::RequestWindowClose() {
   }
 }
 
+Desktop::ReloadAction Desktop::PageReloadAction(content::WebContents* page,
+                                                bool saved_retry) {
+  if (!page || page->IsBeingDestroyed())
+    return ReloadAction::kUnavailable;
+  // A crashed renderer can retain its last loading bit. It cannot Stop.
+  if (page->IsLoading() && !page->IsCrashed())
+    return ReloadAction::kStop;
+  if (saved_retry)
+    return ReloadAction::kReload;
+  auto& controller = page->GetController();
+  const auto* entry = controller.GetLastCommittedEntry();
+  if (const auto* pending = controller.GetPendingEntry()) {
+    // Chromium retains an aborted first request on an unmodified blank tab.
+    // Reload reuses that exact entry. Never retry a hidden or history target.
+    if (!page->IsLoading() && !page->IsCrashed() && entry &&
+        entry->IsInitialEntry() && controller.IsInitialBlankNavigation() &&
+        controller.GetPendingEntryIndex() == -1 &&
+        controller.GetVisibleEntry() == pending && !pending->IsInitialEntry() &&
+        IsPageURL(pending->GetURL()) &&
+        pending->GetURL() == page->GetVisibleURL())
+      return ReloadAction::kRetryInitial;
+    return ReloadAction::kUnavailable;
+  }
+  if (!entry || entry->IsInitialEntry())
+    return ReloadAction::kUnavailable;
+  return ReloadAction::kReload;
+}
+
+Desktop::ReloadAction Desktop::SelectedReloadAction() const {
+  if (!IsWorkspacePageAccessible(active_))
+    return ReloadAction::kUnavailable;
+#if BUILDFLAG(IS_WIN)
+  const auto* state = TabState::Get(active_);
+  if (state && state->close_committed)
+    return ReloadAction::kUnavailable;
+  const auto action =
+      PageReloadAction(active_, state && state->pending_web_navigation &&
+                                    state->attempted_pending_load);
+  if (action == ReloadAction::kRetryInitial &&
+      !CanNavigate(active_->GetVisibleURL(), active_))
+    return ReloadAction::kUnavailable;
+  return action;
+#else
+  return PageReloadAction(active_);
+#endif
+}
+
 bool Desktop::CanGoBack(content::WebContents* page) const {
   if (!page || page->GetDelegate() != this || page->IsBeingDestroyed())
     return false;
@@ -21657,6 +21704,15 @@ void Desktop::Run(Command command) {
     return;
   }
 
+#if BUILDFLAG(IS_WIN)
+  if (command == Command::kReload || command == Command::kExplicitReload) {
+    const auto action = SelectedReloadAction();
+    if (action == ReloadAction::kUnavailable)
+      return;
+    if (action == ReloadAction::kReload && active_->IsCrashed())
+      command = Command::kExplicitReload;
+  }
+#endif
   if (command == Command::kExplicitReload &&
       (!CanTraversePageFocus() || IsCommandBarOpen() ||
        !InActiveSpace(active_) || active_->IsBeingDestroyed())) {

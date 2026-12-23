@@ -336,6 +336,10 @@ class Desktop : public content::WebContentsDelegate {
   explicit Desktop(Profile* profile);
   ~Desktop() override;
 
+  enum class ReloadAction { kUnavailable, kStop, kReload, kRetryInitial };
+  static ReloadAction PageReloadAction(content::WebContents* page,
+                                       bool saved_retry = false);
+
   virtual bool Show() = 0;
   virtual void ShowPrimary(base::OnceCallback<void(bool)> ready);
   void OpenSwiftWorkspace(base::OnceCallback<void(std::string)> ready);
@@ -1527,6 +1531,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool RegularWindowHasForeground() const;
   virtual bool RegularPageMounted(content::WebContents* page) const;
   bool SelectCreatedTab(const std::string& space, const std::string& tab);
+  ReloadAction SelectedReloadAction() const;
   bool CanGoBack(content::WebContents* page) const;
   virtual void ShowCreatedTabToast(const std::string& space,
                                    const std::string& tab,

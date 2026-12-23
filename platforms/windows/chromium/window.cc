@@ -264,6 +264,7 @@ PrivateSplitBoard::PrivateSplitBoard(
     slot.web->layer()->SetFillsBoundsOpaquely(false);
     slot.web->layer()->SetRoundedCornerRadius(
         gfx::RoundedCornersF(desktop::appearance::kPageCornerRadius));
+    PageLoadingBadge::Install(*slot.web, /*pane=*/true);
     slot.selection =
         slot.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
     slot.focus = slot.web->AddWebContentsFocusedCallback(base::BindRepeating(
@@ -486,8 +487,9 @@ void SplitSelectionOverlay::OnPaint(gfx::Canvas* canvas) {
   canvas->DrawRoundRect(stroke, radius, flags);
 }
 
-void PageLoadingBadge::Install(views::WebView& web) {
+void PageLoadingBadge::Install(views::WebView& web, bool pane) {
   auto badge = std::make_unique<PageLoadingBadge>();
+  badge->pane_ = pane;
   auto* view = web.parent()->AddChildView(std::move(badge));
   view->host_.Observe(&web);
   view->attached_ = web.AddWebContentsAttachedCallback(
@@ -510,6 +512,7 @@ PageLoadingBadge::PageLoadingBadge() {
 PageLoadingBadge::~PageLoadingBadge() = default;
 
 void PageLoadingBadge::Attach(views::WebView* web) {
+  navigating_ = 0;
   Observe(web->web_contents());
   Refresh();
 }
@@ -545,7 +548,8 @@ void PageLoadingBadge::DidStartLoading() {
 }
 
 void PageLoadingBadge::DidStopLoading() {
-  Hide();
+  navigating_ = 0;
+  Refresh();
 }
 
 void PageLoadingBadge::LoadProgressChanged(double) {
@@ -556,21 +560,42 @@ void PageLoadingBadge::OnVisibilityChanged(content::Visibility) {
   Refresh();
 }
 
+void PageLoadingBadge::DidStartNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  // A second request may replace a slow page without a new loading edge.
+  navigating_ = navigation->GetNavigationId();
+  Hide();
+  Refresh();
+}
+
 void PageLoadingBadge::DidFinishNavigation(
     content::NavigationHandle* navigation) {
-  if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
-    Refresh();
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument() ||
+      (navigating_ && navigating_ != navigation->GetNavigationId()))
+    return;
+  navigating_ = 0;
+  Hide();
+  Refresh();
 }
 
 void PageLoadingBadge::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus) {
-  Hide();
+  navigating_ = 0;
+  Refresh();
 }
 
 void PageLoadingBadge::Hide() {
   tick_.Stop();
   arc_ = {};
   SetVisible(false);
+  GetViewAccessibility().RemoveValue();
+  if (!message_.empty()) {
+    message_ = {};
+    GetViewAccessibility().SetRole(ax::mojom::Role::kProgressIndicator);
+    GetViewAccessibility().SetName(u"Loading page");
+  }
 }
 
 double PageLoadingBadge::Elapsed() const {
@@ -580,15 +605,40 @@ double PageLoadingBadge::Elapsed() const {
 void PageLoadingBadge::Refresh() {
   auto* view = host_.GetSource();
   auto* page = web_contents();
-  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
-  if (!view || !frame || view->web_contents() != page || !view->IsDrawn() ||
-      !page->IsLoading() ||
-      page->GetVisibility() == content::Visibility::HIDDEN ||
-      page->IsCrashed() || frame->IsErrorDocument() || view->width() < 56 ||
+  if (!view || !page || view->web_contents() != page || !view->IsDrawn() ||
+      page->IsBeingDestroyed() ||
+      page->GetVisibility() == content::Visibility::HIDDEN) {
+    Hide();
+    return;
+  }
+  // Only actual panes need a fallback here. Quick View and Glance own their
+  // error surfaces. Never cover a committed page after Stop, even a blank one.
+  const bool pending = navigating_ || page->GetController().GetPendingEntry();
+  const bool crashed = page->IsCrashed();
+  if (pane_ &&
+      (crashed || (!navigating_ && !page->IsLoading() &&
+                   page->GetController().IsInitialBlankNavigation()))) {
+    tick_.Stop();
+    arc_ = {};
+    message_ =
+        crashed ? u"This page stopped unexpectedly." : u"No page loaded.";
+    SetBoundsRect(view->bounds());
+    GetViewAccessibility().RemoveValue();
+    GetViewAccessibility().SetRole(ax::mojom::Role::kStaticText);
+    GetViewAccessibility().SetName(message_);
+    SetVisible(true);
+    SchedulePaint();
+    return;
+  }
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!frame || !page->IsLoading() || crashed ||
+      (!pending && frame->IsErrorDocument()) || view->width() < 56 ||
       view->height() < 56) {
     Hide();
     return;
   }
+  if (!message_.empty())
+    Hide();
   // Leave room for the small shadow without enlarging the input surface.
   SetBounds(view->bounds().right() - 56, view->y() + 12, 44, 44);
   if (!GetVisible())
@@ -596,7 +646,9 @@ void PageLoadingBadge::Refresh() {
   motion_ = !gfx::Animation::PrefersReducedMotion() &&
             gfx::Animation::ShouldRenderRichAnimation();
   const double now = Elapsed();
-  arc_.Update(page->GetLoadProgress(), now, motion_);
+  // Pending cross-document navigations may still report the old document's
+  // estimate. A newly attached pane can also join a navigation in flight.
+  arc_.Update(pending ? 0 : page->GetLoadProgress(), now, motion_);
   if (arc_.fraction) {
     GetViewAccessibility().SetValue(base::FormatPercent(
         std::clamp(static_cast<int>(*arc_.fraction * 100), 1, 99)));
@@ -633,6 +685,14 @@ void PageLoadingBadge::OnPaint(gfx::Canvas* canvas) {
   if (!colors)
     return;
   const auto ink = colors->GetColor(ui::kColorSysOnSurface);
+  if (!message_.empty()) {
+    canvas->FillRect(GetLocalBounds(),
+                     colors->GetColor(ui::kColorWindowBackground));
+    canvas->DrawStringRectWithFlags(
+        message_, gfx::FontList(), ink, GetLocalBounds(),
+        gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::MULTI_LINE);
+    return;
+  }
   const gfx::Point center(22, 22);
   cc::PaintFlags paint;
   paint.setAntiAlias(true);
@@ -1782,6 +1842,7 @@ class WindowsWindow final : public Desktop,
     pinned_quick_view_api_ = primary.pinned_quick_view_api_;
     pinned_pretranslate_ = primary.pinned_pretranslate_;
     can_use_page_history_ = primary.can_use_page_history_;
+    set_reload_eligibility_ = primary.set_reload_eligibility_;
     can_reload_sidebar_ = primary.can_reload_sidebar_;
     settings_ = primary.settings_;
     pinned_settings_ = primary.pinned_settings_;
@@ -2566,8 +2627,12 @@ class WindowsWindow final : public Desktop,
   }
 
   bool RegularPageMounted(content::WebContents* page) const override {
+    return page && !page->IsCrashed() && RegularViewportMounted(page);
+  }
+
+  bool RegularViewportMounted(content::WebContents* page) const {
     if (!page || page->GetDelegate() != this || page->IsBeingDestroyed() ||
-        page->IsCrashed() || !RegularBrowsingContainerAvailable() || !renderer_)
+        !RegularBrowsingContainerAvailable() || !renderer_)
       return false;
     const HWND viewport = views::HWNDForWidget(renderer_.get());
     return viewport && GetParent(viewport) == host_ &&
@@ -3312,6 +3377,9 @@ class WindowsWindow final : public Desktop,
     can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanReloadSidebarSymbol));
+    set_reload_eligibility_ = reinterpret_cast<SetPageReloadEligibility>(
+        base::GetFunctionPointerFromNativeLibrary(
+            library, kSetPageReloadEligibilitySymbol));
     can_use_page_history_ = reinterpret_cast<CanUsePageHistory>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanUsePageHistorySymbol));
@@ -4467,6 +4535,7 @@ class WindowsWindow final : public Desktop,
       pane.web->layer()->SetFillsBoundsOpaquely(false);
       pane.web->layer()->SetRoundedCornerRadius(
           gfx::RoundedCornersF(appearance::kPageCornerRadius));
+      PageLoadingBadge::Install(*pane.web, /*pane=*/true);
       pane.selection =
           pane.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
       pane.focus = pane.web->AddWebContentsFocusedCallback(base::BindRepeating(
@@ -4594,13 +4663,21 @@ class WindowsWindow final : public Desktop,
     }
     const bool back = CanGoBack(selected);
     const bool forward = selected && selected->GetController().CanGoForward();
-    const bool loading = selected && selected->IsLoading();
+    const auto action =
+        selected ? SelectedReloadAction() : ReloadAction::kUnavailable;
+    const bool loading = action == ReloadAction::kStop;
+    const auto publish_reload = [&] {
+      if (set_reload_eligibility_)
+        set_reload_eligibility_(host_, PresentationContext(), 0,
+                                action != ReloadAction::kUnavailable);
+    };
     if (regular_child_handle_) {
       if (full_regular_ui_ && pinned_regular_space_editor_) {
         SpaceChanged();
       } else {
         PublishPinnedRegularChildBackdrop();
       }
+      publish_reload();
       if (regular_child_api_->update(regular_child_handle_, rows.data(),
                                      rows.size(), address.c_str(), back,
                                      forward, loading, selected != nullptr)) {
@@ -4615,6 +4692,7 @@ class WindowsWindow final : public Desktop,
     PublishPinnedSidebar(groups, complete_splits);
     if (update_split_tabs_)
       UpdateSidebar(rows, pages, groups);
+    publish_reload();
     api_->update(rows.data(), rows.size(), address.c_str(), back, forward,
                  loading, selected != nullptr);
     PublishSidebarFavicons();
@@ -11203,6 +11281,12 @@ class WindowsWindow final : public Desktop,
     const auto input = pinned_split_input_;
     const HWND focus = GetFocus();
     const HWND viewport = views::HWNDForWidget(widget.get());
+    // Replacing a renderer can leave keyboard focus on the split viewport.
+    // The native press must still hit the selected document's exact endpoint.
+    if (origin == viewport)
+      return IsNativeOwner(viewport, L"Chrome_WidgetWin_1") &&
+             GetParent(viewport) == owner && IsWindowVisible(viewport) &&
+             IsWindowEnabled(viewport);
     const auto mounted = [&] {
       DWORD process = 0;
       return GetParent(viewport) == owner && IsWindowVisible(viewport) &&
@@ -16142,6 +16226,7 @@ class WindowsWindow final : public Desktop,
     auto* profile = Profile::FromBrowserContext(preview.GetBrowserContext());
     saved.web =
         background->AddChildView(std::make_unique<views::WebView>(profile));
+    PageLoadingBadge::Install(*saved.web);
     saved.web->SetWebContents(&preview);
     if (!lifetime || !OwnsPinnedQuickViewSurface(key)) {
       if (lifetime)
@@ -21396,7 +21481,7 @@ class WindowsWindow final : public Desktop,
             },
             weak_factory_.GetWeakPtr()));
     private_page_->SetFindApi(private_find_api_);
-    private_page_->SetPageUpdate(update_private_page_);
+    private_page_->SetPageUpdate(update_private_page_, set_reload_eligibility_);
     private_page_->SetPagePresentation(present_private_page_,
                                        callbacks.browser.context);
     if (bind_tabs) {
@@ -24532,15 +24617,28 @@ class WindowsWindow final : public Desktop,
     const auto window = weak_factory_.GetWeakPtr();
     const auto selected = page->GetWeakPtr();
     const auto document = frame->GetWeakDocumentPtr();
+    // A crashed renderer cannot send a shortcut. An explicit WinUI Reload
+    // may retry the same mounted entry even after its document has died.
+    const bool crashed = page->IsCrashed();
+    if (crashed && source)
+      return false;
+    const auto entry_id = [](content::WebContents* current) {
+      auto* entry = current->GetController().GetLastCommittedEntry();
+      return entry ? entry->GetUniqueID() : 0;
+    };
+    const int entry = crashed ? entry_id(page) : 0;
     const HWND owner = host_;
     const HWND input = source ? GetFocus() : nullptr;
     const HWND viewport =
         renderer_ ? views::HWNDForWidget(renderer_.get()) : nullptr;
     const auto current = [&] {
       const auto* live = document.AsRenderFrameHostIfValid();
-      return selected && selected.get() == active() && live &&
-             selected->GetPrimaryMainFrame() == live && host_ == owner &&
-             renderer_ && views::HWNDForWidget(renderer_.get()) == viewport &&
+      return selected && selected.get() == active() &&
+             selected->IsCrashed() == crashed &&
+             (crashed ? entry && entry_id(selected.get()) == entry
+                      : live && selected->GetPrimaryMainFrame() == live) &&
+             host_ == owner && renderer_ &&
+             views::HWNDForWidget(renderer_.get()) == viewport &&
              (!source ||
               (input && GetFocus() == input &&
                (sidebar ? input == sidebar->input
@@ -24548,7 +24646,7 @@ class WindowsWindow final : public Desktop,
              IsPinnedRegularOwner() && RegularBrowsingContainerAvailable() &&
              CanTraversePageFocus() && !command_open_ &&
              IsWindowEnabled(owner) && GetForegroundWindow() == owner &&
-             RegularPageMounted(selected.get()) && !GetCapture() &&
+             RegularViewportMounted(selected.get()) && !GetCapture() &&
              !javascript_dialogs::AppModalDialogQueue::GetInstance()
                   ->HasActiveDialog();
     };
@@ -25157,6 +25255,7 @@ class WindowsWindow final : public Desktop,
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
   PinnedFileInput file_input_;
+  SetPageReloadEligibility set_reload_eligibility_ = nullptr;
   CanUsePageHistory can_use_page_history_ = nullptr;
   CanReloadSidebar can_reload_sidebar_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
@@ -26287,8 +26386,7 @@ bool WindowsWindow::PinnedGlanceController::BuildViewport() {
       std::make_unique<views::WebView>(session_->profile));
   web_->SetPaintToLayer();
   web_->layer()->SetFillsBoundsOpaquely(false);
-  if (!Preview())
-    PageLoadingBadge::Install(*web_);
+  PageLoadingBadge::Install(*web_);
   web_->SetWebContents(page_.get());
   if (auto* style = SiteStylePage::FromWebContents(page_.get())) {
     style->SetBackdropChanged(base::BindRepeating(
@@ -26443,8 +26541,11 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
     UpdateAccess();
     return;
   }
+  const bool retry_initial =
+      Desktop::PageReloadAction(page) == Desktop::ReloadAction::kRetryInitial;
   const auto status = base::UTF16ToWide(
       !error_.empty() ? error_
+      : retry_initial ? u"No page loaded."
       : page->IsCrashed()
           ? u"This page stopped responding. Reload to try again."
       : page->IsLoading() && !show_loading_page && !show_error_page
@@ -26487,7 +26588,7 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       (published_ready_ && !failed) || show_loading_page || show_error_page,
       live && page->GetController().CanGoBack(),
       live && page->GetController().CanGoForward(),
-      live && !committed.empty(),
+      live && (!committed.empty() || retry_initial),
       live,
       promotable,
       phase_ != Phase::kLive && phase_ != Phase::kCommitted};
@@ -26683,12 +26784,10 @@ bool WindowsWindow::PinnedGlanceController::Action(PinnedGlanceAction action,
       return false;
     }
   }
-  if (action == PinnedGlanceAction::kReload && page_->IsLoading()) {
-    Invalidate();
-    page_->Stop();
-    QueueRefresh();
-    return true;
-  }
+  if (action == PinnedGlanceAction::kReload &&
+      Desktop::PageReloadAction(page_.get()) ==
+          Desktop::ReloadAction::kUnavailable)
+    return false;
   auto& navigation = page_->GetController();
   if ((action == PinnedGlanceAction::kBack && !navigation.CanGoBack()) ||
       (action == PinnedGlanceAction::kForward && !navigation.CanGoForward()))
@@ -26930,11 +27029,15 @@ bool WindowsWindow::PinnedGlanceController::Shortcut(int32_t action) {
     case AVEN_GLANCE_RELOAD:
       return Action(PinnedGlanceAction::kReload, {});
     case AVEN_GLANCE_FORCE_RELOAD:
+      if (Desktop::PageReloadAction(page_.get()) ==
+          Desktop::ReloadAction::kUnavailable)
+        return false;
       Invalidate();
       page_->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
       return true;
     case AVEN_GLANCE_STOP:
-      if (!page_->IsLoading())
+      if (Desktop::PageReloadAction(page_.get()) !=
+          Desktop::ReloadAction::kStop)
         return false;
       page_->Stop();
       QueueRefresh();

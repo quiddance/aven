@@ -3507,6 +3507,14 @@ class AvenWindow {
            !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
   }
 
+  bool SetReloadEligibility(void* context, bool enabled) {
+    if (!context || callbacks_.context != context || !view_ ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    view_->SetReloadEligibility(enabled);
+    return true;
+  }
+
   bool CanUsePageHistory(HWND owner) const {
     return owner && owner == hwnd_ && view_ && !settings_.open() &&
            !unload_dialog_ && view_->CanUsePageHistory();
@@ -9136,6 +9144,23 @@ extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(
   try {
     const auto owner = aven::FindPinnedRegularOwner(key.window, key.context);
     return owner && owner->CanReloadSidebar(key, input);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenSetPageReloadEligibility1(
+    HWND owner,
+    void* context,
+    uint64_t private_generation,
+    bool enabled) {
+  try {
+    if (private_generation) {
+      const auto child = aven::FindPrivateWindow({owner, private_generation});
+      return child && child->SetReloadEligibility(context, enabled);
+    }
+    const auto target = aven::FindRegularOwner(owner);
+    return target && target->SetReloadEligibility(context, enabled);
   } catch (const winrt::hresult_error&) {
     return false;
   }

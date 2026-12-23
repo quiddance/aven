@@ -447,6 +447,24 @@ int main(){
   Desktop::quitting=false;
  }
  ui::MouseEvent press;
+ // A reload may retire the focused renderer while its split viewport lives.
+ for(unsigned change=0;change<11;++change){
+  Reset();WindowsWindow c;focus=2;capture=2;native[2].name=L"Chrome_WidgetWin_1";
+  auto event=press;event.message.hwnd=2;
+  if(change==1)native[2].name=L"Other";
+  if(change==2)native[2].thread=8;
+  if(change==3)native[2].process=12;
+  if(change==4)native[2].visible=false;
+  if(change==5)native[2].enabled=false;
+  if(change==6)parent=8;
+  if(change==7)hit=9;
+  if(change==8)c.on_access=[&]{c.page.frame.valid=false;};
+  if(change==9)c.on_access=[&]{foreground=8;};
+  if(change==10)c.page.on_focus=[&]{endpoint=9;};
+  c.ContentsMouseEvent(&c.page,event);
+  assert(native_focus_calls==(change==0)&&focus==(change==0?4:2));
+  assert(capture==2&&!event.handled);
+ }
  {
   Reset();WindowsWindow c;focus=9;capture=2;c.other.view.override_endpoint=9;
   c.ContentsMouseEvent(&c.page,press);

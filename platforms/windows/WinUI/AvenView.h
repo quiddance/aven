@@ -2548,6 +2548,8 @@ class AvenView {
                             : tabs_.SetFavicons(rows);
   }
 
+  void SetReloadEligibility(bool enabled) { reload_eligible_ = enabled; }
+
   void Update(const TabDisplay* tabs,
               size_t count,
               const wchar_t* address,
@@ -2563,7 +2565,7 @@ class AvenView {
     address_.Update(hstring(text), insecure);
     back_.IsEnabled(back);
     forward_.IsEnabled(forward);
-    reload_.IsEnabled(has_page);
+    reload_.IsEnabled(has_page && reload_eligible_);
     const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
     Name(reload_, reload_label);
     title_bar_.SetLoading(loading);
@@ -4520,6 +4522,7 @@ class AvenView {
   double resize_origin_ = 0;
   double resize_start_ = 0;
   bool has_page_ = false;
+  bool reload_eligible_ = true;
   bool unload_prompt_presented_ = false;
   bool resizing_ = false;
   bool pointer_inside_ = false;
