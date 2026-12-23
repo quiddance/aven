@@ -19847,12 +19847,11 @@ class WindowsWindow final : public Desktop,
           }
         },
         [](void* context, bool active) {
-          if (auto* owner = PrivateLibraryOwner<Context>(context)) {
-            if (!active && owner->NativePrivateMediaOpen() &&
-                !owner->PrivateLibraryCurrent(true))
-              owner->native_private_media_.focus_return.reset();
-            if (!active && !owner->NativePrivateMediaOpen())
-              owner->RetirePrivateMediaLibrary();
+          // PrivateWindow sends false only after the drawer closes, including
+          // Media. Retire its native session before the next open request.
+          if (auto* owner = PrivateLibraryOwner<Context>(context);
+              owner && !active) {
+            owner->RetirePrivateMediaLibrary();
           }
         });
     if (!bound || !pinned_media_library_api_->bind(
@@ -20634,6 +20633,10 @@ class WindowsWindow final : public Desktop,
                                       : base::OnceCallback<void(bool)>();
     native_private_media_.page_close.reset();
     RetireNativeMedia(true);
+    // This adapter outlives the private window. Drop its search and status
+    // text without resetting the generation that rejects late scan results.
+    native_private_media_.query.clear();
+    native_private_media_.notice.clear();
     native_private_media_.bound = false;
     native_private_activation_bound_ = false;
     ReleaseNativePrivateClipboardBarrier();
