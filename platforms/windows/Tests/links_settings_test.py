@@ -191,6 +191,7 @@ struct Parts {
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   std::unique_ptr<int> restore_close_primary_,windowless_external_;
   std::vector<int> regular_windows_; std::deque<int> external_links_; bool primary_closed_=false;
+  unsigned wakes=0;void WakeExternal(){++wakes;}
 """
             + closed
             + r"""
@@ -209,7 +210,7 @@ int main() {
   Press(78,3); assert(pressed==1&&generation==1); Press(79,3); assert(pressed==1);
   owner->SyncLinksKeepAlive(true,false,false); assert(keepalives==1);
   Parts parts;parts.window_=owner;parts.keep_alive_=std::make_unique<ScopedKeepAlive>(KeepAliveOrigin::BROWSER,KeepAliveRestartOption::DISABLED);
-  assert(keepalives==2);parts.WindowClosed();assert(parts.window_==owner&&parts.primary_closed_&&keepalives==1);
+  assert(keepalives==2);parts.WindowClosed();assert(parts.window_==owner&&parts.primary_closed_&&keepalives==1&&parts.wakes==1);
   assert(hotkey.Sync(std::nullopt));owner->SyncLinksKeepAlive(true,true,false);assert(keepalives==1);
   Press(78,3);assert(pressed==1);
   owner->SyncLinksKeepAlive(true,false,true);assert(keepalives==0);

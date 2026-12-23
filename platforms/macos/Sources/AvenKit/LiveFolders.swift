@@ -96,8 +96,9 @@ public final class LiveFolders: ObservableObject {
             && store.liveFolderPreferences(space.profileID).automaticConnections != false
             && store.liveFolderPreferences(space.profileID).automaticRefresh
         {
-            for tab in space.tabs where tab.liveItem == nil && store.profile(forTab: tab.id) == space.profileID {
-                guard let page = store.engineOwner.pages[tab.id], !page.loading, let address = page.committedURL,
+            for tab in space.tabs where tab.liveItem == nil {
+                guard let page = store.engineOwner.pages[tab.id], !page.accessLocked, !page.loading,
+                    store.profile(forTab: tab.id) == space.profileID, let address = page.committedURL,
                     var source = LiveFolderWebsiteQuery.source(for: address),
                     !space.folders.contains(where: { $0.live?.service == source.service })
                 else { continue }

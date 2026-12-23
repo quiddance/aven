@@ -1,0 +1,276 @@
+diff --git a/chrome/browser/file_select_helper.h b/chrome/browser/file_select_helper.h
+--- a/chrome/browser/file_select_helper.h
++++ b/chrome/browser/file_select_helper.h
+@@ -10,6 +10,7 @@
+
+ #include "base/callback_list.h"
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted.h"
+@@ -71,7 +72,8 @@
+   static void RunFileChooser(
+       content::RenderFrameHost* render_frame_host,
+       scoped_refptr<content::FileSelectListener> listener,
+-      const blink::mojom::FileChooserParams& params);
++      const blink::mojom::FileChooserParams& params,
++      base::RepeatingCallback<HWND(bool returning)> aven_owner = {});
+
+   // Enumerates all the files in directory.
+   static void EnumerateDirectory(
+@@ -314,6 +316,10 @@
+   raw_ptr<content::RenderFrameHost> render_frame_host_;
+   raw_ptr<content::WebContents> web_contents_;
+
++  // Set only for Aven's embedded Windows file inputs. The native owner
++  // is disabled during selection, including the result callback.
++  base::RepeatingCallback<HWND(bool returning)> aven_owner_;
++
+   // |listener_| receives the result of the FileSelectHelper.
+   scoped_refptr<content::FileSelectListener> listener_;
+
+diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -11,6 +11,7 @@
+ #include <string>
+ #include <utility>
+
++#include "aven_desktop/pinned_open_file_dialog.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+@@ -200,6 +201,10 @@
+
+ void FileSelectHelper::FileSelected(const ui::SelectedFileInfo& file,
+                                     int /* index */) {
++  if (aven_owner_ && !aven_owner_.Run(/*returning=*/true)) {
++    RunFileChooserEnd();
++    return;
++  }
+   if (IsValidProfile(profile_)) {
+     base::FilePath path = file.file_path;
+     if (dialog_mode_ != FileChooserParams::Mode::kUploadFolder)
+@@ -233,6 +238,10 @@
+
+ void FileSelectHelper::MultiFilesSelected(
+     const std::vector<ui::SelectedFileInfo>& files) {
++  if (aven_owner_ && !aven_owner_.Run(/*returning=*/true)) {
++    RunFileChooserEnd();
++    return;
++  }
+   if (!files.empty() && IsValidProfile(profile_)) {
+     base::FilePath path = files[0].file_path;
+     if (dialog_mode_ != FileChooserParams::Mode::kUploadFolder)
+@@ -538,6 +547,10 @@
+
+ void FileSelectHelper::NotifyListenerAndEnd(
+     std::vector<blink::mojom::FileChooserFileInfoPtr> list) {
++  if (aven_owner_ && !aven_owner_.Run(/*returning=*/true)) {
++    RunFileChooserEnd();
++    return;
++  }
+   listener_->FileSelected(std::move(list), base_dir_, dialog_mode_);
+   listener_.reset();
+
+@@ -655,11 +668,13 @@
+ void FileSelectHelper::RunFileChooser(
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+-    const FileChooserParams& params) {
++    const FileChooserParams& params,
++    base::RepeatingCallback<HWND(bool returning)> aven_owner) {
+   // An actor task acting on this tab may have staged files for upload, in
+   // which case the request is answered with those files and no file picker is
+   // shown.
+-  if (actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
++  if (!aven_owner &&
++      actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
+     return;
+   }
+
+@@ -670,6 +685,7 @@
+   // message.
+   scoped_refptr<FileSelectHelper> file_select_helper(
+       new FileSelectHelper(profile));
++  file_select_helper->aven_owner_ = std::move(aven_owner);
+   file_select_helper->RunFileChooser(render_frame_host, std::move(listener),
+                                      params.Clone());
+ }
+@@ -803,10 +819,24 @@
+       &FileSelectHelper::OnCancelledByWindowSize, base::Unretained(this)));
+ #endif  // !BUILDFLAG(IS_ANDROID)
+
+-  select_file_dialog_ = ui::SelectFileDialog::Create(
+-      this, std::make_unique<ChromeSelectFilePolicy>(web_contents_));
+-  if (!select_file_dialog_)
+-    return;
++  auto policy = std::make_unique<ChromeSelectFilePolicy>(web_contents_);
++  if (aven_owner_) {
++    // Filter preparation is asynchronous. Recheck the original document
++    // and window here, without falling back to an unowned dialog.
++    HWND owner = aven_owner_.Run(/*returning=*/false);
++    if (owner) {
++      select_file_dialog_ =
++          aven::CreatePinnedOpenFileDialog(this, std::move(policy), owner);
++    }
++    if (!select_file_dialog_) {
++      RunFileChooserEnd();
++      return;
++    }
++  } else {
++    select_file_dialog_ = ui::SelectFileDialog::Create(this, std::move(policy));
++    if (!select_file_dialog_)
++      return;
++  }
+
+   dialog_mode_ = params->mode;
+   switch (params->mode) {
+@@ -882,6 +912,7 @@
+     return;
+   }
+
++  aven_owner_.Reset();
+   if (listener_) {
+     listener_->FileSelectionCanceled();
+     listener_.reset();
+diff --git a/chrome/browser/win/chrome_select_file_dialog_factory.cc b/chrome/browser/win/chrome_select_file_dialog_factory.cc
+--- a/chrome/browser/win/chrome_select_file_dialog_factory.cc
++++ b/chrome/browser/win/chrome_select_file_dialog_factory.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "aven_desktop/pinned_open_file_dialog.h"
+ #include "aven_desktop/pinned_private_save_file_dialog.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -159,3 +160,12 @@
+       listener, std::move(policy), base::BindRepeating(&ExecuteSelectFileImpl),
+       owner);
+ }
++
++ui::SelectFileDialog* aven::CreatePinnedOpenFileDialog(
++    ui::SelectFileDialog::Listener* listener,
++    std::unique_ptr<ui::SelectFilePolicy> policy,
++    HWND owner) {
++  return ui::CreateWinOpenFileDialogWithOwner(
++      listener, std::move(policy), base::BindRepeating(&ExecuteSelectFileImpl),
++      owner);
++}
+diff --git a/ui/shell_dialogs/select_file_dialog_win.h b/ui/shell_dialogs/select_file_dialog_win.h
+--- a/ui/shell_dialogs/select_file_dialog_win.h
++++ b/ui/shell_dialogs/select_file_dialog_win.h
+@@ -48,6 +48,13 @@
+     const ExecuteSelectFileCallback& execute_select_file_callback,
+     HWND owner);
+
++// For single or multiple file inputs from an attached Aura child.
++SHELL_DIALOGS_EXPORT SelectFileDialog* CreateWinOpenFileDialogWithOwner(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy,
++    const ExecuteSelectFileCallback& execute_select_file_callback,
++    HWND owner);
++
+ }  // namespace ui
+
+ #endif  // UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_WIN_H_
+diff --git a/ui/shell_dialogs/select_file_dialog_win.cc b/ui/shell_dialogs/select_file_dialog_win.cc
+--- a/ui/shell_dialogs/select_file_dialog_win.cc
++++ b/ui/shell_dialogs/select_file_dialog_win.cc
+@@ -158,7 +158,8 @@
+       Listener* listener,
+       std::unique_ptr<ui::SelectFilePolicy> policy,
+       const ExecuteSelectFileCallback& execute_select_file_callback,
+-      HWND native_save_owner = nullptr);
++      HWND native_owner = nullptr,
++      bool open_files = false);
+
+   SelectFileDialogImpl(const SelectFileDialogImpl&) = delete;
+   SelectFileDialogImpl& operator=(const SelectFileDialogImpl&) = delete;
+@@ -202,19 +203,22 @@
+
+   bool has_multiple_file_type_choices_;
+   ExecuteSelectFileCallback execute_select_file_callback_;
+-  const HWND native_save_owner_;
++  const HWND native_owner_;
++  const bool open_files_;
+ };
+
+ SelectFileDialogImpl::SelectFileDialogImpl(
+     Listener* listener,
+     std::unique_ptr<ui::SelectFilePolicy> policy,
+     const ExecuteSelectFileCallback& execute_select_file_callback,
+-    HWND native_save_owner)
++    HWND native_owner,
++    bool open_files)
+     : SelectFileDialog(listener, std::move(policy)),
+       BaseShellDialogImpl(),
+       has_multiple_file_type_choices_(false),
+       execute_select_file_callback_(execute_select_file_callback),
+-      native_save_owner_(native_save_owner) {}
++      native_owner_(native_owner),
++      open_files_(open_files) {}
+
+ SelectFileDialogImpl::~SelectFileDialogImpl() = default;
+
+@@ -255,18 +259,22 @@
+                    ? owning_window->GetHost()->GetAcceleratedWidget()
+                    : nullptr;
+
+-  if (native_save_owner_) {
++  if (native_owner_) {
+     DWORD owner_process = 0;
+-    if (type != SELECT_SAVEAS_FILE || !owner ||
+-        GetParent(owner) != native_save_owner_ ||
+-        GetAncestor(owner, GA_ROOT) != native_save_owner_ ||
+-        GetWindowThreadProcessId(native_save_owner_, &owner_process) !=
++    const bool allowed = open_files_
++                             ? type == SELECT_OPEN_FILE ||
++                                   type == SELECT_OPEN_MULTI_FILE
++                             : type == SELECT_SAVEAS_FILE;
++    if (!allowed || !owner ||
++        GetParent(owner) != native_owner_ ||
++        GetAncestor(owner, GA_ROOT) != native_owner_ ||
++        GetWindowThreadProcessId(native_owner_, &owner_process) !=
+             GetCurrentThreadId() ||
+         owner_process != GetCurrentProcessId() ||
+-        GetForegroundWindow() != native_save_owner_ ||
+-        !IsWindowVisible(native_save_owner_) ||
+-        !IsWindowEnabled(native_save_owner_) ||
+-        IsRunningDialogForOwner(native_save_owner_)) {
++        GetForegroundWindow() != native_owner_ ||
++        !IsWindowVisible(native_owner_) ||
++        !IsWindowEnabled(native_owner_) ||
++        IsRunningDialogForOwner(native_owner_)) {
+       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+           FROM_HERE, base::BindOnce(
+                          [](SelectFileDialogImpl* dialog) {
+@@ -276,7 +284,7 @@
+                          base::RetainedRef(this)));
+       return;
+     }
+-    owner = native_save_owner_;
++    owner = native_owner_;
+   }
+
+   std::unique_ptr<RunState> run_state = BeginRun(owner);
+@@ -385,6 +393,17 @@
+                : nullptr;
+ }
+
++SelectFileDialog* CreateWinOpenFileDialogWithOwner(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy,
++    const ExecuteSelectFileCallback& execute_select_file_callback,
++    HWND owner) {
++  return owner ? new SelectFileDialogImpl(listener, std::move(policy),
++                                          execute_select_file_callback, owner,
++                                          /*open_files=*/true)
++               : nullptr;
++}
++
+ SelectFileDialog* CreateSelectFileDialog(
+     SelectFileDialog::Listener* listener,
+     std::unique_ptr<SelectFilePolicy> policy) {

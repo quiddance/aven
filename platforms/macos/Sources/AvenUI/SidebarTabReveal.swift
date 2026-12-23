@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarBoundsID: Hashable {
-    case row(TabStackItem), pins, tabs
+    case row(TabStackItem), pins, tabs, content
 }
 
 struct SidebarRowBounds: PreferenceKey {
@@ -24,7 +24,9 @@ extension EnvironmentValues {
 struct SidebarTabReveal: ViewModifier {
     let target: TabStackItem?
     let order: [TabStackItem]
-    let section: SidebarBoundsID
+    let pinIndex: Int?
+    let showEdges: Bool
+    let pinTarget: SidebarPinTarget
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -32,17 +34,40 @@ struct SidebarTabReveal: ViewModifier {
             content
                 .environment(\.sidebarTracksRowBounds, target != nil)
                 .overlayPreferenceValue(SidebarRowBounds.self) { rows in
-                    if let target {
-                        GeometryReader { viewport in
+                    GeometryReader { viewport in
+                        // Resolve the hairlines here so crossing either edge never invalidates TabList.
+                        if showEdges, let content = rows[.content] {
+                            let frame = viewport[content]
+                            if frame.height > viewport.size.height + 0.5 {
+                                if frame.minY < -0.5 { rule.frame(maxHeight: .infinity, alignment: .top) }
+                                if frame.maxY > viewport.size.height + 0.5 {
+                                    rule.frame(maxHeight: .infinity, alignment: .bottom)
+                                }
+                            }
+                        }
+                        if let target {
                             let bounds = CGRect(origin: .zero, size: viewport.size)
+                            let measured = rows[.row(target)].map { viewport[$0] }
+                            let projected = pinIndex.flatMap { index in
+                                rows[.pins].map { anchor in
+                                    CGRect(
+                                        x: 0, y: viewport[anchor].minY + CGFloat(index) * SidebarPinTarget.pitch,
+                                        width: bounds.width, height: SidebarPinTarget.height)
+                                }
+                            }
                             if let edge = Self.edge(
                                 of: target, in: order, viewport: bounds,
-                                sectionFrame: rows[section].map { viewport[$0] },
-                                frame: { item in rows[.row(item)].map { viewport[$0] } })
+                                sectionFrame: rows[pinIndex == nil ? .tabs : .pins].map { viewport[$0] },
+                                frame: { item in rows[.row(item)].map { viewport[$0] } },
+                                targetFrame: measured ?? projected)
                             {
                                 button(at: edge) {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        scroll.scrollTo(target, anchor: edge == .top ? .top : .bottom)
+                                    if let index = pinIndex {
+                                        pinTarget.reveal(index: index, edge: edge, animated: !reduceMotion)
+                                    } else {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                            scroll.scrollTo(target, anchor: edge == .top ? .top : .bottom)
+                                        }
                                     }
                                 }
                             }
@@ -52,16 +77,23 @@ struct SidebarTabReveal: ViewModifier {
         }
     }
 
+    private var rule: some View {
+        Rectangle().fill(.primary.opacity(0.14)).frame(height: 0.5).padding(.horizontal, 8)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
     static func edge(
         of target: TabStackItem, in order: [TabStackItem], viewport: CGRect,
-        sectionFrame: CGRect? = nil, frame: (TabStackItem) -> CGRect?
+        sectionFrame: CGRect? = nil, frame: (TabStackItem) -> CGRect?, targetFrame: CGRect? = nil
     ) -> VerticalEdge? {
-        guard !viewport.isEmpty, let index = order.firstIndex(of: target) else { return nil }
+        guard !viewport.isEmpty else { return nil }
         func outside(_ row: CGRect) -> VerticalEdge? {
             if row.maxY <= viewport.minY { return .top }
             if row.minY >= viewport.maxY { return .bottom }
             return nil
         }
+        if let targetFrame { return outside(targetFrame) }
+        guard let index = order.firstIndex(of: target) else { return nil }
         if let row = frame(target) { return outside(row) }
         if let edge = sectionFrame.flatMap(outside) { return edge }
         // Lazy stacks may omit a distant target. The measured neighbors still establish its direction.

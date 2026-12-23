@@ -19,12 +19,26 @@ struct SidebarSpaceSlide {
     func incomingOffset(width: CGFloat) -> CGFloat { direction * width }
 }
 
+private struct PreparingSpace: EnvironmentKey {
+    static let defaultValue: UUID? = nil
+}
+
+extension EnvironmentValues {
+    var preparingSpace: UUID? {
+        get { self[PreparingSpace.self] }
+        set { self[PreparingSpace.self] = newValue }
+    }
+}
+
 struct SidebarSpaces<Pane: View>: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var swipeSession: SidebarSwipeSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sidebarDropEnabled) private var dropEnabled
+    @Environment(\.preparingSpace) private var preparingSpace
     @State private var displayed: UUID
     @State private var slide: SidebarSpaceSlide?
+    @State private var moving: UUID?
     private let pane: (AvenSpace) -> Pane
 
     init(store: AvenStore, swipeSession: SidebarSwipeSession, @ViewBuilder pane: @escaping (AvenSpace) -> Pane) {
@@ -39,6 +53,10 @@ struct SidebarSpaces<Pane: View>: View {
         if let swipe = swipeSession.swipe, !reduceMotion {
             return swipe.panes.compactMap { id in spaces.first { $0.id == id } }
         }
+        if let preparingSpace, let next = spaces.first(where: { $0.id == preparingSpace && $0.protection == nil }) {
+            return [next]
+        }
+        if swipeSession.nativeDestination != nil { return [store.space] }
         guard let slide else { return [spaces.first { $0.id == displayed } ?? store.space] }
         return [slide.outgoing, slide.incoming].map { snapshot in
             spaces.first { $0.id == snapshot.id } ?? snapshot
@@ -49,16 +67,20 @@ struct SidebarSpaces<Pane: View>: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let entering = slide?.incomingOffset(width: width) ?? 0
+            let started = moving == slide?.id
             ZStack {
                 ForEach(panes) { space in
                     let selected = space.id == store.presentationWorkspace.selectedSpaceID
                     let interactive =
-                        selected && store.librarySection == nil && slide == nil && swipeSession.swipe == nil
+                        selected && space.id == displayed && store.librarySection == nil && slide == nil
+                        && swipeSession.swipe == nil && swipeSession.nativeDestination == nil
                     pane(space)
                         .frame(width: width, height: geometry.size.height)
+                        .background(SpacePaneMarker(id: space.id, single: slide == nil && swipeSession.swipe == nil))
                         .allowsHitTesting(interactive)
                         .accessibilityHidden(!selected)
-                        .environment(\.sidebarDropEnabled, interactive)
+                        .environment(\.sidebarDropEnabled, dropEnabled && interactive)
+                        .geometryGroup()
                         .modifier(
                             SidebarSwipeOffset(
                                 progress: swipeSession.progress, swipe: swipeSession.swipe,
@@ -66,10 +88,9 @@ struct SidebarSpaces<Pane: View>: View {
                         )
                         .offset(
                             x: reduceMotion
-                                ? 0
-                                : (space.id == slide?.outgoing.id ? -entering : 0)
+                                ? 0 : (space.id == slide?.incoming.id ? entering : 0) - (started ? entering : 0)
                         )
-                        .transition(.asymmetric(insertion: .offset(x: entering), removal: .identity))
+                        .transition(.identity)
                 }
             }
             // Include corner badges in the clip without moving the Space contents.
@@ -77,6 +98,13 @@ struct SidebarSpaces<Pane: View>: View {
             .clipped()
             .padding(.top, -8)
             .transaction { if swipeSession.swipe != nil { $0.disablesAnimations = true } }
+        }
+        .task(id: slide?.id) {
+            guard let slide else { return }
+            // Let the incoming list lay out at the edge before starting its motion.
+            await Task.yield()
+            guard !Task.isCancelled, self.slide?.id == slide.id else { return }
+            animate(slide)
         }
         .onChange(of: store.presentationWorkspace.selectedSpaceID) { showSelection() }
         .onChange(of: store.presentationWorkspace.spaces.map(\.id)) { cancelSwipe() }
@@ -99,6 +127,11 @@ struct SidebarSpaces<Pane: View>: View {
 
     private func showSelection() {
         let selection = store.presentationWorkspace.selectedSpaceID
+        if swipeSession.nativeDestination != nil {
+            displayed = selection
+            slide = nil
+            return
+        }
         if let swipe = swipeSession.swipe, !swipe.finished, swipe.committedSpace == selection {
             displayed = selection
             return
@@ -122,11 +155,15 @@ struct SidebarSpaces<Pane: View>: View {
             return
         }
         swipeSession.selectionAnimating = true
+        slide = next
+    }
+
+    private func animate(_ next: SidebarSpaceSlide) {
         withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.24), completionCriteria: .removed) {
-            slide = next
+            moving = next.id
         } completion: {
             guard slide?.id == next.id else { return }
-            displayed = selection
+            displayed = next.incoming.id
             slide = nil
             swipeSession.selectionAnimating = false
             showSelection()

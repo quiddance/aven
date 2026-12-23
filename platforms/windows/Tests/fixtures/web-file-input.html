@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aven file input test</title>
+<h1>Web file inputs</h1>
+<p>Use disposable files. This page reports counts only and never sends files.</p>
+<button id="avatar">Choose avatar</button>
+<input hidden id="image" type="file" accept="image/*">
+<p><label>Attachments <input id="multiple" type="file" multiple></label></p>
+<p><label>During the iframe picker
+  <select id="action">
+    <option>Keep frame</option>
+    <option>Navigate frame after two seconds</option>
+    <option>Remove frame after two seconds</option>
+  </select>
+</label> <button id="reset">Reset frame</button></p>
+<iframe title="Isolated form" id="form"></iframe>
+<h2>Input events</h2>
+<ol id="log" aria-live="polite"></ol>
+<script>
+  const byId = id => document.getElementById(id);
+  function report(text) {
+    const row = document.createElement("li");
+    row.textContent = text;
+    byId("log").append(row);
+  }
+  function observe(input, name) {
+    for (const event of ["change", "cancel"]) {
+      input.addEventListener(event, () => report(name + " " + event + " (" + input.files.length + ")"));
+    }
+  }
+  observe(byId("image"), "avatar");
+  observe(byId("multiple"), "attachments");
+  byId("avatar").onclick = () => byId("image").click();
+  let generation = 0;
+  function loadFrame() {
+    const frame = document.createElement("iframe");
+    frame.title = "Isolated form";
+    frame.id = "form";
+    frame.onload = () => {
+      const name = "frame " + ++generation;
+      const input = frame.contentDocument.querySelector("input");
+      observe(input, name);
+      input.onclick = () => {
+        const action = byId("action").selectedIndex;
+        if (!action) return;
+        setTimeout(() => {
+          if (!frame.isConnected || frame.contentDocument !== input.ownerDocument) return;
+          report(name + (action === 1 ? " navigated" : " removed"));
+          if (action === 1) frame.srcdoc = '<label>Replacement <input type="file"></label>';
+          else frame.replaceWith(Object.assign(document.createElement("span"), {id: "form"}));
+        }, 2000);
+      };
+    };
+    frame.srcdoc = '<label>Embedded input <input type="file"></label>';
+    byId("form").replaceWith(frame);
+  }
+  byId("reset").onclick = loadFrame;
+  loadFrame();
+</script>

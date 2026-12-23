@@ -29,6 +29,30 @@ struct FolderContentsReveal: ViewModifier, Animatable {
     }
 }
 
+// Keep the footprint of every pin stable without asking a nested lazy
+// stack to measure, recycle and estimate rows on every scroll boundary.
+private struct FolderPinSlot<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    @State private var prepared = false
+
+    var body: some View {
+        GeometryReader { row in
+            if prepared || voiceOver || visible(row) {
+                content.frame(width: row.size.width).onAppear { prepared = true }
+            }
+        }
+        .frame(height: SidebarPinTarget.height)
+    }
+
+    private func visible(_ row: GeometryProxy) -> Bool {
+        guard let viewport = row.bounds(of: .scrollView(axis: .vertical)) else { return true }
+        let margin = 3 * SidebarPinTarget.pitch
+        return viewport.minY <= row.size.height + margin && viewport.maxY >= -margin
+    }
+}
+
 // Keep open pins mounted while the closed runs slide beneath the preceding row.
 struct FolderPinStack<Content: View>: View {
     let tabs: [AvenTab]
@@ -58,8 +82,20 @@ struct FolderPinStack<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(runs) { run in
-                LazyVStack(spacing: 3) {
-                    ForEach(run.tabs) { tab in content(tab).id(TabStackItem.tab(tab.id)) }
+                Group {
+                    // Bound retention across all open/closed runs in the folder.
+                    // FolderSlot releases the rows when the folder leaves its margin.
+                    if tabs.count <= 32 {
+                        VStack(spacing: 3) {
+                            ForEach(run.tabs) { tab in
+                                FolderPinSlot { content(tab) }
+                            }
+                        }
+                    } else {
+                        LazyVStack(spacing: 3) {
+                            ForEach(run.tabs) { tab in content(tab) }
+                        }
+                    }
                 }
                 .padding(.top, 3)
                 .modifier(

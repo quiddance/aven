@@ -53,7 +53,8 @@ struct PageActions: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        let _ = store.selectedPageLoad?.favicon
+        return HStack(spacing: 10) {
             Group {
                 if let favicon = store.selectedPage?.favicon {
                     Image(nsImage: favicon).resizable().scaledToFit()
@@ -137,6 +138,8 @@ struct PageActions: View {
             Label("Content blocking", avenSymbol: "shield.lefthalf.filled")
                 .font(.system(size: 12, weight: .semibold))
             HStack(spacing: 12) {
+                let _ = store.selectedPageLoad?.blockedAds
+                let _ = store.selectedPageLoad?.blockedTrackers
                 blockingCount(store.selectedPage?.blockedAds ?? 0, label: "Ads blocked")
                 blockingCount(store.selectedPage?.blockedTrackers ?? 0, label: "Trackers blocked")
             }.font(.system(size: 10)).foregroundStyle(.secondary)
@@ -222,41 +225,19 @@ struct PageConnectionIndicator: View {
     let presentation: PageActionPresentation
     let inspectCertificate: () -> Void
 
-    private var scheme: String? { (presentation.pageURL ?? presentation.tabURL)?.scheme?.lowercased() }
-    private var security: PageSecurity {
-        if presentation.security == .secure && scheme != "https" { return .unknown }
-        return presentation.security
-    }
-
-    var symbol: String {
-        switch security {
-        case .secure: "connection.secure"
-        case .dangerous: "exclamationmark.triangle.fill"
-        case .warning where scheme != "http": "exclamationmark.triangle"
-        default: scheme == "http" ? "connection.insecure" : "info.circle"
-        }
-    }
+    var symbol: String { presentation.connection.symbol }
+    var title: String { presentation.connection.title }
+    var detail: String { presentation.connection.detail }
+    var canInspect: Bool { presentation.connection.canInspect }
 
     private var color: Color {
-        switch security {
+        switch presentation.connection.security {
         case .secure: .green
         case .dangerous: .red
         case .warning: .orange
-        case .unknown: scheme == "http" ? .red : .secondary
+        case .unknown: presentation.insecure ? .red : .secondary
         }
     }
-
-    var title: String {
-        security.title(tabURL: presentation.tabURL, pageURL: presentation.pageURL)
-    }
-
-    var detail: String {
-        if security == .secure { return "Your connection to this site is encrypted." }
-        if presentation.insecure { return "Avoid entering sensitive information here." }
-        return ""
-    }
-
-    var canInspect: Bool { scheme == "https" && presentation.hasCertificate }
 
     var body: some View {
         let icon = Image(avenSymbol: symbol, size: 17, weight: .medium)
