@@ -9,6 +9,27 @@
 
     final class FolioCanvasTests: XCTestCase {
         @MainActor
+        func testDelayedImportCannotOverwriteNewerDrawing() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = AvenStore(
+                engine: nil, stateURL: root.appendingPathComponent("state.json"), monitorDownloadFiles: false)
+            defer { store.shutdown() }
+            let library = try XCTUnwrap(store.folios)
+            let editor = try XCTUnwrap(FolioSession())
+            let id = try library.create(drawing: editor.drawing)
+            var notifications = 0
+            editor.bindDrawing(to: library, id: id) { notifications += 1 }
+            editor.save?(Data("local edit".utf8))
+            editor.save?(Data("second edit".utf8))
+            let newer = Data("replacement drawing".utf8)
+            library.update(id, drawing: newer)
+            editor.save?(Data("late import".utf8))
+            XCTAssertEqual(library.entry(id)?.drawing, newer)
+            XCTAssertEqual(notifications, 2)
+        }
+
+        @MainActor
         func testEditorMountsToRightOfLibraryWithoutWindow() async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }

@@ -28,10 +28,16 @@
                         }), allowedContentTypes: [.image, .audio, .movie]
                 ) { result in
                     switch result {
-                    case .success(let file): Task { await session.importMedia(file) }
+                    case .success(let file):
+                        guard !session.importing else { return }
+                        session.fileImport = Task { [weak session] in
+                            guard !Task.isCancelled else { return }
+                            await session?.importMedia(file)
+                        }
                     case .failure(let error): session.mediaError = error.localizedDescription
                     }
                 }
+                .onDisappear { session.fileImport?.cancel() }
                 .sheet(
                     item: Binding(
                         get: { session.mediaPanel?.id == "file" ? nil : session.mediaPanel },

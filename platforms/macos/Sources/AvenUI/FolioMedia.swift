@@ -232,6 +232,7 @@
             defer { importing = false }
             do {
                 let item = try await FolioMedia.store(file, in: directory)
+                guard !Task.isCancelled else { return }
                 applyMedia(item)
             } catch { mediaError = "Couldn’t import this file. " + error.localizedDescription }
         }

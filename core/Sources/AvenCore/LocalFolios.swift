@@ -5,6 +5,7 @@ extension Workspace {
     package func excludingLocalFolios() -> Self {
         var result = self
         let local = Set(spaces.flatMap(\.tabs).filter { $0.folioID != nil }.map(\.id))
+        guard !local.isEmpty else { return self }
         for index in result.spaces.indices {
             for tab in spaces[index].tabs where local.contains(tab.id) {
                 let remaining = result.spaces[index].removeSplitTab(tab.id)

@@ -75,6 +75,17 @@
         @Published var hiddenPlayers: Set<UInt32> = []
         @Published var mediaPanel: FolioMediaPanel?
         @Published var importing = false
+        var fileImport: Task<Void, Never>?
+
+        func bindDrawing(to library: FolioLibrary, id: UUID, onSave: @escaping () -> Void) {
+            var expected = drawing
+            save = { [weak library] data in
+                guard let library, library.entry(id)?.drawing == expected else { return }
+                expected = data
+                library.update(id, drawing: data)
+                onSave()
+            }
+        }
         @Published var mediaError: String?
         var focusCanvas: (() -> Void)?
         weak var textEditor: FolioInlineEditor?
