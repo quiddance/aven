@@ -956,6 +956,14 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         });
   }
 
+  bool SetReloadEligibility(void* context, bool enabled) {
+    if (!context || callbacks_.browser.context != context || !window_ ||
+        close_queued_)
+      return false;
+    reload_eligible_ = enabled;
+    return true;
+  }
+
   void Update(PrivateWindowPage page) {
     ++loading_update_epoch_;
     loading_update_accepted_ = false;
@@ -1011,7 +1019,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     address_.Control().IsEnabled(page.ready);
     back_.IsEnabled(page.back);
     forward_.IsEnabled(page.forward);
-    reload_.IsEnabled(mounted_);
+    reload_.IsEnabled(mounted_ && ready_ && reload_eligible_);
     copy_.IsEnabled(copy_callback_ && mounted_ && ready_);
     SetReloadPresentation(loading);
     address_.Update(page.address, page.insecure);
@@ -2547,6 +2555,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   PinnedRecentTabsActionCallback recent_action_ = nullptr;
   uint64_t prompt_ = 0;
   bool mounted_ = false;
+  bool reload_eligible_ = true;
   bool loading_update_accepted_ = false;
   uint64_t loading_update_epoch_ = 0;
   bool ready_ = false;

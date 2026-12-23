@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_QUICK_VIEW_H_
 #define AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_QUICK_VIEW_H_
 
+#include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/pinned_private_page.h"
 #include "aven_desktop/link_hover_bridge.h"
 #include "aven_desktop/settings_shortcut_icon_bridge.h"
@@ -159,6 +160,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
     root->SetLayoutManager(std::make_unique<views::FillLayout>());
     web_ = root->AddChildView(std::make_unique<views::WebView>(
         Profile::FromBrowserContext(page_->GetBrowserContext())));
+    PageLoadingBadge::Install(*web_);
     web_->SetWebContents(page_.get());
     preview_opacity_ = widget_->GetNativeWindow()->layer()->opacity();
     preview_input_.emplace(page_->IgnoreInputEvents(std::nullopt));

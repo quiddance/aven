@@ -130,3 +130,4 @@ EXPORTS
     AvenCanReloadSidebar1 @133
     AvenGetArchiveTools1 @134
     AvenSetGlanceSitePermission1 @135
+    AvenSetPageReloadEligibility1 @136

@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
@@ -13,6 +15,7 @@
 #include "base/timer/timer.h"
 #include "cc/paint/paint_canvas.h"
 #include "cc/paint/paint_flags.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -23,6 +26,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/font_list.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_class_properties.h"
@@ -74,7 +78,7 @@ class PageLoadingBadge final : public views::View,
   METADATA_HEADER(PageLoadingBadge, views::View)
 
  public:
-  static void Install(views::WebView& web);
+  static void Install(views::WebView& web, bool pane = false);
 
   PageLoadingBadge();
   ~PageLoadingBadge() override;
@@ -93,6 +97,7 @@ class PageLoadingBadge final : public views::View,
   void DidStopLoading() override;
   void LoadProgressChanged(double) override;
   void OnVisibilityChanged(content::Visibility) override;
+  void DidStartNavigation(content::NavigationHandle* navigation) override;
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
 
@@ -113,7 +118,10 @@ class PageLoadingBadge final : public views::View,
   base::RepeatingTimer tick_;
   base::TimeTicks started_;
   LoadingArc arc_;
+  int64_t navigating_ = 0;
   bool motion_ = false;
+  bool pane_ = false;
+  std::u16string message_;
 };
 
 }  // namespace aven

@@ -70,6 +70,7 @@ namespace content {
 struct WebContents : std::enable_shared_from_this<WebContents> {
   Frame frame;
   URL url,entry;
+  bool retained_initial=false;
   bool pending=false, reload=false, crashed=false, loading=false, view=true, committed=true, loaded=true;
   int navigation=1;
   auto GetWeakPtr(){return shared_from_this();}
@@ -88,6 +89,13 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   int GetTitle()const{return 1;}
 };
 }
+// The eligibility matrix is covered in page_loading_badge_test.py.
+struct Desktop {
+  enum class ReloadAction { kUnavailable, kRetryInitial };
+  static ReloadAction PageReloadAction(content::WebContents* page){
+    return page->retained_initial ? ReloadAction::kRetryInitial : ReloadAction::kUnavailable;
+  }
+};
 namespace security_interstitials {
 struct SecurityInterstitialTabHelper {
   static inline bool blocked=false;
@@ -181,6 +189,12 @@ int main(){
     SecurityInterstitialTabHelper::blocked=false;
   }
   page.frame.failed=false;
+  Owner stopped;
+  stopped.page_->frame.failed=false;
+  stopped.page_->retained_initial=true;
+  stopped.page_->pending=true;
+  stopped.Paint();
+  assert(!stopped.painted && !stopped.can_promote && stopped.message==u"No page loaded.");
   assert(!owner.ErrorDocument() && owner.ReadyDocument() && ReadyForPromotion(&page));
   owner.Paint();
   assert(owner.painted && owner.can_promote && owner.message.empty());
