@@ -77,6 +77,8 @@ extension AVConnectionSecurity {
 
 extension AvenStore {
     var pageActionPresentation: PageActionPresentation {
+        _ = selectedPageLoad?.url
+        _ = selectedPageLoad?.site
         let page = selectedPage
         var result = PageActionPresentation()
         result.tabURL = selectedTab?.url

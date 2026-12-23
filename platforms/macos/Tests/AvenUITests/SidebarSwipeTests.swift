@@ -51,6 +51,31 @@ final class SidebarSwipeTests: XCTestCase {
     }
 
     @MainActor
+    func testMiddleSpaceOnlyMountsTheActiveNeighborAcrossReversals() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let ids = store.workspace.spaces.map(\.id)
+        store.selectSpace(ids[1])
+        let session = SidebarSwipeSession()
+        let swipe = try XCTUnwrap(session.begin(selection: ids[1], spaces: ids, towardDownloads: true))
+        XCTAssertEqual(swipe.panes, [ids[0], ids[1]])
+        XCTAssertFalse(swipe.previewingDownloads)
+        var changes = 0
+        let observer = session.$swipe.dropFirst().sink { _ in changes += 1 }
+        defer { observer.cancel() }
+        for amount: CGFloat in [0.2, 0.4, 0, -0.1, -0.3, -0.4] {
+            XCTAssertTrue(session.update(swipe.id, amount: amount, finished: false, store: store))
+        }
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(session.swipe?.panes, [ids[1], ids[2]])
+        XCTAssertTrue(session.update(swipe.id, amount: 0.2, phase: .ended, finished: false, store: store))
+        XCTAssertEqual(session.swipe?.panes, [ids[0], ids[1]])
+        XCTAssertEqual(store.space.id, ids[0])
+        XCTAssertTrue(session.update(swipe.id, amount: 1, finished: true, store: store))
+        XCTAssertEqual(store.space.id, ids[0])
+    }
+
+    @MainActor
     func testDrawerTrackingOnlyPreparesTheDestinationOnTheActiveSide() throws {
         let (store, directory) = fixture()
         defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }

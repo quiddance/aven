@@ -27,6 +27,91 @@ private struct DropFrameProbe: View {
 
 final class TabDropGeometryTests: XCTestCase {
     @MainActor
+    func testMomentumAfterMouseUpPreservesTheDropWithinTheRow() async throws {
+        let drag = TabDragSession(), origin = TabListOrigin()
+        let row = CGRect(x: 8, y: 220, width: 300, height: 37)
+        let tab = UUID()
+        origin.point = CGPoint(x: 30, y: -100)
+        let point = CGPoint(x: 58, y: 123)
+        var dropY: CGFloat?
+        drag.register(
+            UUID(), frame: row, priority: 2, origin: origin,
+            accepts: { _, location in location.y - origin.global(row).minY < 7 }
+        ) { _, location in
+            dropY = location.y - origin.global(row).minY
+        }
+        defer { drag.cancel() }
+        drag.update(tab, at: point, startingAt: point, sourceFrame: row)
+        drag.finish()
+        origin.point.y -= 19
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(dropY, 3)
+    }
+
+    @MainActor
+    func testScrollRetargetsDropsUnderAStationaryPointerAndRestoresRows() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(
+            engine: nil, stateURL: directory.appendingPathComponent("workspace.json"), monitorDownloadFiles: false)
+        defer { store.shutdown() }
+        let tabs = (0..<100).map { AvenTab(url: URL(string: "https://example.test/\($0)")!) }
+        store.workspace.spaces[0].tabs = tabs
+        let order = store.space.sidebarTabRows
+        let drag = TabDragSession()
+        let host = NSHostingView(
+            rootView: TabList(store: store, edit: { _ in }).environmentObject(drag)
+                .frame(width: 300, height: 400).padding(20))
+        host.frame = CGRect(x: 0, y: 0, width: 340, height: 440)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        defer { drag.cancel(); window.contentView = nil; window.close() }
+        func settle() async throws {
+            for _ in 0..<5 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        func list(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { list(in: $0) }.first
+        }
+        try await settle()
+        let scroll = try XCTUnwrap(list(in: host))
+        let viewport = host.convert(scroll.bounds, from: scroll)
+        let first = try XCTUnwrap(
+            drag.destinations.values.filter { $0.priority == 2 }.map(\.frame).min {
+                $0.minY < $1.minY
+            })
+        let point = CGPoint(x: first.midX, y: first.minY + 4)
+        let moving = try XCTUnwrap(order.last?.id)
+        for row in [0, 1, 38, 0] {
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: CGFloat(row) * SidebarPinTarget.pitch))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle()
+            let hits = drag.destinations.values.filter { $0.priority == 2 }
+            XCTAssertTrue(hits.allSatisfy { viewport.contains($0.frame) })
+            XCTAssertEqual(drag.incomingTab(moving, at: point), order[row].id)
+            let hit = try XCTUnwrap(hits.first { $0.frame.contains(point) })
+            XCTAssertEqual(try XCTUnwrap(drag.insertionFrame).midY, hit.frame.minY, accuracy: 0.5)
+        }
+        _ = drag.incomingTab(moving, at: nil)
+        drag.update(moving, at: point, startingAt: point, sourceFrame: first)
+        let previous = try XCTUnwrap(drag.targetID)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: SidebarPinTarget.pitch))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle()
+        let next = try XCTUnwrap(drag.targetID)
+        XCTAssertNotEqual(next, previous)
+        XCTAssertTrue(try XCTUnwrap(drag.destinations[next]).frame.contains(point))
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
     func testRenderedDropDepthChangesOnlyTheLeadingEdge() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

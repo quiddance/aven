@@ -13,15 +13,30 @@ package struct SidebarRows {
     package private(set) var pins: [TabStackItem] = []
     package private(set) var regular: [TabStackItem] = []
 
-    package init(space: AvenSpace, manager: Bool, openTabIDs: Set<UUID> = []) {
+    package private(set) var roots: [AvenSpace.PinnedItem] = []
+    package private(set) var folderTabs: [UUID: [AvenTab]] = [:]
+
+    package init(
+        space: AvenSpace, manager: Bool, openTabIDs: Set<UUID> = [], disclosure: [UUID: Bool] = [:]
+    ) {
         if manager || !space.pinsCollapsed {
-            for item in space.pinnedItems {
+            roots = space.pinnedItems
+            let folders = Dictionary(space.folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if !folders.isEmpty {
+                for tab in space.standaloneTabs {
+                    if let id = tab.folderID { folderTabs[id, default: []].append(tab) }
+                }
+            }
+            for item in roots {
                 switch item {
                 case .tab(let id): pins.append(.tab(id))
                 case .folder(let id):
-                    guard let folder = space.folders.first(where: { $0.id == id }) else { continue }
+                    guard let folder = folders[id] else { continue }
                     pins.append(.folder(id))
-                    pins += space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).map { .tab($0.id) }
+                    let members = folderTabs[id] ?? []
+                    let visible = Self.visiblePins(
+                        members, collapsed: disclosure[id] ?? folder.collapsed, open: openTabIDs)
+                    pins += visible.map { .tab($0.id) }
                 }
             }
             pins.append(.pinsEnd)
@@ -33,6 +48,9 @@ package struct SidebarRows {
         items += regular
     }
 
+    fileprivate static func visiblePins(_ tabs: [AvenTab], collapsed: Bool, open: Set<UUID>) -> [AvenTab] {
+        collapsed ? tabs.filter { open.contains($0.id) } : tabs
+    }
 }
 
 extension AvenSpace {
@@ -41,9 +59,9 @@ extension AvenSpace {
     package func sidebarFolderTabs(
         _ folder: AvenFolder, openTabIDs: Set<UUID>, collapsed: Bool? = nil
     ) -> [AvenTab] {
-        standaloneTabs.filter {
-            $0.folderID == folder.id && (!(collapsed ?? folder.collapsed) || openTabIDs.contains($0.id))
-        }
+        SidebarRows.visiblePins(
+            standaloneTabs.filter { $0.folderID == folder.id }, collapsed: collapsed ?? folder.collapsed,
+            open: openTabIDs)
     }
 
     package func sidebarTabIDs(openTabIDs: Set<UUID>) -> [UUID] {

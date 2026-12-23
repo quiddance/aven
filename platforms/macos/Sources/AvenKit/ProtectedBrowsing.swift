@@ -57,6 +57,7 @@ extension AvenStore {
             downloads.excludeProfiles(Set(workspace.spaces.filter { !privateSpaces.isUnlocked($0) }.map(\.profileID)))
             for (id, page) in pages {
                 if let profile = workspace.profile(forTab: id) { page.accessLocked = !isProfileAccessible(profile) }
+                if page.accessLocked { pageLoads[id] = nil }
             }
             observeAccessibleProfiles()
         }

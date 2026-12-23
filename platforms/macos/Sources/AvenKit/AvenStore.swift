@@ -7,7 +7,8 @@ import QuartzCore
 
 @MainActor
 public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
-    @Published public var workspace: Workspace {
+    @WorkspacePublication public var workspace: Workspace {
+        willSet { objectWillChange.send() }
         didSet {
             // Workspace visit dates are shared by windows. Keep this window's
             // actual departure for Ctrl-Tab, even across a Space change.
@@ -53,8 +54,34 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public private(set) var workspaceRestoreScheduled = false
     @Published public var onboardingPresented = false
     @Published public var onboardingIntroPresented = false
+    private var updatingPageContent: UUID?
+    var pageLoads: [UUID: PageLoadPresentation] = [:]
+
+    package func pageLoad(for id: UUID) -> PageLoadPresentation? {
+        engineOwner.pageLoads[id]
+    }
+
+    package var selectedPageLoad: PageLoadPresentation? {
+        selectedTab.flatMap { pageLoad(for: $0.id) }
+    }
+
+    // Sidebar projections are value snapshots. Observe just this page and
+    // resolve its current tab through the usual protected-Space check.
+    package func tabForDisplay(_ id: UUID) -> AvenTab? {
+        _ = pageLoad(for: id)?.url
+        _ = pageLoad(for: id)?.title
+        _ = pageLoad(for: id)?.favicon
+        return tab(id)
+    }
+
+    package func tabForDisplay(_ snapshot: AvenTab) -> AvenTab {
+        guard pageLoad(for: snapshot.id) != nil else { return snapshot }
+        return tabForDisplay(snapshot.id) ?? snapshot
+    }
+
     @Published public var pages: [UUID: AVPage] = [:] {
         didSet {
+            pageLoads = pageLoads.filter { pages[$0.key] != nil && oldValue[$0.key] === pages[$0.key] }
             engineOwner.dismissedMedia = engineOwner.dismissedMedia.filter { id, dismissal in
                 pages[id].map(ObjectIdentifier.init) == dismissal.page
             }
@@ -119,7 +146,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public var findPresented = false
     @Published public private(set) var findFocusRequest = 0
     @Published public private(set) var readerArticle: ReaderArticle?
-    @Published private var detectedReaderArticle: ReaderArticle?
+    private let readerAvailability = ReaderAvailability()
     private var readerRequest: ReaderRequest<ObjectIdentifier>?
     private var readerDetection: ReaderRequest<ObjectIdentifier>?
     @Published public var findQuery = "" { didSet { if findPresented { findInPage() } } }
@@ -607,27 +634,29 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     private var readerSource: ReaderSource<ObjectIdentifier>? {
         guard let page = selectedPage else { return nil }
+        _ = selectedPageLoad?.loading
+        _ = selectedPageLoad?.url
         return ReaderSource(
             page: ObjectIdentifier(page), url: page.url, loading: page.loading, browsing: librarySection == nil)
     }
 
     private var preparedReaderArticle: ReaderArticle? {
         guard let source = readerSource, readerDetection?.source == source else { return nil }
-        return detectedReaderArticle
+        return readerAvailability.article
     }
 
     private func refreshReaderAvailability() {
         let source = readerSource
         guard readerDetection?.source != source else { return }
         readerDetection = nil
-        if detectedReaderArticle != nil { detectedReaderArticle = nil }
+        if readerAvailability.article != nil { readerAvailability.article = nil }
         guard let source, let page = selectedPage, let tab = selectedTab else { return }
         let request = ReaderRequest(source: source)
         readerDetection = request
         page.extractReaderArticle { [weak self] snapshot in
             MainActor.assumeIsolated {
                 guard let self, request.matches(self.readerDetection, source: self.readerSource) else { return }
-                self.detectedReaderArticle = snapshot.flatMap {
+                self.readerAvailability.article = snapshot.flatMap {
                     ReaderArticle(tabID: tab.id, sourceURL: source.url, fallbackTitle: tab.displayTitle, snapshot: $0)
                 }
             }
@@ -994,6 +1023,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func selectSpace(_ id: UUID) {
+        selectSpace(id, deferWrite: false)
+    }
+
+    package func selectSidebarSpace(_ id: UUID) {
+        selectSpace(id, deferWrite: true)
+    }
+
+    private func selectSpace(_ id: UUID, deferWrite: Bool) {
         guard !isTabWindow || id == workspace.selectedSpaceID else { return }
         guard workspace.spaces.contains(where: { $0.id == id }) else { return }
         if space.id != id {
@@ -1003,7 +1040,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         finishRecentTabs(commit: false)
         session.selectSpace(id, in: sessionWindowID)
         ensureSelectedPage()
-        persist()
+        persist(deferWrite: deferWrite)
     }
 
     public func openReleaseNotes(_ notes: BrowserReleaseNotes) {
@@ -1587,27 +1624,61 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             }
             return
         }
-        guard !page.accessLocked else { return }
+        guard !page.accessLocked else {
+            engineOwner.pageLoads[id] = nil
+            return
+        }
         updateMediaDismissal(id, page: page)
-        objectWillChange.send()
-        regularWindows?.notifyPageChange(id, page: page)
-        readerPageDidChange(id, page: page)
-        guard location(of: id) != nil else { return }
+        guard location(of: id) != nil else {
+            publishPageChange(id, page: page)
+            return
+        }
         let restore = preferences.restoreSession
         let loading = page.loading
         let url = page.url
         let history =
             !isPrivate && restore && !loading && url != nil
             ? page.navigationHistory.flatMap(TabNavigation.init(snapshot:)) : nil
+        let favicon = page.favicon?.tiffRepresentation
         let snapshot = PageNavigationSnapshot(
-            url: url, committedURL: page.committedURL, title: page.title, favicon: page.favicon?.tiffRepresentation,
+            url: url, committedURL: page.committedURL, title: page.title, favicon: favicon,
             muted: page.audioMuted, loading: loading, failed: page.failure != nil, history: history)
-        if applyWorkspace({
-            $0.updateNavigation(tab: id, from: snapshot, isPrivate: isPrivate, restoreSession: restore)
-        }) {
-            persist()
+        let previous = engineOwner.pageLoads[id]
+        let wasLoading = previous?.loading == true
+        let navigated = previous?.url != url || previous?.committedURL != page.committedURL
+        let load = previous ?? PageLoadPresentation(page)
+        if previous == nil { engineOwner.pageLoads[id] = load }
+        let refresh = load.updateRequiresWindowRefresh(page, favicon: favicon)
+        var updated = workspace
+        let changed = updated.updateNavigation(
+            tab: id, from: snapshot, isPrivate: isPrivate, restoreSession: restore)
+        let local = !refresh && (!changed || updated.differsOnlyInPageContent(from: workspace, id: id))
+        if changed {
+            if local {
+                let addressChanged = tab(id)?.url != url
+                publishPageContent(updated, id: id)
+                if addressChanged {
+                    // A new address can change an Essential's source or invalidate a live request.
+                    dynamicEssentials.reconcile()
+                    liveFolders.cancelUnavailable()
+                    smartPages.reconcile()
+                }
+                engineOwner.writeWorkspace(deferWrite: true)
+            } else {
+                workspace = updated
+                persist(deferWrite: loading || wasLoading)
+            }
+        }
+        if !local || navigated || wasLoading != loading || !loading {
+            publishPageChange(id, page: page, refreshWindow: !local)
         }
         if !loading { liveFolders.discoverAvailable() }
+    }
+
+    private func publishPageChange(_ id: UUID, page: AVPage, refreshWindow: Bool = true) {
+        if refreshWindow { objectWillChange.send() }
+        regularWindows?.notifyPageChange(id, page: page, refreshWindow: refreshWindow)
+        readerPageDidChange(id, page: page)
     }
 
     public func pageRequestedClose(_ identifier: String) {
@@ -1869,6 +1940,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func shutdown() {
+        if shared == nil && canPersist { Workspace.finishDeferredWrites() }
         if shared == nil && !isPrivate && !workspace.unsealedSpaces.isEmpty {
             do { _ = try SpaceStorageFiles.snapshot(workspace, at: workspaceURL) } catch {
                 self.error = "Could not save the latest private Space changes before closing."
@@ -2200,26 +2272,57 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if shared == nil { regularWindows?.publishRestoreStatus(scheduled) }
     }
 
-    func persist() {
-        if let regularWindows { regularWindows.save(from: self); return }
-        writeWorkspace()
+    func persist() { persist(deferWrite: false) }
+
+    private func persist(deferWrite: Bool) {
+        if let regularWindows { regularWindows.save(from: self, deferWrite: deferWrite); return }
+        writeWorkspace(deferWrite: deferWrite)
     }
 
-    func writeWorkspace() {
+    func writeWorkspace(deferWrite: Bool = false) {
         guard shared == nil, canPersist else { return }
         pruneSavedNavigation()
-        do { try workspace.save(to: stateURL) } catch {
-            diagnostics?.record(.saveFailure(error))
-            self.error = "Could not save the workspace: \(error.localizedDescription)"
+        do {
+            if deferWrite {
+                try workspace.saveDeferred(to: stateURL) { [weak self] error in
+                    self?.reportWorkspaceSaveFailure(error)
+                }
+            } else {
+                try workspace.save(to: stateURL)
+            }
+        } catch {
+            reportWorkspaceSaveFailure(error)
         }
+    }
+
+    private func reportWorkspaceSaveFailure(_ error: Error) {
+        diagnostics?.record(.saveFailure(error))
+        self.error = "Could not save the workspace: \(error.localizedDescription)"
     }
 
     func pruneSavedNavigation() {
         applyWorkspace { $0.pruneSavedNavigation() }
     }
 
+    // Only URL, title, favicon and saved history changed. Keep $workspace and
+    // the shared session current without reconciling unrelated window state.
+    private func publishPageContent(_ snapshot: Workspace, id: UUID) {
+        _workspace.wrappedValue = snapshot
+        let owner = engineOwner
+        let prior = owner.updatingPageContent
+        owner.updatingPageContent = id
+        defer { owner.updatingPageContent = prior }
+        session.updateWorkspace(snapshot, in: sessionWindowID)
+    }
+
     private func publishWorkspace(_ snapshot: Workspace) {
         guard snapshot != workspace else { return }
+        // Session projections are synchronous. Check each window's own
+        // selection and ownership before taking the same shortcut there.
+        if let id = engineOwner.updatingPageContent, snapshot.differsOnlyInPageContent(from: workspace, id: id) {
+            _workspace.wrappedValue = snapshot
+            return
+        }
         publishingWorkspace = true
         workspace = snapshot
         publishingWorkspace = false

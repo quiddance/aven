@@ -59,3 +59,43 @@ struct SidebarScrollPosition: NSViewRepresentable {
         }
     }
 }
+
+/// A lazy folder can be completely unmounted. Its pins still have fixed positions
+/// in the projected section, so jumping to one never depends on finding its view.
+@MainActor
+final class SidebarPinTarget {
+    static let pitch: CGFloat = 40
+    static let height: CGFloat = 37
+    private weak var marker: NSView?
+
+    struct Origin: NSViewRepresentable {
+        let target: SidebarPinTarget
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            target.marker = view
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) { target.marker = view }
+    }
+
+    func reveal(index: Int, edge: VerticalEdge, animated: Bool) {
+        guard let marker, let scroll = marker.enclosingScrollView, let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let top = marker.convert(marker.bounds, to: document).minY + CGFloat(index) * Self.pitch
+        let y = edge == .top ? top : top + Self.height - clip.bounds.height
+        let limit = max(0, document.frame.height - clip.bounds.height)
+        let point = CGPoint(x: clip.bounds.minX, y: min(limit, max(0, y)))
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                clip.animator().setBoundsOrigin(point)
+            }
+        } else {
+            clip.scroll(to: point)
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+}

@@ -204,10 +204,11 @@ struct SplitBoard: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
+                let showStatus = store.readerArticle?.tabID != id && page?.failure == nil
                 PageStatusControls(
-                    loading: store.readerArticle?.tabID != id && page?.failure == nil
-                        && (page?.loading ?? (store.pages[id] == nil)),
-                    progress: page?.loadingProgress ?? 0
+                    loading: showStatus && (page?.loading ?? (store.pages[id] == nil)),
+                    progress: page?.loadingProgress ?? 0,
+                    load: showStatus && page != nil ? store.pageLoad(for: id) : nil
                 ) {
                     if store.spaceVPN.available, store.space.selectedTabID == id,
                         !store.commandBarPresented, !store.selectingScreenshotRegion
