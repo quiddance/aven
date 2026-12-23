@@ -21,6 +21,7 @@ struct TabFavicon: View {
     @ObservedObject var store: AvenStore
     var size: CGFloat = 16
     var body: some View {
+        let tab = store.tabForDisplay(tab)
         Group {
             if let icon = tab.icon { Text(icon).font(.system(size: size)) }
             else if let image = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:)) {
@@ -36,9 +37,17 @@ private struct TabDrop: ViewModifier {
     let target: TabDropTarget
     var lastFolderPin: UUID?
     var group: ((UUID, UUID) -> Void)?
-    @State private var id = UUID()
+    private final class Measurement {
+        let id = UUID()
+        var frame: CGRect?
+        var mounted = false
+    }
+
+    @State private var measurement = Measurement()
+    private var id: UUID { measurement.id }
     @EnvironmentObject private var drag: TabDragSession
     @Environment(\.tabDropBounds) private var bounds
+    @Environment(\.tabListOrigin) private var origin
     @Environment(\.sidebarDropEnabled) private var dropEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -48,23 +57,41 @@ private struct TabDrop: ViewModifier {
     private var targeted: Bool {
         drag.targetID == id && target.showsHighlight(insertionFrame: drag.insertionFrame)
     }
+    private struct Placement: Equatable {
+        let frame: CGRect
+        let viewport: CGRect?
+        let lastPin: UUID?
+    }
+
     func body(content: Content) -> some View {
-        content.contentShape(Rectangle())
-            .background(
-                GeometryReader { geometry in
-                    let frame = geometry.frame(in: .global)
-                    Color.clear.onAppear { register(frame) }.onChange(of: frame) { register(frame) }
-                        .onChange(of: bounds) { register(frame) }
-                        .onChange(of: dropEnabled) { register(frame) }
-                        .onChange(of: lastFolderPin) { register(frame) }
+        let enabled = dropEnabled
+        let viewport = bounds
+        let list = origin?.id
+        let last = lastFolderPin
+        return content.contentShape(Rectangle())
+            .onGeometryChange(for: Placement?.self) { geometry in
+                guard enabled else { return nil }
+                return Placement(
+                    frame: geometry.frame(in: list.map { .named($0) } ?? .global), viewport: viewport, lastPin: last)
+            } action: { placement in
+                measurement.frame = placement?.frame
+                guard measurement.mounted else { return }
+                if let placement { register(placement.frame) } else { drag.remove(id) }
+            }
+            .onAppear {
+                // Reappearing lazy rows can keep their document coordinates.
+                measurement.mounted = true
+                if let frame = measurement.frame { register(frame) }
+            }
+            .background {
+                if targeted { RoundedRectangle(cornerRadius: 10).fill(.tint.opacity(0.09)) }
+            }
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(.tint.opacity(0.8), lineWidth: 2)
+                        .allowsHitTesting(false)
                 }
-            )
-            .background(.tint.opacity(targeted ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10).strokeBorder(
-                    .tint.opacity(targeted ? 0.8 : 0), lineWidth: 2
-                ).allowsHitTesting(false)
-            )
+            }
             .overlay {
                 if let incomingSplit {
                     SplitSidebarStrip(tabIDs: incomingSplit.ids, store: store, dropID: drag.tabID)
@@ -75,18 +102,21 @@ private struct TabDrop: ViewModifier {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: incomingSplit)
-            .onDisappear { drag.remove(id) }
+            .onDisappear {
+                measurement.mounted = false
+                drag.remove(id)
+            }
     }
     private func register(_ frame: CGRect) {
         guard dropEnabled else { drag.remove(id); return }
         // Incoming drags from other windows need current frames even while idle.
         // Read the live workspace only when resolving an actual drop.
         let hit = target.hitFrame(frame, lastFolderPin: lastFolderPin)
-        let clipped = bounds.map { hit.intersection($0) } ?? hit
-        guard !clipped.isEmpty else { drag.remove(id); return }
+        let origin = origin
         let store = store, target = target, owner = spaceID, group = group, area = id
         let isSource = { [weak drag] (moving: UUID, point: CGPoint) in
             if case .tab(let row) = target {
+                let frame = origin?.global(frame) ?? frame
                 return frame.contains(point) && (drag?.movingIDs(for: moving) ?? [moving]).contains(row)
                     && drag?.isSplitSource != true
             }
@@ -94,6 +124,7 @@ private struct TabDrop: ViewModifier {
         }
         let resolve = { [weak drag] (moving: UUID, point: CGPoint) -> TabDropLocation? in
             guard let space = store.presentationWorkspace.spaces.first(where: { $0.id == owner }) else { return nil }
+            let frame = origin?.global(frame) ?? frame
             let movingIDs = drag?.movingIDs(for: moving) ?? [moving]
             let multiple = movingIDs.count > 1
             let fromPane = drag?.isSplitSource == true
@@ -127,7 +158,7 @@ private struct TabDrop: ViewModifier {
             return result
         }
         drag.register(
-            id, frame: clipped, priority: target.priority,
+            id, frame: hit, priority: target.priority, origin: origin, viewport: bounds,
             accepts: { isSource($0, $1) || resolve($0, $1) != nil }, insertion: { resolve($0, $1)?.line },
             cue: { moving, point in
                 guard !isSource(moving, point) else { return nil }
@@ -186,7 +217,7 @@ struct EssentialsGrid: View {
         let visibleIDs = previewIDs ?? ids
         let hosts = ids + (previewIDs ?? []).filter { !ids.contains($0) }
         GeometryReader { geometry in
-            let frame = geometry.frame(in: .global)
+            let frame = dropEnabled ? geometry.frame(in: .global) : .zero
             let normal = EssentialsLayout(ids: ids, width: geometry.size.width)
             let local = CGPoint(x: pointerLocation.x - frame.minX, y: pointerLocation.y - frame.minY)
             let preview = previewIDs.flatMap { _ in normal.preview(drag.tabIDs, at: local) }
@@ -298,6 +329,7 @@ struct EssentialTile: View {
     private var developer: Bool { !placeholder && store.sidebarDeveloperTabID == tab.id }
 
     var body: some View {
+        let tab = store.tabForDisplay(tab)
         Group {
             if renaming {
                 InlineTitle(value: tab.displayTitle, font: .system(size: 13), editing: $renaming) {
@@ -371,20 +403,66 @@ struct EssentialTile: View {
     }
 }
 
-struct TabList: View {
-    private struct ScrollEdges: Equatable {
-        var above = false
-        var below = false
-    }
+// A single lazy stack estimates unmounted heights from nearby rows. A tall
+// folder beside loose pins can then leave a gap on a distant scroll. Reserve
+// each folder's projected height, grouping only consecutive loose pins.
+private struct PinSection: Identifiable {
+    let id: AvenSpace.PinnedItem
+    var roots: [AvenSpace.PinnedItem]
+    var rows: Int
 
+    static func sections(_ order: TabStackOrder, tabs: [UUID: AvenTab]) -> [Self] {
+        var sections = [Self]()
+        var index = 0
+        for root in order.roots {
+            let start = index
+            index += 1
+            if case .folder(let id) = root {
+                while index < order.pins.count, case .tab(let tab) = order.pins[index],
+                    tabs[tab]?.folderID == id
+                { index += 1 }
+            } else if let previous = sections.last?.id, case .tab = previous {
+                sections[sections.count - 1].roots.append(root)
+                sections[sections.count - 1].rows += 1
+                continue
+            }
+            sections.append(Self(id: root, roots: [root], rows: index - start))
+        }
+        return sections
+    }
+}
+
+// Keep the projected height even for unmounted folders. Construct the
+// folder value outside the moving geometry reader to preserve its inputs.
+private struct FolderSlot<Content: View>: View {
+    let viewport: Namespace.ID
+    let height: CGFloat
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        GeometryReader { slot in
+            let frame = slot.frame(in: .named(viewport))
+            // Give expanded folders room to prepare their nested lazy rows
+            // before the scroll brings them on screen.
+            let margin = frame.height > SidebarPinTarget.height ? height : 3 * SidebarPinTarget.pitch
+            if voiceOver || (frame.maxY >= -margin && frame.minY <= height + margin) {
+                content.frame(width: slot.size.width, alignment: .top)
+            }
+        }
+    }
+}
+
+struct TabList: View {
     @ObservedObject var store: AvenStore
     var space: AvenSpace? = nil
     var manager = false
     var scrollPositions: SidebarScrollPositions? = nil
     let edit: (TabEdit) -> Void
     var open: (() -> Void)? = nil
+    @State var pinTarget = SidebarPinTarget()
+    @Namespace private var viewport
     @State private var contentHeight: CGFloat = 0
-    @State private var scrollEdges = ScrollEdges()
     @State private var folderDisclosure = [UUID: Bool]()
     @State private var folderAnimating = false
     @State private var folderAnimationID = UUID()
@@ -398,36 +476,50 @@ struct TabList: View {
         GeometryReader { geometry in
             let height = geometry.size.height
             let openTabIDs = store.openSidebarTabIDs(in: current)
-            let order = TabStackOrder(space: current, manager: manager, openTabIDs: openTabIDs)
+            let order = TabStackOrder(
+                space: current, manager: manager, openTabIDs: openTabIDs, disclosure: folderDisclosure)
+            let tabs = Dictionary(current.tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let selectedRow = current.activeSplit?.anchor ?? current.selectedTabID
             let target = selectedRow.map(TabStackItem.tab).flatMap { !manager && order.items.contains($0) ? $0 : nil }
-            let targetIsPinned = target.map(order.pins.contains) ?? false
+            let pinIndex = target.flatMap { order.pins.firstIndex(of: $0) }
             let bottomRoom =
                 manager ? 0 : (contentHeight > height + 0.5 ? height * 0.25 : min(30, max(0, height - contentHeight)))
             ScrollView {
                 VStack(spacing: 3) {
                     if store.hasSpaceSidebar && !order.pins.isEmpty {
                         let showsPinPlaceholder = order.pins == [.pinsEnd]
-                        let rows =
-                            current.pinnedItems.count
-                            + current.folders.reduce(0) { count, folder in
-                                count
-                                    + current.sidebarFolderTabs(
-                                        folder, openTabIDs: openTabIDs, collapsed: collapsed(folder)
-                                    ).count
-                            }
-                        let pinHeight = CGFloat(rows) * order.pitch + (showsPinPlaceholder ? 37 : 0)
-                        // Keep folder roots mounted so scrolling can discover their offscreen pin identities.
+                        let pinHeight =
+                            showsPinPlaceholder
+                            ? SidebarPinTarget.height : CGFloat(order.pins.count - 1) * SidebarPinTarget.pitch
                         VStack(spacing: 3) {
-                            ForEach(current.pinnedItems, id: \.self) { item in
-                                switch item {
-                                case .tab(let id): pinRow(.tab(id), showsPlaceholder: false)
-                                case .folder(let id): pinRow(.folder(id), showsPlaceholder: false)
+                            ForEach(PinSection.sections(order, tabs: tabs)) { section in
+                                let extent = CGFloat(section.rows) * SidebarPinTarget.pitch - 3
+                                if case .folder(let id) = section.id {
+                                    FolderSlot(viewport: viewport, height: height) {
+                                        folderRow(id, tabs: order.folderTabs[id] ?? [], openTabIDs: openTabIDs)
+                                    }
+                                    .frame(height: extent)
+                                } else {
+                                    LazyVStack(spacing: 3) {
+                                        ForEach(section.roots, id: \.self) { item in
+                                            if case .tab(let id) = item, let tab = tabs[id] {
+                                                SidebarTab(
+                                                    tab: tab, space: current, store: store, edit: beginEdit, open: open)
+                                            }
+                                        }
+                                    }
+                                    .frame(height: extent, alignment: .top)
                                 }
                             }
-                            pinRow(.pinsEnd, showsPlaceholder: showsPinPlaceholder)
+                            pinsEnd(showsPlaceholder: showsPinPlaceholder)
                         }
                         .frame(height: pinHeight, alignment: .top)
+                        .background {
+                            if pinIndex != nil {
+                                SidebarPinTarget.Origin(target: pinTarget)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .transformAnchorPreference(key: SidebarRowBounds.self, value: .bounds) { $0[.pins] = $1 }
                         .transition(.opacity)
                     }
@@ -464,7 +556,7 @@ struct TabList: View {
                         }
                         LazyVStack(spacing: 3) {
                             ForEach(order.regular, id: \.self) { item in
-                                if case .tab(let id) = item, let tab = current.tabs.first(where: { $0.id == id }) {
+                                if case .tab(let id) = item, let tab = tabs[id] {
                                     if let split = current.split(containing: id) {
                                         SplitSidebarRow(split: split, space: current, store: store, open: open)
                                     } else {
@@ -493,29 +585,23 @@ struct TabList: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .modifier(TabListGeometry())
                 .contentShape(Rectangle())
                 .onTapGesture(perform: store.clearTabSelection)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Tabs")
                 .accessibilityAction(named: "Deselect Tabs", store.clearTabSelection)
-                .onGeometryChange(for: ScrollEdges.self) { proxy in
-                    guard !manager, proxy.size.height > height + 0.5 else { return ScrollEdges() }
-                    let frame = proxy.frame(in: .scrollView(axis: .vertical))
-                    return ScrollEdges(above: frame.minY < -0.5, below: frame.maxY > height + 0.5)
-                } action: {
-                    scrollEdges = $0
-                }
+                .transformAnchorPreference(key: SidebarRowBounds.self, value: .bounds) { $0[.content] = $1 }
             }
+            .coordinateSpace(name: viewport)
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
-            .overlay(alignment: .top) { scrollEdge.opacity(scrollEdges.above ? 1 : 0) }
-            .overlay(alignment: .bottom) { scrollEdge.opacity(scrollEdges.below ? 1 : 0) }
             .modifier(
                 SidebarTabReveal(
-                    target: target, order: targetIsPinned ? order.pins : order.regular,
-                    section: targetIsPinned ? .pins : .tabs)
+                    target: target, order: pinIndex == nil ? order.regular : order.pins,
+                    pinIndex: pinIndex, showEdges: !manager, pinTarget: pinTarget)
             )
-            .environment(\.tabDropBounds, geometry.frame(in: .global))
+            .environment(\.tabDropBounds, dropEnabled ? geometry.frame(in: .global) : nil)
             .environment(\.sidebarDropEnabled, dropEnabled && !folderAnimating)
         }
         .onAppear {
@@ -556,47 +642,34 @@ struct TabList: View {
         }
     }
 
-    @ViewBuilder private func pinRow(_ item: TabStackItem, showsPlaceholder: Bool) -> some View {
-        switch item {
-        case .tab(let id):
-            if let tab = current.tabs.first(where: { $0.id == id }) {
-                SidebarTab(tab: tab, space: current, store: store, edit: beginEdit, open: open)
-                    .padding(.leading, tab.folderID == nil ? 0 : 16)
-                    .id(TabStackItem.tab(id))
-            }
-        case .folder(let id):
-            if let folder = current.folders.first(where: { $0.id == id }) {
-                FolderRow(
-                    folder: folder, collapsed: collapsed(folder), previewedFolder: $previewedFolder,
-                    previewPresentationID: folderPreviewPresentationID, space: current, store: store,
-                    connections: store.liveFolders,
-                    renaming: Binding(
-                        get: { renamingFolder == id },
-                        set: { value in
-                            if value { renamingFolder = id } else if renamingFolder == id { renamingFolder = nil }
-                        }), edit: beginEdit, open: open
-                )
-            }
-        case .pinsEnd:
-            Group {
-                if showsPlaceholder {
-                    Text("Drag tabs here to pin").font(.system(size: 11)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 37)
-                        .modifier(TabDrop(store: store, spaceID: current.id, target: .area(.pins)))
-                } else {
-                    Color.clear.frame(height: 12)
-                        .modifier(TabDrop(store: store, spaceID: current.id, target: .end(.pins)))
-                        .frame(height: 0)
-                }
-            }.modifier(TabRowMotion(item: .pinsEnd))
-        default:
-            EmptyView()
+    @ViewBuilder private func folderRow(_ id: UUID, tabs: [AvenTab], openTabIDs: Set<UUID>) -> some View {
+        if let folder = current.folders.first(where: { $0.id == id }) {
+            FolderRow(
+                folder: folder, contents: tabs, openTabIDs: openTabIDs,
+                collapsed: collapsed(folder), previewedFolder: $previewedFolder,
+                previewPresentationID: folderPreviewPresentationID, space: current, store: store,
+                connections: store.liveFolders,
+                renaming: Binding(
+                    get: { renamingFolder == id },
+                    set: { value in
+                        if value { renamingFolder = id } else if renamingFolder == id { renamingFolder = nil }
+                    }), edit: beginEdit, open: open
+            )
         }
     }
 
-    private var scrollEdge: some View {
-        Rectangle().fill(.primary.opacity(0.14)).frame(height: 0.5).padding(.horizontal, 8)
-            .allowsHitTesting(false).accessibilityHidden(true)
+    private func pinsEnd(showsPlaceholder: Bool) -> some View {
+        Group {
+            if showsPlaceholder {
+                Text("Drag tabs here to pin").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 37)
+                    .modifier(TabDrop(store: store, spaceID: current.id, target: .area(.pins)))
+            } else {
+                Color.clear.frame(height: 12)
+                    .modifier(TabDrop(store: store, spaceID: current.id, target: .end(.pins)))
+                    .frame(height: 0)
+            }
+        }.modifier(TabRowMotion(item: .pinsEnd))
     }
 }
 
@@ -624,7 +697,7 @@ struct SplitSidebarStrip: View {
     var body: some View {
         HStack(spacing: 4) {
             ForEach(tabIDs, id: \.self) { id in
-                if let tab = store.tab(id) { segment(tab) }
+                if let tab = store.tabForDisplay(id) { segment(tab) }
             }
         }
         .padding(4)
@@ -772,6 +845,13 @@ private struct SplitSidebarRow: View {
     }
 }
 
+// The row already owns hover feedback when both controls select the tab.
+private struct TabSelectionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(RoundedRectangle(cornerRadius: 8, style: .circular))
+    }
+}
+
 private struct SidebarTab: View {
     let tab: AvenTab
     let space: AvenSpace
@@ -780,22 +860,23 @@ private struct SidebarTab: View {
     var open: (() -> Void)?
     var lastFolderPin: UUID?
     var detail = false
-    @State private var hovered = false
-    @State private var returnHovered = false
     @EnvironmentObject private var drag: TabDragSession
-    @Environment(\.quickViewCoordinator) private var quickViews
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming = false
-    private var away: Bool { tab.isAwayFromPinnedURL }
     private var selected: Bool { space.selectedTabID == tab.id }
     private var developer: Bool { selected && store.sidebarDeveloperTabID == tab.id }
-    private var rowHeight: CGFloat { detail ? 44 : 37 }
-    private var showHint: Bool { away && returnHovered && !renaming && drag.tabID != tab.id }
+    private func row(_ tab: AvenTab) -> some View {
+        SidebarTabLabel(
+            tab: tab, store: store, selected: selected, developer: developer,
+            picked: store.tabSelection.ids.contains(tab.id), detail: detail, open: open, renaming: $renaming)
+    }
+
     var body: some View {
+        let tab = store.tabForDisplay(tab)
         Group {
-            if renaming { row }
-            else {
-                row
+            if renaming {
+                row(tab)
+            } else {
+                row(tab)
                     .middleClickClose(tab.id, store: store, enabled: drag.tabID == nil)
                     .modifier(TabDragSource(id: tab.id, selection: store.sidebarActionIDs(for: tab.id)))
                     .modifier(
@@ -810,42 +891,87 @@ private struct SidebarTab: View {
             .accessibilityHidden(drag.contains(tab.id))
             .modifier(TabRowMotion(item: .tab(tab.id)))
     }
+}
+
+// Keep the full Space and edit closures out of the label's inputs. A navigation
+// in another row should not rebuild these controls while the list is scrolling.
+private struct SidebarTabLabel: View {
+    let tab: AvenTab
+    let store: AvenStore
+    let selected: Bool
+    let developer: Bool
+    let picked: Bool
+    let detail: Bool
+    let open: (() -> Void)?
+    @Binding var renaming: Bool
+    @State private var hovered = false
+    @State private var returnHovered = false
+    @EnvironmentObject private var drag: TabDragSession
+    @Environment(\.quickViewCoordinator) private var quickViews
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var away: Bool { tab.isAwayFromPinnedURL }
+    private var rowHeight: CGFloat { detail ? 44 : 37 }
+    private var showHint: Bool { away && returnHovered && !renaming && drag.tabID != tab.id }
     private func activate() { store.clickSidebarTab(tab.id, open: open) }
-    private var row: some View {
+    var body: some View {
         HStack(spacing: 0) {
-            if away {
-                Button {
-                    let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
-                    if !flags.intersection([.command, .shift]).isEmpty { activate() }
-                    else { store.returnToPinnedURL(tab.id); open?() }
-                } label: {
-                    TabFavicon(tab: tab, store: store, size: detail ? 15 : 16)
+            if !away && !renaming && !detail {
+                Button(action: activate) {
+                    HStack(spacing: 0) {
+                        TabFavicon(tab: tab, store: store).frame(width: 37, height: 37)
+                        Text(tab.displayTitle)
+                            .font(.system(size: 13, weight: selected ? .medium : .regular))
+                            .lineLimit(1).padding(.trailing, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: rowHeight).contentShape(Rectangle())
                 }
-                .buttonStyle(
-                    AvenButtonStyle(
-                        layout: .icon(37), radius: selected ? (detail ? 5 : 11) : 8,
-                        trailingRadius: selected ? 0 : nil)
-                )
-                .environment(\.sidebarHoverEnabled, true)
-                .accessibilityLabel("Back to pinned URL").disabled(renaming)
-                .onHover { returnHovered = $0 }
+                .buttonStyle(TabSelectionButtonStyle()).accessibilityLabel(tab.displayTitle)
             } else {
-                Button(action: activate) { TabFavicon(tab: tab, store: store, size: detail ? 15 : 16) }
-                    .buttonStyle(AvenButtonStyle(layout: .icon(37))).accessibilityLabel(tab.displayTitle).disabled(
-                        renaming
+                if away {
+                    Button {
+                        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                        if !flags.intersection([.command, .shift]).isEmpty {
+                            activate()
+                        } else {
+                            store.returnToPinnedURL(tab.id)
+                            open?()
+                        }
+                    } label: {
+                        TabFavicon(tab: tab, store: store, size: detail ? 15 : 16)
+                    }
+                    .buttonStyle(
+                        AvenButtonStyle(
+                            layout: .icon(37), radius: selected ? (detail ? 5 : 11) : 8,
+                            trailingRadius: selected ? 0 : nil)
                     )
-                    .environment(\.sidebarHoverEnabled, false)
-            }
-            if renaming {
-                rowLabel
-            } else {
-                Button(action: activate) { rowLabel }.buttonStyle(AvenButtonStyle(layout: .row))
-                    .environment(\.sidebarHoverEnabled, away && !selected && !store.tabSelection.ids.contains(tab.id))
-                    .accessibilityLabel(tab.displayTitle)
+                    .environment(\.sidebarHoverEnabled, true)
+                    .accessibilityLabel("Back to pinned URL").disabled(renaming)
+                    .onHover { returnHovered = $0 }
+                } else {
+                    Button(action: activate) {
+                        TabFavicon(tab: tab, store: store, size: detail ? 15 : 16).frame(width: 37, height: 37)
+                    }
+                    .buttonStyle(TabSelectionButtonStyle()).accessibilityLabel(tab.displayTitle).disabled(renaming)
+                }
+                if renaming {
+                    rowLabel
+                } else if !away {
+                    Button(action: activate) { regularLabel }.buttonStyle(TabSelectionButtonStyle())
+                        .accessibilityLabel(tab.displayTitle)
+                } else {
+                    Button(action: activate) { awayLabel }.buttonStyle(AvenButtonStyle(layout: .row))
+                        .environment(\.sidebarHoverEnabled, !selected && !picked)
+                        .accessibilityLabel(tab.displayTitle)
+                }
             }
             if !detail {
-                closeButton.padding(.trailing, 6).opacity(hovered && !renaming ? 1 : 0).disabled(!hovered || renaming)
-                    .accessibilityHidden(!hovered || renaming)
+                // Keep the title width fixed without constructing an invisible button for every pin.
+                Color.clear.frame(width: 24, height: 24)
+                    .overlay {
+                        if hovered && !renaming { SidebarCloseButton(tab: tab, store: store).transition(.opacity) }
+                    }
+                    .padding(.trailing, 6)
             }
             if !detail && !renaming, let quickViews {
                 QuickViewTabButton(coordinator: quickViews, tabID: tab.id)
@@ -855,7 +981,7 @@ private struct SidebarTab: View {
             .background(
                 Color.primary.opacity(
                     !detail && selected
-                        ? 0.16 : !selected && !store.tabSelection.ids.contains(tab.id) && !away && hovered ? 0.10 : 0),
+                        ? 0.16 : !selected && !picked && !away && hovered ? 0.10 : 0),
                 in: RoundedRectangle(cornerRadius: detail ? 5 : 11)
             )
             .modifier(TabSelectionStyle(store: store, id: tab.id, active: selected, radius: detail ? 5 : 11))
@@ -878,7 +1004,10 @@ private struct SidebarTab: View {
     }
     private var title: some View {
         ZStack(alignment: .leading) {
-            InlineTitle(value: tab.displayTitle, font: .system(size: 13, weight: space.selectedTabID == tab.id ? .medium : .regular), editing: $renaming) {
+            InlineTitle(
+                value: tab.displayTitle, font: .system(size: 13, weight: selected ? .medium : .regular),
+                editing: $renaming
+            ) {
                 store.renameTab(tab.id, name: $0)
             }.offset(y: detail || showHint ? -7 : 0)
             if away || detail {
@@ -894,7 +1023,13 @@ private struct SidebarTab: View {
         }.frame(maxWidth: .infinity, alignment: .leading).frame(height: rowHeight).clipped()
             .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.9), value: showHint)
     }
-    private var closeButton: some View {
+}
+
+private struct SidebarCloseButton: View {
+    let tab: AvenTab
+    @ObservedObject var store: AvenStore
+
+    var body: some View {
         let removesPin = store.canRemoveUnloadedPin(tab.id)
         let multiple = store.tabSelection.ids.contains(tab.id) && store.selectedSidebarTabIDs.count > 1
         let title =
@@ -919,6 +1054,8 @@ private struct SidebarTab: View {
 
 private struct FolderRow: View {
     let folder: AvenFolder
+    let contents: [AvenTab]
+    let openTabIDs: Set<UUID>
     let collapsed: Bool
     @Binding var previewedFolder: UUID?
     let previewPresentationID: UUID
@@ -937,8 +1074,6 @@ private struct FolderRow: View {
     @State private var hovered = false
     @EnvironmentObject private var drag: TabDragSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var contents: [AvenTab] { space.standaloneTabs.filter { $0.folderID == folder.id } }
-    private var openTabIDs: Set<UUID> { store.openSidebarTabIDs(in: space) }
     private var disclosureValue: String {
         guard folder.collapsed else { return "Expanded" }
         let open = openTabIDs
@@ -946,7 +1081,12 @@ private struct FolderRow: View {
         return count == 0 ? "Collapsed" : "Partially expanded, \(count) open \(count == 1 ? "pin" : "pins")"
     }
     private var matches: [AvenTab] {
-        contents.filter { query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.url.absoluteString.localizedCaseInsensitiveContains(query) }
+        guard !query.isEmpty else { return contents }
+        return contents.filter {
+            let tab = store.tabForDisplay($0)
+            return tab.displayTitle.localizedCaseInsensitiveContains(query)
+                || tab.url.absoluteString.localizedCaseInsensitiveContains(query)
+        }
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -1101,6 +1241,7 @@ private struct FolderRow: View {
                 }
             }
             .modifier(TabDrop(store: store, spaceID: space.id, target: .area(.folder(folder.id))))
+            .environment(\.tabListOrigin, nil)
             .onHover {
                 insidePreview = $0; schedulePreview()
             }

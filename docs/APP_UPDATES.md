@@ -6,6 +6,51 @@ On macOS, Aven checks at startup and every four hours while automatic updates ar
 
 On Windows, **Settings → General → Updates** shows the saved automatic download preference and the current status. With automatic downloads on, Aven checks at startup, when enabled and every four hours. **Check for Updates** also works when automatic downloads are off. A verified, staged update replaces that action with **Restart to Update**. Only the eligible main window can initiate restart. Aven requests normal quit approval before authorizing installation. A development build shows why updates are unavailable and makes no requests. See [Windows behavior and test limits](UI_BEHAVIOR.md#windows-app-updates--15-december-2026).
 
+## Windows replacement and recovery
+
+On Windows, the updater gives the **new candidate directory only** the two
+inheritable Chromium read/execute grants used by
+[install_access.ps1](../platforms/windows/install_access.ps1). It creates the
+directory after verifying the archive and before extraction. The current
+installation, staging parent and recovery directory receive no new grants.
+The installing account gets Modify on the new tree so extraction and cleanup
+work even when the staging parent supplies no inheritable access for that user.
+Files inherit access as they are created. Keep app data outside the archive.
+
+Before offering restart, the helper checks both grants throughout the tree,
+compares file contents against hashes collected during extraction and records
+relative names, Windows file IDs and file hashes in memory.
+It refuses reparse points, hardlinked files and incomplete Chromium data.
+After approval and browser exit it checks again under the installation lock,
+and again after renaming the candidate into place. A failed final check uses
+the same rollback path as a failed launch request. Failure before readiness
+goes to the running browser. Failure during replacement uses the existing
+result file for the next launch. If rollback itself fails, preserve the
+adjacent `.aven-update-*/previous` directory for manual recovery as described
+[below](#connect-a-native-host).
+
+The helper checks explicit capability access and changes since staging.
+This does not prove successful renderer startup or monitor the process after
+launch. In an isolated account test the final signed packages on each target
+architecture. Veto a late unload, retry, check session restoration and inspect
+sandboxed renderers after replacement. Repeat with a rejected download, a
+changed staged file, interrupted replacement and failed relaunch. Verify the
+previous installation and a single consumed failure result where applicable.
+
+Implementation basis for [QUI-154](https://linear.app/quiddance/issue/QUI-154),
+23 December 2026, was Aven `57afef48`, the existing Windows install and
+[update path](../updater/install.go), and Microsoft's
+[new-object DACL rules](https://learn.microsoft.com/en-us/windows/win32/secauthz/dacl-for-a-new-object).
+The [Windows adapter](../updater/access_windows.go) uses `golang.org/x/sys`
+v0.29.0. Cache the pinned module with `go -C updater mod download` before an
+offline Windows build. `configure` stages `AvenUpdaterNotices.txt` from the
+matching [license and patent texts](../network/vpn/licenses), and `pack`
+checks that file. Run `go -C updater test -race ./...` on the host. Cross-build
+the [Windows tests](../updater/access_windows_test.go) on the host using
+`GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go -C updater test -c -o "$TEST_EXE" .`
+and repeat with `amd64`. Run the corresponding executable with
+`-test.run '^TestWindowsCandidateAccess$'` in the isolated Windows test account.
+
 ## macOS installation and restart
 
 Package both the command-line helper and `Contents/Helpers/Aven Installer.app` with `tools/package_update.py configure`. Sign the helper and the background app separately with the release identity before signing and notarizing Aven. Keep the browser’s file quarantine settings intact. Install Aven in a writable Applications folder before testing an upgrade.

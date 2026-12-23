@@ -111,6 +111,9 @@ struct DesktopPageActionPresentation {
   std::u16string security;
   int32_t zoom_percent;
   bool insecure;
+  std::u16string detail;
+  std::u16string symbol;
+  bool can_inspect = false;
 };
 
 struct PrimaryWindowPlacement {
@@ -669,7 +672,8 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<DesktopPageActionPresentation> PresentPageActions(
       const GURL& url,
       int32_t security,
-      double zoom_factor) const;
+      double zoom_factor,
+      bool has_certificate = false) const;
   bool SetSidebarVisible(bool visible);
   bool SetSidebarOnRight(bool right, std::u16string* save_error = nullptr);
   bool SupportsPrimaryWindowPlacement() const;
@@ -1035,6 +1039,7 @@ class Desktop : public content::WebContentsDelegate {
   struct ExternalLinkRequest {
     GURL url;
     bool glance_chord = false;
+    bool activation_requested = false;
     std::optional<ExternalLinkDestination> destination;
     std::string navigation_profile, load_error;
     bool switching = false, loading = false, loaded = false;
@@ -1055,6 +1060,8 @@ class Desktop : public content::WebContentsDelegate {
       std::shared_ptr<ExternalLinkRequest> request,
       bool windowless = false);
   virtual bool OwnsExternalActivation() const;
+  virtual bool CanActivateExternalWindow() const;
+  virtual void ActivateExternalWindow();
   virtual bool CanReceiveExternalLinks() const;
   virtual bool ShowWindowlessExternalGlance(const GURL& url,
                                             const std::string& profile,

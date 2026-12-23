@@ -782,6 +782,27 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
       QueueExternal(url, chord);
   }
 
+  std::shared_ptr<Desktop> ExternalWindow() const {
+    std::shared_ptr<Desktop> fallback;
+    for (const auto& candidate : Windows()) {
+      auto owner = RetainRegisteredWindow(candidate.get());
+      if (!owner || !owner->CanActivateExternalWindow())
+        continue;
+      if (owner->OwnsExternalActivation())
+        return owner;
+      if (!fallback)
+        fallback = owner;
+    }
+    return fallback;
+  }
+
+  void ReopenExternalWindow() {
+    if (!external_ready_ || ApplicationQuitPending())
+      return;
+    if (auto owner = ExternalWindow())
+      owner->ActivateExternalWindow();
+  }
+
   void QueueExternal(const GURL& url, bool chord) {
     auto request = std::make_shared<Desktop::ExternalLinkRequest>();
     request->url = url;
@@ -830,8 +851,9 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     draining_external_ = true;
     auto& queued = external_links_.front();
     if (!queued.assigned) {
-      const auto owners = Windows();
-      if (owners.empty()) {
+      if (auto owner = ExternalWindow()) {
+        queued.source = owner->weak_.GetWeakPtr();
+      } else if (Windows().empty()) {
         if (!PrepareWindowlessOwner()) {
           external_links_.pop_front();
           draining_external_ = false;
@@ -842,14 +864,10 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
           return;
         }
         queued.source = windowless_external_->weak_.GetWeakPtr();
-      }
-      if (!owners.empty())
-        queued.source = owners.front();
-      for (const auto& owner : owners) {
-        if (owner && owner->OwnsExternalActivation()) {
-          queued.source = owner;
-          break;
-        }
+      } else {
+        // The surviving window is still being published or retired.
+        draining_external_ = false;
+        return;
       }
       queued.assigned = true;
     }
@@ -1097,6 +1115,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
                 return;
               }
               found->second.published = true;
+              parts->WakeExternal();
               std::move(ready).Run(true);
             },
             weak_.GetWeakPtr(), generation, std::move(ready)));
@@ -1196,6 +1215,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
                   found->second.published = true;
                 }
               }
+              parts->WakeExternal();
               const bool complete =
                   opened && owner->CompletePinnedGlanceReplacement();
               std::move(ready).Run(complete);
@@ -1227,6 +1247,13 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   bool ReturnBorrowedTab(Desktop& source);
 
   void ShowRegularWindow(Desktop& source, const std::string& target_tab = {});
+
+#if BUILDFLAG(IS_WIN)
+  bool PrimaryIsOrWillBeParked() const {
+    return primary_parked_ || (restoring_regular_ && saved_regular_layout_ &&
+                               saved_regular_layout_->primary_hidden);
+  }
+#endif
 
   bool ParkPrimaryIfChildExists(Desktop& source) {
 #if BUILDFLAG(IS_WIN)
@@ -1504,6 +1531,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     retired_regular_windows_.push_back(
         found->second.window->weak_.GetWeakPtr());
     regular_windows_.erase(found);
+    WakeExternal();
     if (quit_owner) {
       if (primary_closed_ && regular_windows_.empty() && !windowless_external_)
         keep_alive_.reset();
@@ -1532,8 +1560,12 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
       if (owner && owner.get() != window_.get())
         owner->Update();
     }
-    if (regular_windows_.empty() && std::exchange(primary_parked_, false))
+    if (regular_windows_.empty() && std::exchange(primary_parked_, false)) {
       window_->ActivateRegularWindow();
+      // A child may have been the sole live host of our saved selection.
+      if (!window_->active() && window_->CanTraversePageFocus())
+        window_->RestoreTabs(false);
+    }
     SaveRegularLayout(*window_);
   }
 
@@ -1608,6 +1640,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
 #if BUILDFLAG(IS_WIN)
     if (regular_windows_.empty() && !windowless_external_)
       external_links_.clear();
+    WakeExternal();
     if (regular_windows_.empty())
 #else
     if (!child_ && detached_windows_.empty())
@@ -1718,7 +1751,12 @@ bool HandleDesktopExternalCommandLine(const base::CommandLine& command) {
     return false;
   const bool chord =
       (::GetKeyState(VK_CONTROL) & 0x8000) && (::GetKeyState(VK_MENU) & 0x8000);
-  for (const auto& argument : command.GetArgs()) {
+  const auto arguments = command.GetArgs();
+  if (arguments.empty() && Activation().parts &&
+      &command != base::CommandLine::ForCurrentProcess() &&
+      !command.HasSwitch("no-startup-window") && !command.HasSwitch("headless"))
+    Activation().parts->ReopenExternalWindow();
+  for (const auto& argument : arguments) {
     const GURL url(base::FilePath(argument).AsUTF8Unsafe());
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS())
       continue;
@@ -1911,6 +1949,11 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_can_clear_tab_in_window");
     page_action_presentation_ = Symbol<&aven_core_page_action_presentation>(
         library, "aven_core_page_action_presentation");
+    visit_page_action_presentation_ =
+        Symbol<&aven_core_visit_page_action_presentation>(
+            library, "aven_core_visit_page_action_presentation");
+    display_address_ = Symbol<&aven_core_display_address>(
+        library, "aven_core_display_address");
     begin_glance_ = Symbol<&aven_core_workspace_begin_glance_session>(
         library, "aven_core_workspace_begin_glance_session");
     begin_glance_from_glance_ =
@@ -2579,14 +2622,45 @@ class Desktop::SwiftWorkspace {
       close_(workspace_);
   }
 
+  std::optional<std::u16string> DisplayAddress(const GURL& url,
+                                               bool show_full) const {
+    if (!display_address_)
+      return std::nullopt;
+    const std::unique_ptr<char, decltype(&aven_core_dispose_string)> label(
+        display_address_(url.spec().c_str(), show_full), dispose_);
+    if (!label)
+      return std::nullopt;
+    return base::UTF8ToUTF16(label.get());
+  }
+
   bool SupportsPageActionPresentation() const {
-    return page_action_presentation_ != nullptr;
+    return visit_page_action_presentation_ || page_action_presentation_;
   }
 
   std::optional<DesktopPageActionPresentation> PresentPageActions(
       const GURL& url,
       int32_t security,
-      double zoom_factor) const {
+      double zoom_factor,
+      bool has_certificate) const {
+    if (visit_page_action_presentation_) {
+      std::optional<DesktopPageActionPresentation> result;
+      visit_page_action_presentation_(
+          url.spec().c_str(), security, zoom_factor, has_certificate, &result,
+          [](void* context, const char* title, const char* detail,
+             const char* symbol, int32_t percent, int32_t insecure,
+             int32_t can_inspect) {
+            auto* output =
+                static_cast<std::optional<DesktopPageActionPresentation>*>(
+                    context);
+            *output = DesktopPageActionPresentation{base::UTF8ToUTF16(title),
+                                                    percent,
+                                                    insecure != 0,
+                                                    base::UTF8ToUTF16(detail),
+                                                    base::UTF8ToUTF16(symbol),
+                                                    can_inspect != 0};
+          });
+      return result;
+    }
     if (!page_action_presentation_)
       return std::nullopt;
     int32_t percent = 0;
@@ -2598,7 +2672,11 @@ class Desktop::SwiftWorkspace {
     if (!title)
       return std::nullopt;
     return DesktopPageActionPresentation{base::UTF8ToUTF16(title.get()),
-                                         percent, insecure != 0};
+                                         percent,
+                                         insecure != 0,
+                                         {},
+                                         {},
+                                         has_certificate};
   }
 
   bool SupportsHistory() const {
@@ -5401,6 +5479,9 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_dispose_string) dispose_ = nullptr;
   decltype(&aven_core_page_action_presentation) page_action_presentation_ =
       nullptr;
+  decltype(&aven_core_visit_page_action_presentation)
+      visit_page_action_presentation_ = nullptr;
+  decltype(&aven_core_display_address) display_address_ = nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
   decltype(&aven_core_workspace_pinned_return_url) pinned_return_url_ = nullptr;
   decltype(&aven_core_regular_window_open) open_regular_ = nullptr;
@@ -5855,6 +5936,7 @@ void DesktopParts::NativeRegularReady(uint64_t generation, bool ready) {
     return;
   }
   found->second.published = true;
+  WakeExternal();
   if (found->second.restored) {
     RestoreNextRegularWindow();
     return;
@@ -6539,7 +6621,14 @@ Desktop::ExternalLinkProgress Desktop::TryOpenExternalLink(
         !CanSwitchSpace())
       return ExternalLinkProgress::kWaiting;
     if (!RegularWindowHasForeground()) {
-      ActivateRegularWindow();
+      // Request foreground once. Recheck the owner, draft and destination on
+      // the next drain, even when restoration activated the HWND synchronously.
+      if (!std::exchange(request->activation_requested, true)) {
+        auto wake = ExternalLinkWake();
+        ActivateExternalWindow();
+        if (wake)
+          wake.Run();
+      }
       return ExternalLinkProgress::kWaiting;
     }
   }
@@ -6626,6 +6715,12 @@ bool Desktop::ShowWindowlessExternalGlance(const GURL&,
 
 bool Desktop::OwnsExternalActivation() const {
   return RegularWindowHasForeground();
+}
+bool Desktop::CanActivateExternalWindow() const {
+  return !closing_;
+}
+void Desktop::ActivateExternalWindow() {
+  ActivateRegularWindow();
 }
 bool Desktop::CanReceiveExternalLinks() const {
   return CanTraversePageFocus();
@@ -11530,6 +11625,7 @@ bool DesktopParts::DetachRegularTab(
               if (found != parts->regular_windows_.end() &&
                   found->second.window == target) {
                 found->second.published = true;
+                parts->WakeExternal();
                 target->PresentPreparedRegularTab();
                 if (parts && destination)
                   parts->SaveRegularLayout(*target);
@@ -12589,7 +12685,21 @@ std::optional<int32_t> Desktop::RegularPageHost(
     if (owner->RegularWindowHasForeground())
       focused = static_cast<int32_t>(i);
   }
-  return swift_workspace_->RegularPageHost(tab, children, visible, focused);
+  const auto host =
+      swift_workspace_->RegularPageHost(tab, children, visible, focused);
+#if BUILDFLAG(IS_WIN)
+  // A parked primary cannot hand off a live page. Resolve a shared selection
+  // against its children before creating the page, even while the primary
+  // still has foreground during startup. Keep primary-only pages reserved.
+  if (host == 0 && parts_ && parts_->PrimaryIsOrWillBeParked()) {
+    visible.front() = 0;
+    const auto child =
+        swift_workspace_->RegularPageHost(tab, children, visible, focused);
+    if (visible_only || child != -1)
+      return child;
+  }
+#endif
+  return host;
 }
 
 bool Desktop::OwnsTab(std::string_view id) const {
@@ -16984,7 +17094,15 @@ Desktop* Desktop::ApplicationPrimaryOwner() const {
 }
 
 std::u16string Desktop::AddressLabel(const GURL& url) const {
-  if (GetShowFullURL().value_or(false) && IsPageURL(url))
+  if (!url.is_valid())
+    return u"Search or Enter URL…";
+  const bool full = GetShowFullURL().value_or(false);
+  if (swift_workspace_) {
+    if (const auto label = swift_workspace_->DisplayAddress(url, full))
+      return *label;
+  }
+  // Compatibility for older libraries and URLs Foundation cannot represent.
+  if ((full || !url.has_host()) && !url.has_username() && !url.has_password())
     return base::UTF8ToUTF16(url.spec());
   return url.has_host() ? base::UTF8ToUTF16(url.host())
                         : u"Search or Enter URL…";
@@ -17373,10 +17491,11 @@ bool Desktop::SupportsPageActionPresentation() const {
 std::optional<DesktopPageActionPresentation> Desktop::PresentPageActions(
     const GURL& url,
     int32_t security,
-    double zoom_factor) const {
-  return swift_workspace_
-             ? swift_workspace_->PresentPageActions(url, security, zoom_factor)
-             : std::nullopt;
+    double zoom_factor,
+    bool has_certificate) const {
+  return swift_workspace_ ? swift_workspace_->PresentPageActions(
+                                url, security, zoom_factor, has_certificate)
+                          : std::nullopt;
 }
 
 bool Desktop::SetSidebarVisible(bool visible) {

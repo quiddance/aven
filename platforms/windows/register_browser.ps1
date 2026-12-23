@@ -7,18 +7,26 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Browser registration requires Windows.' }
 $app = (Resolve-Path -LiteralPath $AppDirectory).Path
-$executable = Join-Path $app 'chrome.exe'
+$executable = Join-Path $app 'Aven.exe'
+$appId = 'Quiddance.Aven'
+if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
+    $executable = Join-Path $app 'chrome.exe'
+    $appId = ''
+}
 $icon = Join-Path $app 'Aven.ico'
 foreach ($path in @($executable, $icon)) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed Aven file: $path" }
 }
-$data = [IO.Path]::GetFullPath($UserDataDirectory)
+$data = [IO.Path]::GetFullPath($UserDataDirectory).TrimEnd('\')
+if ($data.Equals([IO.Path]::GetPathRoot($data).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Choose a user data directory below the drive or share root.'
+}
 if (!$data -or $data.Contains('"') -or $app.Contains('"') -or
     $data.Equals($app, [StringComparison]::OrdinalIgnoreCase) -or
     $data.StartsWith($app.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Browser user data must be outside the installed app directory.'
 }
-$command = '"' + $executable + '" --aven-desktop --aven-desktop-swift --aven-winui-island --user-data-dir="' + $data + '" "%1"'
+$command = '"' + $executable + '" --aven-desktop --aven-desktop-swift --aven-winui-island --user-data-dir="' + $data + '" -- "%1"'
 $capabilities = 'Software\Aven\BrowserCapabilities'
 $progId = 'Software\Classes\AvenURL'
 # Microsoft Default Programs registration; no UserChoice or protocol default
@@ -27,6 +35,7 @@ $entries = @(
     @{key=$progId; name=''; value='Aven web link'},
     @{key=$progId; name='URL Protocol'; value=''},
     @{key=($progId + '\Application'); name='ApplicationName'; value='Aven'},
+    @{key=$progId; name='AppUserModelID'; value=$appId},
     @{key=($progId + '\DefaultIcon'); name=''; value=('"' + $icon + '",0')},
     @{key=($progId + '\shell\open\command'); name=''; value=$command},
     @{key=$capabilities; name='ApplicationName'; value='Aven'},

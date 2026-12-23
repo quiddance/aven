@@ -19,7 +19,14 @@ final class TabDragSession: ObservableObject {
         case insertion(space: UUID, placement: AvenKit.TabPlacement, before: UUID?, groupWith: UUID?)
     }
     struct Destination {
-        let frame: CGRect
+        let hitFrame: CGRect
+        let origin: TabListOrigin?
+        let viewport: CGRect?
+
+        @MainActor var frame: CGRect {
+            let rect = origin?.global(hitFrame) ?? hitFrame
+            return viewport.map { rect.intersection($0) } ?? rect
+        }
         let priority: Int
         let isSidebar: Bool
         let accepts: ((UUID, CGPoint) -> Bool)?
@@ -50,7 +57,8 @@ final class TabDragSession: ObservableObject {
     @Published private(set) var finishing = false
     var hapticFeedback: (() -> Void)?
     private var lastCue: DropCue?
-    private(set) var destinations: [UUID: Destination] = [:]
+    private var registered: [UUID: Destination] = [:]
+    var destinations: [UUID: Destination] { registered.filter { !$0.value.frame.isEmpty } }
     private var escapeMonitor: Any?
     private var cancelled = false
     weak var windowDrag: TabWindowDrag?
@@ -58,18 +66,20 @@ final class TabDragSession: ObservableObject {
 
     func register(
         _ id: UUID, frame: CGRect, priority: Int, isSidebar: Bool = false, essentialWidth: CGFloat? = nil,
+        origin: TabListOrigin? = nil, viewport: CGRect? = nil,
         accepts: ((UUID, CGPoint) -> Bool)? = nil,
         split: ((UUID, CGPoint) -> SplitDropPreview?)? = nil,
         insertion: ((UUID, CGPoint) -> CGRect?)? = nil, cue: ((UUID, CGPoint) -> DropCue?)? = nil,
         receive: @escaping (UUID, CGPoint) -> Void
     ) {
-        destinations[id] = Destination(
-            frame: frame, priority: priority, isSidebar: isSidebar, accepts: accepts, split: split,
+        registered[id] = Destination(
+            hitFrame: frame, origin: origin, viewport: viewport, priority: priority, isSidebar: isSidebar,
+            accepts: accepts, split: split,
             essentialWidth: essentialWidth, insertion: insertion, cue: cue,
             receive: receive)
         updateTarget()
     }
-    func remove(_ id: UUID) { destinations.removeValue(forKey: id); updateTarget() }
+    func remove(_ id: UUID) { registered.removeValue(forKey: id); updateTarget() }
     var imageOrigin: CGPoint {
         if let size = splitPreview?.frame.size {
             return CGPoint(x: location.x - size.width / 2, y: location.y - min(18, size.height / 2))
@@ -132,8 +142,9 @@ final class TabDragSession: ObservableObject {
         return CGPoint(x: local.x, y: root.isFlipped ? local.y : root.bounds.height - local.y)
     }
 
-    private func updateTarget() {
+    fileprivate func updateTarget() {
         guard tabID != nil, !finishing else { return }
+        let destinations = registered
         let overSidebar = destinations.values.contains { $0.isSidebar && $0.frame.contains(location) }
         let next = tabID.flatMap { tab in
             destinations.filter { _, destination in
@@ -179,7 +190,8 @@ final class TabDragSession: ObservableObject {
             return
         }
         guard let tab = tabID, let destination = targetID.flatMap({ destinations[$0] }) else { reset(); return }
-        let point = location
+        let released = location
+        let releaseOrigin = destination.origin?.point ?? .zero
         let detach = isSplitSource && destination.split == nil
         let split = splitPreview
         let row = sidebarSplit
@@ -188,6 +200,10 @@ final class TabDragSession: ObservableObject {
         // Hide the drag image, retaining the insertion preview until the model catches up.
         DispatchQueue.main.async {
             guard self.finishing else { return }
+            // Preserve the release point in the row's coordinates even if
+            // momentum moves the document before the queued model update.
+            let origin = destination.origin?.point ?? .zero
+            let point = CGPoint(x: released.x + origin.x - releaseOrigin.x, y: released.y + origin.y - releaseOrigin.y)
             guard destination.accepts?(tab, point) ?? true else { self.reset(); return }
             var transaction = Transaction(); transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -245,6 +261,44 @@ final class TabDragSession: ObservableObject {
     }
 }
 
+// Rows keep their document coordinates while the list scrolls. Read the
+// current translation at the point of use, including for cross-window drops.
+@MainActor
+final class TabListOrigin {
+    let id = UUID()
+    var point = CGPoint.zero
+
+    func global(_ frame: CGRect) -> CGRect {
+        frame.offsetBy(dx: point.x, dy: point.y)
+    }
+}
+
+private struct TabListOriginKey: EnvironmentKey { static let defaultValue: TabListOrigin? = nil }
+
+extension EnvironmentValues {
+    var tabListOrigin: TabListOrigin? {
+        get { self[TabListOriginKey.self] }
+        set { self[TabListOriginKey.self] = newValue }
+    }
+}
+
+struct TabListGeometry: ViewModifier {
+    @EnvironmentObject private var drag: TabDragSession
+    @State private var origin = TabListOrigin()
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: origin.id)
+            .environment(\.tabListOrigin, origin)
+            .onGeometryChange(for: CGPoint.self) {
+                $0.frame(in: .global).origin
+            } action: { point in
+                origin.point = point
+                drag.updateTarget()
+            }
+    }
+}
+
 private struct TabDropBounds: EnvironmentKey { static let defaultValue: CGRect? = nil }
 extension EnvironmentValues {
     var tabDropBounds: CGRect? {
@@ -260,16 +314,22 @@ struct TabDragSource: ViewModifier {
     var mutesSource = true
     var resolveSource: ((CGPoint, CGRect) -> (id: UUID, selection: [UUID], fromSplit: Bool))?
     @EnvironmentObject private var drag: TabDragSession
-    @State private var frame = CGRect.zero
+    @Environment(\.sidebarDropEnabled) private var dropEnabled
+    @Environment(\.tabListOrigin) private var origin
+    private var frame: CGRect { origin?.global(sourceFrame.rect) ?? sourceFrame.rect }
+    // Keep measurement writes out of SwiftUI state updates. Only a gesture reads this value.
+    private final class SourceFrame { var rect = CGRect.zero }
+    @State private var sourceFrame = SourceFrame()
     func body(content: Content) -> some View {
-        content.opacity(enabled && mutesSource && drag.contains(id) ? 0.35 : 1)
+        let tracksFrame = dropEnabled
+        let list = origin?.id
+        return content.opacity(enabled && mutesSource && drag.contains(id) ? 0.35 : 1)
             .accessibilityHidden(mutesSource && drag.contains(id))
-            .background(
-                GeometryReader { geometry in
-                    let bounds = geometry.frame(in: .global)
-                    Color.clear.onAppear { frame = bounds }.onChange(of: bounds) { frame = $0 }
-                }
-            )
+            .onGeometryChange(for: CGRect.self) { geometry in
+                tracksFrame ? geometry.frame(in: list.map { .named($0) } ?? .global) : .zero
+            } action: {
+                sourceFrame.rect = $0
+            }
             .highPriorityGesture(
                 DragGesture(minimumDistance: 5, coordinateSpace: .global)
                     .onChanged(update)
@@ -277,7 +337,7 @@ struct TabDragSource: ViewModifier {
                         guard drag.tabID == source(value).id else { return }
                         update(value)
                         drag.finish()
-                    }, including: enabled ? .all : .none)
+                    }, including: enabled && dropEnabled ? .all : .none)
     }
 
     private func update(_ value: DragGesture.Value) {
@@ -306,7 +366,7 @@ private struct TabDragImageLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geometry in
-            if !drag.finishing, !drag.outsideWindow, let id = drag.tabID, let tab = store.tab(id) {
+            if !drag.finishing, !drag.outsideWindow, let id = drag.tabID, let tab = store.tabForDisplay(id) {
                 let tile = drag.splitPreview?.frame.size
                 let joining = drag.sidebarSplit != nil
                 let size =

@@ -1489,19 +1489,18 @@ function Invoke-PinnedFeatureWitness {
                     Feature-Navigate ($script:seed.origin+'/feature-page')
                 }
                 $null=Wait-For 'actual HTTP passive insecure address' {
-                    Feature-One $(if($kind -ceq 'private'){'Not secure, '+$script:seed.origin+'/feature-page'}else{'Not secure, 127.0.0.1'}) $featureButton
+                    Feature-One 'Not secure, 127.0.0.1' $featureButton
                 }
                 $feature.phase='security-'+$kind+'-https'
                 $feature.https_verification='not_established'
                 Feature-Navigate $SecurityHttpsUrl
                 $trustedHost=([Uri]$SecurityHttpsUrl).Host
-                $secureName=if($kind -ceq 'private'){([Uri]$SecurityHttpsUrl).AbsoluteUri}else{$trustedHost}
                 $secure=Wait-For 'normally verified HTTPS address without insecure warning' {
-                    $address=Feature-One $secureName $featureButton
+                    $address=Feature-One $trustedHost $featureButton
                     $reload=Feature-One 'Reload' $featureButton
                     if($address -and $reload -and $reload.Current.IsEnabled -and !(Feature-One 'Stop Loading' $featureButton)){$address}
                 } -TimeoutSeconds 45
-                Feature-Require ($secure.Current.HelpText -ceq 'Open Location (Ctrl+L)') 'HTTPS did not establish the ordinary secure address presentation.'
+                Feature-Require ($secure.Current.HelpText -ceq 'Open Location' -and $secure.Current.AcceleratorKey -ceq 'Ctrl+L') 'HTTPS did not establish the ordinary secure address presentation.'
                 # A plain address alone could also be a DNS error; require the independently checked endpoint's real content.
                 $null=Wait-For 'the endpoint-specific expected text in the real loaded HTTPS document' {
                     foreach($viewport in [AvenPinnedInput]::ChromiumChildren($featureOwner,$featurePid)) {
@@ -1514,6 +1513,24 @@ function Invoke-PinnedFeatureWitness {
                     }
                 } -TimeoutSeconds 45
                 $feature.https_verification='normally_loaded'
+                $actions=Wait-For 'available HTTPS Page Actions' {
+                    $button=Feature-One 'Page Actions' $featureButton
+                    if($button -and $button.Current.IsEnabled){$button}
+                }
+                Feature-Click $actions
+                $status=Wait-For 'secure status with certificate inspection in the header' {
+                    $item=Feature-One 'Connection is secure' $featureButton
+                    if($item -and $item.Current.IsEnabled -and $item.Current.IsKeyboardFocusable -and
+                        $item.Current.HelpText -clike '*encrypted*View Certificate*'){$item}
+                }
+                $close=Feature-One 'Close Page Actions' $featureButton
+                Feature-Require ($close -and $status.Current.BoundingRectangle.Right -le $close.Current.BoundingRectangle.Left -and
+                    $status.Current.BoundingRectangle.Top -lt $close.Current.BoundingRectangle.Bottom -and
+                    $status.Current.BoundingRectangle.Bottom -gt $close.Current.BoundingRectangle.Top) 'Inspection is outside the header.'
+                Feature-Key Escape
+                $null=Wait-For 'Escape dismisses without inspecting a certificate' {
+                    !(Feature-One 'Close Page Actions' $featureButton) -and [AvenPinnedInput]::GetForegroundWindow() -eq $featureOwner
+                }
                 Feature-Key ControlL
                 $verifiedLocation=Feature-Command
                 Feature-Require ((Field-Value $verifiedLocation) -ceq ([Uri]$SecurityHttpsUrl).AbsoluteUri) 'The normally loaded HTTPS destination differs from the explicit final endpoint.'
@@ -1521,7 +1538,7 @@ function Invoke-PinnedFeatureWitness {
                 $feature.phase='security-'+$kind+'-expired-interstitial'
                 Feature-Navigate $script:seed.expired_url
                 $warning=Wait-For 'actual expired TLS interstitial keeps passive insecure address' {
-                    Feature-One $(if($kind -ceq 'private'){'Not secure, '+$script:seed.expired_url}else{'Not secure, 127.0.0.1'}) $featureButton
+                    Feature-One 'Not secure, 127.0.0.1' $featureButton
                 } -TimeoutSeconds 45
                 $interstitial=Wait-For 'real certificate interstitial without proceeding' { @(foreach($viewport in [AvenPinnedInput]::ChromiumChildren($featureOwner,$featurePid)) {
                     if([AvenPinnedInput]::GetParent($viewport) -eq $featureOwner) {
@@ -1530,10 +1547,8 @@ function Invoke-PinnedFeatureWitness {
                     }
                 }) } -TimeoutSeconds 45
                 Feature-Require (@($interstitial).Count -eq 1) 'No real certificate interstitial was exposed; security state remains unverified.'
-                if($kind -ceq 'primary') {
-                    $actions=Feature-One 'Page Actions' $featureButton
-                    Feature-Require ($actions -and !$actions.Current.IsEnabled) 'The interstitial exposed actionable Page Actions.'
-                }
+                $actions=Feature-One 'Page Actions' $featureButton
+                Feature-Require ($actions -and !$actions.Current.IsEnabled) 'The interstitial exposed actionable Page Actions.'
                 Feature-Require (@((Fixture-State).tls_requests).Count -eq 0) 'The expired TLS endpoint received HTTP despite certificate refusal.'
                 Feature-Capture ('security-'+$kind)
                 $feature.security.Add(@{owner=$kind; https=$SecurityHttpsUrl; expected_visible_text=$SecurityHttpsExpectedText; expired=$script:seed.expired_url;
