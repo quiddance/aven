@@ -879,10 +879,9 @@ class AvenView {
 
   bool ShowToast(const wchar_t* message,
                  PinnedToastSymbol symbol,
-                 std::function<void()> activate = {}) {
+                 ToastTabAction tab = {}) {
     try {
-      return toast_.Show(root_.XamlRoot(), message, symbol,
-                         std::move(activate));
+      return toast_.Show(root_.XamlRoot(), message, symbol, std::move(tab));
     } catch (const hresult_error& error) {
       toast_.Close();
       OutputDebugStringW(error.message().c_str());
@@ -1042,6 +1041,22 @@ class AvenView {
                                     /*allow_current_media_preview=*/false,
                                     /*allow_current_page_actions=*/false,
                                     /*allow_reader=*/opening_page_actions);
+  }
+
+  bool CanActivateToastTab() const {
+    if (!library_.open() || library_.media_open())
+      return CanUsePageHistory();
+    return library_.CanSwipeBack() && !command_bar_.composing() &&
+           !spaces_.InlineTabRenameActive() && !GetCapture() &&
+           BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
+                                    /*allow_current_quick_view=*/false,
+                                    /*allow_current_folder=*/false,
+                                    /*allow_current_command=*/false,
+                                    /*allow_current_media_preview=*/false,
+                                    /*allow_current_page_actions=*/false,
+                                    /*allow_reader=*/false,
+                                    /*allow_current_find=*/false,
+                                    /*allow_current_library=*/true);
   }
 
   bool CanPresentRegularPages() const {
@@ -1792,6 +1807,7 @@ class AvenView {
         profile_count, protection, result, status);
     if (updated) {
       const auto locked = library_.LockedSpaces();
+      toast_.RetireLocked(locked);
       spaces_.CheckSwipeProtection(locked);
       space_picker_.SetSpaceProtection(library_.ProtectedSpaces(), locked);
       LayoutPage();
@@ -2661,6 +2677,7 @@ class AvenView {
                            std::span<const PinnedSidebarTarget> targets,
                            void* context,
                            PinnedSidebarDispatch dispatch) {
+    toast_.UpdateTargets(rows, targets);
     SidebarSpaces::PinnedAction send;
     const bool was_pinned = spaces_.pinned();
     if (dispatch) {
@@ -4120,14 +4137,15 @@ class AvenView {
                                 bool allow_current_media_preview = false,
                                 bool allow_current_page_actions = false,
                                 bool allow_reader = false,
-                                bool allow_current_find = false) const {
+                                bool allow_current_find = false,
+                                bool allow_current_library = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
     if (!root || (command_bar_.presented() && !command_popup) ||
         HasCompetingCommandSurface(allow_current_quick_view) ||
         recent_tabs_.open() ||
-        (library_.blocks_page() &&
+        (library_.blocks_page() && !allow_current_library &&
          !(allow_current_media_preview && library_.media_open())) ||
         (!allow_current_page_actions && page_actions_.open()) ||
         (!allow_current_folder && spaces_.FolderEditing())) {

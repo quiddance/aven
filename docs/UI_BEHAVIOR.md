@@ -2379,7 +2379,7 @@ Escape dismisses unless the native text view is composing. Losing key dismisses.
 
 ### Toast notifications
 
-On macOS, ordinary HTTP(S) connection failures—DNS, offline, timeout, refused/reset/closed connection, changed network, unreachable address and empty response—use Aven's bundled error document in the owning tab. It shows the host, a short explanation, Reload when Chromium allows it, and collapsed Technical details containing the real error code. The page uses system typography, adaptive light/dark system colors, a restrained 480-CSS-pixel content column that fits small viewports, semantic heading/button/disclosure controls and visible keyboard focus. It has no decorative animation or external resources. Reload uses Chromium's native error-page controller and keeps the failed URL/history; successful navigation restores normal content. DNS probe updates refresh the diagnostic text and can explain an offline result. Only the host is shown; paths, queries and credentials are not repeated in the document. Failed POSTs, subframes, alternate/web-app pages, HTTP status documents, certificate/security and policy failures retain Chromium's existing behavior and decisions. This change applies to the macOS client; other platforms keep their existing pages. Regular/split tabs, Quick View and Glance do not repeat `net::` diagnostics in a top banner. The underlying failure state remains available for loading, preview and diagnostic logic. Aven-originated failures without a Chromium error document, such as a stopped renderer or refused address, retain their existing notices. Successful navigation clears failure state as before. Removing the duplicate adds no focus target, accessibility announcement or animation; ordinary bottom toasts and their reduced-motion behavior remain unchanged. Other platforms are unchanged.
+On macOS and Windows, ordinary HTTP(S) connection failures—DNS, offline, timeout, refused/reset/closed connection, changed network, unreachable address and empty response—use Aven's bundled error document in the owning tab. It shows the host, a short explanation, Reload when Chromium allows it, and collapsed Technical details containing the real error code. The page uses system typography, adaptive light/dark system colors, a restrained 480-CSS-pixel content column that fits small viewports, semantic heading/button/disclosure controls and visible keyboard focus. It has no decorative animation or external resources. Reload uses Chromium's native error-page controller and keeps the failed URL/history; successful navigation restores normal content. DNS probe updates refresh the diagnostic text and can explain an offline result. Only the host is shown; paths, queries and credentials are not repeated in the document. Failed POSTs, subframes, alternate/web-app pages, HTTP status documents, certificate/security and policy failures retain Chromium's existing behavior and decisions. Regular/split tabs, Quick View and Glance do not repeat `net::` diagnostics in a top banner. The underlying failure state remains available for loading, preview and diagnostic logic. Aven-originated failures without a Chromium error document, such as a stopped renderer or refused address, retain their existing notices. Successful navigation clears failure state as before. Removing the duplicate adds no focus target, accessibility announcement or animation; ordinary bottom toasts are independent of the document. Linux keeps its existing pages.
 
 Implementation/provenance (6 December 2026): the user's screenshot of `net::ERR_NAME_NOT_RESOLVED` above Chromium's DNS error page, Aven's own `PageDelegate::DidFinishNavigation` and existing three page hosts. The shared [page failure presentation](../platforms/macos/Sources/AvenUI/PageHost.swift) filters only Chromium's `net::` diagnostic prefix; [page/Quick View rendering checks](../platforms/macos/Tests/AvenUITests/PageLoadingIndicatorTests.swift) cover both duplicate suppression and retained human-readable notices. The three focused AppKit rendering tests pass, including normal loading/completion, duplicate network-notice suppression, retained ordinary failures and loading-indicator contrast/input checks; the release UI builds and scoped SwiftLint passes. Formatting passes for PageHost, SplitBoard and the test; pre-existing QuickView/Glance formatting findings remain outside this change. Glance uses the same filter but has not had a separate live failure test. The follow-up custom document is independently authored from DESIGN.md and Nick’s explicit request, using licensed Chromium `NetErrorHelper`, `LocalizedError::PageState`, and `NetErrorPageController` at commit `6449d9f9a6a906edff724b7b220199b3fde4615c` (6 December 2026). [Error document](../platforms/macos/chromium/embedder/aven_error_page.h) · [Renderer fixture](../platforms/macos/Sources/AvenUI/EngineSmoke.swift). The signed renderer checks pass in light and dark appearances: connection and DNS documents, keyboard Reload recovering the same URL, Technical details, and unchanged certificate rejection with no request reaching the untrusted endpoint. Actual renderer captures were reviewed; these checks and the combined extension regression are recorded under `.local/macos-error-page/`. The combined build is installed and its visible native window verified after a normal restart with the existing profile/workspace preserved and the previous build retained as rollback (`installed-check.json`). The English copy is not yet localized; other network variants use the same reviewed dispatch but were not individually forced in the renderer. Earlier duplicate-banner receipts remain under `.local/macos-page-errors/`. No DNS configuration or website behavior is changed and no third-party implementation research was used.
 
@@ -2425,6 +2425,103 @@ Verification is limited to actual-source host checks with controlled WinUI, time
 
 Implementation/provenance: Nick’s explicit Aven requirements in this chat on 7 December; Aven’s own Windows toast, sidebar button style, registered-owner callbacks and shared tab-creation/selection paths. No third-party implementation research was used. [Toast](../platforms/windows/WinUI/Toast.h), [WinUI owner](../platforms/windows/WinUI/window.cpp), [native route](../platforms/windows/chromium/window.cc) and [shared creation hooks](../platforms/desktop/chromium/desktop.cc) carry the change; optional export `AvenShowPinnedTabToast1` is ordinal 104 and preserves the informational export and existing ordinals. Older UI pairs fall back to informational feedback. Other clients retain their existing presentation through the default no-op shared hook. The [actual-source activation test](../platforms/windows/Tests/toast_tab_test.py) covers exact selection and closed/moved/changed-Space/retired/modal refusals under ASan/UBSan. Build, runtime and retention evidence is recorded in `.local/windows-action-toast/` and `.local/windows-e2e/windows-action-toast/`; Fresh host-built Windows ARM64 Native `E0B2948D…` / WinUI `A0F00B8C…` passed five Windows interaction checks: content-fitting short/long cards with visual capture review; physical Ctrl-click followed by pointer activation of the created-tab toast; dismissal without selection; returning to the exact duplicate using focused-button Space; and expiry pause while focused. Keyboard focus was directed through accessibility for this test, so it does not establish full renderer-to-toast Tab traversal. The first harness attempt incorrectly expected Duplicate to stay in the background; the existing Core intentionally selects the copy, and the corrected check preserves that behavior. The disposable browser quit with exit 0 and its server was retired. Personal Aven then quit normally and relaunched as PID 11472 with both new loaded DLL hashes, unchanged Core/repository, 1,249 unchanged package files and foreground verified. The confirmed Native `07679454…` / UI `CCC95FA1…` pair is retained as rollback; the obsolete Native449 backup was retired. Focused native tests, export/ARM64 checks, Ruff, supported-path lint and whitespace checks pass. Changed C++ ranges were formatted; the repository wrapper rejects WinUI paths and the whole shared Desktop format check reports pre-existing unrelated violations, which were left untouched. These are regular Windows changes; private/auxiliary toast actions, physical hardware, screen-reader delivery and live multiwindow/Space-change coverage are not qualified here.
 
+
+**Windows notifications and connection failures, 24 December 2026 (QUI-163).**
+This revision supersedes the earlier Windows timing and tab-action notes above.
+One card remains at the bottom of the page interval. Showing it takes no focus.
+Hovering or focusing either button pauses dismissal, including while a replacement
+is under the pointer. Leaving both starts a fresh three seconds. The card eases
+out over 180 ms on entry and exit with opacity and eight DIP of travel. With
+Windows animations disabled it requests a 100 ms fade with no travel. The
+platform can suppress animation. Each new identity requests one accessibility
+notification, using the current message and the existing warning priority for
+profile warnings. A missing automation peer leaves the card usable.
+
+Click the icon or text of **Opened tab in background**, or use Tab and
+Enter/Space on **Switch to new tab**, to reveal the exact tab in the same
+window and Space. A settled Library takeover, including Manage Spaces, closes
+before selection. The owner and tab are checked again after closing. A tab
+waiting for its assigned profile remains selectable through sidebar refreshes
+as long as the owner, Space and profile still allow access.
+A composition, modal form, drag, competing popup or inaccessible target prevents
+that handoff. A split pane follows its tab ID across layout changes. Duplicate
+retains its existing immediate selection and switch action. The separate
+**Dismiss notification** button, expiry and dismissal during replacement
+never select a tab. Holding a pointer or Space press on either button across
+replacement and releasing it has no effect on the new notification. Replacement,
+target removal or transfer, Space change or lock, and owner retirement invalidate
+old actions. Copy, file, media and profile
+feedback remain informational, including private-window link copies.
+
+The Windows renderer uses the same bundled [error document](../platforms/macos/chromium/embedder/aven_error_page.h)
+as macOS. Reload acts through the failed document's controller, including
+inside a split, Quick View or Glance. A successful navigation replaces the
+document without an extra animation. Security interstitials retain Chromium's
+own controls.
+
+Glance shows a permitted HTTP or HTTPS failure in the existing page area.
+The user can return focus to that same live document from the address field
+and use Tab to reach **Reload** when available or **Technical details**.
+The failed document cannot grant permissions or open in a Space. The lock,
+owner, profile, prompt and pending-navigation checks still apply. Quick View
+retains its normal reveal and dismissal. A failed preview, including a
+private preview, cannot be promoted to a tab. If the renderer is unavailable,
+the window keeps a short status message. A visible error document needs no
+second explanation in the header.
+
+A passive modifier-hover thumbnail still blocks input and reports its existing
+unavailable state. It cannot host interactive recovery.
+
+If the first navigation into an assigned website profile fails before that
+profile change is acknowledged, a renderer reload would have a different
+navigation ID and could not retry it. On Windows the failed document replaces
+the ineligible button with text naming the current **Reload Page** shortcut.
+If the command is unbound, the text suggests reselecting the tab. Use the
+shortcut with the failed tab selected, or reselect the tab to retry. Both use
+the existing owner-checked retry. The text takes no focus and adds no motion.
+A DNS update can change the explanation and code without restoring the button.
+
+The Windows-only adapter checks the pending navigation ID, original owner and
+live primary error document at commit and load. It skips POSTs, certificate
+and blocked requests, security interstitials and inaccessible pages. An
+isolated-world presentation update matches only the bundled error page and
+has no callback to the browser. This follows Chromium 159's
+`NetErrorHelper::ReloadFrame`, Aven's `TabState::DidStartNavigation`,
+`AcknowledgeProfileReplacement`, `ArmPendingWebNavigationRetry` and
+`ReloadPinnedSelectedPage`. The
+[pending profile test](../platforms/windows/Tests/pending_profile_error_test.py)
+uses the actual native guards and presentation code with controlled frame
+and DOM peers. It checks 24 cases, including a custom binding, no binding,
+owner transfer, cancellation, a replaced document, and an interstitial.
+The DNS fixture exercises the bundled update script. The initial Windows
+guest run verified recovery in an assigned profile and in a split.
+
+Provenance and checks on 24 December 2026. [QUI-163](https://linear.app/quiddance/issue/QUI-163),
+Aven's [recovered toast changes](https://github.com/quiddance/aven/commit/55f104f42607b248e7a13844a76483db264bcaa5),
+and Aven at `7d8f755c` provided the requirements and source, including macOS
+`ToastView.swift`, `AvenStore.activateToast`, `PageHost.swift` and
+`native-ui.patch`. [WinUI toast](../platforms/windows/WinUI/Toast.h),
+[AvenView](../platforms/windows/WinUI/AvenView.h), [native owner](../platforms/windows/chromium/window.cc)
+and [shared desktop](../platforms/desktop/chromium/desktop.cc) retain the existing
+selection and access checks. The [renderer hook](../platforms/windows/chromium/network_error_page.patch)
+passed an application check against Chromium 159 at `d5259508ce27`. The
+[toast tests](../platforms/windows/Tests/toast_tab_test.py) and
+[document tests](../platforms/windows/Tests/network_error_page_test.py)
+passed with controlled host peers under ASan/UBSan. They cover replacement
+while hovered or pressed, stale clicks and expiry, Library including Manage
+Spaces, delayed profile loads, locked and moved targets, offline, timeout,
+DNS, Reload eligibility and excluded errors.
+
+The initial Windows guest run reproduced an empty Glance viewport twice on
+a dropped loopback connection. [Glance](../platforms/windows/WinUI/GlanceWindow.h)
+uses the displayed page flag to reveal the viewport. The native owner now
+checks failed documents separately from publication. The
+[private preview adapter](../platforms/windows/chromium/pinned_private_quick_view.h)
+also checks the live frame before offering or accepting promotion.
+The [Glance and Quick View test](../platforms/windows/Tests/glance_error_page_test.py)
+exercises error visibility, renderer fallback, 20 refusals and a return to
+normal readiness under ASan/UBSan. The revised guest viewport, preview retry,
+physical input, Narrator and motion still require separate verification.
 
 ## Browser-owned and operating-system surfaces
 

@@ -517,10 +517,14 @@ struct WindowsWindow::PinnedGlanceController:std::enable_shared_from_this<Pinned
     Frame document;
     int url,title,navigation;
   };
-  bool presentable=true;
+  bool presentable=true,failed=false;
   int title=1;
   std::optional<Document> PresentableDocument()const{
     if(!presentable||access_parked_)return std::nullopt;
+    return Document{{page_.get()},{revision},1,title,1};
+  }
+  std::optional<Document> ErrorDocument()const{
+    if(!failed||access_parked_)return std::nullopt;
     return Document{{page_.get()},{revision},1,title,1};
   }
   std::optional<Document> ReadyDocument()const{
@@ -549,7 +553,7 @@ METHODS
 int main(){
   using Controller=WindowsWindow::PinnedGlanceController;
   auto* runner=base::SingleThreadTaskRunner::GetCurrentDefault();
-  for(int mode=0;mode<25;++mode){
+  for(int mode=0;mode<29;++mode){
     auto self=std::make_shared<Controller>();
     self->preview=mode==1;
     // A committed page can receive clicks and request permissions while
@@ -560,6 +564,11 @@ int main(){
       assert(painted&&!self->MatchesDocument(*painted));
     }
     if(mode==21)self->presentable=false;
+    if(mode>=25){
+      self->presentable=false;
+      self->failed=true;
+      assert(!self->ReadyDocument()&&self->ErrorDocument());
+    }
     foreground=owner;focus=site;hit=endpoint;capture=nullptr;transfers=0;
     assert(!self->PreTranslate({endpoint,WM_LBUTTONDOWN}));
     assert(!runner->task);
@@ -589,9 +598,12 @@ int main(){
       case 22:self->presentable=false;break;
       case 23:++self->title;break;
       case 24:self->PreTranslate({site,WM_LBUTTONDOWN});break;
+      case 26:++self->revision;break;
+      case 27:self->access_parked_=true;break;
+      case 28:self->failed=false;self->presentable=true;break;
     }
     runner->dispatch();
-    const bool accepted=mode<3||mode==18||mode==19;
+    const bool accepted=mode<3||mode==18||mode==19||mode==25;
     assert(transfers==accepted);
     if(accepted)assert(focus==endpoint);
   }

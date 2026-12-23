@@ -13,6 +13,21 @@
 
 namespace aven {
 
+// Both regular and private Quick View host the renderer independently of
+// promotion. Keep an accessible fallback only when it cannot show the failure.
+inline std::u16string PinnedQuickViewStatus(content::WebContents* page,
+                                            const std::u16string& status,
+                                            bool attached) {
+  if (!status.empty() || !page)
+    return status;
+  auto* frame = page->GetPrimaryMainFrame();
+  if (page->IsCrashed() || (frame && frame->IsErrorDocument() &&
+                            (!attached || !frame->IsRenderFrameLive() ||
+                             !page->GetRenderWidgetHostView())))
+    return u"This preview could not load the page.";
+  return {};
+}
+
 // The motion type is the regular client's existing 240 ms timeline. Keeping it
 // dependent here avoids moving or copying that shared implementation.
 template <typename Motion>
@@ -315,9 +330,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
       return;
     }
     if (!open() || checking_ || closing_ || !Current() || !page_ ||
-        page_->IsCrashed() || page_->IsLoading() ||
-        page_->GetController().GetPendingEntry() ||
-        !page_->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
+        !ReadyForPromotion(page_.get()) ||
         !callbacks_.permits.Run(page_->GetLastCommittedURL()) || !widget_ ||
         !web_)
       return;
@@ -681,15 +694,26 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
     if (notify && had_session)
       retired.Run();
   }
+  static bool ReadyForPromotion(content::WebContents* page) {
+    auto* frame = page->GetPrimaryMainFrame();
+    return frame && frame->IsRenderFrameLive() && !frame->IsErrorDocument() &&
+           !page->IsCrashed() && !page->IsLoading() &&
+           !page->GetController().GetPendingEntry() &&
+           page->IsDocumentOnLoadCompletedInPrimaryMainFrame();
+  }
   void Refresh() {
     auto* page = page_ ? page_.get() : adopting_page_.get();
-    if (open() && page)
-      ui_->private_quick_view->update(
-          context_, key_,
-          {base::as_wcstr(base::UTF8ToUTF16(page->GetVisibleURL().host())),
-           base::as_wcstr(error_),
-           !checking_ && !closing_ && !page->IsLoading() &&
-               page->IsDocumentOnLoadCompletedInPrimaryMainFrame()});
+    if (!open() || !page)
+      return;
+    const auto status =
+        PinnedQuickViewStatus(page, error_,
+                              widget_ && !widget_->IsClosed() && web_ &&
+                                  web_->web_contents() == page);
+    ui_->private_quick_view->update(
+        context_, key_,
+        {base::as_wcstr(base::UTF8ToUTF16(page->GetVisibleURL().host())),
+         base::as_wcstr(status),
+         !checking_ && !closing_ && ReadyForPromotion(page)});
   }
   using content::WebContentsObserver::BeforeUnloadFired;
   void BeforeUnloadFired(content::WebContents* page,

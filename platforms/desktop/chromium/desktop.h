@@ -696,6 +696,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual void DeviceCaptureChanged() {}
   virtual void ConfigureSitePermissionPage(content::WebContents*);
   virtual void ConfigureCredentialPage(content::WebContents*);
+  virtual void PresentPendingProfileError(content::RenderFrameHost*) {}
 #endif
   bool IsWorkspacePageAccessible(content::WebContents* page) const;
   SidebarFaviconData ManagerSidebarFavicon(const std::string& space,

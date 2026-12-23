@@ -8,7 +8,9 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
+#include <utility>
 
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
@@ -19,9 +21,33 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/pinned_sidebar_bridge.h"
+#include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
+
+struct ToastTabAction {
+  std::string space;
+  std::string tab;
+  std::function<void(const char*, const char*)> activate;
+
+  bool Available(std::span<const SidebarRowDisplay> rows,
+                 std::span<const PinnedSidebarTarget> targets) const {
+    if (!activate)
+      return true;
+    const auto key = PinnedSidebarToastID(tab);
+    return std::ranges::any_of(rows,
+                               [&](const auto& row) {
+                                 return row.kind == SidebarRowKind::kSpace &&
+                                        row.selected && row.id &&
+                                        space == row.id;
+                               }) &&
+           std::ranges::any_of(targets, [&](const auto& target) {
+             return target.ticket && target.id && key == target.id;
+           });
+  }
+};
 
 // One transient message owned by the regular view. The Popup escapes the
 // Island's Chromium aperture without taking focus when shown.
@@ -47,13 +73,7 @@ class Toast {
     body_.ColumnDefinitions().Append(icon_column);
     body_.ColumnDefinitions().Append(ColumnDefinition());
     body_.ColumnSpacing(10);
-    action_ = style.MakeButton(L"Switch to new tab");
-    action_.Padding({0, 0, 0, 0});
-    action_.MinWidth(0);
-    action_.MinHeight(24);
-    action_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    action_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-    action_.Content(body_);
+    action_ = MakeAction();
     row_.Children().Append(action_);
     icon_.FontFamily(SharedIconFont());
     icon_.FontSize(16);
@@ -73,25 +93,22 @@ class Toast {
         message_, Automation::Peers::AutomationLiveSetting::Polite);
     Grid::SetColumn(message_, 1);
     body_.Children().Append(message_);
-    dismiss_ = style.MakeButton(L"Dismiss notification", true);
-    dismiss_.Width(24);
-    dismiss_.Height(24);
-    dismiss_.IsTabStop(true);
-    dismiss_.Content(Glyph(L"\uE711", 10));
-    dismiss_.VerticalAlignment(VerticalAlignment::Center);
-    Grid::SetColumn(dismiss_, 1);
+    dismiss_ = MakeDismiss();
     row_.Children().Append(dismiss_);
     panel_.Child(row_);
     const auto focus_changed = [this, lifetime = std::weak_ptr<int>(lifetime_)](
                                    auto&&, auto&&) {
-      if (lifetime.expired())
+      if (lifetime.expired() || !identity_ || exiting_)
         return;
       StopExpiry();
-      panel_.DispatcherQueue().TryEnqueue([this, lifetime] {
-        if (!lifetime.expired() && identity_ && !hovered_ && !Focused() &&
-            !StartExpiry(identity_))
-          Close();
-      });
+      const auto identity = identity_;
+      const auto queue = panel_.DispatcherQueue();
+      if (!queue || !queue.TryEnqueue([this, lifetime, identity] {
+            if (!lifetime.expired() && identity == identity_ && !exiting_ &&
+                !hovered_ && !Focused() && !StartExpiry(identity))
+              Close();
+          }))
+        Close();
     };
     panel_.GotFocus(focus_changed);
     panel_.LostFocus(focus_changed);
@@ -100,15 +117,14 @@ class Toast {
           if (!lifetime.expired())
             Hover(true);
         });
-    panel_.PointerExited([this, lifetime = std::weak_ptr<int>(lifetime_)](
-                             auto&&,
-                             const Input::PointerRoutedEventArgs& args) {
-      if (lifetime.expired())
-        return;
-      const auto point = args.GetCurrentPoint(panel_).Position();
-      Hover(point.X >= 0 && point.Y >= 0 && point.X < panel_.ActualWidth() &&
-            point.Y < panel_.ActualHeight());
-    });
+    // A windowed popup can report its last inside position on exit.
+    // The panel's exit event itself ends the hover, including a fast jump
+    // from the toast directly into Chromium.
+    panel_.PointerExited(
+        [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!lifetime.expired())
+            Hover(false);
+        });
     panel_.SizeChanged(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (!lifetime.expired() && identity_)
@@ -168,43 +184,59 @@ class Toast {
     return popup_ && popup_.IsOpen() && child == panel_;
   }
 
+  void UpdateTargets(std::span<const SidebarRowDisplay> rows,
+                     std::span<const PinnedSidebarTarget> targets) {
+    if (!tab_.Available(rows, targets))
+      Close();
+  }
+
+  void RetireLocked(std::span<const std::string> locked) {
+    if (tab_.activate && std::ranges::find(locked, tab_.space) != locked.end())
+      Close();
+  }
+
   bool Show(const XamlRoot& root,
             const wchar_t* message,
             PinnedToastSymbol symbol,
-            std::function<void()> activate = {}) {
+            ToastTabAction tab = {}) {
     const auto glyph = Symbol(symbol);
     if (!root || !message || !*message || !glyph)
       return false;
     StopExpiry();
     StopTransition();
-    const bool appearing = !identity_;
+    action_click_.revoke();
+    dismiss_click_.revoke();
+    RetirePressedButtons();
+    const bool appearing = !identity_ || exiting_;
     if (appearing)
       hovered_ = false;
+    exiting_ = false;
+    panel_.IsHitTestVisible(true);
+    dismiss_.IsTabStop(true);
     identity_ = ++next_identity_;
     const auto identity = identity_;
     message_.Text(message);
     Name(message_, message);
     icon_.Glyph(glyph);
-    action_click_.revoke();
-    const bool actionable = static_cast<bool>(activate);
+    tab_ = std::move(tab);
+    const bool actionable = static_cast<bool>(tab_.activate);
     action_.IsHitTestVisible(actionable);
     action_.IsTabStop(actionable);
     Automation::AutomationProperties::SetAccessibilityView(
         action_, actionable ? Automation::Peers::AccessibilityView::Content
                             : Automation::Peers::AccessibilityView::Raw);
-    if (activate) {
+    if (actionable) {
       action_click_ = action_.Click(
           auto_revoke,
-          [this, identity, activate = std::move(activate),
-           lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
-            if (lifetime.expired() || identity != identity_)
+          [this, identity, lifetime = std::weak_ptr<int>(lifetime_)](auto&&,
+                                                                     auto&&) {
+            if (lifetime.expired() || identity != identity_ || exiting_)
               return;
-            const auto invoke = activate;
+            auto target = std::move(tab_);
             Close();
-            invoke();
+            target.activate(target.space.c_str(), target.tab.c_str());
           });
     }
-    dismiss_click_.revoke();
     dismiss_click_ = dismiss_.Click(
         auto_revoke, [this, identity, lifetime = std::weak_ptr<int>(lifetime_)](
                          auto&&, auto&&) {
@@ -226,16 +258,14 @@ class Toast {
       Close();
       return false;
     }
-    if (auto peer =
-            Automation::Peers::FrameworkElementAutomationPeer::FromElement(
-                message_))
-      peer.RaiseAutomationEvent(
-          Automation::Peers::AutomationEvents::LiveRegionChanged);
+    Announce(symbol);
     return true;
   }
 
   void Close() {
     identity_ = 0;
+    exiting_ = false;
+    tab_ = {};
     hovered_ = false;
     action_click_.revoke();
     StopExpiry();
@@ -249,6 +279,67 @@ class Toast {
   using Popup = Microsoft::UI::Xaml::Controls::Primitives::Popup;
   using Timer = Microsoft::UI::Dispatching::DispatcherQueueTimer;
   using Storyboard = Microsoft::UI::Xaml::Media::Animation::Storyboard;
+
+  Button MakeAction() const {
+    auto button = style_.MakeButton(L"Switch to new tab");
+    button.Padding({0, 0, 0, 0});
+    button.MinWidth(0);
+    button.MinHeight(24);
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    button.Content(body_);
+    return button;
+  }
+
+  Button MakeDismiss() const {
+    auto button = style_.MakeButton(L"Dismiss notification", true);
+    button.Width(24);
+    button.Height(24);
+    button.IsTabStop(true);
+    button.Content(Glyph(L"\uE711", 10));
+    button.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(button, 1);
+    return button;
+  }
+
+  void RetirePressedButtons() {
+    // A pointer or Space press can outlive the message. A release on the
+    // old control must never reach a new Click handler. Capture also covers
+    // a pointer temporarily outside the button, where IsPressed is false.
+    const auto held = [](const Button& button) {
+      const auto captures = button.PointerCaptures();
+      return button.IsPressed() || (captures && captures.Size());
+    };
+    if (held(action_)) {
+      action_.Content(nullptr);
+      action_ = MakeAction();
+      row_.Children().SetAt(0, action_);
+    }
+    if (held(dismiss_)) {
+      dismiss_ = MakeDismiss();
+      row_.Children().SetAt(1, dismiss_);
+    }
+  }
+
+  void Announce(PinnedToastSymbol symbol) {
+    using namespace Automation::Peers;
+    try {
+      auto peer = FrameworkElementAutomationPeer::FromElement(message_);
+      if (!peer)
+        peer = FrameworkElementAutomationPeer::CreatePeerForElement(message_);
+      if (!peer)
+        return;
+      const bool warning = symbol == PinnedToastSymbol::kProfileWarning;
+      peer.RaiseNotificationEvent(
+          warning ? AutomationNotificationKind::ActionAborted
+                  : AutomationNotificationKind::Other,
+          warning ? AutomationNotificationProcessing::ImportantAll
+                  : AutomationNotificationProcessing::CurrentThenMostRecent,
+          message_.Text(), warning ? L"Aven.ProfileWarning" : L"Aven.Feedback");
+    } catch (const hresult_error&) {
+      // An unavailable automation client cannot invalidate visible feedback.
+    }
+  }
 
   void EnsurePopup() {
     if (popup_)
@@ -313,7 +404,7 @@ class Toast {
   }
 
   void Hover(bool hovered) {
-    if (!identity_ || hovered_ == hovered)
+    if (!identity_ || exiting_ || hovered_ == hovered)
       return;
     hovered_ = hovered;
     StopExpiry();
@@ -354,9 +445,14 @@ class Toast {
   }
 
   void Dismiss(uint64_t identity) {
-    if (!identity || identity != identity_)
+    if (!identity || identity != identity_ || exiting_)
       return;
+    exiting_ = true;
     StopExpiry();
+    action_click_.revoke();
+    panel_.IsHitTestVisible(false);
+    action_.IsTabStop(false);
+    dismiss_.IsTabStop(false);
     Animate(false, identity);
   }
 
@@ -374,11 +470,8 @@ class Toast {
   void Animate(bool showing, uint64_t identity) {
     using namespace Microsoft::UI::Xaml::Media::Animation;
     StopTransition();
-    if (!Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) {
-      if (!showing)
-        Close();
-      return;
-    }
+    const bool motion =
+        Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
     const auto generation = transition_generation_;
     transition_ = Storyboard();
     const auto append = [&](const DependencyObject& target,
@@ -387,8 +480,8 @@ class Toast {
       animation.From(
           box_value(from).as<Windows::Foundation::IReference<double>>());
       animation.To(box_value(to).as<Windows::Foundation::IReference<double>>());
-      animation.Duration(
-          {std::chrono::milliseconds(180), DurationType::TimeSpan});
+      animation.Duration({std::chrono::milliseconds(motion ? 180 : 100),
+                          DurationType::TimeSpan});
       CubicEase ease;
       ease.EasingMode(EasingMode::EaseOut);
       animation.EasingFunction(ease);
@@ -397,7 +490,8 @@ class Toast {
       transition_.Children().Append(animation);
     };
     append(panel_, L"Opacity", showing ? 0 : 1, showing ? 1 : 0);
-    append(offset_, L"Y", showing ? 8 : 0, showing ? 0 : 8);
+    if (motion)
+      append(offset_, L"Y", showing ? 8 : 0, showing ? 0 : 8);
     transition_completed_ = transition_.Completed(
         [this, identity, generation, showing,
          lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
@@ -429,7 +523,9 @@ class Toast {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   uint64_t identity_ = 0, next_identity_ = 0;
   uint64_t expiry_generation_ = 0, transition_generation_ = 0;
+  ToastTabAction tab_;
   bool hovered_ = false;
+  bool exiting_ = false;
   double left_ = 0, right_ = 0, top_ = 0, height_ = 0;
 };
 
