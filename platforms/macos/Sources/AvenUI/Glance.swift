@@ -491,7 +491,9 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     func promote(_ session: GlanceSession, to space: AvenSpace) {
         guard let page = session.page, !session.closing else { return }
         guard !store.isSpaceLocked(space.id), store.isProfileAccessible(session.record.profileID) else { return }
-        let profile = space.protection == nil ? store.websiteProfile(for: session.record.url) ?? space.profileID : space.profileID
+        let profile = AuxiliaryBrowsing.destination(
+            in: space, websiteProfile: store.websiteProfile(for: session.record.url)
+        ).profile
         let action = AuxiliaryBrowsing.promotion(
             sourceProfile: session.record.profileID, destinationProfile: profile, isQuickView: session.quickView,
             isMaximized: session.phase == .maximized)

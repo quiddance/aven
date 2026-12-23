@@ -34,22 +34,29 @@ class SitePermissionPage : public base::SupportsUserData::Data {
                 : nullptr;
   }
   static void Configure(content::WebContents* page,
-                        base::RepeatingClosure changed) {
+                        base::RepeatingClosure changed,
+                        bool auxiliary = false) {
     if (!Get(page))
       page->SetUserData(&kSitePermissionPageKey,
                         std::make_unique<SitePermissionPage>());
+    Get(page)->auxiliary = auxiliary;
     Get(page)->changed_ = std::move(changed);
-    // Configure runs on initial attachment and each regular-window transfer.
-    Get(page)->owner = NextSitePermissionToken();
     permissions::PermissionRequestManager::CreateForWebContents(page);
+    Get(page)->RotateOwner(page);
+  }
+  // A pending request cannot follow a live document across a transfer,
+  // Glance adoption or a protected access boundary.
+  void RotateOwner(content::WebContents* page) {
+    owner = NextSitePermissionToken();
     permissions::PermissionRequestManager::FromWebContents(page)
-        ->SetAvenPermissionOwner(Get(page)->owner);
+        ->SetAvenPermissionOwner(owner);
   }
   void Refresh() {
     if (changed_)
       changed_.Run();
   }
   base::WeakPtr<SitePermissionPage> GetWeakPtr() { return weak_.GetWeakPtr(); }
+  bool auxiliary = false;
   uint64_t owner = 0;
   base::WeakPtr<SitePermissionPrompt> prompt;
 

@@ -23,6 +23,7 @@
 #include "AppIcon.h"
 #include "AddressBar.h"
 #include "CommandScrim.h"
+#include "GlancePermission.h"
 #include "ShortcutUi.h"
 #include "PassiveBackdrop.h"
 
@@ -486,6 +487,9 @@ class PinnedGlanceState {
          reload_key = text(display->reload_shortcut),
          close_key = text(display->close_shortcut);
     auto selected_copy = selected;
+    if (committed != committed_text || selected_space != selected ||
+        promote != display->can_promote || targets != copied)
+      ++promotion_revision;
     profile = std::move(profile_text);
     address = std::move(address_text);
     committed = std::move(committed_text);
@@ -569,6 +573,7 @@ class PinnedGlanceState {
       promote_shortcut, reload_shortcut, close_shortcut;
   std::string selected_space;
   std::vector<Target> targets;
+  uint64_t promotion_revision = 0;
   bool insecure = false, ready = false, back = false, forward = false,
        reload = false, edit = false, promote = false, busy = false;
 
@@ -609,6 +614,9 @@ class PinnedGlanceWindow
             const PinnedGlanceDisplay* display,
             bool initial_editing,
             bool ownerless = false) {
+    // Show may be queued. Retain the initiating foreground before creating
+    // XAML controls, invoking callbacks or yielding to another application.
+    opening_foreground_ = GetForegroundWindow();
     if ((ownerless ? owner != nullptr : !owner) || !state_.Acquire() ||
         !state_.Update(display))
       return false;
@@ -656,9 +664,8 @@ class PinnedGlanceWindow
         self->Theme();
     });
     root_.Loaded([weak](auto&&, auto&&) {
-      if (auto self = weak.lock();
-          self && std::exchange(self->explicit_focus_pending_, false))
-        self->Focus();
+      if (auto self = weak.lock())
+        self->FocusOnLoad();
     });
     header_.LayoutUpdated([weak](auto&&, auto&&) {
       if (auto self = weak.lock())
@@ -752,6 +759,16 @@ class PinnedGlanceWindow
     Layout();
     return state_.live();
   }
+  bool SetPermission(ShortcutRouteKey key,
+                     const SitePermissionDisplay* display,
+                     bool auto_open,
+                     GlancePermissionCallback reply) {
+    if (state_.retiring() || state_.busy || state_.prompt() ||
+        quick_view_presented_ || editing_ || dialog_ || !window_)
+      display = nullptr;
+    return permission_.Update(key, display, auto_open, reply);
+  }
+  const SidebarStyle& QuickViewStyle() const { return style_; }
   Microsoft::UI::Xaml::XamlRoot QuickViewRoot() const {
     return root_.XamlRoot();
   }
@@ -759,6 +776,8 @@ class PinnedGlanceWindow
     if (!state_.live() || !window_)
       return false;
     quick_view_presented_ = presented;
+    if (presented)
+      permission_.Clear();
     header_.IsHitTestVisible(!presented);
     for (const auto& control :
          {DependencyObject(header_), DependencyObject(status_)})
@@ -786,33 +805,63 @@ class PinnedGlanceWindow
   bool Show(bool request_focus) {
     if (!state_.live() || !window_)
       return false;
-    ownerless_activation_pending_ = ownerless_ && request_focus;
-    explicit_focus_pending_ = request_focus && !root_.IsLoaded();
+    ownerless_activation_pending_ = false;
+    explicit_focus_pending_ = false;
+    const bool admitted = request_focus && OpeningForeground();
+    // Loaded can run synchronously during Show or Layout. Arm focus only
+    // after both have returned, and recheck the original foreground.
     window_.AppWindow().Show(false);
     Layout();
-    return !request_focus || explicit_focus_pending_ || Focus();
+    if (!state_.live() || !window_)
+      return false;
+    if (!admitted || !OpeningForeground())
+      return true;
+    ownerless_activation_pending_ = ownerless_;
+    explicit_focus_pending_ = !root_.IsLoaded();
+    return explicit_focus_pending_ || Focus();
+  }
+  bool OpeningForeground() const {
+    const HWND foreground = GetForegroundWindow();
+    return foreground == opening_foreground_ ||
+           foreground == state_.key().window;
+  }
+  void FocusOnLoad() {
+    if (!std::exchange(explicit_focus_pending_, false))
+      return;
+    if (!OpeningForeground()) {
+      ownerless_activation_pending_ = false;
+      return;
+    }
+    Focus();
   }
   bool Focus() {
+    const bool granted = std::exchange(ownerless_activation_pending_, false);
     if (!state_.live() || state_.retiring() || state_.prompt() || state_.busy ||
         !window_ || !root_.IsLoaded() || GetCapture())
       return false;
     const auto key = state_.key();
     const HWND foreground = GetForegroundWindow();
-    const bool os_activation =
-        ownerless_ && ownerless_activation_pending_ && can_activate_();
+    const bool os_activation = ownerless_ && granted && can_activate_();
     if ((foreground != key.window && foreground != key.owner &&
          !os_activation) ||
         (foreground == key.owner && !can_activate_()) ||
-        !IsWindowEnabled(key.window) || !PinnedGlancePopupsClear(key.window))
+        !IsWindowEnabled(key.window) || !PinnedGlancePopupsClear(key.window) ||
+        GetForegroundWindow() != foreground)
       return false;
     if (IsIconic(key.window))
       ShowWindow(key.window, SW_RESTORE);
+    if (!window_ || (GetForegroundWindow() != foreground &&
+                     GetForegroundWindow() != key.window))
+      return false;
     window_.Activate();
     // WinUI activation alone does not foreground a background application.
     // Use the external-entry grant on this Glance, never the regular window.
-    if (os_activation && GetForegroundWindow() != key.window)
+    if (os_activation && GetForegroundWindow() == foreground &&
+        foreground != key.window && state_.live() && !state_.retiring() &&
+        !state_.prompt() && !state_.busy && !GetCapture() && can_activate_() &&
+        IsWindowEnabled(key.window) && PinnedGlancePopupsClear(key.window) &&
+        GetForegroundWindow() == foreground)
       SetForegroundWindow(key.window);
-    ownerless_activation_pending_ = false;
     if (!CanInteract())
       return false;
     if (editing_) {
@@ -1032,7 +1081,8 @@ class PinnedGlanceWindow
       std::vector<Windows::Graphics::RectInt32> regions;
       for (const FrameworkElement& control :
            {FrameworkElement(address_.Root()), FrameworkElement(edit_),
-            FrameworkElement(promote_), FrameworkElement(choose_)}) {
+            FrameworkElement(permission_.Anchor()), FrameworkElement(promote_),
+            FrameworkElement(choose_)}) {
         if (control.Visibility() != Visibility::Visible ||
             control.ActualWidth() <= 0 || control.ActualHeight() <= 0)
           continue;
@@ -1065,6 +1115,24 @@ class PinnedGlanceWindow
       UseSystemTitleBar();
       UpdateTitleMetrics();
     }
+  }
+
+  // Adoption can retire this XAML root. Defer until Click or Closed has
+  // unwound, but discard the command if the page or menu changed meanwhile.
+  void QueuePromotion(std::string space) {
+    const auto revision = state_.promotion_revision;
+    window_.DispatcherQueue().TryEnqueue(
+        [weak = weak_from_this(), space = std::move(space), revision] {
+          const auto self = weak.lock();
+          if (!self || !self->CanInteract() || !self->state_.promote ||
+              self->state_.promotion_revision != revision)
+            return;
+          const auto& targets = self->state_.targets;
+          if (std::any_of(targets.begin(), targets.end(), [&](const auto& row) {
+                return row.id == space && row.enabled;
+              }))
+            self->state_.Send(PinnedGlanceAction::kOpenInSpace, space);
+        });
   }
 
   void ConfigureFocus(const Button& button) {
@@ -1113,6 +1181,7 @@ class PinnedGlanceWindow
     profile_.TextTrimming(TextTrimming::CharacterEllipsis);
     profile_.VerticalAlignment(VerticalAlignment::Center);
     controls.Children().Append(profile_);
+    controls.Children().Append(permission_.Anchor());
     header_.Children().Append(controls);
     Grid field;
     field.Margin({8, 0, 8, 0});
@@ -1198,15 +1267,7 @@ class PinnedGlanceWindow
     promote_.Click([weak = weak_from_this()](auto&&, auto&&) {
       if (auto self = weak.lock();
           self && self->CanInteract() && self->promote_.IsEnabled()) {
-        const auto space = self->state_.selected_space;
-        // Promotion can retire this XAML root. Match the menu's deferred
-        // dispatch so page adoption starts after the native Click unwinds.
-        self->window_.DispatcherQueue().TryEnqueue([weak, space] {
-          if (auto window = weak.lock(); window && window->CanInteract() &&
-                                         window->promote_.IsEnabled() &&
-                                         window->state_.selected_space == space)
-            window->state_.Send(PinnedGlanceAction::kOpenInSpace, space);
-        });
+        self->QueuePromotion(self->state_.selected_space);
       }
     });
     choose_ = style_.MakeButton(L"Choose Space", true);
@@ -1217,18 +1278,7 @@ class PinnedGlanceWindow
       ConfigureFocus(button);
     targets_.Closed([weak = weak_from_this()](auto&&, auto&&) {
       if (auto self = weak.lock(); self && !self->pending_space_.empty()) {
-        auto space = std::exchange(self->pending_space_, {});
-        self->window_.DispatcherQueue().TryEnqueue([weak, space] {
-          if (auto window = weak.lock(); window && window->CanInteract()) {
-            const auto& targets = window->state_.targets;
-            const auto found = std::find_if(
-                targets.begin(), targets.end(), [&](const auto& row) {
-                  return row.id == space && row.enabled;
-                });
-            if (window->state_.promote && found != targets.end())
-              window->state_.Send(PinnedGlanceAction::kOpenInSpace, space);
-          }
-        });
+        self->QueuePromotion(std::exchange(self->pending_space_, {}));
       }
     });
     StackPanel destination;
@@ -1285,6 +1335,8 @@ class PinnedGlanceWindow
                                              : Visibility::Visible);
     const bool available =
         !state_.busy && !state_.prompt() && !state_.retiring();
+    if (!available || editing_)
+      permission_.Clear();
     address_.Control().IsEnabled(available && state_.edit);
     edit_.IsEnabled(available && state_.edit);
     address_.Root().Visibility(editing_ ? Visibility::Collapsed
@@ -1293,7 +1345,7 @@ class PinnedGlanceWindow
     edit_frame_.Visibility(edit_.Visibility());
     std::wstring selected;
     bool enabled = false;
-    const bool rebuild = rendered_targets_ != state_.targets ||
+    const bool rebuild = rendered_revision_ != state_.promotion_revision ||
                          rendered_available_ != (available && state_.promote);
     if (rebuild) {
       pending_space_.clear();
@@ -1309,14 +1361,16 @@ class PinnedGlanceWindow
         MenuFlyoutItem item;
         item.Text(target.name);
         item.IsEnabled(available && state_.promote && target.enabled);
-        item.Click([weak = weak_from_this(), id = target.id](auto&&, auto&&) {
-          if (auto self = weak.lock())
+        item.Click([weak = weak_from_this(), id = target.id,
+                    revision = state_.promotion_revision](auto&&, auto&&) {
+          if (auto self = weak.lock();
+              self && self->state_.promotion_revision == revision)
             self->pending_space_ = id;
         });
         targets_.Items().Append(item);
       }
     }
-    rendered_targets_ = state_.targets;
+    rendered_revision_ = state_.promotion_revision;
     rendered_available_ = available && state_.promote;
     const std::wstring label =
         selected.empty() ? L"Open in Space" : L"Open in " + selected;
@@ -1539,6 +1593,7 @@ class PinnedGlanceWindow
   bool ownerless_ = false, ownerless_activation_pending_ = false;
   std::function<void(PinnedGlanceKey)> remove_;
   PinnedGlanceKey opening_key_{};
+  HWND opening_foreground_ = nullptr;
   bool browser_shortcut_routing_ = false;
   HWND region_site_ = nullptr;
   PreparedCloseKey application_quit_key_;
@@ -1552,6 +1607,7 @@ class PinnedGlanceWindow
   AddressBar address_;
   TextBox edit_;
   Border edit_frame_;
+  GlancePermission permission_{style_};
   TextBlock profile_, status_, promote_label_;
   Button promote_{nullptr}, choose_{nullptr};
   Microsoft::UI::Input::InputNonClientPointerSource title_input_{nullptr};
@@ -1563,7 +1619,7 @@ class PinnedGlanceWindow
   Windows::UI::ViewManagement::UISettings colors_;
   Windows::UI::ViewManagement::AccessibilitySettings access_;
   std::string pending_space_;
-  std::vector<PinnedGlanceState::Target> rendered_targets_;
+  uint64_t rendered_revision_ = 0;
   uint64_t prompt_serial_ = 0, active_prompt_serial_ = 0;
   bool editing_ = true, composing_ = false, close_queued_ = false,
        explicit_focus_pending_ = false, rendered_available_ = false,

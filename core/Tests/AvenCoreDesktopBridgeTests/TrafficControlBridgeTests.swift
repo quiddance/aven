@@ -449,6 +449,106 @@ final class TrafficControlBridgeTests: XCTestCase {
         }
     }
 
+    func testGlanceProtectedPromotionIgnoresPublicBindingAndRequiresFreshAccess() throws {
+        try withWorkspace(configure: { workspace in
+            workspace.version = 2
+            workspace.spaces[1].protection = .init(method: .password)
+            XCTAssertTrue(
+                workspace.setWebsiteProfile(workspace.profiles[0].id, for: "draft.owned.test", isPrivate: false))
+        }) { owner, path in
+            let workspace = try XCTUnwrap(owner.rawSnapshot)
+            let identity = try XCTUnwrap(ProtectedSpaceIdentity(workspace.spaces[1]))
+            let url = try XCTUnwrap(URL(string: "https://draft.owned.test/"))
+            try owner.enableProtection()
+            let profile = workspace.spaces[1].profileID
+            let page = UUID()
+            XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+            owner.protectedAccessChanged()
+            let id = try XCTUnwrap(
+                owner.beginGlance(from: nil, profile: profile, page: page, independent: true, externalURL: url))
+            XCTAssertTrue(owner.glances.update(id, page: page, navigation: .init(url: url, title: "Draft")))
+            let before = try Data(contentsOf: path)
+            var global: UInt64 = 0
+            var rows: UInt64 = 0
+            var navigation: UInt64 = 0
+            func promote(_ prepared: String?) throws -> String {
+                try owner.promoteGlance(
+                    id, page: page, profile: profile, from: nil, to: identity.space, preparedURL: prepared,
+                    workspaceRevision: &global, rowsRevision: &rows, navigationRevision: &navigation)
+            }
+            let prepared = try promote(nil)
+            owner.protectedAccess.lock(identity.space)
+            owner.protectedAccessChanged()
+            XCTAssertThrowsError(try promote(prepared))
+            XCTAssertThrowsError(try promote(nil))
+            XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+            owner.protectedAccessChanged()
+            XCTAssertThrowsError(try promote(prepared))
+            XCTAssertNotNil(owner.glances.openContext(for: id, page: page))
+            XCTAssertEqual(try Data(contentsOf: path), before)
+            let retry = try promote(nil)
+            XCTAssertEqual(retry, url.absoluteString)
+            #if os(Windows)
+                // This fixture retains a withdrawn payload without a writable mount.
+                XCTAssertThrowsError(try promote(retry))
+                XCTAssertNotNil(owner.glances.openContext(for: id, page: page))
+            #else
+                XCTAssertEqual(try promote(retry), id.uuidString)
+                XCTAssertNil(owner.glances.openContext(for: id, page: page))
+                XCTAssertEqual(owner.rawSnapshot?.spaces[1].selectedTabID, id)
+            #endif
+        }
+    }
+
+    func testGlanceCrossProfileConsentInvalidAfterDestinationLocks() throws {
+        try withWorkspace(configure: { workspace in
+            workspace.version = 2
+            workspace.spaces[1].protection = .init(method: .password)
+        }) { owner, path in
+            try owner.enableProtection()
+            let workspace = try XCTUnwrap(owner.rawSnapshot)
+            let identity = try XCTUnwrap(ProtectedSpaceIdentity(workspace.spaces[1]))
+            let url = try XCTUnwrap(URL(string: "https://draft.owned.test/"))
+            let profile = workspace.spaces[0].profileID
+            let page = UUID()
+            let id = try XCTUnwrap(
+                owner.beginGlance(from: nil, profile: profile, page: page, independent: true, externalURL: url))
+            XCTAssertTrue(owner.glances.update(id, page: page, navigation: .init(url: url, title: "Draft")))
+            let before = try Data(contentsOf: path)
+            func plan() -> DesktopGlanceReload? {
+                DesktopGlanceReload(owner: owner, source: id, page: page, profile: profile, space: identity.space)
+            }
+            XCTAssertNil(plan())
+            XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+            owner.protectedAccessChanged()
+            let pending = try XCTUnwrap(plan())
+            owner.protectedAccess.lock(identity.space)
+            owner.protectedAccessChanged()
+            XCTAssertFalse(pending.sourceValid())
+            XCTAssertThrowsError(try pending.save(in: nil))
+            XCTAssertNotNil(owner.glances.openContext(for: id, page: page))
+            XCTAssertEqual(try Data(contentsOf: path), before)
+            XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+            owner.protectedAccessChanged()
+            XCTAssertFalse(pending.sourceValid())
+            let retry = try XCTUnwrap(plan())
+            XCTAssertTrue(retry.sourceValid())
+            #if !os(Windows)
+                // The Windows test fixture has a withdrawn vault and no writable mount.
+                let saved = try retry.save(in: nil)
+                XCTAssertTrue(retry.ready())
+                owner.protectedAccess.lock(identity.space)
+                owner.protectedAccessChanged()
+                XCTAssertFalse(retry.ready())
+                XCTAssertTrue(owner.protectedAccess.grant(identity, in: workspace))
+                owner.protectedAccessChanged()
+                XCTAssertFalse(retry.ready())
+                XCTAssertNotNil(owner.rawSnapshot?.tabLocation(saved))
+                XCTAssertNotNil(owner.glances.openContext(for: id, page: page))
+            #endif
+        }
+    }
+
     func testExternalIndependentGlanceCanCloseAndPromoteAfterSourceWindowRetires() throws {
         try withWorkspace { owner, _ in
             let handle = Unmanaged.passUnretained(owner).toOpaque()
