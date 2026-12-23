@@ -4093,7 +4093,8 @@ class Desktop::SwiftWorkspace {
             if (kind == AVEN_WORKSPACE_SPACE) {
               static_cast<std::vector<SpaceDisplay>*>(context)->push_back(
                   {id, base::UTF8ToUTF16(title), base::UTF8ToUTF16(symbol),
-                   !!(flags & AVEN_WORKSPACE_SELECTED)});
+                   !!(flags & AVEN_WORKSPACE_SELECTED),
+                   !!(flags & AVEN_WORKSPACE_COLLAPSED)});
             }
           });
     return spaces;
@@ -17932,6 +17933,7 @@ void Desktop::SelectSpace(std::string id, bool focus_page) {
   if (IsDetachedWindow())
     return;
 #endif
+  const bool was_accessible = IsWorkspaceSpaceAccessible(id);
   if (switching_space_ || id.empty() || id == active_space_id_ ||
       !CanSwitchSpace() || !PrepareSpaceSwitch()) {
     return;
@@ -17948,14 +17950,16 @@ void Desktop::SelectSpace(std::string id, bool focus_page) {
   LoadWorkspaceProfiles(
       std::move(*pending),
       base::BindOnce(&Desktop::FinishSpaceSwitch, weak_.GetWeakPtr(),
-                     std::move(id), focus_page));
+                     std::move(id), focus_page, was_accessible));
 }
 
 void Desktop::FinishSpaceSwitch(const std::string& id,
                                 bool focus_page,
+                                bool was_accessible,
                                 std::string error) {
   switching_space_ = false;
   if (space_switch_canceled_ || !CanSwitchSpace() ||
+      (was_accessible && !IsWorkspaceSpaceAccessible(id)) ||
       swift_workspace_->Space({}, regular_window_.get()).space_id !=
           active_space_id_) {
     return;

@@ -117,6 +117,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
           return;
         if (args.WindowActivationState() ==
             WindowActivationState::Deactivated) {
+          if (self->library_)
+            self->library_->CancelReturn();
           if (self->split_surface_)
             self->split_surface_->InterruptSelectedTabReveal();
           self->StopSidebarMotion();
@@ -426,6 +428,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     else if (command == "privateWindow")
       Send(Action::kSelect);
     else if (command == "dismissFeature") {
+      if (library_ && library_->CancelReturn())
+        return true;
       if (command_open_ && command_)
         command_->Dismiss();
       else if (library_ && library_->open())
@@ -724,6 +728,17 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       library_ = std::make_unique<LibraryView>(style_);
       root_.Children().Append(library_->Root());
       library_->BindBrowsing({sidebar_host_, empty_});
+      library_->BindSwipeBack([weak = weak_from_this()] {
+        const auto self = weak.lock();
+        if (!self || !self->ready_ || self->prompt_ || self->command_open_ ||
+            self->pinned_recent_.generation || !self->key_.window ||
+            GetForegroundWindow() != self->key_.window ||
+            !IsWindowEnabled(self->key_.window) || GetCapture() ||
+            ShortcutMenuOpen(self->root_))
+          return 0.0;
+        return self->sidebar_visible_ ? self->layout_sidebar_width_
+                                      : double(appearance::kSidebarWidth);
+      });
     }
     library_->BindDownloads(context, downloads);
     library_->BindRail(context, section);
