@@ -189,6 +189,9 @@ struct AvenView: View {
                             ? nil : QuickViewLayout.animation, value: mediaLibrary.preview != nil)
                 if store.sidebarVisible && panelPosition == .right { sidebarPanel.transition(sidebarTransition) }
             }
+            // Spaces collapses the page and reserves no sidebar width in overlay mode.
+            // Keep the overlay anchored to the window even when both children are zero-width.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .animation(sidebarAnimation, value: panelPinned)
             .overlay(alignment: sidebarAlignment) {
                 if !store.sidebarVisible && (store.librarySection != nil || !store.commandBarPresented) {
