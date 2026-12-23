@@ -1776,7 +1776,7 @@ final class EngineSmoke {
             finish(error: "The removed New Document command is still in the menu"); return false
         }
         for command in BrowserCommand.allCases
-        where command != .newDocument && !command.isContextualShortcut
+        where command.isAvailableOnMac && !command.isContextualShortcut
             && !BrowserCommand.legacySpaceEditorCommands.contains(command)
         {
             guard let item = flatten(menu).first(where: { $0.identifier?.rawValue == command.rawValue }),
