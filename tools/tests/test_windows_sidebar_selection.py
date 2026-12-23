@@ -1,0 +1,596 @@
+"""Run the native selection and Space consent code with disposable host peers."""
+
+import unittest
+from pathlib import Path
+
+from platforms.windows.Tests import links_settings_test
+
+ROOT = Path(__file__).resolve().parents[2]
+DESKTOP = ROOT / "platforms/desktop/chromium"
+WINDOWS = ROOT / "platforms/windows/chromium"
+
+
+def method(source, signature):
+    start = source.index(signature)
+    return source[start : source.index("\n}", start) + 2]
+
+
+def native_selection():
+    source = (DESKTOP / "desktop.cc").read_text()
+    native = (WINDOWS / "spaces_manager_native.h").read_text()
+    bridge = (WINDOWS / "spaces_manager_bridge.h").read_text()
+    # Stop at unrelated profile-loading paths. Selection always takes the
+    # change branch and finishes by restoring each existing window once.
+    start = method(source, "bool Desktop::StartSpaceChangeRenderers(")
+    start = start[: start.index("  LoadWorkspaceProfiles(")] + "  std::abort();\n}"
+    advance = method(source, "void Desktop::AdvanceSpaceProfileChange(")
+    advance = advance.replace("  const auto alive = weak_.GetWeakPtr();", "")
+    advance = advance[: advance.index("    else {\n#if BUILDFLAG(IS_WIN)")] + "    else std::abort();\n  }\n}"
+    unload = method(source, "void Desktop::BeforeUnloadFired(")
+    unload = unload[
+        unload.index("  if (IsPendingSpaceProfileUnload(page))") : unload.index("  if (profile_replacement_")
+    ]
+    manager = method(native, "bool RunNativeSpaces(")
+    manager = manager[
+        manager.index("  if (request.action == SpacesManagerAction::kCloseSplit)") : manager.index(
+            "  if (request.action == SpacesManagerAction::kCopyLink"
+        )
+    ]
+    definitions = [
+        method(source, "struct Desktop::SpaceProfileChange {") + ";",
+        method(bridge, "enum class SpacesManagerAction") + ";",
+        method(bridge, "enum class SpacesManagerPlacement") + ";",
+        method(bridge, "enum class SpacesManagerProtectionMethod") + ";",
+        method(bridge, "struct SpacesManagerRequest") + ";",
+        method(native, "bool RunNativeSelection("),
+        method(source, "bool Desktop::CommitSpaceChange("),
+        start,
+        method(source, "const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange("),
+        method(source, "bool Desktop::SelectPage("),
+        method(source, "bool Desktop::ProjectMissingSplitPane("),
+        method(source, "std::vector<SplitGroup> Desktop::GetSplitGroups("),
+        method(source, "bool Desktop::SelectionPagesCurrent("),
+        method(source, "bool Desktop::RecheckSpaceProfileChange("),
+        method(source, "void Desktop::CancelSpaceProfileChange("),
+        method(source, "bool Desktop::IsPendingSpaceProfileUnload("),
+        "void Reply(TabState* page, bool proceed) {" + unload + "std::abort(); }",
+        """bool Manager(const SpacesManagerRequest& request, const SpacesManagerSnapshot::Column* column,
+                        const SpacesManagerSnapshot& snapshot, const std::string& row) {"""
+        + manager
+        + "std::abort(); }",
+        advance,
+    ]
+    return "\n".join(definitions).replace("Desktop::", "")
+
+
+class NativeSelectionTests(unittest.TestCase):
+    def test_late_refusal_exact_ownership_and_retry(self):
+        peers = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#define BUILDFLAG(x) 1
+#define FROM_HERE 0
+enum {
+  AVEN_WORKSPACE_SELECT_TAB = 3,
+  AVEN_WORKSPACE_PINNED = 4, AVEN_SPACE_CHANGE_DELETE = 1,
+  AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10, AVEN_SPACE_CHANGE_MOVE_SELECTION = 11
+};
+namespace base {
+template<class T> struct WeakPtr {
+  T* p;
+  WeakPtr(T* value = nullptr) : p(value) {}
+  T* get() const { return p; }
+  T* operator->() const { return p; }
+  operator bool() const { return p; }
+};
+template<class T> struct OnceCallback;
+struct Check {
+  std::function<bool()> callback;
+  operator bool() const { return !!callback; }
+  bool Run() const { return callback(); }
+};
+template<class F, class... Bound> auto BindRepeating(F f, Bound... bound) {
+  return Check{std::bind_front(f, bound...)};
+}
+template<class... Args> struct OnceCallback<void(Args...)> {
+  std::function<void(Args...)> callback;
+  operator bool() const { return !!callback; }
+  void Run(Args... args) { std::exchange(callback, {})(args...); }
+};
+template<class F, class... Bound> auto BindOnce(F f, Bound... bound) {
+  auto callback = std::bind_front(f, bound...);
+  if constexpr (std::is_invocable_v<decltype(callback)>)
+    return OnceCallback<void()>{callback};
+  else if constexpr (std::is_invocable_v<decltype(callback), std::string>)
+    return OnceCallback<void(std::string)>{callback};
+  else
+    return OnceCallback<void(bool, std::u16string)>{callback};
+}
+struct SingleThreadTaskRunner {
+  static SingleThreadTaskRunner* GetCurrentDefault() {
+    static SingleThreadTaskRunner loop;
+    return &loop;
+  }
+  OnceCallback<void()> posted;
+  void PostTask(int, OnceCallback<void()> task) { assert(!posted); posted = task; }
+};
+std::u16string UTF8ToUTF16(std::string s) { return {s.begin(), s.end()}; }
+std::wstring UTF16ToWide(std::u16string s) { return {s.begin(), s.end()}; }
+struct Uuid {
+  bool valid;
+  static Uuid ParseCaseInsensitive(const std::string& id) { return {id.size() == 1}; }
+  bool is_valid() const { return valid; }
+};
+}
+using GURL = std::u16string;
+struct Desktop;
+using WindowsWindow = Desktop;
+namespace content {
+struct WebContents;
+struct WeakDocumentPtr {
+  WebContents* page;
+  int generation;
+  WebContents* AsRenderFrameHostIfValid() const;
+};
+struct WebContents {
+  using ScopedIgnoreInputEvents = int;
+  Desktop* owner;
+  std::string id, space_id = "source", profile = "original";
+  GURL saved_url = u"https://example.test";
+  bool unpresented_placeholder = false, attempted_pending_load = false;
+  bool save_error = false, pending_web_navigation = false, close_committed = false;
+  bool pending = false, crashed = false;
+  int generation = 1, prompts = 0, closes = 0;
+  WebContents(Desktop* target, std::string name) : owner(target), id(name) {}
+  static auto Get(WebContents* page) { return page; }
+  auto GetDelegate() { return owner; }
+  auto GetPrimaryMainFrame() { return this; }
+  auto GetWeakPtr() { return base::WeakPtr<WebContents>(this); }
+  auto GetWeakDocumentPtr() { return WeakDocumentPtr{this, generation}; }
+  auto GetLastCommittedURL() { return saved_url; }
+  auto GetBrowserContext() { return profile; }
+  auto& GetController() { return *this; }
+  bool IsRenderFrameLive() { return !unpresented_placeholder; }
+  bool IsClearPlaceholder() const { return unpresented_placeholder && !pending; }
+  bool IsLoading() { return false; }
+  bool IsBeingDestroyed() { return false; }
+  bool IsCrashed() { return crashed; }
+  bool GetLastCommittedEntry() { return true; }
+  bool GetPendingEntry() { return pending; }
+  bool NeedsReload() { return false; }
+  bool NeedToFireBeforeUnload() { return true; }
+  int IgnoreInputEvents(std::nullopt_t) { return 1; }
+  void DispatchBeforeUnload(bool) { ++prompts; }
+};
+WebContents* WeakDocumentPtr::AsRenderFrameHostIfValid() const {
+  return generation == page->generation ? page : nullptr;
+}
+}
+using TabState = content::WebContents;
+enum class SplitLayout {
+  kSideBySide, kStacked, kColumns, kLeadingColumn, kTrailingColumn, kTopRow, kBottomRow, kGrid
+};
+struct SplitGroup {
+  SplitLayout layout;
+  TabState *anchor, *selected;
+  std::vector<TabState*> pages;
+  std::string id;
+  int sizing;
+  std::vector<std::string> pane_ids = {};
+  std::string anchor_id = {};
+};
+struct DevToolsWindow {
+  static void OnPageCloseCanceled(TabState*) {}
+  static bool NeedsToInterceptBeforeUnload(TabState*) { return false; }
+  static bool InterceptPageBeforeUnload(TabState*) { return false; }
+};
+struct Desktop {
+  struct SpaceChange {
+    struct Retirement {
+      std::string previous, next, profile;
+      GURL url;
+    };
+    std::string selection_space, space, profile, moving;
+    base::Check selection_current;
+    std::vector<Retirement> selection, retiring;
+    int operation = 0;
+    uint64_t token = 1;
+  };
+  struct SpacesManagerSnapshot {
+    struct Split { std::string anchor; std::vector<std::string> panes; };
+    std::vector<Split> splits;
+    struct Row {
+      std::string id, profile = "original";
+      GURL url = u"https://example.test";
+      uint32_t flags = 0;
+    };
+    struct Column {
+      std::string id = "source";
+      uint32_t flags = 1;
+      std::vector<Row> rows;
+    };
+  };
+  NATIVE_SELECTION
+  struct State {
+    bool selection_pending = false, busy = false, succeeded = false;
+    bool open = true;
+    uint64_t opening = 1;
+    uint64_t request = 0;
+    std::wstring error;
+  } native_spaces_;
+  struct Window { std::set<std::string> tab_ids; };
+  std::shared_ptr<Window> regular_window_ = std::make_shared<Window>();
+  struct Factory {
+    Desktop* owner;
+    base::WeakPtr<Desktop> GetWeakPtr() { return owner; }
+  } weak_{this}, weak_factory_{this};
+  struct Core {
+    bool writable = true;
+    int commits = 0;
+    bool Select(int, std::string, Window*) { std::abort(); }
+    struct Group {
+      std::string id = "g", anchor = "s", selected = "";
+      int layout = 2, sizing = 0;
+      std::vector<std::string> panes = {"s", "d", "i"};
+    };
+    std::vector<Group> SplitGroups(bool& complete, Window*) {
+      complete = true;
+      return {Group{}};
+    }
+    struct SpaceData {
+      std::string space_id;
+      struct Row { std::string id; };
+      std::vector<Row> tabs;
+    };
+    SpaceData Space(std::string, Window*) { std::abort(); }
+    void ChangeSpaceProfile(int, Window*, std::string, std::string, std::string, std::string,
+                            std::string, uint64_t, std::string&,
+                            std::vector<SpaceProfileChange::Replacement>&, bool) {
+      std::abort();
+    }
+    std::pair<bool, std::u16string> ChangeSpace(Window*, int phase, SpaceChange, std::string, bool) {
+      assert(phase == 1);
+      if (!writable) return {false, u"storage unavailable"};
+      ++commits;
+      return {true, {}};
+    }
+  };
+  std::shared_ptr<Core> swift_workspace_ = std::make_shared<Core>();
+  std::shared_ptr<SpaceProfileChange> space_profile_change_;
+  std::vector<base::WeakPtr<Desktop>> owners;
+  std::vector<std::unique_ptr<TabState>> tabs_, retiring_space_pages_;
+  std::set<TabState*> tab_closes_;
+  TabState* active_ = nullptr;
+  std::string active_space_id_ = "source";
+  bool regular_restore_busy_ = false;
+  bool SupportsSplitView() const { return true; }
+  bool SupportsMultipleRegularWindows() const { return true; }
+  bool InActiveSpace(TabState* page) const { return page->space_id == active_space_id_; }
+  bool IsRegularChild() const { return owners.front().get() != this; }
+  struct Find {
+    TabState* page;
+    TabState* web_contents() const { return page; }
+  };
+  std::optional<Find> find_;
+  void DismissFind(bool focus_page) {
+    assert(!focus_page && swift_workspace_->commits == 1);
+    // Hiding a popup can synchronously reenter the original window.
+    for (const auto& owner : owners) assert(!owner->HasPendingSpaceProfileChange());
+    assert(find_ && find_->page->owner == this);
+    assert(find_->page->close_committed || !InActiveSpace(find_->page));
+    find_.reset();
+  }
+  bool OwnsTab(const std::string& id) const {
+    return std::ranges::any_of(tabs_, [&](const auto& page){ return page->id == id; });
+  }
+  bool IsWorkspacePageAccessible(TabState* page) const {
+    return unlocked && page->owner == this && page->profile == "original";
+  }
+  std::vector<base::WeakPtr<TabState>> tabs() const {
+    std::vector<base::WeakPtr<TabState>> result;
+    for (const auto& page : tabs_) result.push_back(page->GetWeakPtr());
+    return result;
+  }
+  bool SavedPinPageAbsent(const std::string& id) const {
+    return SavedTabPageAbsent(id, false, nullptr, nullptr);
+  }
+  bool parts_ = true, closing_ = false, switching_space_ = false, profile_replacement_ = false;
+  bool unlocked = true, incomplete = false;
+  bool SupportsSidebarSelection() const { return !incomplete; }
+  bool NativeSpacesOwner() const { return unlocked; }
+  bool NativeSpacesCurrent() const { return NativeSpacesOwner() && native_spaces_.open; }
+  int notifications = 0;
+  void NotifyOtherWindowOfWorkspaceChange() { ++notifications; }
+  int cancels = 0, restores = 0;
+  std::u16string supplied;
+  std::vector<base::WeakPtr<Desktop>> RegularWindowOwners() const { return owners; }
+  std::string LoadedProfile(std::string id) const { return id; }
+  std::string* ProfileID(TabState* page) const { return &page->profile; }
+  bool IsWorkspaceSpaceAccessible(const std::string& id) const { return unlocked && !id.empty(); }
+  bool IsWorkspaceProfileAccessible(const std::string&) const { return unlocked; }
+  bool IsQuickViewPresented() const { return false; }
+  bool IsCommandBarOpen() const { return false; }
+  bool HasPendingSpaceProfileChange() const { return !!space_profile_change_; }
+  bool CanTraversePageFocus() const { return !space_profile_change_; }
+  bool SavedTabPageAbsent(const std::string& id, bool, TabState* expected,
+                          const SpaceProfileChange* request) const {
+    bool seen = false;
+    for (auto other : owners) {
+      if (other->space_profile_change_.get() != request) return false;
+      for (const auto& tab : other->tabs_) {
+        if (tab->id != id) continue;
+        if (tab.get() != expected || seen) return false;
+        seen = true;
+      }
+    }
+    return seen == !!expected;
+  }
+  bool SelectionPinCloseRemoves(const std::string& id) { return id == "p"; }
+  void RestoreTabs(bool) { ++restores; }
+  void Update() {}
+  void ShowRegularTabCloseError(std::u16string) { std::abort(); }
+  void CancelSpaceChange(const SpaceChange&) { ++cancels; }
+  void CloseApprovedPage(base::WeakPtr<TabState> tab) {
+    assert(swift_workspace_->commits == 1 && tab->close_committed);
+    for (auto owner : owners)
+      for (const auto& page : owner->retiring_space_pages_)
+        assert(page->close_committed);
+    ++tab->closes;
+  }
+  std::pair<std::optional<SpaceChange>, std::u16string> PrepareSpaceChange(
+      int operation, std::string source, std::u16string members, int, std::string,
+      std::string destination, std::string, std::string, int) {
+    supplied = members;
+    SpaceChange plan;
+    plan.operation = operation;
+    plan.space = destination.empty() ? source : destination;
+    // Model the shared Core returning visual order, not input or renderer order.
+    for (char id : std::string("peisd")) {
+      if (members.find(id) == members.npos || (incomplete && id == 'd')) continue;
+      if (operation == AVEN_SPACE_CHANGE_MOVE_SELECTION && id != 'd') continue;
+      plan.retiring.push_back({std::string(1,id), {}, "original", u"https://example.test"});
+    }
+    return {plan, {}};
+  }
+  TabState* Add(std::string id) {
+    tabs_.push_back(std::make_unique<TabState>(this, id));
+    return tabs_.back().get();
+  }
+  void Decide(bool approved) {
+    auto request = space_profile_change_;
+    assert(request && request->waiting);
+    Reply(request->pages[request->checked].page.get(), approved);
+    assert(!request->waiting && !swift_workspace_->commits);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->posted.Run();
+  }
+};
+"""
+        main = r"""
+int main() {
+  using Action = Desktop::SpacesManagerAction;
+  for (bool secondary : {false, true}) {
+    for (int change = 0; change < 14; ++change) {
+      Desktop first, second;
+      second.swift_workspace_ = first.swift_workspace_;
+      first.owners = second.owners = {&first, &second};
+      auto& owner = secondary ? second : first;
+      Desktop::SpacesManagerSnapshot::Column source;
+      for (char id : std::string("peisd")) {
+        auto& row = source.rows.emplace_back();
+        row.id = std::string(1,id);
+        if (id == 'p' || id == 'e') row.flags = AVEN_WORKSPACE_PINNED;
+      }
+      auto* last = first.Add("d");
+      auto* first_draft = second.Add("s");
+      auto* essential = second.Add("e");
+      essential->unpresented_placeholder = true;
+      auto* survivor = first.active_ = first.Add("x");
+      first.find_ = Desktop::Find{survivor};
+      const std::vector<std::string> ids{"d", "p", "s", "i", "e"};
+      Desktop::SpacesManagerRequest input{};
+      input.request = 63;
+      input.action = change >= 9 ? Action::kCloseSplit : Action::kCloseSelection;
+      assert(!owner.RunNativeSelection(input, source, {"e", "e"}));
+      assert(!owner.RunNativeSelection(input, source, {"-p", "s"}));
+      owner.incomplete = true;
+      assert(!owner.RunNativeSelection(input, source, ids));
+      owner.incomplete = false;
+      if (change == 8 || change >= 12) {
+        second.active_ = first_draft;
+        second.find_ = Desktop::Find{first_draft};
+        input.action = Action::kCheckSelection;
+        input.placement = Desktop::SpacesManagerPlacement::kTabs;
+        input.destination_space = change == 12 ? "source" : "destination";
+        assert(owner.RunNativeSelection(input, source, ids));
+        assert(!owner.space_profile_change_ && !first_draft->prompts && !last->prompts);
+        input.action = Action::kMoveSelection;
+        if (change == 12) {
+          assert(owner.RunNativeSelection(input, source, {"s", "e"}));
+          assert(first.swift_workspace_->commits == 1 && first_draft->space_id == "source");
+          assert(first.find_ && second.find_ && !first_draft->prompts);
+          continue;
+        }
+        assert(owner.RunNativeSelection(input, source, ids));
+        assert(!first_draft->prompts && last->prompts == 1 && second.find_);
+        first.Decide(change != 13);
+        if (change == 13) {
+          assert(!first.swift_workspace_->commits && first_draft->space_id == "source");
+          assert(first.find_ && second.find_);
+          continue;
+        }
+        assert(first.find_ && !second.find_);
+        assert(first_draft->space_id == "destination" && !first_draft->closes);
+        assert(essential->space_id == "destination" && !essential->closes);
+        assert(!essential->close_committed && !first_draft->close_committed);
+        assert(last->closes == 1 && first.swift_workspace_->commits == 1);
+        continue;
+      }
+      if (change >= 9) {
+        source.flags = 0;
+        Desktop::SpacesManagerSnapshot manager;
+        manager.splits.push_back({"s", {"s", "d", "i", "e"}});
+        assert(!owner.Manager(input, &source, manager, "x"));
+        owner.incomplete = true;
+        assert(!owner.Manager(input, &source, manager, "s"));
+        owner.incomplete = false;
+        assert(owner.Manager(input, &source, manager, "s"));
+        assert(owner.supplied == u"s,d,i,e");
+      } else {
+        if (change == 1) {
+          second.active_ = first_draft;
+          second.find_ = Desktop::Find{first_draft};
+        }
+        assert(owner.RunNativeSelection(input, source, ids));
+        assert(owner.supplied == u"d,-p,s,i,e");
+      }
+      assert(first_draft->prompts == 1);
+      assert(!last->prompts && !essential->prompts && !owner.swift_workspace_->commits);
+      assert(!first.SelectPage(last) && !second.SelectPage(change == 1 ? essential : first_draft));
+      assert(first.active_ == survivor && second.active_ == (change == 1 ? first_draft : nullptr));
+      // A refresh during the prompt must still project a remote pane and a
+      // saved-only pane. Neither can be mistaken for a local live page.
+      bool complete = false;
+      std::set<std::string> elsewhere;
+      const auto projected = owner.GetSplitGroups(&complete, true, &elsewhere);
+      assert(complete && projected.size() == 1 && projected.front().pages.size() == 3);
+      assert(elsewhere == std::set<std::string>{secondary ? "d" : "s"});
+      assert(!projected.front().pages[secondary ? 1 : 0] && !projected.front().pages[2]);
+      assert(projected.front().pages[secondary ? 0 : 1] == (secondary ? first_draft : last));
+      assert(owner.GetSplitGroups(&complete, true, nullptr).empty() && !complete);
+      auto& remote = secondary ? first : second;
+      remote.unlocked = false;
+      assert(owner.GetSplitGroups(&complete, true, &elsewhere).empty() && !complete);
+      remote.unlocked = true;
+      assert(!owner.RunNativeSelection(input, source, ids));
+      second.Decide(true);
+      assert(last->prompts == 1 && !first_draft->closes && !last->closes);
+      // Find remains usable on the unrelated survivor through every decision.
+      assert(first.find_);
+      switch (change) {
+        case 1: break;  // Veto at the final prompt.
+        case 2: ++first_draft->generation; break;
+        case 3: first_draft->pending = true; break;
+        case 4: second.Add("i"); break;
+        case 5: owner.unlocked = false; break;
+        case 6: first.swift_workspace_->writable = false; break;
+        case 7: first_draft->crashed = true; break;
+        case 10: owner.native_spaces_.open = false; break;
+        case 11: ++owner.native_spaces_.opening; break;
+      }
+      first.Decide(change != 1);
+      assert(!first.space_profile_change_ && !second.space_profile_change_);
+      assert(!owner.native_spaces_.selection_pending && owner.native_spaces_.request == 63);
+      assert(first.active_ == survivor && !survivor->closes && first.find_);
+      if ((change > 0 && change < 8) || change >= 10) {
+        assert(!first.swift_workspace_->commits && !owner.native_spaces_.succeeded);
+        assert(owner.notifications == 1);
+        assert(!first_draft->close_committed && !last->close_committed && !essential->close_committed);
+        assert(!first_draft->closes && !last->closes && !essential->closes);
+        assert(!first.restores && !second.restores);
+        if (change != 1) continue;
+        assert(second.find_ && second.find_->page == first_draft);
+        assert(owner.RunNativeSelection(input, source, ids));
+        second.Decide(true);
+        first.Decide(true);
+        assert(!second.find_ && first.find_);
+      }
+      assert(owner.native_spaces_.succeeded && first.swift_workspace_->commits == 1);
+      assert(first_draft->closes == 1 && last->closes == 1 && essential->closes == 1);
+      assert(first.restores == 1 && second.restores == 1);
+    }
+  }
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, peers.replace("NATIVE_SELECTION", native_selection()) + main
+        )
+
+    def test_native_ctrl_w_respects_explicit_current_tab_and_modal_surfaces(self):
+        desktop = (DESKTOP / "desktop.cc").read_text()
+        native = (WINDOWS / "spaces_manager_native.h").read_text()
+        close = method(desktop, "int32_t Desktop::CloseSelectedTab(").replace("Desktop::", "")
+        sidebar = method(native, "bool CloseSidebarSelection()").replace(" override", "")
+        peers = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#define BUILDFLAG(x) 1
+enum { AVEN_SELECTED_CLOSE_UNAVAILABLE, AVEN_SELECTED_CLOSE_WINDOW,
+       AVEN_SELECTED_CLOSE_TAB, COMMAND, LIBRARY };
+struct TabState {
+  std::string id = "original";
+  bool close_committed = false;
+  static TabState* Get(TabState* tab) { return tab; }
+};
+struct Core {
+  int SelectedCloseAction(int*, std::string id, bool bar, bool library) {
+    if (bar) return COMMAND;
+    if (library) return LIBRARY;
+    return id.empty() ? AVEN_SELECTED_CLOSE_WINDOW : AVEN_SELECTED_CLOSE_TAB;
+  }
+};
+struct Window {
+  bool closing_ = false, switching_space_ = false, profile_replacement_ = false;
+  bool retiring_profile_page_ = false, command_open_ = false, pinned_library_ = false;
+  std::set<int> tab_closes_;
+  TabState tab;
+  TabState* active_ = &tab;
+  std::shared_ptr<int> regular_window_;
+  Core core;
+  Core* swift_workspace_ = &core;
+  bool SupportsSelectedClosePolicy() { return true; }
+  bool InActiveSpace(TabState*) { return true; }
+  int host_ = 42;
+  int GetForegroundWindow() { return host_; }
+  bool NativeSpacesOwner() { return true; }
+  Window* PinnedLibraryContext() { return this; }
+  struct { bool selection_bound = true, open = false; } native_spaces_;
+  int single = 0, group = 0, windows = 0;
+  bool selected = true;
+  struct Bridge {
+    bool close(int, Window* owner) {
+      if (owner->selected) ++owner->group;
+      return owner->selected;
+    }
+  } api;
+  Bridge* sidebar_selection_api_ = &api;
+  void RequestWindowClose() { ++windows; }
+  void RequestTabClose(TabState* target, bool) { assert(target == active_); ++single; }
+  CLOSE_SIDEBAR
+  CLOSE_TAB
+};
+int main() {
+  Window w;
+  assert(w.CloseSelectedTab(false, false, false) == AVEN_SELECTED_CLOSE_TAB);
+  assert(w.group == 1 && !w.single && !w.windows);
+  assert(w.CloseSelectedTab(false, false, true) == AVEN_SELECTED_CLOSE_TAB);
+  assert(w.single == 1 && w.group == 1);
+  assert(w.CloseSelectedTab(true, false, false) == COMMAND);
+  assert(w.CloseSelectedTab(false, true, false) == LIBRARY);
+  assert(w.single == 1 && w.group == 1);
+  w.selected = false;
+  assert(w.CloseSelectedTab(false, false, false) == AVEN_SELECTED_CLOSE_TAB);
+  assert(w.single == 2 && w.group == 1);
+  w.active_ = nullptr;
+  assert(w.CloseSelectedTab(false, false, false) == AVEN_SELECTED_CLOSE_WINDOW);
+  w.selected = true;
+  assert(w.CloseSelectedTab(false, false, false) == AVEN_SELECTED_CLOSE_TAB);
+  assert(w.single == 2 && w.group == 2 && w.windows == 1);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, peers.replace("CLOSE_SIDEBAR", sidebar).replace("  CLOSE_TAB\n", close)
+        )

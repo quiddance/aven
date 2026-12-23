@@ -126,3 +126,4 @@ EXPORTS
     AvenEndPrompt1 @129
     AvenPromptKey1 @130
     AvenWindowPlayback1 @131
+    AvenGetSidebarSelectionApi1 @132

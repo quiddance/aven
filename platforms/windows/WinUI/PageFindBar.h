@@ -142,6 +142,10 @@ class PageFindBar {
   }
 
   bool composing() const { return composing_; }
+
+  bool OwnsPopup(const UIElement& child) const {
+    return popup_.IsOpen() && child == panel_;
+  }
   bool RestoreRecentFocus() {
     if (!popup_.IsOpen() || composing_ || !input_.IsLoaded())
       return false;

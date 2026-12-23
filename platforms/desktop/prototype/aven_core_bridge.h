@@ -386,7 +386,21 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CREATE_SPACE,
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
+  AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
+  AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
 };
+// Pure window-local selection. Supply non-null UTF-8 strings and
+// comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve
+// selection but exclude them from ranges. active may be empty. Modifiers are
+// Ctrl (1), Shift (2), both (3), or prune only (0, empty clicked). Dispose the
+// returned ordered UUID list with aven_core_dispose_string. Invalid input
+// returns NULL.
+char* aven_core_sidebar_selection(const char* space,
+                                  const char* active,
+                                  const char* clicked,
+                                  const char* ordered_csv,
+                                  const char* selected_csv,
+                                  int32_t modifiers);
 typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            uint64_t token,
                                            const char* space_id,
@@ -402,6 +416,11 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
 // rows. New private/protect target IDs cannot initialize native Profiles until
 // successful authenticated commit. Existing profile-change API stays separate
 // and retains its published semantics. Only this exact owner/token may commit.
+// Batch prepare takes the source Space and a counted name of comma-separated
+// tab UUIDs. Close has no destination or placement. Prefix verified unloaded
+// pins with '-' to remove them. All close members need retirement. Move uses
+// an unmarked list, destination and placement. Only rekeyed tabs retire.
+// Commit and cancel use the Space in the header returned at prepare.
 int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,
                                          AvenCoreRegularWindowHandle,
                                          int32_t phase,

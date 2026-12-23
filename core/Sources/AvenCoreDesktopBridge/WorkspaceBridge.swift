@@ -132,6 +132,7 @@ final class DesktopWorkspace {
         var operation: DesktopSpaceChangeOperation = .profile
         var protection: SpaceProtectionSettings?
         var retiring: [UUID] = []
+        var selection: DesktopSidebarBatch?
         var transferReplacement: (previous: UUID, next: UUID)?
     }
     var spaceProfilePlans: [UUID: SpaceProfilePlan] = [:]
@@ -322,7 +323,7 @@ final class DesktopWorkspace {
             workspace = updated
         }
         if commit {
-            try mutate(in: target?.id ?? session.primaryWindowID, deselectOutside: tab, transfer)
+            try mutate(in: target?.id ?? session.primaryWindowID, deselectOutside: [tab], transfer)
         } else {
             var preview = destination
             try transfer(&preview)
@@ -554,7 +555,7 @@ final class DesktopWorkspace {
         guard !hasCloseConflict(tab, route: route) else { throw WorkspaceStatus.busy }
         let source = workspace.spaces[location.space].tabs[location.tab]
         guard !removePin || source.pinned else { throw WorkspaceStatus.invalid }
-        try mutate(in: window, deselectOutside: source.pinned && !removePin ? tab : nil) { workspace in
+        try mutate(in: window, deselectOutside: source.pinned && !removePin ? [tab] : []) { workspace in
             guard workspace.finishClosing(removePin ? source.removedPin() : source, selectNext: true) != nil else {
                 throw WorkspaceStatus.invalid
             }
@@ -1515,13 +1516,13 @@ final class DesktopWorkspace {
     }
 
     fileprivate func apply(_ action: Action, id: String, value: String, argument: String) throws -> UUID? {
-        var resetPin: UUID?
+        var resetPins: [UUID] = []
         if action == .closeTab, let tab = UUID(uuidString: id), let workspace = snapshot,
             closeRoute(for: tab, in: workspace)?.pinned == true
         {
-            resetPin = tab
+            resetPins = [tab]
         }
-        return try mutate(in: session.primaryWindowID, deselectOutside: resetPin) { workspace in
+        return try mutate(in: session.primaryWindowID, deselectOutside: resetPins) { workspace in
             try apply(action, id: id, value: value, argument: argument, workspace: &workspace)
         }
     }
@@ -1601,7 +1602,7 @@ final class DesktopWorkspace {
     }
 
     func mutate<Result>(
-        in window: UUID, deselectOutside tab: UUID? = nil,
+        in window: UUID, deselectOutside tabs: [UUID] = [],
         replacingOutside: ((Result) -> (previous: UUID, next: UUID))? = nil,
         replacingOutsideTabs: ((Result) -> [(previous: UUID, next: UUID)])? = nil,
         changingProtection authorized: UUID? = nil,
@@ -1611,19 +1612,19 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         let previous = workspace
         let result = try change(&workspace)
-        if workspace != previous || tab != nil {
+        if workspace != previous || !tabs.isEmpty {
             workspace.pruneSavedNavigation()
             guard protectedAccess.permitsMutation(from: previous, to: workspace, changingProtection: authorized)
             else { throw WorkspaceStatus.unsupported }
             let isPrimary = window == session.primaryWindowID
             var affectedChildren = isPrimary ? [UUID: Workspace]() : [window: previous]
             let updated = try session.updateWorkspace(
-                workspace, in: window, deselectOutside: tab, replacingOutside: replacingOutside?(result),
+                workspace, in: window, deselectOutside: tabs, replacingOutside: replacingOutside?(result),
                 replacingOutsideTabs: replacingOutsideTabs?(result) ?? [],
                 refreshingSavedWindows: Dictionary(
                     uniqueKeysWithValues: activeRegularWindows.map { ($0.restorationID, $0.id) })
             ) { canonical in
-                if isPrimary || canonical != primary || tab != nil {
+                if isPrimary || canonical != primary || !tabs.isEmpty {
                     for child in childRevisions.keys where child != window {
                         affectedChildren[child] = session.snapshot(in: child)
                     }
