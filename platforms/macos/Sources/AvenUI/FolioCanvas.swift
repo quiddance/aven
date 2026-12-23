@@ -77,8 +77,10 @@
         @Published var importing = false
         var fileImport: Task<Void, Never>?
 
-        func bindDrawing(to library: FolioLibrary, id: UUID, onSave: @escaping () -> Void) {
-            var expected = drawing
+        func bindDrawing(to library: FolioLibrary, entry: FolioLibrary.Entry, onSave: @escaping () -> Void) {
+            // Opening a legacy drawing can normalize its bytes before the first edit.
+            let id = entry.id
+            var expected = entry.drawing
             save = { [weak library] data in
                 guard let library, library.entry(id)?.drawing == expected else { return }
                 expected = data

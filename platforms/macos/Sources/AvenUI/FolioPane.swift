@@ -236,7 +236,7 @@ struct FolioPane: View {
                 next?.folioTabID = tabID
                 session?.fileImport?.cancel()
                 session?.save = nil
-                next?.bindDrawing(to: library, id: entry.id) { [weak store, id = entry.id] in
+                next?.bindDrawing(to: library, entry: entry) { [weak store, id = entry.id] in
                     #if AVEN_FOLIO_SHARING && DEBUG
                         FolioApprovals.edited(store, id: id)
                     #endif

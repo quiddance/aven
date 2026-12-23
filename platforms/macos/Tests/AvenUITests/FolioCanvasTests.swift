@@ -16,10 +16,13 @@
                 engine: nil, stateURL: root.appendingPathComponent("state.json"), monitorDownloadFiles: false)
             defer { store.shutdown() }
             let library = try XCTUnwrap(store.folios)
-            let editor = try XCTUnwrap(FolioSession())
-            let id = try library.create(drawing: editor.drawing)
+            let original = try XCTUnwrap(FolioSession()).drawing + Data([0x20])
+            let id = try library.create(drawing: original)
+            let entry = try XCTUnwrap(library.entry(id))
+            let editor = try XCTUnwrap(FolioSession(entry.drawing))
+            XCTAssertNotEqual(editor.drawing, entry.drawing)
             var notifications = 0
-            editor.bindDrawing(to: library, id: id) { notifications += 1 }
+            editor.bindDrawing(to: library, entry: entry) { notifications += 1 }
             editor.save?(Data("local edit".utf8))
             editor.save?(Data("second edit".utf8))
             let newer = Data("replacement drawing".utf8)
