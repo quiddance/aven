@@ -133,6 +133,15 @@ class ReleaseHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             rp.freeze(self.initial, head, "macos/v1.0.0")
 
+    def test_prompt_text_header_changes_native_inputs(self):
+        self.put("changes/prompt.md", "macos fix\nPreserve prompt text.")
+        before, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+        self.put("platforms/desktop/chromium/web_prompt_text.h", "changed")
+        after, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+        self.assertFalse(before["native_changed"])
+        self.assertTrue(after["native_changed"])
+        self.assertNotEqual(before["native_inputs_sha256"], after["native_inputs_sha256"])
+
     def test_stale_or_modified_release(self):
         self.put("changes/a.md", "macos chromium\nRefresh Chromium.")
         self.put("platforms/macos/chromium/args.gn", "changed")

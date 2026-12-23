@@ -57,6 +57,7 @@
     <ClInclude Include="AppIcon.h" />
     <ClInclude Include="AddressBar.h" />
     <ClInclude Include="AvenView.h" />
+    <ClInclude Include="WebPrompt.h" />
     <ClInclude Include="BrowserBackground.h" />
     <ClInclude Include="CommandBar.h" />
     <ClInclude Include="CommandScrim.h" />

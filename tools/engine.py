@@ -22,6 +22,7 @@ MAC_CHROMIUM = Path("platforms/macos/chromium")
 SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
     Path("platforms/desktop/chromium/web_file_input.h"),
+    Path("platforms/desktop/chromium/web_prompt_text.h"),
 )
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
