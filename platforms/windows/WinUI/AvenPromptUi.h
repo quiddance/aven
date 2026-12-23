@@ -47,9 +47,12 @@ bool ShowPrompt(ShortcutRouteKey source,
                 bool offer_hosts,
                 void* token,
                 PromptReply reply) noexcept {
-  if (kind != PromptKind::kExtensionConsent || source.scope != 0 || !cancel ||
-      initial || length || !token || !reply || !title || !message || !accept ||
-      !*accept || !*cancel || active_prompts.contains(token) ||
+  const bool destructive =
+      kind == PromptKind::kDestructive && !offer_hosts && !origin;
+  if ((!destructive && kind != PromptKind::kExtensionConsent) ||
+      source.scope != 0 || !cancel || initial || length || !token || !reply ||
+      !title || !message || !accept || !*accept || !*cancel ||
+      active_prompts.contains(token) ||
       application_quit_dialogs.contains(source.context))
     return false;
   try {

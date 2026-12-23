@@ -217,9 +217,7 @@ public func saveDesktopProfileSettingsDraft(
                 guard let profile = draft.original?.id,
                     Set((workspace.archivedTabs ?? []).filter { $0.profileID == profile }.map(\.id)) == draft.archive
                 else { throw WorkspaceStatus.invalid }
-                workspace.archivedTabs?.removeAll { $0.profileID == profile }
-                if workspace.archivedTabs?.isEmpty == true { workspace.archivedTabs = nil }
-                workspace.pruneSavedNavigation()
+                workspace.clearArchivedTabs(profile: profile)
                 selected = profile
             }
         }

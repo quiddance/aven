@@ -316,6 +316,7 @@ int main() {
 """
         methods = [
             "bool PinnedMediaProfilesCurrent(",
+            "void RevokePinnedArchiveRestore(",
             "void RevokePinnedDownloadActions(",
             "void InvalidatePinnedDownloadResults(",
             "bool CanSharePinnedDownloadQuery(",
@@ -556,7 +557,9 @@ struct WindowsWindow {
   struct State {
     LibrarySection section=LibrarySection::kDownloads;
     std::string query="old";
-    uint64_t generation=1,request=2,preview=3,selected=4,action_revision=7,reveal=8;
+    uint64_t generation=1,request=2,preview=3,selected=4,action_revision=7,reveal=8,restore=0;
+    bool archive_dirty=false;
+    std::wstring archive_status;
     int refresh_count=42;
     bool media_refreshing=true,media_dirty=true,downloads_dirty=false;
     std::vector<int> downloads{1},media_rows{4},refresh_rows{6},thumbnails{4};
@@ -585,9 +588,17 @@ struct WindowsWindow {
   bool RevealPinnedLibraryDownload(const wchar_t*){assert(false);}
   void ShowPinnedDownloadLibrary(const wchar_t*){assert(false);}
   void ResetPinnedMediaResults(){InvalidatePinnedDownloadResults(false);RequestPinnedDownloadHistory();}
+  int archive_updates=0;
+  std::wstring feedback;
+  void ShowPinnedArchive(const wchar_t* status){
+    ++archive_updates;
+    feedback=status;
+    read_query=state.query;
+  }
   void UpdatePinnedLibrary(){
     ++updates;
     REFRESH
+    ARCHIVE_UPDATE
   }
   NATIVE_METHODS
 };
@@ -601,7 +612,7 @@ struct AvenWindow {
     void InterruptSelectedTabReveal(){revealing=false;}
     struct Library {
       LibrarySection section_=LibrarySection::kDownloads;
-      bool open_=true,downloads_=true;
+      bool open_=true,downloads_=true,archive_restoring_=false;
       struct {bool available=false;bool bound()const{return available;}} media_panel_;
       LIBRARY_METHODS
     } library_;
@@ -634,6 +645,72 @@ AvenWindow* FindPinnedRegularOwner(HWND hwnd,void* context){
 int main(){
   using Action=DownloadLibraryAction;
   using Section=LibrarySection;
+  // An Archive that survived in the background rechecks sibling changes
+  // on activation. The callback preserves the filter and delivers status once.
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kArchive);
+    owner.state.query="example";
+    owner.state.archive_status=L"Restore cancelled";
+    ui.Activate(WA_INACTIVE,foreign);
+    foreground=foreign;
+    drain();
+    assert(!owner.archive_updates && !owner.reads);
+    foreground=host;
+    ui.Activate(1,foreign);
+    assert(!owner.archive_updates);
+    drain();
+    assert(owner.archive_updates==1 && owner.read_query=="example" && !owner.reads);
+    assert(owner.feedback==L"Restore cancelled" && owner.state.archive_status.empty());
+    ui.Activate(1,foreign);
+    drain();
+    assert(owner.archive_updates==2 && owner.feedback.empty());
+    owner.state.restore=1;
+    ui.view.library_.archive_restoring_=true;
+    ui.Activate(1,foreign);
+    drain();
+    assert(owner.archive_updates==2 && !owner.state.archive_dirty && owner.state.restore==1);
+    // The user leaves and returns before the deactivation queue drains.
+    // Revoke the old restore immediately, then refresh once on reactivation.
+    ui.Activate(WA_INACTIVE,foreign);
+    assert(!owner.state.restore && owner.state.archive_dirty && owner.archive_updates==2);
+    foreground=foreign;
+    assert(!owner.PinnedLibraryCurrent());
+    foreground=host;
+    ui.Activate(1,foreign);
+    assert(!owner.state.restore && owner.archive_updates==2);
+    drain();
+    assert(owner.archive_updates==3 && owner.read_query=="example" && !owner.reads);
+    assert(owner.feedback==L"Restore cancelled. Select the archived tab again.");
+    assert(!owner.state.archive_dirty && owner.state.archive_status.empty());
+  }
+  // Follow the owned popup only while a restore is active. Returning
+  // directly preserves it, but passing to a foreign owner must revoke it.
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kArchive);
+    owner.state.restore=7;
+    ui.view.library_.archive_restoring_=true;
+    ui.Activate(WA_INACTIVE,popup);
+    foreground=popup;
+    assert(watch.window==popup && owner.state.restore==7);
+    YieldPopup(host);
+    ui.Activate(1,popup);
+    drain();
+    assert(owner.state.restore==7 && !owner.archive_updates && !watch.window);
+    ui.Activate(WA_INACTIVE,popup);
+    foreground=popup;
+    YieldPopup(nested);
+    assert(watch.window==nested && owner.state.restore==7);
+    YieldPopup(foreign);
+    assert(!watch.window && !owner.state.restore && !owner.archive_updates);
+    foreground=host;
+    ui.Activate(1,foreign);
+    drain();
+    assert(owner.archive_updates==1 && owner.feedback.starts_with(L"Restore cancelled"));
+  }
   // Basic Downloads, enhanced Downloads and the fallback Media grid.
   for(const auto& [section,catalog]:{std::pair{Section::kDownloads,false},
                                     std::pair{Section::kDownloads,true},
@@ -743,6 +820,7 @@ int main(){
             "bool RunPinnedDownloadLibrary(",
             "void ReconcilePinnedLibraryDeactivation(",
             "void PinnedLibraryActivationChanged(",
+            "void RevokePinnedArchiveRestore(",
             "void RevokePinnedDownloadActions(",
             "void InvalidatePinnedDownloadResults(",
         ]
@@ -754,9 +832,9 @@ int main(){
             "void HandlePrimaryDeactivation(",
         ]
         view = (WINDOWS / "WinUI/AvenView.h").read_text()
-        source = source.replace("VIEW_ROWS", method(view, "bool DownloadsLibraryOpen()"))
+        source = source.replace("VIEW_ROWS", method(view, "bool WatchLibraryPopup()"))
         source = source.replace("NATIVE_MEDIA_OPEN", method(MEDIA, "bool NativeMediaOpen()"))
-        library = ["bool open()", "bool downloads_open()", "bool media_open()"]
+        library = ["bool open()", "bool downloads_open()", "bool media_open()", "bool archive_restoring()"]
         source = source.replace("LIBRARY_METHODS", "\n".join(method(LIBRARY, signature) for signature in library))
         procedure = WINUI[WINUI.index("static LRESULT CALLBACK PrimaryProcedure(") :]
         source = source.replace(
@@ -764,6 +842,9 @@ int main(){
         )
         source = source.replace(
             "REFRESH", method(NATIVE, "if (pinned_library_->downloads_dirty && PinnedLibraryOwnerCurrent())")
+        )
+        source = source.replace(
+            "ARCHIVE_UPDATE", method(NATIVE, "if (pinned_library_->archive_dirty && PinnedLibraryCurrent())")
         )
         source = source.replace("NATIVE_METHODS", "\n".join(method(NATIVE, signature) for signature in native))
         source = source.replace("WINUI_METHODS", "\n".join(method(WINUI, signature) for signature in winui))

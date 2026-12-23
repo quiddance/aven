@@ -315,6 +315,7 @@ class BrowserTitleBar {
   std::function<void()> new_tab, private_window, glance, settings, close_window, quit;
   std::function<void()> new_window, reopen_archive, archived_tabs, menu_opening;
   std::function<void()> open_file, share_page;
+  std::function<bool(bool)> clear_archive;
   std::function<bool()> can_share;
   std::function<bool()> archive_available, private_available;
   std::function<bool()> pinned_glance_available;
@@ -376,6 +377,14 @@ class BrowserTitleBar {
     if (archived_tabs) {
       auto item = Item(L"Archived Tabs", archived_tabs, true);
       SetMenuHint(item, "archive");
+      items.Append(item);
+    }
+    if (clear_archive) {
+      auto item = Item(
+          L"Clear Archived Tabs…", [clear = clear_archive] { clear(true); },
+          true);
+      item.IsEnabled(clear_archive(false));
+      SetMenuHint(item, "clearArchive");
       items.Append(item);
     }
     if (duplicate_tab) {

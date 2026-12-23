@@ -34,6 +34,8 @@
 #include "../chromium/pinned_library_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "MediaPanel.h"
+#include "RelativeAge.h"
+#include "SidebarIcons.h"
 #include "SpacesManager.h"
 #include "SpaceSwipe.h"
 #include "SidebarStyle.h"
@@ -530,6 +532,9 @@ class LibraryView {
     }
   }
   bool downloads_open() const { return open() && downloads_; }
+  bool archive_restoring() const {
+    return open() && section_ == LibrarySection::kArchive && archive_restoring_;
+  }
 
   void Bind(void* context, ArchiveActionCallback action) {
     context_ = context;
@@ -726,6 +731,8 @@ class LibraryView {
     RestoreBrowsingInput();
     composing_ = false;
     spaces_manager_.DismissForms();
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     ++media_revision_;
     SetInput(false);
@@ -793,12 +800,27 @@ class LibraryView {
     media_grid_.MaximumRowsOrColumns(tile_columns_);
   }
 
+  void AnnounceArchiveResults(const std::wstring& status) {
+    Automation::AutomationProperties::SetItemStatus(list_, status);
+    using namespace Automation::Peers;
+    auto peer = FrameworkElementAutomationPeer::FromElement(list_);
+    if (!peer)
+      peer = FrameworkElementAutomationPeer::CreatePeerForElement(list_);
+    if (peer)
+      peer.RaiseNotificationEvent(AutomationNotificationKind::Other,
+                                  AutomationNotificationProcessing::MostRecent,
+                                  status, L"Aven.ArchiveCount");
+  }
+
   void Update(const ArchiveRowDisplay* rows,
               size_t count,
               const wchar_t* message,
-              bool restoring) {
+              bool restoring,
+              const SidebarFaviconDisplay* icons = nullptr,
+              const double* closed = nullptr) {
     if (!open() || downloads_)
       return;
+    archive_restoring_ = restoring;
     const auto revision = ++archive_rows_revision_;
     const std::wstring_view status(message);
     const bool empty =
@@ -812,7 +834,13 @@ class LibraryView {
             .try_as<Button>();
     const auto focused_id =
         focused ? unbox_value_or<hstring>(focused.Tag(), hstring()) : hstring();
+    archive_icons_.Clear();
     rows_.Children().Clear();
+    const auto result =
+        !empty && !status.empty()
+            ? std::wstring(status)
+            : std::to_wstring(count) +
+                  (count == 1 ? L" archived tab" : L" archived tabs");
     if (!count) {
       const bool searching = !search_.Text().empty();
       if (empty) {
@@ -828,8 +856,19 @@ class LibraryView {
         list_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         rows_.Children().Append(message);
       }
+      if (!focused_id.empty())
+        search_.Focus(FocusState::Programmatic);
+      AnnounceArchiveResults(result);
       return;
     }
+    if (icons) {
+      size_t index = 0;
+      archive_icons_.Replace({icons, count}, [&](const auto& image) {
+        return !image.live_size && !image.tab_token &&
+               to_string(hstring(rows[index++].id)) == image.id;
+      });
+    }
+    Button restore_focus{nullptr};
     for (size_t i = 0; i < count; ++i) {
       const auto& row = rows[i];
       const std::wstring title = row.title;
@@ -854,21 +893,23 @@ class LibraryView {
       ColumnDefinition trailing;
       trailing.Width({1, GridUnitType::Auto});
       item.ColumnDefinitions().Append(trailing);
-      auto globe = Glyph(L"\uE774", 14);
-      globe.Foreground(style_.secondary());
-      globe.VerticalAlignment(VerticalAlignment::Center);
-      item.Children().Append(globe);
+      auto symbol = archive_icons_.Make(to_string(hstring(row.id)), 0, 0, {},
+                                        16, style_.secondary());
+      symbol.VerticalAlignment(VerticalAlignment::Center);
+      item.Children().Append(symbol);
       StackPanel content;
       content.Spacing(3);
       content.Children().Append(Label(row.title, 13, false));
       std::wstring detail = row.origin;
-      if (*row.date) {
+      const auto age = closed ? RelativeAge(closed[i]) : std::wstring(row.date);
+      if (!age.empty()) {
         if (!detail.empty())
           detail.append(L"  ·  ");
-        detail.append(row.date);
+        detail.append(age);
       }
       if (!row.enabled)
         detail.append(detail.empty() ? L"Unavailable" : L"  ·  Unavailable");
+      Automation::AutomationProperties::SetItemStatus(button, detail);
       content.Children().Append(Label(detail.c_str(), 11, true));
       Grid::SetColumn(content, 1);
       item.Children().Append(content);
@@ -888,10 +929,13 @@ class LibraryView {
       });
       rows_.Children().Append(button);
       if (row.enabled && !restoring && focused_id == row.id)
-        button.Focus(FocusState::Programmatic);
+        restore_focus = button;
     }
-    if (restoring)
+    if (restore_focus)
+      restore_focus.Focus(FocusState::Programmatic);
+    else if (restoring || !focused_id.empty())
       search_.Focus(FocusState::Programmatic);
+    AnnounceArchiveResults(result);
   }
 
   void UpdateDownloads(const CompletedDownloadDisplay* rows,
@@ -2140,6 +2184,8 @@ class LibraryView {
     media_tokens_.clear();
     ClearPreview();
     setting_section_ = true;
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     downloads_ = downloads;
     const bool media =
@@ -2873,6 +2919,8 @@ class LibraryView {
     ClearPreview(true);
     setting_section_ = true;
     MakeSectionContent();
+    archive_restoring_ = false;
+    archive_icons_.Clear();
     ++archive_rows_revision_;
     ++media_revision_;
     thumbnails_.clear();
@@ -3064,7 +3112,9 @@ class LibraryView {
   DownloadLibraryCallback download_action_ = nullptr;
   void* rail_context_ = nullptr;
   LibrarySectionCallback rail_action_ = nullptr;
+  SidebarIcons archive_icons_;
   uint64_t archive_rows_revision_ = 0;
+  bool archive_restoring_ = false;
   bool downloads_ = false;
   bool downloads_available_ = false;
   bool setting_section_ = false;

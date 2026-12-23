@@ -347,6 +347,156 @@ bool RunQuickViewTabShortcut(ShortcutRouteKey key, const std::string& command) {
 
 #include "open_file.h"
 
+void CancelArchiveDecision() {
+  const auto token = std::exchange(archive_confirmation_, uintptr_t{0});
+  if (token && archive_tools_)
+    archive_tools_->cancel(reinterpret_cast<void*>(token));
+}
+
+bool CanClearArchive() const {
+  return archive_tools_ && show_prompt_ && !archive_confirmation_ &&
+         !ApplicationQuitPending() && !WindowClosePending() &&
+         !native_spaces_.open && !native_spaces_.busy && !command_open_ &&
+         !pinned_recent_ && !web_prompt_.id() && !RegularRestoreBusy() &&
+         CanUsePinnedLibrary() &&
+         (!pinned_library_ ||
+          (pinned_library_->section == LibrarySection::kArchive &&
+           !pinned_library_->restore && PinnedLibraryCurrent()));
+}
+
+// While a native profile is sealing, Core may still hold its grant. Never
+// display or confirm a projection wider than the native owner's access.
+bool ArchiveProfilesAccessible(
+    const std::vector<PinnedArchiveRow>& rows) const {
+  std::set<std::string> checked;
+  for (const auto& row : rows) {
+    if (checked.insert(row.profile).second &&
+        !IsWorkspaceProfileAccessible(row.profile))
+      return false;
+  }
+  return true;
+}
+
+static bool ClearArchiveMenu(void* context, bool activate) {
+  auto* owner = PresentationWindow(FindPresentation(context));
+  if (!owner || !owner->CanClearArchive())
+    return false;
+  if (activate)
+    return owner->RunBrowserShortcut(owner->RegularApplicationQuitSource(),
+                                     "clearArchive");
+  const auto rows = owner->PinnedArchiveRows({});
+  return rows && !rows->empty() &&
+         owner->IsWorkspaceSpaceAccessible(owner->Sidebar().space_id) &&
+         owner->ArchiveProfilesAccessible(*rows);
+}
+
+struct ArchiveDecision {
+  base::WeakPtr<WindowsWindow> owner;
+  ShortcutRouteKey route;
+  std::string space;
+  uint64_t library;
+  std::vector<PinnedArchiveRow> rows;
+};
+
+void FinishClearArchive(const ArchiveDecision& decision) {
+  const auto weak = decision.owner;
+  if (!CanClearArchive() || CurrentShortcutRoute() != decision.route || !weak ||
+      (pinned_library_ ? pinned_library_->generation : 0) != decision.library ||
+      Sidebar().space_id != decision.space || !weak ||
+      !IsWorkspaceSpaceAccessible(decision.space))
+    return;
+  // Read the fresh revision *before* comparing the full unfiltered projection.
+  // The transaction refuses any later revision or owner change.
+  const auto snapshot = ReadSpacesManager();
+  if (!weak)
+    return;
+  const auto current = PinnedArchiveRows({});
+  if (!weak)
+    return;
+  if (!snapshot || !current || !ArchiveProfilesAccessible(*current) ||
+      !std::ranges::equal(*current, decision.rows,
+                          [](const auto& a, const auto& b) {
+                            return a.id == b.id && a.profile == b.profile &&
+                                   a.closed == b.closed && a.title == b.title &&
+                                   a.host == b.host && a.enabled == b.enabled;
+                          })) {
+    ShowRegularWindowWarning(u"Clear Archived Tabs",
+                             u"The archive changed. Review it and try again.");
+    return;
+  }
+  const auto result = ApplySpacesManager(*snapshot, AVEN_SPACES_CLEAR_ARCHIVE,
+                                         decision.space, {}, {}, {});
+  if (!weak)
+    return;
+  if (!result.second.empty() || result.first.empty()) {
+    ShowRegularWindowWarning(
+        u"Clear Archived Tabs",
+        u"Could not clear archived tabs. Please try again.");
+    return;
+  }
+  for (const auto& owner : RegularWindowOwners()) {
+    auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
+    if (!window || !window->pinned_library_ ||
+        window->pinned_library_->section != LibrarySection::kArchive)
+      continue;
+    auto& state = *window->pinned_library_;
+    state.restore = 0;
+    state.archive_status.clear();
+    state.archive_dirty = true;
+    window->UpdatePinnedLibrary();
+  }
+  if (weak && !pinned_library_ && show_pinned_toast_)
+    show_pinned_toast_(host_, PresentationContext(),
+                       L"0 archived tabs remaining in unlocked profiles",
+                       PinnedToastSymbol::kPage);
+}
+
+bool ConfirmClearArchive(ShortcutRouteKey key) {
+  if (!CanClearArchive() || key != RegularApplicationQuitSource() ||
+      GetForegroundWindow() != host_)
+    return false;
+  const auto weak = weak_factory_.GetWeakPtr();
+  auto rows = PinnedArchiveRows({});
+  if (!weak || !rows || rows->empty() || !ArchiveProfilesAccessible(*rows))
+    return false;
+  const auto space = Sidebar().space_id;
+  if (!weak || space.empty() || !IsWorkspaceSpaceAccessible(space))
+    return false;
+  const auto count = rows->size();
+  auto pending = std::make_unique<ArchiveDecision>(ArchiveDecision{
+      weak, key, space, pinned_library_ ? pinned_library_->generation : 0,
+      std::move(*rows)});
+  const auto message =
+      L"Remove " + std::to_wstring(count) +
+      (count == 1 ? L" archived tab and its saved navigation"
+                  : L" archived tabs and their saved navigation") +
+      L" from all unlocked profiles? Locked profiles, open tabs, "
+      L"pins and downloaded files will stay.";
+  const auto token = reinterpret_cast<uintptr_t>(pending.get());
+  archive_confirmation_ = token;
+  if (!show_prompt_(
+          key, PromptKind::kDestructive, L"Clear archived tabs?",
+          message.data(), message.size(), nullptr, nullptr, 0, L"Clear Archive",
+          L"Cancel", false, pending.get(),
+          +[](void* token, bool approved, const wchar_t*, size_t, bool) {
+            std::unique_ptr<ArchiveDecision> decision(
+                static_cast<ArchiveDecision*>(token));
+            if (auto owner = decision->owner;
+                owner && owner->archive_confirmation_ ==
+                             reinterpret_cast<uintptr_t>(token)) {
+              owner->archive_confirmation_ = 0;
+              if (approved)
+                owner->FinishClearArchive(*decision);
+            }
+          })) {
+    if (weak && archive_confirmation_ == token)
+      archive_confirmation_ = 0;
+    return false;
+  }
+  pending.release();
+  return true;
+}
+
 // Clipboard reads can complete after the user switches windows or tabs.
 // Keep the original owner and selection authoritative through submission.
 void FinishPasteAsNewTab(ShortcutRouteKey key,
@@ -467,7 +617,7 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
                         uint64_t share_token = 0,
                         const MSG* native_input = nullptr) {
-  if (ApplicationQuitPending())
+  if (ApplicationQuitPending() || archive_confirmation_)
     return false;
   if (command == "quit")
     return RequestScopedApplicationQuit(key);
@@ -713,6 +863,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
+    return ConfirmClearArchive(key);
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {
     RunPinnedSidebarAction(PinnedSidebarAction::kClear,
                            pinned_sidebar_.clear_ticket);

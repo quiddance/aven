@@ -360,6 +360,8 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_DISSOLVE_SPLIT,
   AVEN_SPACES_DUPLICATE_TAB,
   AVEN_SPACES_WEBSITE_PROFILE,
+  AVEN_SPACES_REPLACE_WEBSITE_PROFILE,
+  AVEN_SPACES_CLEAR_ARCHIVE,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);
@@ -2396,6 +2398,8 @@ char* aven_core_workspace_open_profile_search_settings(
     char** error);
 
 // Optional sidebar favicon data, using existing AvenTab.faviconData storage.
+// Tab keys are open tab UUIDs or "archive:<archive record UUID>" for
+// an accessible saved record. Archive keys never resolve live tabs.
 // Borrowed bytes may be TIFF or another native image encoding; copy in visitor.
 // Registered regular child or null primary only; private handles never qualify.
 // No mutation or handle retirement during visitor. At most 1 MiB per image.

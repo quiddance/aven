@@ -748,7 +748,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             selectedTab: selectedTab?.id, commandBarOpen: commandBarPresented, library: librarySection,
             findOpen: findPresented, canAddSplit: canAddSplit, canControlSplit: canControlSplit,
             hasLivePage: selectedPage != nil)
-        switch session.command(command, in: sessionWindowID, context: context) {
+        let archiveProfiles =
+            command == .clearArchive ? Set(workspace.profiles.map(\.id).filter(isProfileAccessible)) : nil
+        switch session.command(
+            command, in: sessionWindowID, context: context, accessibleArchiveProfiles: archiveProfiles
+        ) {
         case .none: break
         case .persist: persist()
         case .selectTab(let id): selectFromShortcut(id)

@@ -51,7 +51,12 @@ func desktopShortcutIntent(
         ].contains(command) {
             result.kind = "platform"
         }
-    case .persist: result.kind = "clearArchive"
+    case .persist:
+        guard command == .clearArchive, !isPrivate, !commandBarOpen,
+            library == -1 || sections[Int(library)] == .archived,
+            workspace.archivedTabs?.isEmpty == false
+        else { return nil }
+        result.kind = "clearArchive"
     case .selectTab(let id):
         result.kind = "selectTab"
         result.id = id.uuidString

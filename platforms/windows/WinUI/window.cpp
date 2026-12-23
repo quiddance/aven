@@ -2856,6 +2856,15 @@ class AvenWindow {
     return true;
   }
 
+  bool BindClearArchive(HWND owner,
+                        void* context,
+                        ClearArchiveMenuCallback clear) {
+    if (!OwnsPinnedLibrary(owner, context) || !clear)
+      return false;
+    view_->BindClearArchive(context, clear);
+    return true;
+  }
+
   bool CanPresentPinnedLibrary(HWND owner, void* context) const {
     return OwnsPinnedLibrary(owner, context) &&
            GetForegroundWindow() == owner && IsWindowVisible(owner) &&
@@ -3054,9 +3063,11 @@ class AvenWindow {
   void UpdateArchive(const ArchiveRowDisplay* rows,
                      size_t count,
                      const wchar_t* message,
-                     bool restoring) {
+                     bool restoring,
+                     const SidebarFaviconDisplay* icons = nullptr,
+                     const double* closed = nullptr) {
     if (view_)
-      view_->UpdateArchive(rows, count, message, restoring);
+      view_->UpdateArchive(rows, count, message, restoring, icons, closed);
   }
 
   void ShowWorkspaceStatus(const wchar_t* message) {
@@ -4593,10 +4604,10 @@ class AvenWindow {
     StopWatchingLibraryPopup();
     const bool owned = PrimaryOwnsActivation(next);
     // A popup can pass activation outside the owner chain without the host
-    // receiving a second WM_ACTIVATE. Follow just the active Downloads popup.
+    // receiving a second WM_ACTIVATE. Follow pending Library actions.
     // If it cannot be observed, cancel pending actions conservatively.
     const bool watch = owned && next != hwnd_ && pinned_library_activation_ &&
-                       view_ && view_->DownloadsLibraryOpen();
+                       view_ && view_->WatchLibraryPopup();
     if (watch &&
         SetWindowSubclass(next, LibraryPopupActivation,
                           reinterpret_cast<UINT_PTR>(hwnd_),
@@ -4604,7 +4615,7 @@ class AvenWindow {
       library_popup_ = next;
     }
     // WM_ACTIVATE identifies the next owner before the foreground query is
-    // reliable. Revoke pending Downloads actions even on a quick round trip.
+    // reliable. Revoke pending Library actions even on a quick round trip.
     const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
     const bool notified =
         pinned_library_activation_ && (!owned || (watch && !library_popup_));
@@ -8218,6 +8229,37 @@ const CommandPresentationApi command_presentation_api = {
       }
     }};
 
+const ArchiveTools archive_tools = {
+    1, sizeof(ArchiveTools),
+    [](HWND owner, void* context, ClearArchiveMenuCallback clear) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->BindClearArchive(owner, context, clear);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](void* token) { EndPrompt(token, false); },
+    [](HWND owner,
+       void* context,
+       const ArchiveRowDisplay* rows,
+       const SidebarFaviconDisplay* icons,
+       const double* closed,
+       size_t count,
+       const wchar_t* message,
+       bool restoring) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        if (!target || (count && (!rows || !icons || !closed)) || !message ||
+            !target->CanPresentPinnedLibrary(owner, context))
+          return false;
+        target->UpdateArchive(rows, count, message, restoring, icons, closed);
+        return true;
+      } catch (...) {
+        return false;
+      }
+    }};
+
 const PinnedLibraryApi pinned_library_api = {
     [](HWND owner,
        void* context,
@@ -9435,6 +9477,11 @@ extern "C" __declspec(dllexport) void AvenBindWebsiteProfileSettings1(
 extern "C" __declspec(dllexport) const aven::ReopenArchiveApi*
 AvenGetReopenArchiveApi1() {
   return &aven::reopen_archive_api;
+}
+
+extern "C" __declspec(dllexport) const aven::ArchiveTools*
+AvenGetArchiveTools1() {
+  return &aven::archive_tools;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedLibraryApi*
