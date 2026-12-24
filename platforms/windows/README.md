@@ -724,8 +724,14 @@ architectures. The runner also preserves the Chromium log when available.
   window.
   [Tracked viewport pointer result](../../.local/windows-e2e/windows-native-pinned-primary-focus-combined-v1-permanent-pointer-v1-physical/20261116-224210-336-pinned/result.json)
 - `-PinnedDevTools` runs separately on the linked Windows ARM64 build with
-  `-BeforeUnloadPageOrigin`. The default `-PinnedDevToolsMode Focus` checks
-  F12 and Page Actions from keyboard and pointer entry. It physically closes
+  `-BeforeUnloadPageOrigin`. The default `-PinnedDevToolsMode Docked` uses
+  Chromium’s fresh profile default. It opens the inspector with F12, checks
+  that the same page shrinks, switches input between the document and Console,
+  types and deletes a letter, then closes with F12 and verifies the original
+  viewport, draft and typing focus. Live Paste and Ctrl+W remain unverified.
+  The other modes seed only their disposable Personal profile with Chromium
+  159’s separate-window preference. `-PinnedDevToolsMode Focus` checks F12
+  and Page Actions from keyboard and pointer entry. It physically closes
   each Chromium inspector and verifies that the original page receives focus.
   The F12 and pointer paths also verify trusted typing in the original Edit
   and recovery of its draft. `-PinnedDevToolsMode PanelReuse` opens the
@@ -736,8 +742,9 @@ architectures. The runner also preserves the Chromium log when available.
   disposable profile. Use `-SelfTest -PinnedDevTools -BeforeUnloadPageOrigin`
   to verify setup without launching Chromium. The visible-window wait defaults
   to 15 seconds. `-PinnedDevToolsStartupSeconds 300` gives the functional checks
-  a separate startup allowance. Setup and all three tracked modes passed on
-  Windows 11 ARM64 build 26300.9974. The physical runs exited cleanly, and the
+  a separate startup allowance. The earlier three separate-window modes passed
+  before docking was added on Windows 11 ARM64 build 26300.9974.
+  The physical runs exited cleanly, and the
   harness verified all 1,095 staged files before and after each run. The
   15-second startup gate, earlier Windows releases and x64 remain unverified.
   [Tracked setup receipt](../../.local/windows-e2e/windows-native-pinned-devtools-tracked-v1-selftest/smoke-terminal.json) ·

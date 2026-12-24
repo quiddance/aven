@@ -2511,6 +2511,25 @@ class AvenWindow {
     view_->SetBrowserShortcutLabels(std::move(labels));
     return true;
   }
+  bool SetDeveloperMode(ShortcutRouteKey key,
+                        uint64_t ticket,
+                        bool enabled,
+                        bool source,
+                        DeveloperMenuAction invoke) {
+    if (key.scope || key.generation || key.parent ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    std::function<void()> toggle, view_source;
+    if (ticket && invoke) {
+      toggle = [=] { invoke(key, ticket, false); };
+      if (source)
+        view_source = [=] { invoke(key, ticket, true); };
+    }
+    view_->SetDeveloperMode(ticket && enabled, std::move(toggle),
+                            std::move(view_source));
+    return true;
+  }
   bool BindShortcutRoute(ShortcutRouteKey key) {
     if (key.scope != 0 || key.generation || key.parent ||
         !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
@@ -9227,6 +9246,21 @@ extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
     return;
   }
   target->ConfirmUnload(is_reload, context, resolved, page_origin);
+}
+
+extern "C" __declspec(dllexport) bool AvenSetDeveloperMode1(
+    aven::ShortcutRouteKey key,
+    uint64_t ticket,
+    bool enabled,
+    bool source,
+    aven::DeveloperMenuAction invoke) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(key.window, key.context);
+    return target &&
+           target->SetDeveloperMode(key, ticket, enabled, source, invoke);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(

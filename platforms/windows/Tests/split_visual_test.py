@@ -789,6 +789,8 @@ struct WindowsWindow{
  bool CanTraversePageFocus()const{return GetFocus()==H(3)||GetFocus()==host_;}
  bool RecentTabsForeground(HWND hwnd)const{return GetForegroundWindow()==hwnd;}
  std::optional<int> PreviousSplitFrames(const SplitGroup*){return std::nullopt;}
+ void DetachPaneTools(size_t){}
+ void UpdatePaneTools(size_t,base::WeakPtr<content::WebContents>){}
  void StartSplitRearrangement(const SplitGroup&,int){assert(false);}
  void ValidatePinnedSplitResize(){}
  std::optional<SplitGroup>GetActiveSplit()const{

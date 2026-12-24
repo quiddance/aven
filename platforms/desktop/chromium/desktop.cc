@@ -252,6 +252,16 @@ bool IsPageURL(const GURL& url) {
 }
 
 #if BUILDFLAG(IS_WIN)
+// Keep source URLs out of general web navigation and external link routing.
+// The full inner address includes the query and fragment.
+GURL InspectedPageURL(const GURL& url) {
+  constexpr std::string_view prefix = "view-source:";
+  if (!url.is_valid() || !url.spec().starts_with(prefix))
+    return {};
+  const GURL inner(url.spec().substr(prefix.size()));
+  return IsPageURL(inner) ? inner : GURL();
+}
+
 // Local documents are never web destinations. A picker-created tab also
 // has to match the exact URL, tab and profile in the workspace below.
 bool IsPickedFileURL(const GURL& url) {
@@ -2441,6 +2451,8 @@ class Desktop::SwiftWorkspace {
     commit_application_quit_ =
         Symbol<&aven_core_workspace_commit_application_quit>(
             library, "aven_core_workspace_commit_application_quit");
+    developer_mode_ =
+        Symbol<&aven_core_developer_mode>(library, "aven_core_developer_mode");
     shortcut_intent_ = Symbol<&aven_core_workspace_shortcut_intent>(
         library, "aven_core_workspace_shortcut_intent");
     private_shortcut_intent_ =
@@ -3834,7 +3846,9 @@ class Desktop::SwiftWorkspace {
         command_settings_allowed_(url.spec().c_str()))
       settings_page = true;
     const bool picked_file = IsPickedFileURL(url);
-    if ((settings_page || picked_file) && !tab_id.empty()) {
+    const GURL inspected = InspectedPageURL(url);
+    if ((settings_page || picked_file || inspected.is_valid()) &&
+        !tab_id.empty()) {
       struct Request {
         std::string_view tab;
         std::string_view profile;
@@ -3856,7 +3870,9 @@ class Desktop::SwiftWorkspace {
                 row.found = true;
               }
             });
-      return request.found;
+      return request.found &&
+             (!inspected.is_valid() ||
+              CanNavigate(inspected, profile_id, tab_id, window));
     }
 #endif
     if (!IsPageURL(url))
@@ -4779,6 +4795,11 @@ class Desktop::SwiftWorkspace {
       *error = text ? text.get() : "Could not save prepared application state.";
     return committed && receipt ? std::optional<std::string>(receipt.get())
                                 : std::nullopt;
+  }
+  int32_t DeveloperMode(const GURL& url, int32_t setting) const {
+    return developer_mode_ && IsPageURL(url)
+               ? developer_mode_(url.spec().c_str(), setting)
+               : -1;
   }
   bool SupportsBrowserShortcuts() const {
     return shortcut_intent_ && normalize_shortcut_ && get_shortcut_catalog_ &&
@@ -5947,6 +5968,7 @@ class Desktop::SwiftWorkspace {
       commit_application_quit_ = nullptr;
   decltype(&aven_core_private_preview_application_quit_stamp)
       private_preview_quit_stamp_ = nullptr;
+  decltype(&aven_core_developer_mode) developer_mode_ = nullptr;
   decltype(&aven_core_workspace_shortcut_intent) shortcut_intent_ = nullptr;
   decltype(&aven_core_private_window_shortcut_intent) private_shortcut_intent_ =
       nullptr;
@@ -16975,6 +16997,10 @@ bool Desktop::CollectApplicationQuitParticipants(
   return true;
 }
 
+int32_t Desktop::DeveloperMode(const GURL& url, int32_t setting) const {
+  return swift_workspace_ ? swift_workspace_->DeveloperMode(url, setting) : -1;
+}
+
 bool Desktop::SupportsBrowserShortcuts() const {
   return swift_workspace_ && swift_workspace_->SupportsBrowserShortcuts();
 }
@@ -17808,6 +17834,10 @@ Desktop* Desktop::ApplicationPrimaryOwner() const {
 }
 
 std::u16string Desktop::AddressLabel(const GURL& url) const {
+#if BUILDFLAG(IS_WIN)
+  if (InspectedPageURL(url).is_valid())
+    return base::UTF8ToUTF16(url.spec());
+#endif
   if (!url.is_valid())
     return u"Search or Enter URL…";
   const bool full = GetShowFullURL().value_or(false);
@@ -18609,10 +18639,22 @@ void Desktop::RestoreTab(const std::string& id,
   }
 
   // Preserve the row and its identity even if the saved address is unusable.
-  const bool can_load = CanNavigate(url, contents);
+  bool can_load = CanNavigate(url, contents);
+#if BUILDFLAG(IS_WIN)
+  const auto inspected = InspectedPageURL(url);
+  if (inspected.is_valid() &&
+      !DevToolsWindow::AllowDevToolsFor(profile, contents))
+    can_load = false;
+#endif
   const GURL address = can_load ? url : GURL("about:blank");
   auto entry = content::NavigationEntry::Create();
   entry->SetURL(address);
+#if BUILDFLAG(IS_WIN)
+  if (can_load && inspected.is_valid()) {
+    entry->SetURL(inspected);
+    entry->SetVirtualURL(address);
+  }
+#endif
   entry->SetTitle(restored_title);
   std::vector<std::unique_ptr<content::NavigationEntry>> entries;
   entries.push_back(std::move(entry));
@@ -19324,7 +19366,8 @@ bool Desktop::CanSelectSavedRegularTab(
     return false;
   const bool blank = SupportsRendererTabAdoption() &&
                      swift_workspace_->IsRendererBlankTab(space, *tab);
-  if ((!blank && !IsPageURL(tab->url) && !IsPickedFileURL(tab->url)) ||
+  if ((!blank && !IsPageURL(tab->url) && !IsPickedFileURL(tab->url) &&
+       !InspectedPageURL(tab->url).is_valid()) ||
       !swift_workspace_->ProfileIDs().contains(tab->profile_id) ||
       (!blank && !swift_workspace_->CanNavigate(tab->url, tab->profile_id, id,
                                                 regular_window_.get())))
@@ -24467,7 +24510,8 @@ void Desktop::SaveTab(content::WebContents* page) {
     address.clear();
 #endif
 #if BUILDFLAG(IS_WIN)
-  if (url.SchemeIs("chrome") || IsPickedFileURL(url)) {
+  if (url.SchemeIs("chrome") || IsPickedFileURL(url) ||
+      InspectedPageURL(url).is_valid()) {
     // CanNavigate authenticated this saved tab/profile. Only save its title;
     // the generic navigation mutation deliberately refuses internal URLs.
     if (state->saved_url != url)
@@ -24648,6 +24692,45 @@ content::WebContents* Desktop::AddNewContents(
   if (swift_workspace_ && SupportsRendererTabAdoption() && user_gesture &&
       (disposition == WindowOpenDisposition::kNewForegroundTab ||
        disposition == WindowOpenDisposition::kNewBackgroundTab)) {
+    // Chromium's ViewSource creates a restored navigation entry in a
+    // browser-owned WebContents. It has no renderer popup to resume.
+    if (target_url.SchemeIs("view-source")) {
+      if (was_blocked)
+        *was_blocked = true;
+      const auto inspected = InspectedPageURL(target_url);
+      if (closing_ || !source || source != active() || !page ||
+          disposition != WindowOpenDisposition::kNewForegroundTab ||
+          !inspected.is_valid() || inspected != source->GetLastCommittedURL() ||
+          source->GetController().GetPendingEntry() ||
+          source->GetVisibleURL() != inspected ||
+          !IsWorkspacePageAccessible(source) ||
+          !CanNavigate(inspected, source) ||
+          source->GetBrowserContext()->IsOffTheRecord() ||
+          page->GetBrowserContext() != source->GetBrowserContext() ||
+          page->GetUserData(&kRendererCreatedSourceKey) ||
+          !source->GetController().CanViewSource() ||
+          !DevToolsWindow::AllowDevToolsFor(
+              Profile::FromBrowserContext(source->GetBrowserContext()), source))
+        return nullptr;
+      auto& controller = page->GetController();
+      auto* entry = controller.GetLastCommittedEntry();
+      if (!controller.NeedsReload() || controller.GetEntryCount() != 1 ||
+          !entry || !entry->IsRestored() || !entry->IsViewSourceMode() ||
+          entry->GetURL() != inspected || entry->GetVirtualURL() != target_url)
+        return nullptr;
+      const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+      page->SetUserData(&kRendererCreatedSourceKey,
+                        std::make_unique<RendererCreatedSource>(
+                            source->GetWeakPtr(), document, std::nullopt));
+      auto* adopted = AdoptRendererTab(source, std::move(page), true, false);
+      if (!adopted)
+        return nullptr;
+      if (was_blocked)
+        *was_blocked = false;
+      auto retained = adopted->GetWeakPtr();
+      adopted->GetController().LoadIfNecessary();
+      return retained.get();
+    }
     auto* adopted = AdoptRendererTab(
         source, std::move(page),
         disposition == WindowOpenDisposition::kNewForegroundTab, true);

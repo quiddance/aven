@@ -1008,6 +1008,19 @@ final class DesktopWorkspace {
                     page, opener: opener, profile: sourceProfile, url: URL(string: address), title: title),
                 space == expectedSpace
             else { throw WorkspaceStatus.unsupported }
+            // An opener may keep its profile despite a website rule. A separate
+            // source tab has no such exemption. Check its actual binding before
+            // selecting or saving the provisional tab.
+            let prefix = "view-source:"
+            if address.prefix(prefix.count).lowercased() == prefix {
+                let inspected = try browserURL(String(address.dropFirst(prefix.count)))
+                guard presentation == .foreground,
+                    let candidate = workspace.spaces[index].tabs.first(where: { $0.id == page }),
+                    candidate.url.absoluteString == address,
+                    navigationProfile(in: workspace, url: inspected, contextProfile: sourceProfile, tab: page)
+                        == .allowed
+                else { throw WorkspaceStatus.unsupported }
+            }
             if presentation.selectsTab {
                 guard workspace.selectTab(page, visitedAt: Date()) else { throw WorkspaceStatus.invalid }
             }

@@ -591,6 +591,12 @@ struct Owner{
   };
  }
  bool HoldSplitRearrangement(const std::vector<gfx::Rect>&)const{return false;}
+ void LayoutPaneContents(size_t index){
+  const auto life=weak_factory_.GetWeakPtr();
+  const auto bounds=frame[index].GetLocalBounds();
+  web[index].SetBoundsRect(bounds);
+  if(life)selection[index].SetBoundsRect(bounds);
+ }
  void LayoutReader(){}
  void CancelPinnedSplitDrop(uint64_t,bool){}
  void PublishPinnedSplitControls(){events.push_back(3);}

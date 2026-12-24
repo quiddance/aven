@@ -29,6 +29,13 @@ func desktopShortcutIntent(
         selectedTab: UUID(uuidString: selected), commandBarOpen: commandBarOpen,
         library: library < 0 ? nil : sections[Int(library)], findOpen: flags & 2 != 0,
         canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: hasLivePage)
+    if command == .viewSource || command == .developerMode {
+        guard !isPrivate, hasLivePage, !commandBarOpen, library == -1,
+            let id = UUID(uuidString: selected),
+            let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }),
+            isDesktopPage(tab.url)
+        else { return nil }
+    }
     var result = ShortcutIntent(command: command.rawValue)
     switch workspace.commandIntent(command, context: context, isPrivate: isPrivate, openTabIDs: openTabIDs) {
     case .none:

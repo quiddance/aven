@@ -35,7 +35,15 @@
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/devtools_dock.h"
+#include "aven_desktop/aven_vector_icons.h"
+#include "chrome/browser/devtools/devtools_ui_bindings.h"
+#include "ui/views/controls/button/image_button.h"
+#include "ui/views/controls/button/image_button_factory.h"
+#include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/scroll_view.h"
 #include "aven_desktop/download_index.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "aven_desktop/pinned_library_bridge.h"
 #include "aven_desktop/media_panel_bridge.h"
 #include "aven_desktop/spaces_manager_bridge.h"
@@ -1082,6 +1090,20 @@ std::optional<RECT> NativePrimaryFrame(const PrimaryWindowPlacement& frame) {
               static_cast<LONG>(right), static_cast<LONG>(bottom)};
 }
 
+class DeveloperAddress final : public views::LabelButton {
+  METADATA_HEADER(DeveloperAddress, views::LabelButton)
+
+ public:
+  DeveloperAddress() {
+    SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    label()->SetFontList(gfx::FontList("Consolas, 12px"));
+    label()->SetElideBehavior(gfx::ELIDE_MIDDLE);
+  }
+};
+
+BEGIN_METADATA(DeveloperAddress)
+END_METADATA
+
 class PageBoard final : public views::View {
   METADATA_HEADER(PageBoard, views::View)
 
@@ -1922,6 +1944,7 @@ class WindowsWindow final : public Desktop,
     can_use_page_history_ = primary.can_use_page_history_;
     set_reload_eligibility_ = primary.set_reload_eligibility_;
     can_reload_sidebar_ = primary.can_reload_sidebar_;
+    publish_developer_mode_ = primary.publish_developer_mode_;
     settings_ = primary.settings_;
     pinned_settings_ = primary.pinned_settings_;
     pinned_settings_shift_click_ = primary.pinned_settings_shift_click_;
@@ -3565,6 +3588,9 @@ class WindowsWindow final : public Desktop,
     show_pinned_tab_toast_ = reinterpret_cast<ShowPinnedTabToast>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kShowPinnedTabToastSymbol));
+    publish_developer_mode_ = reinterpret_cast<PublishDeveloperMode>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kPublishDeveloperModeSymbol));
     can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanReloadSidebarSymbol));
@@ -4541,6 +4567,12 @@ class WindowsWindow final : public Desktop,
     base::WeakPtr<WindowsWindow> pointer_window;
     HWND primary_pointer_origin = nullptr;
     HWND child_site_origin = nullptr;
+    if (event == WM_LBUTTONDOWN) {
+      dock_pointer_down_ =
+          IsWindowEnabled(viewport) && GetForegroundWindow() == host_
+              ? WindowFromPoint(message.pt)
+              : nullptr;
+    }
     if (event == WM_LBUTTONUP) {
       const HWND focus = GetFocus();
       if (IsRegularChild()) {
@@ -4552,14 +4584,17 @@ class WindowsWindow final : public Desktop,
                   IsHiddenPinnedInputSiteFocus(host_, focus))) {
         primary_pointer_origin = focus;
       }
-      if (regular_child_ || primary_pointer_origin || child_site_origin)
+      if (dock_pointer_down_ || regular_child_ || primary_pointer_origin ||
+          child_site_origin)
         pointer_window = weak_factory_.GetWeakPtr();
     }
     const bool handled = pinned_pretranslate_(
         IsRegularChild() ? CallbackContext(regular_child_context_.get())
                          : PresentationContext(),
         host_, viewport, &message);
-    if (!handled && pointer_window)
+    if (pointer_window && !handled &&
+        !pointer_window->QueueDockPointerFocus(message, viewport) &&
+        (regular_child_ || primary_pointer_origin || child_site_origin))
       pointer_window->QueuePinnedRendererPointerFocus(
           message, viewport, primary_pointer_origin, child_site_origin);
     return handled;
@@ -4765,15 +4800,26 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetPaintToLayer();
       pane.frame->layer()->SetFillsBoundsOpaquely(false);
       pane.frame->SetVisible(false);
+      // The frontend fills the frame. Chromium supplies a cutout for the
+      // inspected page, which must stay above it for hit testing.
+      pane.tools =
+          pane.frame->AddChildView(std::make_unique<views::WebView>(profile_));
+      pane.tools->SetVisible(false);
+      pane.tools->SetPaintToLayer();
+      pane.tools->layer()->SetFillsBoundsOpaquely(false);
       pane.web =
           pane.frame->AddChildView(std::make_unique<views::WebView>(profile_));
       pane.web->SetPaintToLayer();
       pane.web->layer()->SetFillsBoundsOpaquely(false);
-      pane.web->layer()->SetRoundedCornerRadius(
+      pane.frame->layer()->SetRoundedCornerRadius(
           gfx::RoundedCornersF(appearance::kPageCornerRadius));
+      pane.frame->layer()->SetMasksToBounds(true);
       PageLoadingBadge::Install(*pane.web, /*pane=*/true);
       pane.selection =
           pane.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
+      pane.tools_focus =
+          pane.tools->AddWebContentsFocusedCallback(base::BindRepeating(
+              &WindowsWindow::OnPaneFocused, weak_factory_.GetWeakPtr()));
       pane.focus = pane.web->AddWebContentsFocusedCallback(base::BindRepeating(
           &WindowsWindow::OnPaneFocused, weak_factory_.GetWeakPtr()));
     }
@@ -7887,6 +7933,7 @@ class WindowsWindow final : public Desktop,
   }
 
 #include "aven_desktop/integrations_native.h"
+#include "aven_desktop/developer_toolbar.h"
 #include "aven_desktop/shortcut_native.h"
 #include "aven_desktop/application_quit_native.h"
 
@@ -8168,7 +8215,7 @@ class WindowsWindow final : public Desktop,
     if (!board_)
       return;
     // The board spans the whole viewport. Paint each fallback inside the
-    // WebView's rounded layer so its corners reveal the Space behind it.
+    // pane frame so its corners reveal the Space behind it.
     for (const auto& pane : panes_) {
       if (!pane.web)
         continue;
@@ -11656,8 +11703,12 @@ class WindowsWindow final : public Desktop,
     // A retained WebContents can move slots when the active group changes.
     for (size_t index = 0; index < panes_.size(); ++index) {
       auto& pane = panes_[index];
-      if (pane.web->web_contents() != page_at(index))
+      if (pane.web->web_contents() != page_at(index)) {
+        DetachPaneTools(index);
+        if (!lifetime)
+          return;
         pane.web->SetWebContents(nullptr);
+      }
       if (!lifetime)
         return;
     }
@@ -11691,6 +11742,9 @@ class WindowsWindow final : public Desktop,
       }
       if (!lifetime)
         return;
+      UpdatePaneTools(index, present ? retained : nullptr);
+      if (!lifetime)
+        return;
       pane.frame->SetVisible(present);
       const bool selected = present && split && retained.get() == active();
       if (selected != pane.selected) {
@@ -11715,6 +11769,8 @@ class WindowsWindow final : public Desktop,
     }
     return true;
   }
+
+#include "aven_desktop/devtools_native.h"
 
   void LayoutPanes() {
     if (!board_)
@@ -11749,11 +11805,7 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetBoundsRect(frames[index]);
       if (!window)
         return;
-      auto page = pane.frame->GetLocalBounds();
-      pane.web->SetBoundsRect(page);
-      if (!window)
-        return;
-      pane.selection->SetBoundsRect(page);
+      LayoutPaneContents(index);
       if (!window)
         return;
     }
@@ -11770,32 +11822,49 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnPaneFocused(views::WebView* view) {
-    if (!split_layout_ || pinned_split_drop_ || command_open_ ||
-        !view->web_contents())
+    if (pinned_split_drop_ || command_open_ || !view->web_contents())
       return;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&WindowsWindow::ConfirmPaneFocus,
-                                  weak_factory_.GetWeakPtr(),
-                                  view->web_contents()->GetWeakPtr()));
+    for (size_t index = 0; index < panes_.size(); ++index) {
+      auto& pane = panes_[index];
+      if ((view != pane.tools && view != pane.web) || !pane.web->web_contents())
+        continue;
+      if (!split_layout_ && !pane.tools->web_contents())
+        return;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&WindowsWindow::ConfirmPaneFocus,
+                         weak_factory_.GetWeakPtr(), index, view == pane.tools,
+                         pane.web->web_contents()->GetWeakPtr(),
+                         view->web_contents()->GetWeakPtr()));
+      return;
+    }
   }
 
-  void ConfirmPaneFocus(base::WeakPtr<content::WebContents> page) {
-    if (!page || !host_ || !renderer_ || !split_layout_ || pinned_split_drop_ ||
-        command_open_)
+  void ConfirmPaneFocus(size_t index,
+                        bool tools,
+                        base::WeakPtr<content::WebContents> page,
+                        base::WeakPtr<content::WebContents> target) {
+    if (!page || !target || !host_ || !renderer_ || pinned_split_drop_ ||
+        command_open_ || !CanTraversePageFocus() ||
+        !IsWorkspacePageAccessible(page.get()))
       return;
     const HWND child = views::HWNDForWidget(renderer_.get());
     const HWND focus = GetFocus();
     const auto* focus_manager = renderer_->GetFocusManager();
+    auto& pane = panes_[index];
+    auto* view = tools ? pane.tools.get() : pane.web.get();
     if (!IsWindowVisible(child) || !focus || !focus_manager ||
-        (focus != child && !IsChild(child, focus)))
+        view != focus_manager->GetFocusedView() || !view->IsDrawn() ||
+        view->web_contents() != target.get() ||
+        pane.web->web_contents() != page.get() ||
+        (focus != child && !IsChild(child, focus) &&
+         (!pane.tools->GetVisible() || focus != host_)))
       return;
-    for (const auto& pane : panes_) {
-      if (pane.web == focus_manager->GetFocusedView() &&
-          pane.frame->IsDrawn() && pane.web->web_contents() == page.get()) {
-        SelectFocusedPane(page.get());
-        return;
-      }
-    }
+    const auto window = weak_factory_.GetWeakPtr();
+    if (split_layout_)
+      SelectFocusedPane(page.get());
+    if (window && target && page && pane.tools->GetVisible())
+      FocusDockRenderer(index, tools, page, target);
   }
 
   HWND PinnedLivePageViewport(content::WebContents* page) const {
@@ -13674,11 +13743,7 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetBoundsRect(frames[index]);
       if (!lifetime)
         return;
-      auto page = pane.frame->GetLocalBounds();
-      pane.web->SetBoundsRect(page);
-      if (!lifetime)
-        return;
-      pane.selection->SetBoundsRect(page);
+      LayoutPaneContents(index);
       if (!lifetime)
         return;
     }
@@ -14561,7 +14626,9 @@ class WindowsWindow final : public Desktop,
         HidePinnedSplitControls();
         return;
       }
-      const auto bounds = pane.frame->bounds();
+      auto bounds = pane.frame->bounds();
+      if (pane.developer.enabled)
+        bounds.Inset(gfx::Insets::TLBR(pane.developer.root->height(), 0, 0, 0));
       // Integer DIP bounds can round past an odd physical viewport extent.
       const RECT frame{
           area->x +
@@ -14635,7 +14702,9 @@ class WindowsWindow final : public Desktop,
     for (const auto& pane : panes_) {
       if (!pane.frame || !pane.frame->IsDrawn() || !pane.web->web_contents())
         continue;
-      const auto frame = pane.frame->bounds();
+      auto frame = pane.frame->bounds();
+      if (pane.developer.enabled)
+        frame.Inset(gfx::Insets::TLBR(pane.developer.root->height(), 0, 0, 0));
       if (point.x >= area->x + frame.x() * scale &&
           point.x < area->x + frame.right() * scale &&
           point.y >= area->y + frame.y() * scale &&
@@ -15635,14 +15704,28 @@ class WindowsWindow final : public Desktop,
            IsWindowEnabled(hwnd);
   }
 
+  // A page and its dock share a viewport, but never a renderer HWND.
+  // Re-resolve the actual endpoint even when document and routing IDs match.
+  static HWND PinnedRendererEndpoint(content::WebContents& page,
+                                     HWND viewport) {
+    auto* frame = page.GetPrimaryMainFrame();
+    auto* view = page.GetRenderWidgetHostView();
+    if (!frame || !view || frame->GetView() != view || !view->IsShowing() ||
+        views::HWNDForNativeView(view->GetNativeView()) != viewport)
+      return nullptr;
+    const HWND endpoint = static_cast<content::RenderWidgetHostViewBase*>(view)
+                              ->AccessibilityGetAcceleratedWidget();
+    return IsRendererFocusChild(endpoint, viewport) ? endpoint : nullptr;
+  }
+
   bool MatchesPinnedRendererFocusTarget(const PinnedRendererFocusTarget& target,
                                         content::WebContents& page,
                                         HWND viewport) const {
     auto* frame = target.document.AsRenderFrameHostIfValid();
     if (!frame || frame != page.GetPrimaryMainFrame() || !target.widget ||
         target.widget.get() != renderer_.get() || target.widget->IsClosed() ||
-        GetParent(viewport) != host_ ||
-        !IsRendererFocusChild(target.hwnd, viewport)) {
+        GetParent(viewport) != host_ || !target.hwnd ||
+        PinnedRendererEndpoint(page, viewport) != target.hwnd) {
       return false;
     }
     auto* view = page.GetRenderWidgetHostView();
@@ -15657,7 +15740,7 @@ class WindowsWindow final : public Desktop,
       content::WebContents& page,
       HWND viewport,
       HWND hwnd) const {
-    if (!IsRendererFocusChild(hwnd, viewport))
+    if (!hwnd || PinnedRendererEndpoint(page, viewport) != hwnd)
       return std::nullopt;
     auto* view = page.GetRenderWidgetHostView();
     auto* render_host = view ? view->GetRenderWidgetHost() : nullptr;
@@ -15670,26 +15753,62 @@ class WindowsWindow final : public Desktop,
         render_host->GetRoutingID()};
   }
 
+  HWND PinnedDockEndpoint(content::WebContents& page,
+                          HWND viewport,
+                          views::WebView& dock) const {
+    auto* frontend = dock.web_contents();
+    if (!frontend || frontend == &page || !dock.IsDrawn() ||
+        active() != &page || frontend->IsBeingDestroyed() ||
+        frontend->IsCrashed() ||
+        frontend->GetBrowserContext() != page.GetBrowserContext() ||
+        !IsWorkspacePageAccessible(&page) ||
+        DevToolsWindow::GetInTabWebContents(&page, nullptr) != frontend)
+      return nullptr;
+    auto* tools = DevToolsWindow::GetInstanceForInspectedWebContents(&page);
+    if (!tools || !tools->IsDocked() ||
+        tools->GetDevToolsWebContents() != frontend)
+      return nullptr;
+    return PinnedRendererEndpoint(*frontend, viewport);
+  }
+
   HWND UniquePinnedRendererFocusChild(content::WebContents& page,
                                       HWND viewport) const {
-    auto* frame = page.GetPrimaryMainFrame();
-    auto* view = page.GetRenderWidgetHostView();
-    if (!frame || !view || frame->GetView() != view || !view->IsShowing() ||
-        views::HWNDForNativeView(view->GetNativeView()) != viewport ||
-        panes_[1].web->web_contents()) {
+    if (split_layout_ || !panes_[0].web ||
+        panes_[0].web->web_contents() != &page || !panes_[0].web->IsDrawn())
       return nullptr;
+    for (size_t i = 1; i < panes_.size(); ++i) {
+      if ((panes_[i].web && panes_[i].web->web_contents()) ||
+          (panes_[i].tools && panes_[i].tools->web_contents()))
+        return nullptr;
     }
-    // Look only at the direct children of the one mounted page's viewport.
-    HWND result = nullptr;
+    const HWND endpoint = PinnedRendererEndpoint(page, viewport);
+    if (!endpoint)
+      return nullptr;
+    // Only a known, mounted inspector may accompany a single page. Both
+    // exact children must be present, in either order, with no third renderer.
+    HWND dock = nullptr;
+    auto* tools = panes_[0].tools.get();
+    if (tools && (tools->web_contents() || tools->IsDrawn())) {
+      dock = PinnedDockEndpoint(page, viewport, *tools);
+      if (!dock || dock == endpoint)
+        return nullptr;
+    } else if (DevToolsWindow::GetInTabWebContents(&page, nullptr)) {
+      return nullptr;  // The inspected page and its host disagree.
+    }
+    bool found = false;
     for (HWND child = GetWindow(viewport, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
       if (!IsRendererFocusChild(child, viewport))
         continue;
-      if (result)
+      if (child == dock) {
+        dock = nullptr;
+      } else if (child == endpoint && !found) {
+        found = true;
+      } else {
         return nullptr;
-      result = child;
+      }
     }
-    return result;
+    return found && !dock ? endpoint : nullptr;
   }
 
   struct PinnedQuickViewSurface {
@@ -17548,12 +17667,26 @@ class WindowsWindow final : public Desktop,
       }
     }
     if (page) {
-      source.focus =
-          CapturePinnedRendererFocusTarget(*page, viewport, GetFocus());
-      if (!source.focus) {
-        source.focus = CapturePinnedRendererFocusTarget(
-            *page, viewport, UniquePinnedRendererFocusChild(*page, viewport));
+      HWND endpoint = nullptr;
+      if (source.panes.empty()) {
+        endpoint = UniquePinnedRendererFocusChild(*page, viewport);
+      } else if (SelectedSplitPaneMounted(page)) {
+        // A sibling's focus is never proof for the selected split pane.
+        const HWND focused = GetFocus();
+        for (const auto& pane : panes_) {
+          if (!pane.web || pane.web->web_contents() != page)
+            continue;
+          const HWND inspected = PinnedRendererEndpoint(*page, viewport);
+          if (focused &&
+              (focused == inspected ||
+               (pane.tools &&
+                focused == PinnedDockEndpoint(*page, viewport, *pane.tools))))
+            endpoint = inspected;
+          break;
+        }
       }
+      source.focus =
+          CapturePinnedRendererFocusTarget(*page, viewport, endpoint);
     }
     return source;
   }
@@ -17885,8 +18018,10 @@ class WindowsWindow final : public Desktop,
                IsWindowVisible(saved.viewport) &&
                IsWindowEnabled(saved.viewport)) {
       saved.page->Focus();
-      if (lifetime && saved.focus && pinned_library_serial_ == serial &&
-          !pinned_library_ && GetForegroundWindow() == saved.owner &&
+      if (lifetime && saved.page && saved.focus &&
+          pinned_library_serial_ == serial &&
+          pinned_split_input_ == input_epoch && !pinned_library_ &&
+          GetForegroundWindow() == saved.owner &&
           SamePinnedLibrarySource(saved) && CanUsePinnedLibrary() &&
           !GetCapture() &&
           MatchesPinnedRendererFocusTarget(*saved.focus, *saved.page,
@@ -25866,10 +26001,13 @@ class WindowsWindow final : public Desktop,
   }
 
   struct Pane {
+    DeveloperStrip developer;
     raw_ptr<views::View> frame;
     raw_ptr<views::WebView> web;
+    raw_ptr<views::WebView> tools;
     raw_ptr<SplitSelectionOverlay> selection;
     base::CallbackListSubscription focus;
+    base::CallbackListSubscription tools_focus;
     bool selected = false;
   };
 
@@ -26146,6 +26284,7 @@ class WindowsWindow final : public Desktop,
   SetPageReloadEligibility set_reload_eligibility_ = nullptr;
   CanUsePageHistory can_use_page_history_ = nullptr;
   CanReloadSidebar can_reload_sidebar_ = nullptr;
+  PublishDeveloperMode publish_developer_mode_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;
   std::map<uintptr_t, base::WeakPtr<content::WebContents>> sidebar_tabs_;
@@ -26192,6 +26331,7 @@ class WindowsWindow final : public Desktop,
   std::optional<PinnedRendererFocusTarget> command_focus_target_;
   std::optional<PinnedRendererFocusTarget> tab_focus_target_;
   std::optional<PinnedSettingsFocus> pinned_settings_focus_;
+  HWND dock_pointer_down_ = nullptr;
   base::CancelableOnceClosure page_focus_handoff_;
   base::CancelableOnceClosure library_focus_handoff_;
   base::WeakPtr<aura::Window> pinned_new_tab_root_;
@@ -30001,6 +30141,10 @@ aura::Window* WindowsWindow::PinnedGlanceController::DialogParent(
 }
 
 }  // namespace
+
+DevToolsDock::DevToolsDock(base::RepeatingCallback<bool(bool)> update)
+    : update_(std::move(update)) {}
+DevToolsDock::~DevToolsDock() = default;
 
 DebuggingSession::DebuggingSession() = default;
 DebuggingSession::~DebuggingSession() = default;
