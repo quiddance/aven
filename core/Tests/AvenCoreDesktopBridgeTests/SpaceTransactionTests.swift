@@ -152,6 +152,115 @@ final class DesktopSpaceTransactionTests: XCTestCase {
         }
     #endif
 
+    func testResetKeepsPinsInOneInactiveSpaceAndNeverArchives() throws {
+        try withWorkspace { owner, original, file in
+            let source = original.spaces[1].id
+            let ordinary = AvenTab(url: original.spaces[0].tabs[0].url)
+            let other = AvenTab(url: ordinary.url, pinned: true)
+            var folder = AvenFolder(name: "Reading")
+            folder.collapsed = true
+            let profile = AvenProfile(name: "Mapped")
+            func prepare() throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(in: nil, operation: .resetSpacePins, space: source, name: "", method: nil)
+            }
+            XCTAssertThrowsError(try prepare())
+            let pins = try (0...3).map { index in
+                var pin = AvenTab(url: ordinary.url, title: "Current \(index)", pinned: true)
+                pin.pinnedURL = try XCTUnwrap(URL(string: "https://saved.example.test/\(index)"))
+                pin.pinnedTitle = "Saved \(index)"
+                if index == 0 { pin.essential = true }
+                if index == 1 { pin.profileID = profile.id }
+                if index == 3 { pin.folderID = folder.id }
+                return pin
+            }
+            try owner.mutate {
+                $0.profiles.append(profile)
+                $0.spaces[0].tabs.append(other)
+                $0.spaces[1].folders = [folder]
+                $0.spaces[1].tabs = pins + [ordinary]
+                $0.spaces[1].selectedTabID = ordinary.id
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            let cancelled = try prepare()
+            XCTAssertEqual(cancelled.retiring, pins.map(\.id))
+            XCTAssertEqual(owner.rawSnapshot, before)
+            _ = try owner.finishSpaceChange(in: nil, token: cancelled.token, authenticated: false, commit: false)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            let stale = try prepare()
+            try owner.mutate { $0.spaces[1].tabs[1].title = "Changed after confirmation" }
+            let changed = owner.rawSnapshot
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: nil, token: stale.token, authenticated: false, commit: true))
+            XCTAssertEqual(owner.rawSnapshot, changed)
+            let approved = try prepare()
+            _ = try owner.finishSpaceChange(in: nil, token: approved.token, authenticated: false, commit: true)
+            var expected = before
+            for index in pins.indices {
+                expected.spaces[1].tabs[index].title = "Saved \(index)"
+                expected.spaces[1].tabs[index].url = try XCTUnwrap(pins[index].pinnedURL)
+            }
+            XCTAssertEqual(owner.rawSnapshot, expected)
+            XCTAssertEqual(try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)), expected)
+        }
+    }
+
+    func testPinResetRechecksLiveConflictsAndDeselectsOnlyRetiredDocuments() throws {
+        try withWorkspace { owner, original, _ in
+            let space = original.spaces[0].id
+            let ordinary = original.spaces[0].tabs[0]
+            let pin = AvenTab(url: ordinary.url, pinned: true)
+            try owner.mutate {
+                $0.spaces[0].tabs.append(pin)
+                $0.spaces[0].selectedTabID = pin.id
+            }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            try owner.mutate(in: child.id) { $0.spaces[0].selectedTabID = ordinary.id }
+            func prepare() throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(
+                    in: child.id, operation: .resetSpacePins, space: space, name: "", method: nil)
+            }
+            let stale = try prepare()
+            let page = UUID()
+            let token = try owner.beginTabClose(in: nil, tab: pin.id, page: page)
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: child.id, token: stale.token, authenticated: false, commit: true))
+            XCTAssertThrowsError(try prepare())
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0].selectedTabID, pin.id)
+            try owner.finishTabClose(in: nil, tab: pin.id, page: page, token: token, allowed: false)
+            let accepted = try prepare()
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: nil, token: accepted.token, authenticated: false, commit: true))
+            _ = try owner.finishSpaceChange(in: child.id, token: accepted.token, authenticated: false, commit: true)
+            XCTAssertNil(owner.rawSnapshot?.spaces[0].selectedTabID)
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.spaces[0].selectedTabID, ordinary.id)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0].tabs.last, pin)
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: child.id, token: accepted.token, authenticated: false, commit: true))
+        }
+    }
+
+    #if !os(Windows)
+        func testPinResetRejectsLockedSpaceAndRelockDuringApproval() throws {
+            try withWorkspace { owner, original, _ in
+                let space = original.spaces[0].id
+                try owner.mutate { $0.spaces[0].tabs[0].pinned = true }
+                let protect = try owner.prepareSpaceChange(
+                    in: nil, operation: .protectSpace, space: space, name: "", method: .password)
+                _ = try owner.finishSpaceChange(in: nil, token: protect.token, authenticated: true, commit: true)
+                let before = owner.rawSnapshot
+                let attempt = try owner.prepareSpaceChange(
+                    in: nil, operation: .resetSpacePins, space: space, name: "", method: nil)
+                try owner.lockProtectedSpace(space)
+                XCTAssertThrowsError(
+                    try owner.finishSpaceChange(in: nil, token: attempt.token, authenticated: false, commit: true))
+                XCTAssertThrowsError(
+                    try owner.prepareSpaceChange(
+                        in: nil, operation: .resetSpacePins, space: space, name: "", method: nil))
+                XCTAssertEqual(owner.rawSnapshot, before)
+            }
+        }
+    #endif
+
     func testSelectionCloseIsAtomicAndKeepsOnlyLoadedPins() throws {
         try withWorkspace { owner, original, _ in
             let source = original.spaces[0]

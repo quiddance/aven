@@ -53,6 +53,11 @@ public enum BrowserCommandIntent: Equatable {
     case pageAction(BrowserCommand), find(forward: Bool, next: Bool, focus: Bool), toggleDeveloperMode(UUID)
 }
 
+extension AvenSpace {
+    package var pinResetIDs: [UUID] { tabs.filter(\.pinned).map(\.id) }
+    package var hasPins: Bool { tabs.contains(where: \.pinned) }
+}
+
 extension Workspace {
     package func commandIntent(
         _ command: BrowserCommand, context: BrowserCommandContext, isPrivate: Bool, openTabIDs: Set<UUID> = []
@@ -81,7 +86,7 @@ extension Workspace {
         case .pinTab, .duplicateTab, .muteTab, .replacePin, .copyURL, .copyMarkdown, .copyQuote:
             return tab.map { .tabAction(command, $0.id) } ?? .none
         case .clearTabs: return .clearTabs(space.id)
-        case .resetSpacePins: return .resetPins(space.tabs.filter(\.pinned).map(\.id))
+        case .resetSpacePins: return .resetPins(space.pinResetIDs)
         case .clearArchive: return .persist
         case .recentTab, .previousRecentTab: return .recentTabs(backward: command == .previousRecentTab)
         case .sidebar: return .toggleSidebar

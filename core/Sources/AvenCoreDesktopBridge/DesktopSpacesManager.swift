@@ -342,6 +342,7 @@ extension Workspace {
                 | (canDeleteSpace && space.protection == nil ? 32 : 0)
                 | (canExportSpace(space) && !unavailable ? 64 : 0)
             if !unavailable && space.canShareWebLinks { flags |= 1 << 8 }
+            if !unavailable && space.hasPins { flags |= 1 << 9 }
             #if os(Windows)
                 if space.protection?.storageVersion == 2 { flags |= 128 }
             #endif

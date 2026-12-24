@@ -108,7 +108,10 @@ func desktopShortcutIntent(
     case .clearTabs(let id):
         result.kind = "clearTabs"
         result.id = id.uuidString
-    case .resetPins: result.kind = "resetPins"
+    case .resetPins(let pins):
+        guard !pins.isEmpty, !commandBarOpen else { return nil }
+        result.kind = "resetPins"
+        result.id = workspace.spaces[index].id.uuidString
     case .recentTabs(let backward):
         result.kind = "recentTabs"
         result.flag = backward

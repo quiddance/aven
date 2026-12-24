@@ -54,6 +54,13 @@ struct DesktopSidebarBatch {
     let ids: [UUID]
     let unloaded: Set<UUID>
 
+    init(resettingPinsIn space: AvenSpace) throws {
+        source = space.id
+        ids = space.pinResetIDs
+        guard !ids.isEmpty else { throw WorkspaceStatus.unsupported }
+        unloaded = []
+    }
+
     init(_ text: String, in space: AvenSpace) throws {
         guard let rows = SidebarIDs(text), !rows.members.isEmpty else { throw WorkspaceStatus.invalid }
         source = space.id

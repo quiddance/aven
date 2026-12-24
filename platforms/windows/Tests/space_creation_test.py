@@ -139,7 +139,7 @@ struct Change {
 };
 struct WindowsWindow {
   struct {
-    uint64_t generation = 0, request = 0;
+    uint64_t generation = 0, request = 0, pin_reset = 0;
     bool busy = false, succeeded = false;
     std::wstring error;
     std::optional<Change> change;
@@ -162,6 +162,7 @@ struct WindowsWindow {
   std::shared_ptr<SpaceProfileChange> space_profile_change_;
   void CancelSpaceChange(Change) { assert(false); }
   void CancelPrivateSpaceOpen() { assert(false); }
+  void CancelSpacePinPrompt() { assert(false); }
   bool SupportsEncryptedSpaces() {return false;}
   void SealPrivateSpace(std::string) {assert(false);}
   void LockProtectedSpaces() {}

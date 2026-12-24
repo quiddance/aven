@@ -24,6 +24,8 @@ struct NativeSpacesState {
   std::wstring error;
   bool bound = false, open = false, publishing = false, succeeded = false;
   bool selection_bound = false, selection_pending = false;
+  uint64_t pin_reset = 0;
+  uintptr_t pin_prompt = 0;
   bool busy = false;
   std::optional<WindowsVaultAvailability> storage;
   std::optional<SpaceAuthentication> authentication;
@@ -133,6 +135,8 @@ void UpdateNativeSpaceAccess() {
         !std::ranges::includes(profiles, native_space_access_profiles_);
     native_space_access_profiles_ = profiles;
     CancelArchiveDecision();
+    if (lifetime && revoked)
+      CancelSpacePinPrompt();
     if (!lifetime)
       return;
     // A cross-profile archive may contain a revoked profile even when the
@@ -620,6 +624,11 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kCloseSelection})
           column_capabilities |= SpacesManagerCapability(action);
       }
+      if ((source.flags & (1 << 9)) && !IsDetachedWindow() && show_prompt_ &&
+          end_prompt_ && !native_spaces_.busy &&
+          !native_spaces_.selection_pending && !HasPendingSpaceProfileChange())
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kResetSpacePins);
       if (source.flags & 32)
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
@@ -1183,8 +1192,6 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       static_cast<uint32_t>(request.action) >
           static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
-      (request.action > SpacesManagerAction::kCreateSpaceDraft &&
-       request.action < SpacesManagerAction::kCheckGroupTabs) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1263,6 +1270,165 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
   return true;
 }
 
+// Keep the Space-level decision separate from beforeunload. The Desktop
+// transaction already owns a fixed set of pages and their weak documents.
+void CancelSpacePinPrompt() {
+  const auto token = std::exchange(native_spaces_.pin_prompt, uintptr_t{0});
+  if (token && end_prompt_)
+    end_prompt_(reinterpret_cast<void*>(token), false);
+}
+
+void ShowSpacePinPrompt(uint64_t ticket, const std::wstring& name) {
+  if (native_spaces_.pin_reset != ticket)
+    return;
+  const auto weak = weak_factory_.GetWeakPtr();
+  PublishNativeSpaces();
+  if (!weak || native_spaces_.pin_reset != ticket)
+    return;
+  if (!NativeSpacesOwner() || !OwnsPinnedLibraryForeground() ||
+      !CurrentSpacePinReset(ticket)) {
+    AnswerSpacePinReset(ticket, false);
+    return;
+  }
+  struct Decision {
+    base::WeakPtr<WindowsWindow> owner;
+    uint64_t ticket;
+  };
+  auto pending = std::make_unique<Decision>(Decision{weak, ticket});
+  const auto message = L"Return all pinned tabs and Essentials in “" + name +
+                       L"” to their saved pages. Unsaved changes may be lost. "
+                       L"Other tabs will stay open.";
+  native_spaces_.pin_prompt = reinterpret_cast<uintptr_t>(pending.get());
+  if (show_prompt_(
+          RegularApplicationQuitSource(), PromptKind::kDestructive,
+          L"Reset pinned tabs?", message.data(), message.size(), nullptr,
+          nullptr, 0, L"Reset Pinned Tabs", L"Cancel", false, pending.get(),
+          +[](void* token, bool accepted, const wchar_t*, size_t, bool) {
+            std::unique_ptr<Decision> answer(static_cast<Decision*>(token));
+            const auto owner = answer->owner;
+            if (!owner || owner->native_spaces_.pin_reset != answer->ticket)
+              return;
+            const auto active =
+                std::exchange(owner->native_spaces_.pin_prompt, uintptr_t{0});
+            owner->AnswerSpacePinReset(
+                answer->ticket,
+                accepted && active == reinterpret_cast<uintptr_t>(token) &&
+                    owner->OwnsPinnedLibraryForeground());
+          })) {
+    pending.release();
+  } else if (weak && native_spaces_.pin_reset == ticket) {
+    native_spaces_.pin_prompt = 0;
+    AnswerSpacePinReset(ticket, false);
+  }
+}
+
+bool ConfirmResetSpacePins(const std::string& space, uint64_t request = 0) {
+  if (!NativeSpacesOwner() || !CanTraversePageFocus() || !show_prompt_ ||
+      !end_prompt_ || IsDetachedWindow() || native_spaces_.busy ||
+      native_spaces_.selection_pending || !OwnsPinnedLibraryForeground() ||
+      !IsWorkspaceSpaceAccessible(space) ||
+      !PrivateSpaceStatus(space).empty() || (native_spaces_.open && !request))
+    return false;
+  const auto snapshot = ReadSpacesManager();
+  if (!snapshot)
+    return false;
+  const auto column = std::ranges::find(snapshot->columns, space,
+                                        &SpacesManagerSnapshot::Column::id);
+  if (column == snapshot->columns.end() || (column->flags & 16) ||
+      !(column->flags & (1 << 9)) || (!request && !(column->flags & 1)))
+    return false;
+  auto prepared =
+      PrepareSpaceChange(AVEN_SPACE_CHANGE_RESET_PINS, space, u"", 0);
+  if (!prepared.first)
+    return false;
+  auto& plan = *prepared.first;
+  if (!plan.token || plan.space != space || plan.retiring.empty()) {
+    CancelSpaceChange(plan);
+    return false;
+  }
+  const auto ticket = plan.token;
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto name = base::UTF16ToWide(column->name);
+  auto focus = request ? base::OnceClosure() : CaptureSpacePinResetFocus();
+  plan.selection = plan.retiring;
+  plan.selection_space = space;
+  plan.selection_current = base::BindRepeating(
+      [](base::WeakPtr<WindowsWindow> owner, uint64_t ticket, uint64_t opening,
+         uint64_t generation, uint64_t revision, uint64_t rows) {
+        if (!owner || !owner->NativeSpacesOwner() ||
+            owner->native_spaces_.pin_reset != ticket ||
+            owner->native_spaces_.opening != opening ||
+            owner->native_spaces_.generation != generation)
+          return false;
+        const auto current = owner->ReadSpacesManager();
+        return current && current->revision == revision &&
+               current->rows_revision == rows;
+      },
+      weak, ticket, native_spaces_.opening, ++native_spaces_.generation,
+      snapshot->revision, snapshot->rows_revision);
+  native_spaces_.selection_pending = true;
+  native_spaces_.pin_reset = ticket;
+  const bool admitted = CommitSpaceChange(
+      std::move(plan), false,
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner, uint64_t ticket,
+             uint64_t request, std::string space, std::wstring name,
+             base::OnceClosure focus, bool committed, std::u16string error) {
+            if (!owner || owner->native_spaces_.pin_reset != ticket)
+              return;
+            owner->native_spaces_.pin_reset = 0;
+            owner->native_spaces_.selection_pending = false;
+            owner->native_spaces_.request = request;
+            owner->native_spaces_.succeeded = committed;
+            owner->native_spaces_.error.clear();
+            owner->CancelSpacePinPrompt();
+            if (!owner)
+              return;
+            if (committed) {
+              // RestoreTabs already refreshed the participating sidebars.
+              owner->PublishNativeSpaces();
+            } else {
+              // During consent a live pin temporarily loses its close action.
+              // Row selection also checks that action against its ticket.
+              owner->NotifyOtherWindowOfWorkspaceChange();
+              if (owner)
+                owner->Update();
+            }
+            if (!owner || !owner->NativeSpacesOwner())
+              return;
+            if (owner->show_pinned_toast_ &&
+                owner->IsWorkspaceSpaceAccessible(space)) {
+              const auto text =
+                  committed ? L"Reset pinned tabs in “" + name + L"”."
+                            : L"Pinned tabs in “" + name + L"” were kept. " +
+                                  base::UTF16ToWide(error);
+              owner->show_pinned_toast_(
+                  owner->host_, owner->PresentationContext(), text.c_str(),
+                  committed ? PinnedToastSymbol::kCheckmark
+                            : PinnedToastSymbol::kPage);
+            }
+            if (owner && focus)
+              std::move(focus).Run();
+          },
+          weak, ticket, request, space, name, std::move(focus)));
+  if (!weak)
+    return admitted;
+  if (!admitted) {
+    native_spaces_.selection_pending = false;
+    native_spaces_.pin_reset = 0;
+    return false;
+  }
+  native_spaces_.request = request;
+  native_spaces_.succeeded = false;
+  native_spaces_.error.clear();
+  // The invoking menu may still hold capture on this stack.
+  if (!base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&WindowsWindow::ShowSpacePinPrompt, weak,
+                                    ticket, name)))
+    AnswerSpacePinReset(ticket, false);
+  return true;
+}
+
 bool RunNativeSpaces(const SpacesManagerRequest& request) {
   const bool validation =
       request.action == SpacesManagerAction::kValidateName ||
@@ -1331,6 +1497,14 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (!ticket_matches)
     return false;
+  if (request.action == SpacesManagerAction::kResetSpacePins)
+    return request.request && row.empty() && target.empty() &&
+           (!request.folder || !*request.folder) &&
+           (!request.anchor || !*request.anchor) && !request.text_count &&
+           !request.argument_count &&
+           request.placement == SpacesManagerPlacement::kUnchanged &&
+           request.method == SpacesManagerProtectionMethod::kNone &&
+           ConfirmResetSpacePins(space, request.request);
   if (request.action == SpacesManagerAction::kCopySpaceLinks ||
       request.action == SpacesManagerAction::kShareSpaceLinks) {
     if (!row.empty() || !target.empty() || (column->flags & (8 | 16)) ||
@@ -2157,6 +2331,13 @@ bool InstallNativeSpaceStorage(const SpacesManagerRequest& request) {
   return true;
 }
 void LockNativeSpacesForSystem() {
+  if (native_spaces_.pin_reset) {
+    const auto weak = weak_factory_.GetWeakPtr();
+    ++native_spaces_.generation;
+    CancelSpacePinPrompt();
+    if (!weak)
+      return;
+  }
   if (NativeSpacesCreationPending()) {
     // Unlike dialog dismissal, a lock leaves the form mounted. Keep its
     // matching completion for either a refusal or an already saved creation.
@@ -2174,6 +2355,7 @@ void LockNativeSpacesForSystem() {
   Update();
 }
 void RetireNativeSpaces() {
+  CancelSpacePinPrompt();
   if (native_spaces_.share)
     native_spaces_.share->Cancel();
   if (native_spaces_.display_notification)

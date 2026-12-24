@@ -32,7 +32,7 @@ class LocalFormTest(unittest.TestCase):
         end = window.index("std::map<void*, std::shared_ptr<WindowsWindow::PinnedGlanceController>>&", start)
         pretranslate = body(window, "bool PreTranslate(const MSG& message)")
         keyboard = body(window, "\n  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(")
-        self.assertIn("web_prompt_.id() || LocalFormSession::IsPresenting(*this)", pretranslate)
+        self.assertIn("web_prompt_.id() || LocalFormSession::IsPresenting(*this)", " ".join(pretranslate.split()))
         self.assertLess(pretranslate.index("prompt_key_("), pretranslate.index("const bool prompt_visible"))
         self.assertLess(
             keyboard.index("LocalFormSession::IsPresenting(*this)"), keyboard.index("PreTranslateSplitShortcut(")

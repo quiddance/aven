@@ -43,6 +43,11 @@ def native_selection():
         method(bridge, "enum class SpacesManagerProtectionMethod") + ";",
         method(bridge, "struct SpacesManagerRequest") + ";",
         method(native, "bool RunNativeSelection("),
+        method(native, "void CancelSpacePinPrompt("),
+        method(native, "void ShowSpacePinPrompt("),
+        method(native, "bool ConfirmResetSpacePins("),
+        method(source, "bool Desktop::CurrentSpacePinReset("),
+        method(source, "void Desktop::AnswerSpacePinReset("),
         method(source, "bool Desktop::CommitSpaceChange("),
         start,
         method(source, "const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange("),
@@ -92,6 +97,7 @@ template<class T> struct WeakPtr {
   WeakPtr(T* value = nullptr) : p(value) {}
   T* get() const { return p; }
   T* operator->() const { return p; }
+  T& operator*() const { return *p; }
   operator bool() const { return p; }
 };
 template<class T> struct OnceCallback;
@@ -123,8 +129,9 @@ struct SingleThreadTaskRunner {
     return &loop;
   }
   OnceCallback<void()> posted;
-  void PostTask(int, OnceCallback<void()> task) { assert(!posted); posted = task; }
+  bool PostTask(int, OnceCallback<void()> task) { assert(!posted); posted = task; return true; }
 };
+using OnceClosure = OnceCallback<void()>;
 std::u16string UTF8ToUTF16(std::string s) { return {s.begin(), s.end()}; }
 std::wstring UTF16ToWide(std::u16string s) { return {s.begin(), s.end()}; }
 struct Uuid {
@@ -219,14 +226,39 @@ struct Desktop {
       std::string id = "source";
       uint32_t flags = 1;
       std::vector<Row> rows;
+      std::u16string name = u"Projects";
     };
+    std::vector<Column> columns = {Column{}};
+    uint64_t revision = 0, rows_revision = 0;
   };
+  enum class PinnedToastSymbol { kCheckmark, kPage };
+  enum class PromptKind { kDestructive };
+  int host_ = 1, focus_returns = 0, published = 0;
+  bool front = true;
+  bool OwnsPinnedLibraryForeground() const { return front; }
+  bool IsDetachedWindow() const { return false; }
+  std::string PrivateSpaceStatus(const std::string&) const { return {}; }
+  int PresentationContext() const { return 1; }
+  int RegularApplicationQuitSource() const { return 1; }
+  SpacesManagerSnapshot projection;
+  auto ReadSpacesManager() const -> std::optional<SpacesManagerSnapshot> { return projection; }
+  base::OnceClosure CaptureSpacePinResetFocus() {
+    return base::BindOnce([this] { ++focus_returns; });
+  }
+  void PublishNativeSpaces() { ++published; }
+  using PromptReply = void(*)(void*, bool, const wchar_t*, size_t, bool);
+  std::function<bool(int, PromptKind, const wchar_t*, const wchar_t*, size_t,
+                     const wchar_t*, const wchar_t*, size_t, const wchar_t*, const wchar_t*,
+                     bool, void*, PromptReply)> show_prompt_;
+  std::function<void(void*, bool)> end_prompt_;
+  std::function<void(int, int, const wchar_t*, PinnedToastSymbol)> show_pinned_toast_;
   NATIVE_SELECTION
   struct State {
     bool selection_pending = false, busy = false, succeeded = false;
     bool open = true;
     uint64_t generation = 0;
-    uint64_t opening = 1;
+    uint64_t opening = 1, pin_reset = 0;
+    uintptr_t pin_prompt = 0;
     uint64_t request = 0;
     std::wstring error;
   } native_spaces_;
@@ -339,7 +371,12 @@ struct Desktop {
   }
   bool SelectionPinCloseRemoves(const std::string& id) { return id == "p"; }
   void RestoreTabs(bool) { ++restores; }
-  void Update() {}
+  int restored_pin_actions = 0;
+  void Update() {
+    if (!space_profile_change_ && !native_spaces_.pin_reset && !native_spaces_.selection_pending)
+      ++restored_pin_actions;
+    PublishNativeSpaces();
+  }
   void ShowRegularTabCloseError(std::u16string) { std::abort(); }
   void CancelSpaceChange(const SpaceChange&) { ++cancels; }
   void CloseApprovedPage(base::WeakPtr<TabState> tab) {
@@ -350,8 +387,12 @@ struct Desktop {
     ++tab->closes;
   }
   std::pair<std::optional<SpaceChange>, std::u16string> PrepareSpaceChange(
-      int operation, std::string source, std::u16string members, int, std::string,
-      std::string destination, std::string, std::string, int) {
+      int operation, std::string source, std::u16string members, int, std::string = {},
+      std::string destination = {}, std::string = {}, std::string = {}, int = 0) {
+    if (operation == AVEN_SPACE_CHANGE_RESET_PINS) {
+      assert(members.empty());
+      members = u"pesd";
+    }
     supplied = members;
     SpaceChange plan;
     plan.operation = operation;
@@ -380,6 +421,78 @@ struct Desktop {
         main = r"""
 int main() {
   using Action = Desktop::SpacesManagerAction;
+  for (int change = 0; change <= 13; ++change) {
+    Desktop first, second;
+    second.swift_workspace_ = first.swift_workspace_;
+    first.owners = second.owners = {&first, &second};
+    auto& owner = change % 2 ? second : first;
+    auto& state = owner.native_spaces_;
+    auto& column = owner.projection.columns.front();
+    auto* last = first.Add("d");
+    auto* first_pin = second.Add("s");
+    auto* essential = second.Add("e");
+    essential->unpresented_placeholder = true;
+    auto* survivor = first.active_ = first.Add("x");
+    const bool shortcut = change == 12 || change == 13;
+    const int serial = shortcut ? 0 : 42;
+    if (shortcut) {
+      state.open = false;
+      state.opening = 0;
+    }
+    int prompts = 0, toasts = 0;
+    std::function<void(bool)> respond;
+    owner.show_prompt_ = [&](int, auto, auto, const wchar_t* message, size_t count, auto, auto,
+                             size_t, auto, auto, bool, void* token, auto reply) {
+      assert(std::wstring_view(message, count).find(L"Projects") != std::wstring_view::npos);
+      ++prompts;
+      if (change == 10) return false;
+      respond = [token, reply](bool yes) { reply(token, yes, L"", 0, false); };
+      return true;
+    };
+    owner.end_prompt_ = [&](void*, bool yes) { assert(!yes); respond(false); };
+    owner.show_pinned_toast_ = [&](int, int, const wchar_t* text, auto) {
+      assert(std::wstring_view(text).find(L"Projects") != std::wstring_view::npos);
+      ++toasts;
+    };
+    assert(!owner.ConfirmResetSpacePins("source", serial));
+    column.flags = (1 << 9) | 16;
+    assert(!owner.ConfirmResetSpacePins("source", serial));
+    column.flags &= ~16;
+    assert(!owner.ConfirmResetSpacePins("missing", serial));
+    assert(!owner.ConfirmResetSpacePins("source"));
+    if (shortcut) column.flags |= 1;
+    assert(owner.ConfirmResetSpacePins("source", serial));
+    assert(!owner.ConfirmResetSpacePins("source", serial));
+    assert(state.selection_pending && state.pin_reset && !first_pin->prompts && !last->prompts);
+    if (change == 1) ++owner.projection.rows_revision;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->posted.Run();
+    assert(prompts == (change != 1) && !first_pin->prompts && !last->prompts);
+    if (change == 2) ++first_pin->generation;
+    if (change == 3) ++owner.projection.revision;
+    if (change == 4) ++state.opening;
+    if (change == 5) owner.front = false;
+    if (change == 11) owner.CancelSpacePinPrompt();
+    else if (respond) respond(change != 6 && change != 13);
+    if (change == 0 || change == 7 || change == 8 || change == 9 || change == 12) {
+      assert(first_pin->prompts == 1 && !last->prompts && !essential->prompts);
+      owner.AnswerSpacePinReset(state.pin_reset, true);
+      assert(first_pin->prompts == 1);
+      second.Decide(true);
+      assert(last->prompts == 1 && !last->closes && !first_pin->closes && !essential->closes);
+      if (change == 8) ++owner.projection.rows_revision;
+      if (change == 9) first_pin->owner = &first;
+      first.Decide(change != 7);
+    } else assert(!first_pin->prompts && !last->prompts);
+    const bool saved = change == 0 || change == 12;
+    assert(!state.selection_pending && !state.pin_reset && !state.pin_prompt && state.succeeded == saved);
+    assert(state.request == static_cast<uint64_t>(serial) && owner.published == 2);
+    assert(owner.notifications == !saved);
+    if (!saved) assert(owner.restored_pin_actions == 1);
+    assert(toasts == 1 && owner.focus_returns == shortcut);
+    assert(first_pin->closes == saved && last->closes == saved && essential->closes == saved);
+    assert(first.swift_workspace_->commits == saved && !survivor->closes && !survivor->prompts);
+    assert(first.active_ == survivor && !first.space_profile_change_ && !second.space_profile_change_);
+  }
   for (bool secondary : {false, true}) {
     for (int change = 0; change < 14; ++change) {
       Desktop first, second;

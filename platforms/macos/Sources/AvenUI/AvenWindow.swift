@@ -1482,7 +1482,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             (command == nil || command == .clearTabs) && store.canClearTabs(inSpace: store.space.id)
         state.readerAvailable = (command == nil || command == .reader) && store.canToggleReader
         state.hasArchive = store.presentationWorkspace.archivedTabs?.isEmpty == false
-        state.hasPins = (command == nil || command == .resetSpacePins) && store.space.tabs.contains(where: \.pinned)
+        state.hasPins = (command == nil || command == .resetSpacePins) && store.space.hasPins
         state.canControlSplit = activeGlances.quickView == nil && store.canControlSplit
         state.canAddSplit = store.canAddSplit
         return state

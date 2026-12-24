@@ -729,6 +729,7 @@ class SpacesManager {
 
   void Clear() {
     menu_binding_ = std::make_shared<int>(0);
+    pending_pin_reset_.reset();
     const bool live_at_entry = static_cast<bool>(lifetime_);
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
@@ -994,8 +995,16 @@ class SpacesManager {
       form_auth_fields_();
     RefreshAuthenticationRetry();
     RefreshStorageFields();
-    CompleteGroup(result);
-    CompleteColumnMove(result);
+    if (pending_pin_reset_ && pending_pin_reset_->request == result.request) {
+      try {
+        UpdatePinReset(result);
+      } catch (const hresult_error&) {
+        // A retiring focus or automation peer cannot reject publication.
+      }
+    } else {
+      CompleteGroup(result);
+      CompleteColumnMove(result);
+    }
     return true;
   }
 
@@ -1078,6 +1087,91 @@ class SpacesManager {
     std::unique_ptr<SidebarSpaces> sidebar;
     std::map<std::string, weak_ref<Button>> drag_buttons;
   };
+
+  struct PendingPinReset {
+    uint64_t request;
+    std::string id;
+    std::weak_ptr<int> column;
+    weak_ref<Button> anchor;
+    std::function<bool()> current;
+    bool announced = false;
+  };
+
+  void ResetPins(const std::string& id,
+                 uint64_t ticket,
+                 const weak_ref<Button>& anchor,
+                 const std::function<bool()>& current) {
+    const auto found = entries_.find(id);
+    if (pending_pin_reset_ || busy_ || drag_ || dialog_ ||
+        found == entries_.end() || found->second->ticket != ticket ||
+        found->second->locked ||
+        !Allowed(*found->second, SpacesManagerAction::kResetSpacePins))
+      return;
+    // The initial busy publication can arrive inside Send. Capture the
+    // invoking control first, without retaining a closing menu or column.
+    const auto request = request_serial_ + 1;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    PendingPinReset reset{request, id, found->second->menu_lifetime, anchor,
+                          current};
+    if (!PinResetAnchor(reset))
+      return;
+    pending_pin_reset_ = std::move(reset);
+    if (!Send(id, SpacesManagerAction::kResetSpacePins, {}, {}, {}, {},
+              SpacesManagerProtectionMethod::kNone, ticket) &&
+        !life.expired() && pending_pin_reset_ &&
+        pending_pin_reset_->request == request)
+      pending_pin_reset_.reset();
+  }
+
+  Button PinResetAnchor(const PendingPinReset& reset) const {
+    const auto found = entries_.find(reset.id);
+    const auto button = reset.anchor.get();
+    if (!bound() || drag_ || dialog_ || (editor_ && editor_->presented()) ||
+        found == entries_.end() || found->second->locked ||
+        reset.column.lock() != found->second->menu_lifetime ||
+        (reset.current && !reset.current()) || !button || !button.IsLoaded() ||
+        !button.IsEnabled() || !button.XamlRoot() || !VisibleInTree(button) ||
+        GetForegroundWindow() != owner_ || !IsWindowEnabled(owner_) ||
+        !IsWindowVisible(owner_) || IsIconic(owner_) || GetCapture())
+      return nullptr;
+    return button;
+  }
+
+  void UpdatePinReset(const SpacesManagerResult& result) {
+    if (result.busy) {
+      if (std::exchange(pending_pin_reset_->announced, true))
+        return;
+      if (const auto button = PinResetAnchor(*pending_pin_reset_)) {
+        const auto& column = *entries_.at(pending_pin_reset_->id);
+        const hstring message(L"Waiting to reset pinned tabs in “" +
+                              column.name + L"”.");
+        auto peer = Automation::Peers::FrameworkElementAutomationPeer::
+            CreatePeerForElement(button);
+        if (peer)
+          peer.RaiseNotificationEvent(
+              Automation::Peers::AutomationNotificationKind::Other,
+              Automation::Peers::AutomationNotificationProcessing::
+                  CurrentThenMostRecent,
+              message, L"Aven.ResetSpacePins");
+      }
+      return;
+    }
+    // Native presents and announces the terminal toast, including refusal.
+    // Return keyboard focus to the original control on either outcome.
+    const auto reset = std::exchange(pending_pin_reset_, std::nullopt);
+    const auto button = PinResetAnchor(*reset);
+    if (!button || busy_ || request_serial_ != reset->request)
+      return;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto island = button.XamlRoot().ContentIsland();
+    if (!island)
+      return;
+    const auto focus =
+        Microsoft::UI::Input::InputFocusController::GetForIsland(island);
+    if (focus && focus.TrySetFocus() && !life.expired() &&
+        request_serial_ == reset->request && PinResetAnchor(*reset) == button)
+      button.Focus(FocusState::Programmatic);
+  }
 
   struct ColumnMove {
     std::string id;
@@ -1220,21 +1314,24 @@ class SpacesManager {
            (column->second->capabilities & kSpacesStorageReady);
   }
 
+  static bool VisibleInTree(DependencyObject node) {
+    for (; node; node = VisualTreeHelper::GetParent(node)) {
+      if (const auto element = node.try_as<UIElement>();
+          element && (element.Visibility() != Visibility::Visible ||
+                      element.Opacity() <= 0))
+        return false;
+    }
+    return true;
+  }
+
   static void SetStatus(const TextBlock& status, const hstring& message) {
     if (status.Text() == message)
       return;
     Automation::AutomationProperties::SetLiveSetting(
         status, Automation::Peers::AutomationLiveSetting::Off);
     status.Text(message);
-    if (message.empty() || !status.IsLoaded())
+    if (message.empty() || !status.IsLoaded() || !VisibleInTree(status))
       return;
-    for (DependencyObject node = status; node;
-         node = VisualTreeHelper::GetParent(node)) {
-      if (const auto element = node.try_as<UIElement>();
-          element && (element.Visibility() != Visibility::Visible ||
-                      element.Opacity() <= 0))
-        return;
-    }
     auto peer =
         Automation::Peers::FrameworkElementAutomationPeer::FromElement(status);
     if (!peer)
@@ -1791,7 +1888,7 @@ class SpacesManager {
          column_lifetime = std::weak_ptr<int>(column.menu_lifetime),
          ticket = column.ticket, capabilities = column.capabilities,
          protected_space = column.protected_space, locked = column.locked,
-         profile = column.profile_id, current = std::move(current)] {
+         profile = column.profile_id, current] {
           if (life.expired() || binding.expired() ||
               column_lifetime.expired() || (current && !current()))
             return false;
@@ -1961,6 +2058,17 @@ class SpacesManager {
       }));
       menu.Items().Append(MenuFlyoutSeparator());
     }
+    // A context click on the non-focusable card header returns to its
+    // Space Settings button. Sidebar and footer triggers retain their own.
+    append(L"Reset Pinned Tabs in This Space…",
+           SpacesManagerAction::kResetSpacePins,
+           [this, id, ticket = column.ticket, pending, current,
+            button = make_weak(anchor ? anchor : column.more)] {
+             *pending = [this, id, ticket, current, button] {
+               ResetPins(id, ticket, button, current);
+             };
+           });
+    menu.Items().Append(MenuFlyoutSeparator());
     append(L"Delete Space", SpacesManagerAction::kDeleteSpace,
            [this, id, pending, ticket = column.ticket] {
              *pending = [this, id, ticket] {
@@ -4423,6 +4531,7 @@ class SpacesManager {
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;
   std::optional<ColumnMove> pending_order_;
+  std::optional<PendingPinReset> pending_pin_reset_;
   std::optional<PendingGroup> pending_group_;
   uint64_t group_generation_ = 0;
   std::vector<Profile> profiles_;

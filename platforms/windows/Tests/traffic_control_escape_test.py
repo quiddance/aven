@@ -102,6 +102,7 @@ struct Settings {
     bool search = false;
     bool DismissSearch() { return std::exchange(search, false); }
     bool dialog_open() const { return false; }
+    FrameworkElement editing_root() const { assert(false); return {}; }
     bool composing() const { return false; }
     bool Dismiss() { return false; }
     explicit operator bool() const { return false; }
@@ -148,6 +149,8 @@ int main() {
   s.header.search = true;
   for (auto command : {"dismissFeature", "closeTab", "closeWindow"}) {
     s.OpenTraffic();
+    // Reset belongs to a regular browser window, never this settings dialog.
+    assert(!route("resetSpacePins") && s.traffic_ && !s.root_.pending);
     assert(!s.PerformShortcutInput(3, &s, command) && !s.PerformShortcutInput(2, nullptr, command));
     s.traffic_->composing_ = true;
     assert(route("copy") && s.edits == dismissed + 1);

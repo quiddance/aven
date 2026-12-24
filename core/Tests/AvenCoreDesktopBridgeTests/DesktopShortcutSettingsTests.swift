@@ -268,7 +268,7 @@ final class DesktopShortcutSettingsTests: XCTestCase {
 
     func testTabActionsSupportCustomBindingsOnlyInEligibleWindows() throws {
         try withWorkspace { owner, _ in
-            for (command, key) in [(BrowserCommand.muteTab, "k"), (.replacePin, "y")] {
+            for (command, key) in [(BrowserCommand.muteTab, "k"), (.replacePin, "y"), (.resetSpacePins, "q")] {
                 let binding = ShortcutBinding(key, modifiers: control | (1 << 19))
                 XCTAssertEqual(
                     edit(
@@ -286,6 +286,38 @@ final class DesktopShortcutSettingsTests: XCTestCase {
                 XCTAssertEqual(desktopWindowsShortcuts(disabled, scope: .regular)[command], [])
             }
         }
+    }
+
+    func testResetSpacePinsShortcutTargetsTheSelectedSpaceEvenWithOnlySleepingPins() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/"))
+        var pin = AvenTab(url: url)
+        func intent(selected: String = "", flags: Int32 = 0, isPrivate: Bool = false) throws -> String? {
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: "resetSpacePins", selected: selected,
+                    flags: flags, library: -1, isPrivate: isPrivate)
+            else { return nil }
+            defer { text.deallocate() }
+            let result = try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            XCTAssertEqual(result?["kind"] as? String, "resetPins")
+            return result?["id"] as? String
+        }
+        XCTAssertNil(try intent())
+        pin.pinned = true
+        pin.essential = true
+        pin.pinnedURL = url
+        workspace.spaces[0].tabs = [pin]
+        XCTAssertEqual(try intent(), workspace.spaces[0].id.uuidString)
+        XCTAssertNil(try intent(flags: 1))
+        XCTAssertNil(try intent(isPrivate: true))
+        let ordinary = AvenTab(url: url)
+        workspace.spaces[0].tabs.append(ordinary)
+        workspace.spaces[0].selectedTabID = ordinary.id
+        XCTAssertNil(try intent(selected: pin.id.uuidString))
+        XCTAssertEqual(try intent(selected: ordinary.id.uuidString, flags: 16), workspace.spaces[0].id.uuidString)
+        workspace.spaces[0].tabs = [ordinary]
+        XCTAssertNil(try intent(selected: ordinary.id.uuidString, flags: 16))
     }
 
     func testTabActionsRequireAnEligibleLiveSelection() throws {
