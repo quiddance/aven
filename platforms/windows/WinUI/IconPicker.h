@@ -72,6 +72,13 @@ class IconPicker : public std::enable_shared_from_this<IconPicker> {
     return emoji_flyout_ && emoji_flyout_.IsOpen();
   }
 
+  bool DismissEmojiPopup() {
+    if (!EmojiPopupOpen())
+      return false;
+    emoji_flyout_.Hide();
+    return true;
+  }
+
   bool OwnsEmojiPopup(const UIElement& child) const {
     if (!child || !EmojiPopupOpen() || !view.IsLoaded() ||
         child.XamlRoot() != view.XamlRoot())

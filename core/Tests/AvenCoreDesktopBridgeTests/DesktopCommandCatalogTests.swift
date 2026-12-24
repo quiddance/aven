@@ -204,6 +204,22 @@ final class DesktopCommandCatalogTests: XCTestCase {
 
     #endif
 
+    func testWindowsSettingsDeepLinksAndPrivateWindowExclusion() {
+        let workspace = Workspace()
+        func routes(isPrivate: Bool) -> [String] {
+            DesktopCommandCatalog.settings.actions(
+                in: workspace, space: workspace.spaces[0], isPrivate: isPrivate
+            ).compactMap { DesktopCommandCatalog.identifier($0.target) }
+                .filter { $0.hasPrefix("settings/") }.sorted()
+        }
+        let sections = [
+            "General", "Privacy", "Profiles", "Passwords & Autofill", "Links", "Live Folders",
+            "Dynamic Essentials", "Shortcuts", "App Icon", "Advanced",
+        ]
+        XCTAssertEqual(routes(isPrivate: false), sections.map { "settings/" + $0 }.sorted())
+        XCTAssertTrue(routes(isPrivate: true).isEmpty)
+    }
+
     func testSettingsCatalogDoesNotGrantGeneralInternalNavigation() throws {
         try withWorkspace { handle, workspace in
             let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()

@@ -7295,11 +7295,11 @@ struct SidebarSpacesTest {
     };
     struct State {
       std::vector<ProfileRow> rows{{"personal", L"Personal", L"", 1},
-                                   {"work", L"Work", L"W", 2}};
+                                   {"work", L"Work", L"leaf.fill", 2}};
       bool allowed = true, readable = true, accessible = true, refuse = false,
            duplicate = false;
       int32_t hours = 12;
-      std::string document = "https://docs.new", last_profile;
+      std::string document = "https://docs.new", last_profile, saved_icon;
       uint64_t revision = 1;
       uint32_t available = 31, controlled = 1, values = 1;
       unsigned writes = 0, saves = 0, disposed = 0, opened = 0;
@@ -7400,8 +7400,8 @@ struct SidebarSpacesTest {
         },
         +[](void* context, HWND, const char* profile, int32_t kind) -> void* {
           auto& state = *static_cast<State*>(context);
-          return new Draft{&state, profile, "Original",
-                           "",     kind,    state.revision};
+          return new Draft{&state,      profile, "Original",
+                           "leaf.fill", kind,    state.revision};
         },
         +[](void*, HWND, void* value, void* sink,
             AvenCoreProfileEditVisitor visit) {
@@ -7429,6 +7429,7 @@ struct SidebarSpacesTest {
           }
           ++state.saves;
           ++state.revision;
+          state.saved_icon = draft.icon;
           saved(sink, draft.profile.c_str());
           return true;
         },
@@ -7458,9 +7459,24 @@ struct SidebarSpacesTest {
           "count");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
+    Check(profiles.icon_picker_ &&
+              profiles.icon_picker_->emoji.Text().empty() &&
+              profiles.icon_picker_->Value() == L"leaf.fill",
+          "A named profile icon leaked its catalog key into the emoji field");
+    profiles.composing_icon_ = true;
+    profiles.Dismiss();
+    Check(profiles.dialog_ && !profiles.SaveDraft() && !state.saves,
+          "Profile composition allowed a shortcut dismissal or save");
+    profiles.composing_icon_ = false;
+    profiles.name_.Text(L"");
+    Check(
+        !profiles.ValidateDraft() && !profiles.dialog_.IsPrimaryButtonEnabled(),
+        "Blank profile name enabled Save");
     profiles.name_.Text(L"Owned unsaved draft");
+    profiles.icon_picker_->Set(L"briefcase.fill");
     profiles.Refresh("work");
-    Check(profiles.dialog_ && profiles.name_.Text() == L"Owned unsaved draft",
+    Check(profiles.dialog_ && profiles.name_.Text() == L"Owned unsaved draft" &&
+              profiles.icon_picker_->Value() == L"briefcase.fill",
           "Harmless profile refresh erased its dialog draft");
     state.refuse = true;
     Check(!profiles.SaveDraft() &&
@@ -7477,8 +7493,13 @@ struct SidebarSpacesTest {
           "Cancel did not release the profile draft without saving");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
+    Check(profiles.icon_picker_->Value() == L"leaf.fill",
+          "Cancelled icon was reused when reopening the editor");
     profiles.name_.Text(L"Saved");
-    Check(profiles.SaveDraft(), "Valid exact-profile draft was refused");
+    profiles.icon_picker_->Set(L"briefcase.fill");
+    Check(profiles.SaveDraft() && state.saved_icon == "briefcase.fill" &&
+              !profiles.SaveDraft(),
+          "Exact-profile draft failed to commit one preset icon");
     profiles.dialog_.Hide();
     PumpUntil([&] { return !profiles.dialog_; });
     Check(state.saves == 1 && state.disposed == 2 && changed == "work",
@@ -7507,6 +7528,28 @@ struct SidebarSpacesTest {
     Check(autofill.Refresh() && autofill.selected() == "personal" &&
               autofill.toggles_[0].IsOn() && !autofill.toggles_[0].IsEnabled(),
           "Autofill did not display its actual managed effective value");
+    const auto option = [&] {
+      return autofill.picker_.Items().GetAt(1).as<ComboBoxItem>();
+    };
+    const auto original = option();
+    Check(Automation::AutomationProperties::GetHelpText(
+              autofill.picker_.Items().GetAt(0).as<ComboBoxItem>()) ==
+                  L"Person" &&
+              state.rows.front().icon.empty(),
+          "Default profile glyph is missing or changed the saved icon");
+    Check(
+        Automation::AutomationProperties::GetName(original) == L"Work" &&
+            Automation::AutomationProperties::GetHelpText(original) == L"Leaf",
+        "A preset leaked its catalog key into the accessible profile name");
+    ++state.rows[1].spaces;
+    Check(autofill.Refresh() && option() == original,
+          "A count-only refresh replaced a profile picker item");
+    state.rows[1].icon = L"\U0001F33F";
+    Check(autofill.Refresh() && option() != original &&
+              Automation::AutomationProperties::GetHelpText(option()) ==
+                  L"\U0001F33F" &&
+              autofill.selected() == "personal",
+          "An icon-only refresh lost the selected profile or emoji");
     auto writes = state.writes;
     autofill.Set(AutofillPreference::kSavePasswords, false);
     Check(state.writes == writes,

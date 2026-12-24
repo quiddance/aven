@@ -9509,11 +9509,18 @@ class WindowsWindow final : public Desktop,
         selected;
     if (!accepted)
       return false;
+    const auto window = weak_factory_.GetWeakPtr();
     if (saved)
       saved(sink, selected.get());
-    NotifyOtherWindowOfWorkspaceChange();
-    PublishProfileSettings();
-    UpdatePinnedLibrary();
+    if (window)
+      window->NotifyOtherWindowOfWorkspaceChange();
+    if (window)
+      window->PublishProfileSettings();
+    // Sidebar editors use the local Spaces snapshot and its revision tickets.
+    if (window)
+      window->PublishNativeSpaces();
+    if (window)
+      window->UpdatePinnedLibrary();
     return true;
   }
 
