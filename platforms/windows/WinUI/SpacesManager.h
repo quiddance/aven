@@ -1927,6 +1927,44 @@ class SpacesManager {
     }
   }
 
+  void ShowSpaceVPN(const std::string& id,
+                    const weak_ref<Button>& origin,
+                    const std::function<bool()>& valid) {
+    if (!valid() || ModalPresented() || busy_ || drag_)
+      return;
+    const auto anchor = origin.get();
+    if (!anchor || !anchor.IsLoaded() || !anchor.XamlRoot())
+      return;
+    auto assignment = std::make_shared<integrations::VPNAssignment>(
+        integrations_, to_hstring(id), to_hstring(entries_.at(id)->profile_id));
+    if (!valid() || ModalPresented() || busy_ || drag_ || !anchor.IsLoaded() ||
+        !anchor.XamlRoot())
+      return;
+    ScrollViewer scroller;
+    scroller.MaxHeight(
+        std::max(140.0, anchor.XamlRoot().Size().Height - 200.0));
+    scroller.Content(assignment->root());
+    const bool editable = assignment->Ready();
+    form_space_ = id;
+    integration_current_ = valid;
+    form_picker_open_ = [assignment] { return assignment->PickerOpen(); };
+    ShowForm(
+        L"Space VPN", scroller, editable ? L"Done" : L"",
+        [this, valid, assignment] {
+          if (!valid() || !assignment->Ready())
+            return false;
+          const auto generation = form_generation_;
+          if (!assignment->Commit())
+            return false;
+          // Assignment is synchronous. No later Space action will close it.
+          if (valid() && generation == form_generation_ && dialog_)
+            dialog_.Hide();
+          return true;
+        },
+        std::nullopt, ContentDialogButton::Close);
+    FinishIntegrationForm(origin, valid, !editable);
+  }
+
   void ShowLiveFolders(const std::string& id,
                        const weak_ref<Button>& origin,
                        const std::function<bool()>& valid,
@@ -1956,14 +1994,23 @@ class SpacesManager {
     ShowForm(
         L"Live Folders", scroller, L"", [] { return false; }, std::nullopt,
         ContentDialogButton::Close);
+    FinishIntegrationForm(origin, valid, true);
+  }
+
+  void FinishIntegrationForm(const weak_ref<Button>& origin,
+                             const std::function<bool()>& valid,
+                             bool close_only) {
     if (!valid())
       return;
     if (!dialog_) {
       ResetFormState();
       return;
     }
-    SetFormWidth(std::clamp(xaml.Size().Width - 48.0, 280.0, 520.0));
-    dialog_.CloseButtonText(L"Done");
+    const auto xaml = dialog_.XamlRoot();
+    if (xaml)
+      SetFormWidth(std::clamp(xaml.Size().Width - 48.0, 280.0, 520.0));
+    if (close_only)
+      dialog_.CloseButtonText(L"Done");
     dialog_.Closed(
         [this, valid, origin, generation = form_generation_](auto&&, auto&&) {
           if (!valid() || generation != form_generation_)
@@ -2105,6 +2152,10 @@ class SpacesManager {
         L"New Profile…", !column.protected_space,
         [this, id] { CreateForm(SpacesManagerAction::kCreateProfile, id); }));
     menu.Items().Append(profiles);
+    const auto open_vpn = std::make_shared<std::function<void()>>();
+    const auto vpn = make_item(L"Space VPN…", false,
+                               [pending, open_vpn] { *pending = *open_vpn; });
+    menu.Items().Append(vpn);
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"New Folder…", SpacesManagerAction::kCreateFolder,
            [this, id] { CreateForm(SpacesManagerAction::kCreateFolder, id); });
@@ -2112,9 +2163,11 @@ class SpacesManager {
     live.Text(L"Live Folders");
     live.IsEnabled(false);
     menu.Items().Append(live);
-    menu.Opening([this, id, eligible, live, pending, make_item,
+    menu.Opening([this, id, eligible, live, vpn, open_vpn, pending, make_item,
                   button = make_weak(anchor ? anchor : column.more)](auto&&,
                                                                      auto&&) {
+      *open_vpn = {};
+      vpn.IsEnabled(false);
       live.Items().Clear();
       live.IsEnabled(false);
       if (!eligible())
@@ -2122,6 +2175,11 @@ class SpacesManager {
       const auto valid = IntegrationScope(*entries_.at(id));
       if (!valid() || busy_ || drag_ || ModalPresented())
         return;
+      *open_vpn = [this, id, button, valid] {
+        if (valid())
+          ShowSpaceVPN(id, button, valid);
+      };
+      vpn.IsEnabled(true);
       const auto profile = to_hstring(entries_.at(id)->profile_id);
       auto request = integrations::Action(L"settings");
       integrations::Put(request, L"space", to_hstring(id));
@@ -2664,6 +2722,12 @@ class SpacesManager {
                 dialog.get() != dialog_ || !body.get() ||
                 form_body_.get() != body.get())
               return;
+            if (integration_current_) {
+              SetStatus(form_error_,
+                        L"Couldn’t save this assignment. Close "
+                        L"and reopen Space VPN to try again.");
+              return;
+            }
             SetStatus(
                 form_error_,
                 hstring(

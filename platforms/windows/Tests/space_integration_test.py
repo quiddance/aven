@@ -1,4 +1,4 @@
-"""Run the Windows Live Folders scope guard against changing manager state."""
+"""Run the Windows Space integration scope guard against changing manager state."""
 
 import importlib.util
 import unittest
@@ -100,3 +100,124 @@ int main() {
 }
 """
         PEERS.GlanceLinksTests.compile_run(self, peers.replace("ACTUAL", scope + "\n" + retire))
+
+    def test_vpn_sheet_follows_the_invoked_space_through_read_and_commit(self):
+        manager = (Path(__file__).resolve().parents[1] / "WinUI/SpacesManager.h").read_text()
+        show = PEERS.method(manager, "  void ShowSpaceVPN(")
+        peers = r"""
+#include <algorithm>
+#include <cassert>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+
+struct Root {
+  struct Bounds { double Height = 600; };
+  Bounds Size() const { return {}; }
+  explicit operator bool() const { return true; }
+};
+struct Button {
+  bool loaded = true;
+  bool IsLoaded() const { return loaded; }
+  explicit operator bool() const { return true; }
+  Root XamlRoot() const { return {}; }
+};
+template<class T> struct weak_ref {
+  T value;
+  T get() const { return value; }
+};
+struct ScrollViewer { void MaxHeight(double) {} void Content(int) {} };
+enum class ContentDialogButton { Close };
+struct Column { std::string profile_id; };
+struct Dialog {
+  bool opened = false;
+  explicit operator bool() const { return opened; }
+  void Hide() { opened = false; }
+};
+std::string to_hstring(const std::string& id) { return id; }
+namespace integrations {
+struct VPNAssignment {
+  static inline int reads = 0, writes = 0;
+  static inline bool ready = true, save = true, picker = false;
+  static inline std::function<void()> on_save;
+  VPNAssignment(std::function<void()> read, std::string id, std::string profile) {
+    assert(id == "work" && profile == "team");
+    ++reads;
+    read();
+  }
+  int root() { return 1; }
+  bool Ready() { return ready; }
+  bool PickerOpen() { return picker; }
+  bool Commit() {
+    ++writes;
+    if (on_save) on_save();
+    return save;
+  }
+};
+}
+struct Owner {
+  bool busy_ = false, drag_ = false, close_only = false;
+  int form_generation_ = 0;
+  std::string form_space_;
+  std::function<bool()> integration_current_, form_picker_open_, submit;
+  std::function<void()> integrations_ = [] {};
+  Dialog dialog_;
+  std::map<std::string, std::shared_ptr<Column>> entries_;
+  bool ModalPresented() { return dialog_.opened; }
+  void ShowForm(const wchar_t*, ScrollViewer, const wchar_t* action, std::function<bool()> fn,
+                std::nullopt_t, ContentDialogButton) {
+    assert(!dialog_ && form_space_ == "work");
+    assert((*action != 0) == integrations::VPNAssignment::ready);
+    ++form_generation_;
+    dialog_.opened = true;
+    submit = std::move(fn);
+  }
+  void FinishIntegrationForm(weak_ref<Button>, std::function<bool()>, bool read_only) {
+    close_only = read_only;
+  }
+  ACTUAL
+};
+int main() {
+  using Draft = integrations::VPNAssignment;
+  Owner owner;
+  owner.entries_["work"] = std::make_shared<Column>(Column{"team"});
+  bool current = false;
+  auto open = [&] { owner.ShowSpaceVPN("work", {}, [&] { return current; }); };
+  open();
+  current = true;
+  owner.busy_ = true;
+  open();
+  owner.busy_ = false;
+  assert(!Draft::reads);
+  owner.integrations_ = [&] { current = false; };
+  open();
+  assert(Draft::reads == 1 && !owner.dialog_);
+  current = true;
+  owner.integrations_ = [] {};
+  Draft::ready = false;
+  open();
+  assert(owner.dialog_ && owner.close_only && !owner.submit() && !Draft::writes);
+  owner.dialog_.Hide();
+  Draft::ready = true;
+  open();
+  assert(owner.dialog_ && !owner.close_only);
+  Draft::picker = true;
+  assert(owner.form_picker_open_());
+  Draft::picker = false;
+  open();
+  assert(Draft::reads == 3);
+  current = false;
+  assert(!owner.submit() && !Draft::writes);
+  current = true;
+  Draft::save = false;
+  assert(!owner.submit() && owner.dialog_);
+  Draft::save = true;
+  assert(owner.submit() && !owner.dialog_);
+  open();
+  Draft::on_save = [&] { ++owner.form_generation_; };
+  assert(owner.submit() && owner.dialog_);
+}
+"""
+        PEERS.GlanceLinksTests.compile_run(self, peers.replace("ACTUAL", show))
