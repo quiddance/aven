@@ -40,7 +40,7 @@ param(
     [ValidateRange(15, 300)][int]$PinnedSidebarReorderStartupSeconds = 15,
     [switch]$PinnedChildPagePointer,
     [switch]$PinnedDevTools,
-    [ValidateSet('Focus', 'PanelReuse', 'BackgroundMenu')][string]$PinnedDevToolsMode = 'Focus',
+    [ValidateSet('Docked', 'Focus', 'PanelReuse', 'BackgroundMenu')][string]$PinnedDevToolsMode = 'Docked',
     [ValidateRange(15, 300)][int]$PinnedDevToolsStartupSeconds = 15,
     [switch]$PinnedPageActions,
     [ValidateRange(15, 300)][int]$PinnedPageActionsStartupSeconds = 15,
@@ -87,7 +87,7 @@ if ($PinnedCase) {
         throw 'The first ARM64 SplitDrag case requires its stage-linked metadata receipt and existing owned capture helper and digest.'
     }
     if (!$SelfTest -and $PinnedCase -ceq 'SpaceEditor' -and !$CaptureHelper) {
-        throw 'SpaceEditor requires the existing owned capture helper and digest, plus UI69 full-child editor capability.'
+        throw 'SpaceEditor requires the existing owned capture helper and digest, plus UI146 full-child editor capability.'
     }
     if ($PinnedCase -ceq 'Creation') {
         $CreationCapability=@{Icon='Icon';Name='Name';Direct='Direct'}[$CreationCapability]
@@ -532,6 +532,13 @@ with ExitStack() as stack:
         stack.callback(personal.shutdown)
         personal_origin = fixture.origin_for(personal)
     spaces = fixture.seed_workspace(root / "browser", origin, personal_origin=personal_origin)
+    if devtools_network_witness and "devtools-undocked" in sys.argv[4:]:
+        # Chromium 159 DevToolsSettings::GetDockSide reads a JSON-encoded
+        # string inside devtools.preferences. Only seed a fresh fixture.
+        profile = root / "browser" / ("Profile " + spaces["personal"]["profileID"])
+        profile.mkdir()
+        with (profile / "Preferences").open("x", encoding="utf-8") as stream:
+            json.dump({"devtools": {"preferences": {"currentDockState": json.dumps("undocked")}}}, stream)
     if private_submit_focus:
         fixture.PAGES["private-submit-focus"] = ("Private Submit", "Personal")
         server.loads["private-submit-focus"] = []
@@ -2907,6 +2914,85 @@ with ExitStack() as stack:
                 @([AvenPinnedInput]::VisibleRegularChildren($browserPid)).Count) {
                 throw 'The fresh fixture must start without an inspector or child.'
             }
+            if ($PinnedDevToolsMode -eq 'Docked') {
+                function Read-InspectedBounds {
+                    $element = UIA-Item $fieldName $editType
+                    while ($element -and $element.Current.ControlType -ne [Windows.Automation.ControlType]::Document) {
+                        $element = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element)
+                    }
+                    if ($element -and $element.Current.ProcessId -eq $browserPid) {
+                        $element.Current.BoundingRectangle
+                    }
+                }
+                function Test-InspectorTab {
+                    if ((Read-ActionsOwner) -ne $owner -or
+                        @([AvenPinnedInput]::OwnedDevToolsWindows($owner, $browserPid)).Count) {
+                        throw 'Docked tools must stay within the primary window.'
+                    }
+                    $item = Find-Named $script:window 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    return $item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $browserPid
+                }
+
+                $proof.phase = 'dock_open'
+                $full = Wait-For 'original document bounds' { Read-InspectedBounds }
+                Open-InspectorByF12
+                $proof.f12 = Wait-For 'an embedded inspector and a smaller live document' {
+                    if (!(Test-InspectorTab)) { return }
+                    $box = Read-InspectedBounds
+                    if ($box -and $box.Width -gt 0 -and $box.Height -gt 0 -and
+                        ($box.Width -lt $full.Width -or $box.Height -lt $full.Height)) {
+                        [ordered]@{ hwnd = $owner.ToInt64(); page = $box.ToString(); full = $full.ToString() }
+                    }
+                }
+                Assert-ActionsPage $draft
+                function Click-DockControl($Control) {
+                    if (!(Test-InspectorTab) -or $Control.Current.ProcessId -ne $browserPid -or
+                        $Control.Current.IsOffscreen) { throw 'Missing docked input target.' }
+                    $bounds = $Control.Current.BoundingRectangle
+                    $x = [int]($bounds.Left + [Math]::Min(60, $bounds.Width / 2))
+                    $y = [int]($bounds.Top + $bounds.Height / 2)
+                    if ($bounds.IsEmpty -or [AvenPinnedInput]::PageHit($owner, $browserPid, $x, $y) -ne $viewport) {
+                        throw 'Docked input left the fixture viewport.'
+                    }
+                    $hit = [AvenPinnedInput]::PhysicalHitWindow($x, $y)
+                    [AvenPinnedInput]::ClickPage($owner, $browserPid, $viewport, $x, $y)
+                    Wait-For 'native keyboard focus on the clicked renderer' {
+                        [AvenPinnedInput]::FocusedWindow($owner) -eq $hit
+                    } | Out-Null
+                    return $hit
+                }
+
+                $proof.phase = 'dock_console'
+                $frontend = UIA-Item 'DevTools' ([Windows.Automation.ControlType]::Document)
+                $console = Find-Named $frontend 'Console' ([Windows.Automation.ControlType]::TabItem)
+                if ($console -and !$console.Current.IsOffscreen) {
+                    $null = Click-DockControl $console
+                } else {
+                    # The Console tab can overflow in narrow docks. Open its drawer instead.
+                    $elements = Find-Named $frontend 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    $toolsInput = Click-DockControl $elements
+                    [AvenPinnedInput]::PressEscape($owner, $browserPid, $toolsInput)
+                }
+                $prompt = UIA-Item 'Console prompt' $editType
+                $pageInput = Click-DockControl (UIA-Item $fieldName $editType)
+                $consoleInput = Click-DockControl $prompt
+                if ($pageInput -eq $consoleInput) { throw 'Inspector and page shared a keyboard endpoint.' }
+                [AvenPinnedInput]::PressLowercase($owner, $browserPid, $consoleInput, 'z')
+                Wait-For 'native typing in Console' { (Field-Value $prompt).Trim() -ceq 'z' } | Out-Null
+                Assert-ActionsPage $draft
+                [AvenPinnedInput]::PressBackspace($owner, $browserPid, $consoleInput)
+                Wait-For 'Console editing' { (Field-Value $prompt).Trim() -ceq '' } | Out-Null
+                $proof.console_typing = $true
+                $proof.phase = 'dock_close'
+                [AvenPinnedInput]::PressF12($owner, $browserPid, [AvenPinnedInput]::FocusedWindow($owner))
+                Wait-For 'inspector gone and original full page restored' {
+                    !(Test-InspectorTab) -and $full.Equals((Read-InspectedBounds))
+                } | Out-Null
+                $proof.dock_typing = Assert-InspectorReturnedTyping 'z'
+                Finish-DevToolsFixture
+                return
+            }
+
             $proof.phase = 'f12_open'
             $proof.network_before_f12 = Read-DevToolsFixtureNetwork
             Open-InspectorByF12
@@ -5533,9 +5619,9 @@ with ExitStack() as stack:
             $region = Reorder-Region @('End of Pins', 'Pins drop area') $RegionId
             $point = Reorder-Point $region.bounds
             $folderBounds = $folder.Current.BoundingRectangle
-            if ($region.bounds.Top -ge $folderBounds.Top -or $point[1] -ge $folderBounds.Top -or
+            if ($folderBounds.IsEmpty -or $point[1] -le $folderBounds.Bottom -or
                 !$region.bounds.Contains([Windows.Point]::new($point[0], $point[1]))) {
-                throw 'The actual root-Pins append region is not before its folder.'
+                throw 'The actual root-Pins append point is not below its folder.'
             }
             if ($Held) { Assert-HeldReorderPoint $point } else { Assert-ReorderPoint $point }
             [ordered]@{ point = $point; dpi = $dpi; region = $region; folder_id = $FolderId; folder_bounds = $folderBounds }
@@ -5954,7 +6040,7 @@ with ExitStack() as stack:
         }
         $placement = $demonstration
 
-        function Read-DemonstrationState([string]$A, [string]$B, [string[]]$Order) {
+        function Read-DemonstrationState([string]$A, [string]$B, [string[]]$Order, [switch]$InitialState) {
             $saved = Saved-Workspace
             $expected = $demoBaseline | ConvertFrom-Json
             $expectedSpace = $expected.spaces | Where-Object { $_.id -ceq $work.id }
@@ -5969,6 +6055,18 @@ with ExitStack() as stack:
                 if ($change.placement -ceq 'essentials') { $entry | Add-Member NoteProperty essential $true }
             }
             $expectedSpace.tabs = @(foreach ($id in $Order) { $expectedSpace.tabs | Where-Object { $_.id -ceq $id } })
+            if (!$InitialState) {
+                # The first root drop makes the previously implicit order explicit.
+                # Removing B later prunes only its own entry.
+                $roots = @(
+                    [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.pin.id}}
+                    [pscustomobject]@{folder=[pscustomobject]@{_0=$seed.folder.id}}
+                )
+                if ($B -ceq 'pins') {
+                    $roots += [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.draft.id}}
+                }
+                $expectedSpace | Add-Member NoteProperty pinnedOrder $roots -Force
+            }
             if (!(Test-SameWorkspaceValue $saved $expected)) { return }
             $aName = if ($A -ceq 'essentials') { 'Essential Reorder First' } else { 'Reorder First' }
             $bName = if ($B -ceq 'essentials') { 'Essential Work Draft' } else { $draftRow }
@@ -6062,7 +6160,7 @@ with ExitStack() as stack:
                 $Gesture
             }
         }
-        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState tabs tabs $demoStartOrder }
+        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState tabs tabs $demoStartOrder -InitialState }
         if ($CaptureMotion) {
             if ($placementOnly) {
                 & $recordFocused 'demo-selected-b-pins' { Invoke-PlacementDrag $draftRow 'End of Pins' 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] }
@@ -6257,7 +6355,7 @@ with ExitStack() as stack:
         $placementOrder = @($seed.last.id, $seed.draft.id, $seed.first.id, $seed.pin.id)
         $placement = [ordered]@{ tab = $seed.pin.id; folder = $seed.folder.id
             original_order = $finalOrder; placement_order = $placementOrder; captures = [ordered]@{}
-            root_pins_restoration = 'pointer; named root-Pins append region before the folder' }
+            root_pins_restoration = 'pointer; named root-Pins append region after the folder' }
         $proof.placement = $placement
 
         function Read-PlacementState([bool]$Essential, [string]$Folder = '') {
@@ -6274,11 +6372,16 @@ with ExitStack() as stack:
             $expected = $placementBaseline | ConvertFrom-Json
             $expectedSpace = $expected.spaces | Where-Object { $_.id -ceq $work.id }
             $expectedSpace.tabs = @(foreach ($id in $placementOrder) { $expectedSpace.tabs | Where-Object { $_.id -ceq $id } })
+            $roots = @([pscustomobject]@{folder=[pscustomobject]@{_0=$seed.folder.id}})
+            if (!$Essential -and !$Folder) {
+                $roots += [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.pin.id}}
+            }
+            $expectedSpace | Add-Member NoteProperty pinnedOrder $roots -Force
             foreach ($copy in @($saved, $expected)) {
                 $item = ($copy.spaces | Where-Object { $_.id -ceq $work.id }).tabs | Where-Object { $_.id -ceq $seed.pin.id }
                 $item.PSObject.Properties.Remove('essential'); $item.PSObject.Properties.Remove('folderID')
             }
-            if (($saved | ConvertTo-Json -Depth 100 -Compress) -cne ($expected | ConvertTo-Json -Depth 100 -Compress)) {
+            if (!(Test-SameWorkspaceValue $saved $expected)) {
                 throw 'Same-Space placement changed saved data beyond the intended pin order, Essential flag and folder.'
             }
             $state = Fixture-State
@@ -6324,9 +6427,9 @@ with ExitStack() as stack:
         Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-folder-essential'
         $placement.folder_essential = Wait-For 'the inactive folder pin dragged back to Essentials' { Read-PlacementState $true }
         Invoke-PlacementDrag 'Essential Reorder Pin' 'End of Pins' 'placement-pins-end' -PinsEnd
-        $placement.restored_pin = Wait-For 'the same inactive Essential pointer-dropped into root Pins before its folder' { Read-PlacementState $false }
+        $placement.restored_pin = Wait-For 'the same inactive Essential pointer-dropped into root Pins after its folder' { Read-PlacementState $false }
         $placement.live = Assert-SidebarWorkPage $owner $page $token $requests
-        $report.checks.Add('Same-Space pointer drags moved the inactive pin through Essentials and its folder, then restored root Pins through the actual named append region before folders. Escape and denied save preserved bytes and the same live Work page. Real menu actions were also checked; held captures await visual review.')
+        $report.checks.Add('Same-Space pointer drags moved the inactive pin through Essentials and its folder, then restored root Pins through the actual named append region after folders. Escape and denied save preserved bytes and the same live Work page. Real menu actions were also checked; held captures await visual review.')
         $report.processes = @(Process-Roles)
         Close-PlacementRestart
         $proof.phase = 'complete'
@@ -7049,7 +7152,7 @@ with ExitStack() as stack:
 
         $editorDigest = Saved-Workspace -Digest
         $proof.settings_ellipsis = Click-PinSetting 'Space Settings' ([Windows.Automation.ControlType]::Button)
-        $proof.settings_editor = Click-PinSetting ('Edit Space' + [char]0x2026)
+        $proof.settings_editor = Click-PinSetting ('Rename Space' + [char]0x2026)
         $editorFocus = Wait-For 'the visible Space editor automatically focuses its real Name field' {
             $current = Read-OwnedKeyboardFocus $owner
             if ($current -and $current.element.Current.ProcessId -eq $browserPid -and
@@ -8526,7 +8629,7 @@ with ExitStack() as stack:
 
         function Open-PinnedSpaceEditor {
             $heading = Press-SidebarButton $owner $name -OpenMenu
-            Press-EditorControl ('Edit Space' + [char]0x2026) ([Windows.Automation.ControlType]::MenuItem) -UseEnter
+            Press-EditorControl ('Rename Space' + [char]0x2026) ([Windows.Automation.ControlType]::MenuItem) -UseEnter
             Wait-For 'the owned Name field with the saved Space name selected' {
                 $focus = Read-OwnedKeyboardFocus $owner
                 if (!$focus -or $focus.element.Current.ProcessId -ne $script:browser.Id -or
@@ -8571,7 +8674,7 @@ with ExitStack() as stack:
             $custom = Editor-Control 'Custom opacity' $checkBox -AllowOffscreen
             $opacity = Editor-Control 'Background opacity' $slider -AllowOffscreen
             $expected = if ($Explicit) { [Windows.Automation.ToggleState]::On } else { [Windows.Automation.ToggleState]::Off }
-            if ($custom -and $opacity -and $opacity.Current.IsEnabled -eq $Explicit -and
+            if ($custom -and $custom.Current.IsEnabled -and $opacity -and $opacity.Current.IsEnabled -and
                 $custom.GetCurrentPattern($toggle).Current.ToggleState -eq $expected) {
                 $percent = $opacity.GetCurrentPattern($range).Current.Value
                 if ($Value -lt 0 -or [Math]::Abs($percent - $Value) -lt 0.01) {
@@ -9578,7 +9681,10 @@ with ExitStack() as stack:
     if ($PinnedPageActions) { $fixtureArgs += 'page-actions' }
     if ($PinnedPrimaryViewportPointer) { $fixtureArgs += 'viewport-pointer' }
     if ($PinnedChildPagePointer) { $fixtureArgs += 'child-page-pointer' }
-    if ($PinnedDevTools) { $fixtureArgs += 'devtools-network-witness' }
+    if ($PinnedDevTools) {
+        $fixtureArgs += 'devtools-network-witness'
+        if ($PinnedDevToolsMode -ne 'Docked') { $fixtureArgs += 'devtools-undocked' }
+    }
     if ($PinnedPrivateSubmitFocus) { $fixtureArgs += 'private-submit-focus' }
     if ($PinnedSidebarSavedFavicon) {
         $tiff = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'fixtures\sidebar-favicon.tiff')).ProviderPath
@@ -9589,6 +9695,18 @@ with ExitStack() as stack:
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
         $ready = Join-Path $temp 'ready.json'
         if (Test-Path -LiteralPath $ready) { Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json }
+    }
+    if ($PinnedDevTools) {
+        $personalPreferences = Join-Path $data ("Profile " + $script:seed.spaces.personal.profileID + "\Preferences")
+        if ($PinnedDevToolsMode -eq 'Docked') {
+            if (Test-Path -LiteralPath $personalPreferences) { throw 'Docked must use fresh Chromium defaults.' }
+        } else {
+            $prefs = Get-Content -LiteralPath $personalPreferences -Raw | ConvertFrom-Json
+            if ($prefs.devtools.preferences.currentDockState -cne '"undocked"') {
+                throw 'The disposable profile must request a separate DevTools window.'
+            }
+        }
+        $report.checks.Add("Verified $PinnedDevToolsMode DevTools profile setup.")
     }
     if ($SelfTest) {
         if ($PinnedSidebarSavedFavicon) {

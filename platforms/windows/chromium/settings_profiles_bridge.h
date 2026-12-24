@@ -98,6 +98,11 @@ struct WorkspaceExportCallbacks {
   bool operator==(const WorkspaceExportCallbacks&) const = default;
 };
 
+struct ImportHistoryStatus {
+  int32_t saved = 0, skipped = 0, duplicates = 0;
+  bool done = false, failed = false;
+};
+
 struct BookmarkImportCallbacks {
   decltype(&aven_core_bookmark_parse) parse = nullptr;
   decltype(&aven_core_bookmark_close) close = nullptr;
@@ -110,6 +115,32 @@ struct BookmarkImportCallbacks {
                 bool,
                 void*,
                 AvenBookmarkSummary) = nullptr;
+  decltype(&aven_core_browser_import_candidate) candidate = nullptr;
+  decltype(&aven_core_browser_import_add) add = nullptr;
+  decltype(&aven_core_browser_import_close) release = nullptr;
+  bool (*apply_profiles)(void*, HWND, void*, bool, void*, AvenBrowserSpace) =
+      nullptr;
+  decltype(&aven_core_browser_import_source) source = nullptr;
+  decltype(&aven_core_browser_import_icon) icon = nullptr;
+  decltype(&aven_core_read_browser_favicons) favicons = nullptr;
+  decltype(&aven_core_gecko_bookmark_import) gecko = nullptr;
+  decltype(&aven_core_history_import_query) query = nullptr;
+  decltype(&aven_core_history_import_visit) validate = nullptr;
+  void* (*save_history)(void*,
+                        HWND,
+                        void* draft,
+                        const char* profile,
+                        void* rows,
+                        void (*emit)(void*, void*, AvenHistoryVisit)) = nullptr;
+  ImportHistoryStatus (*history_status)(void*) = nullptr;
+  void (*close_history)(void*) = nullptr;
+  bool history() const {
+    return source && query && validate && save_history && history_status &&
+           close_history;
+  }
+  bool profiles() const {
+    return candidate && add && release && apply_profiles;
+  }
   explicit operator bool() const { return parse && close && targets && apply; }
   bool operator==(const BookmarkImportCallbacks&) const = default;
 };
@@ -192,9 +223,11 @@ struct PinnedSettingsProfilesApi {
                               HWND settings,
                               ProfileSettingsArea,
                               const char* profile);
+  bool (*offer_import)(HWND owner, void* context, void (*open)(void*));
+  bool (*start_import)(HWND owner, void* context);
 };
 using GetPinnedSettingsProfilesApi = const PinnedSettingsProfilesApi* (*)();
-inline constexpr uint32_t kPinnedSettingsProfilesVersion = 5;
+inline constexpr uint32_t kPinnedSettingsProfilesVersion = 6;
 inline constexpr char kGetPinnedSettingsProfilesApiSymbol[] =
     "AvenGetPinnedSettingsProfilesApi1";
 }  // namespace aven

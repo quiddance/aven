@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 #include "../chromium/settings_profiles_bridge.h"
-#include "SidebarStyle.h"
+#include "IconPicker.h"
 
 namespace aven::winui {
 struct SettingsProfileRow {
@@ -14,11 +14,70 @@ struct SettingsProfileRow {
   std::wstring name, icon;
   int64_t spaces = 0;
   bool accessible = false;
-  std::wstring label() const {
-    return icon.empty() ? name : icon + L" " + name;
-  }
   bool operator==(const SettingsProfileRow&) const = default;
 };
+
+// Keep stable IDs in the selection model. A visible name, even with its icon,
+// need not be unique. Reuse unchanged containers so native focus survives
+// preference and Space-count refreshes.
+inline void UpdateSettingsProfileOptions(
+    const ComboBox& picker,
+    const std::vector<SettingsProfileRow>& profiles) {
+  using OptionKey = Windows::Foundation::Collections::IVectorView<hstring>;
+  const auto items = picker.Items();
+  while (items.Size() > profiles.size())
+    items.RemoveAtEnd();
+  for (uint32_t index = 0; index < profiles.size(); ++index) {
+    const auto& row = profiles[index];
+    const hstring id = to_hstring(row.id), name(row.name);
+    const hstring icon = !row.accessible ? hstring{}
+                         : row.icon.empty()
+                             ? hstring(L"person.crop.circle.fill")
+                             : hstring(row.icon);
+    if (index < items.Size()) {
+      const auto item = items.GetAt(index).try_as<ComboBoxItem>();
+      if (item && item.Tag()) {
+        const auto key = item.Tag().try_as<OptionKey>();
+        if (key && key.Size() == 3 && key.GetAt(0) == id &&
+            key.GetAt(1) == name && key.GetAt(2) == icon)
+          continue;
+      }
+    }
+    ComboBoxItem item;
+    item.Tag(single_threaded_vector<hstring>({id, name, icon}).GetView());
+    Name(item, name);
+    ToolTipService::SetToolTip(item, box_value(name));
+    if (icon.empty()) {
+      item.Content(box_value(name));
+    } else {
+      Grid face;
+      face.ColumnSpacing(8);
+      ColumnDefinition leading;
+      leading.Width({0, GridUnitType::Auto});
+      face.ColumnDefinitions().Append(leading);
+      face.ColumnDefinitions().Append(ColumnDefinition());
+      const auto preset = IconPreset(icon);
+      const auto glyph = SpaceIcon(icon, nullptr, 15);
+      glyph.VerticalAlignment(VerticalAlignment::Center);
+      Automation::AutomationProperties::SetAccessibilityView(
+          glyph, Automation::Peers::AccessibilityView::Raw);
+      Automation::AutomationProperties::SetHelpText(
+          item, preset ? hstring(preset->name) : icon);
+      face.Children().Append(glyph);
+      TextBlock label;
+      label.Text(name);
+      label.TextTrimming(TextTrimming::CharacterEllipsis);
+      Grid::SetColumn(label, 1);
+      face.Children().Append(label);
+      item.Content(face);
+    }
+    if (index < items.Size())
+      items.SetAt(index, item);
+    else
+      items.Append(item);
+  }
+}
+
 struct ProfileSettingsSnapshot {
   std::vector<SettingsProfileRow> profiles;
   std::string selected, document;

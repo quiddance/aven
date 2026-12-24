@@ -16,6 +16,12 @@ public enum AuxiliarySessionKind {
         }
     }
 
+    // The engine must be able to retarget the original navigation without replaying it.
+    package func reusesNewTabLink(_ url: URL, modified: Bool) -> Bool {
+        guard isQuickView, !modified, url.host != nil else { return false }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
     package func owner(of sessionID: UUID) -> UUID? { isQuickView ? sourceID : sessionID }
 }
 
@@ -128,10 +134,28 @@ extension Workspace {
         return canUseProfile(destination.profile, inSpace: id) ? destination.profile : nil
     }
 
-    package mutating func adoptAuxiliaryTab(
-        _ tabID: UUID, url: URL?, title: String, profile: UUID, inSpace id: UUID, isPrivate: Bool, visitedAt: Date
+    package func canSplitQuickView(
+        from source: UUID, url: URL?, profile: UUID, isPrivate: Bool
     ) -> Bool {
-        guard let index = spaceIndex(id), tabLocation(tabID) == nil, canUseProfile(profile, inSpace: id) else { return false }
+        guard let index = spaceIndex(selectedSpaceID), let url, NavigationInput.isAllowed(url),
+            auxiliaryDestinationProfile(for: url, inSpace: selectedSpaceID, isPrivate: isPrivate) == profile
+        else { return false }
+        let space = spaces[index]
+        return space.selectedTabID == source && space.tabs.contains { $0.id == source }
+            && space.visibleTabIDs.count < SplitLayout.limit
+    }
+
+    package mutating func adoptAuxiliaryTab(
+        _ tabID: UUID, url: URL?, title: String, profile: UUID, inSpace id: UUID, isPrivate: Bool, visitedAt: Date,
+        splitSource: UUID? = nil
+    ) -> Bool {
+        guard let index = spaceIndex(id), tabLocation(tabID) == nil, canUseProfile(profile, inSpace: id)
+        else { return false }
+        if let splitSource {
+            guard id == selectedSpaceID,
+                canSplitQuickView(from: splitSource, url: url, profile: profile, isPrivate: isPrivate)
+            else { return false }
+        }
         let url = url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
         let destination = AuxiliaryBrowsing.destination(
             in: spaces[index], websiteProfile: websiteProfile(for: url, isPrivate: isPrivate))
@@ -139,8 +163,16 @@ extension Workspace {
         var tab = AvenTab(id: tabID, url: url, title: title)
         tab.lastVisitedAt = visitedAt
         tab.profileID = destination.binding
+        var space = spaces[index]
+        space.tabs.append(tab)
+        if let splitSource {
+            let ids = space.visibleTabIDs + [tabID]
+            guard space.applySplit(ids, layout: .automatic(tileCount: ids.count), focus: tabID, beside: splitSource)
+            else { return false }
+            space.prunePinnedOrder()
+        }
+        spaces[index] = space
         glances?.removeAll { $0.id == tabID }
-        spaces[index].tabs.append(tab)
         return true
     }
 

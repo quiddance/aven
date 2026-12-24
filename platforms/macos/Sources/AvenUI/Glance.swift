@@ -132,6 +132,12 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             else { self.show(id) }
             self.sessions[id]?.page?.focus()
         }
+        store.reuseQuickViewLink = { [weak self] page, url, modified in
+            guard let self, let id = UUID(uuidString: page.identifier), let session = self.sessions[id],
+                session.page === page, !session.closing, session.contentRevealed, self.isQuickViewVisible(session)
+            else { return false }
+            return session.kind.reusesNewTabLink(url, modified: modified)
+        }
         store.auxiliaryPageCreated = { [weak self] page, profile, opener in
             guard let self, !self.store.isPrivate, !self.store.onboardingPresented,
                   let openerID = UUID(uuidString: opener), let profileID = UUID(uuidString: profile),
@@ -514,17 +520,44 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             }
             return
         case .adopt:
-            break
+            adopt(page, from: session, inSpace: space.id)
         }
-        page.nativeView.removeFromSuperview(); session.page = nil
-        guard store.adoptPage(page, profileID: session.record.profileID, inSpace: space.id) else { session.page = page; session.phase = .presented; return }
+    }
+
+    func canOpenInSplit(_ session: GlanceSession) -> Bool {
+        guard quickView === session, !session.closing, session.phase == .presented, session.contentRevealed,
+            let source = session.sourceID, let page = session.page, !page.accessLocked,
+            UUID(uuidString: page.identifier) == session.id, store.tab(session.id) == nil,
+            session.networkSpaceID == store.workspace.selectedSpaceID,
+            store.visibleTabIDs == store.workspace.spaces[store.spaceIndex].visibleTabIDs
+        else { return false }
+        return store.workspace.canSplitQuickView(
+            from: source, url: page.url, profile: session.record.profileID, isPrivate: store.isPrivate)
+    }
+
+    func openInSplit(_ session: GlanceSession) {
+        guard canOpenInSplit(session), let page = session.page, let source = session.sourceID else { return }
+        adopt(page, from: session, inSpace: store.workspace.selectedSpaceID, splitSource: source)
+    }
+
+    private func adopt(_ page: AVPage, from session: GlanceSession, inSpace id: UUID, splitSource: UUID? = nil) {
+        let previewHost = page.nativeView.superview
+        session.promoting = true
+        defer { session.promoting = false }
+        guard store.adoptPage(page, profileID: session.record.profileID, inSpace: id, splitSource: splitSource) else {
+            session.phase = .presented
+            return
+        }
+        // Keep a rejected preview mounted and never detach a page already claimed by the new pane.
+        if page.nativeView.superview === previewHost { page.nativeView.removeFromSuperview() }
+        session.page = nil
         page.ignoresSiteStyles = false
         let controller = windows.removeValue(forKey: session.id)
         if session.quickView { objectWillChange.send() }
         lifecycle.remove(session.id)
         sessions.removeValue(forKey: session.id)
         store.removeGlance(session.id, archive: false)
-        finishPromotion(controller)
+        if splitSource == nil { finishPromotion(controller) }
     }
 
     private func finishPromotion(_ controller: GlanceWindowController?) {

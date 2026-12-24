@@ -14,6 +14,20 @@ final class GeneralBrowserPreferencesTests: XCTestCase {
         try body(DesktopWorkspace(path: path.path), path)
     }
 
+    func testGeneralDefaultsReadWithoutWritingTheWorkspace() throws {
+        try withWorkspace { owner, path in
+            let before = try Data(contentsOf: path)
+            let handle = Unmanaged.passUnretained(owner).toOpaque()
+            for (key, expected) in [(Int32(0), Int32(0)), (2, 1), (3, 1)] {
+                var value: Int32 = -1
+                XCTAssertEqual(getDesktopBrowserPreference(handle, key, &value), 0)
+                XCTAssertEqual(value, expected)
+            }
+            XCTAssertEqual(owner.snapshot?.sidebarPosition ?? .left, .left)
+            XCTAssertEqual(try Data(contentsOf: path), before)
+        }
+    }
+
     func testRestoreSessionDefaultsAndPersistsWithoutChangingExistingPreferenceKeys() throws {
         try withWorkspace { owner, path in
             let handle = Unmanaged.passUnretained(owner).toOpaque()

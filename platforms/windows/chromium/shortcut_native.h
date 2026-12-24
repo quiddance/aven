@@ -196,6 +196,10 @@ void RefreshShortcutRouting() {
       return;
     shortcut_regular_bound_ = bound;
     if (bound)
+      RefreshDeveloperMenu({host_, nullptr, PinnedSettingsContext(), 0, 0});
+    if (!weak)
+      return;
+    if (bound)
       RefreshShortcutLabels({host_, nullptr, PinnedSettingsContext(), 0, 0}, 0);
     if (!weak)
       return;
@@ -613,11 +617,106 @@ bool SidebarReloadCurrent(const SidebarReloadInput& source) {
          GetFocus() == source.input;
 }
 
+// This route is available only to the native input queue. The WinUI owner
+// verifies the popup class and the focused editor before a binding can run.
+std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(HWND input) {
+  if (!input || input != GetFocus() || input == host_ ||
+      IsChild(host_, input) || GetAncestor(input, GA_ROOTOWNER) != host_ ||
+      !shortcut_regular_bound_ || !pinned_space_editor_bound_ ||
+      !pinned_settings_shortcut_icon_ || !IsPinnedRegularOwner())
+    return std::nullopt;
+  return ShortcutRouteKey{host_, input, PinnedSettingsContext(), 0, 0};
+}
+
+// Only restore a renderer that owned the shortcut. A focused sidebar or
+// Manager control keeps WinUI's normal dialog focus return.
+base::OnceClosure CaptureSpacePinResetFocus() {
+  const auto route = RegularApplicationQuitSource();
+  const auto page = ShortcutPage(route);
+  if (!page || !can_use_page_history_ || !ShortcutPageHasFocus(route, *page))
+    return base::DoNothing();
+  const HWND viewport = views::HWNDForWidget(renderer_.get());
+  const auto target =
+      CapturePinnedRendererFocusTarget(*page, viewport, GetFocus());
+  if (!target)
+    return base::DoNothing();
+  return base::BindOnce(
+      [](base::WeakPtr<WindowsWindow> window, ShortcutRouteKey route,
+         base::WeakPtr<content::WebContents> page, HWND viewport,
+         PinnedRendererFocusTarget target) {
+        if (!window || !page)
+          return;
+        // An unload decision can retire the page or change the selection.
+        // Recheck before the handoff and after any native focus callbacks.
+        auto current = base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> owner, ShortcutRouteKey route,
+               base::WeakPtr<content::WebContents> page, HWND viewport,
+               const PinnedRendererFocusTarget& target, uint64_t input,
+               HWND origin) {
+              const HWND focus = GetFocus();
+              return owner && !GetCapture() &&
+                     owner->CurrentShortcutRoute() == route && owner &&
+                     owner->pinned_split_input_ == input &&
+                     (focus == origin || focus == viewport ||
+                      focus == target.hwnd) &&
+                     owner->can_use_page_history_ && page &&
+                     owner->ShortcutPage(route).get() == page.get() && owner &&
+                     page && !page->GetController().GetPendingEntry() &&
+                     owner->MatchesPinnedRendererFocusTarget(target, *page,
+                                                             viewport);
+            },
+            window, route, page, viewport, target, window->pinned_split_input_,
+            GetFocus());
+        if (!current.Run())
+          return;
+        if (window->split_layout_) {
+          window->FocusPinnedSplitAfterCommand();
+          return;
+        }
+        window->QueuePinnedPageFocus(
+            *page, std::move(target), std::nullopt, std::nullopt, false,
+            window->IsRegularChild(), std::move(current));
+      },
+      weak_factory_.GetWeakPtr(), route, page, viewport, *target);
+}
+
+bool ReplaceSelectedPin(const std::string& selected, const GURL& address) {
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto space = Sidebar().space_id;
+  const auto snapshot = ReadSpacesManager();
+  if (!weak || !snapshot || !IsWorkspaceSpaceAccessible(space))
+    return false;
+  const auto column = std::ranges::find(snapshot->columns, space,
+                                        &SpacesManagerSnapshot::Column::id);
+  if (column == snapshot->columns.end() || (column->flags & 16))
+    return false;
+  const auto row = std::ranges::find(column->rows, selected,
+                                     &SpacesManagerSnapshot::Row::id);
+  if (row == column->rows.end() || !(row->flags & AVEN_WORKSPACE_SELECTED) ||
+      !(row->flags & AVEN_WORKSPACE_REPLACE_PINNED_URL) ||
+      GURL(row->url) != address || !CanUseManagerPage(*row))
+    return false;
+  const auto result = ApplySpacesManager(
+      *snapshot, AVEN_SPACES_REPLACE_PINNED_URL, space, selected, {}, {});
+  if (weak) {
+    if (result.second.empty())
+      Update();
+    else
+      ShowRegularWindowWarning(u"Replace Pinned URL", result.second);
+  }
+  return true;
+}
+
 bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
                         uint64_t share_token = 0,
                         const MSG* native_input = nullptr) {
-  if (ApplicationQuitPending() || archive_confirmation_)
+  if (ApplicationQuitPending() || archive_confirmation_ ||
+      (key.scope == 0 && native_spaces_.pin_reset))
+    return false;
+  const bool editor_popup = key.scope == 0 && key.parent;
+  if (editor_popup &&
+      (!native_input || key.parent != native_input->hwnd || command == "quit"))
     return false;
   if (command == "quit")
     return RequestScopedApplicationQuit(key);
@@ -690,7 +789,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            : std::nullopt;
   if (!weak || !plan)
     return false;
-  const auto current = CurrentShortcutRoute();
+  const auto current = editor_popup ? EditorPopupShortcutRoute(key.parent)
+                                    : CurrentShortcutRoute();
   if (!weak || current != std::optional(key))
     return false;
   const auto current_selected = ShortcutSelected(key);
@@ -704,6 +804,11 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
   if (!kind || !id || !value || !first || !flag)
     return false;
   if (*kind == "none")
+    return false;
+  if (editor_popup &&
+      (*kind != "selectSpace" || !pinned_settings_shortcut_icon_ ||
+       !pinned_settings_shortcut_icon_->can_route(key, command.c_str()) ||
+       !weak))
     return false;
   if (sidebar_reload || (key.scope == 1 && command == "reload")) {
     const auto* planned = plan->FindString("command");
@@ -836,6 +941,31 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
     }
     return true;
   }
+  if (*kind == "tabAction" &&
+      (command == "muteTab" || command == "replacePin")) {
+    if (!page || !frame || selected.empty() || (flags & 1) || library != -1 ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        ShortcutPage(key).get() != page.get() || !weak || !page ||
+        page->GetPrimaryMainFrame() != document.AsRenderFrameHostIfValid())
+      return false;
+    if (command == "muteTab") {
+      if (key.scope == 1) {
+        page->SetAudioMuted(!page->IsAudioMuted());
+        return true;
+      }
+      return key.scope == 0 &&
+             SetRegularPageMuted(page.get(), !page->IsAudioMuted());
+    }
+    if (key.scope != 0)
+      return false;
+    const auto* address = plan->FindString("address");
+    const auto target = CurrentPinnedPanelTarget();
+    if (!weak || !address || !target || !page ||
+        target->page.get() != page.get() ||
+        target->url != page->GetVisibleURL() || target->url != GURL(*address))
+      return false;
+    return ReplaceSelectedPin(selected, target->url);
+  }
   if (*kind == "tabAction" && command == "pinTab" && key.scope == 0) {
     const auto row =
         std::ranges::find_if(pinned_sidebar_.targets, [&](const auto& row) {
@@ -863,8 +993,31 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "developerMode" && command == "developerMode" &&
+      key.scope == 0) {
+    if (!page || !frame || !DeveloperActionsAvailable() ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        ShortcutPage(key).get() != page.get() || !weak || !page ||
+        !DeveloperPageReady(*page) ||
+        (split_layout_ && !SelectedSplitPaneMounted(page.get())))
+      return false;
+    const int mode = EffectiveDeveloperMode(*page);
+    if (mode < 0)
+      return false;
+    page->SetUserData(&kDeveloperOverrideKey,
+                      std::make_unique<DeveloperOverride>(mode == 0));
+    Update();
+    return true;
+  }
   if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
     return ConfirmClearArchive(key);
+  if (*kind == "resetPins" && command == "resetSpacePins" && key.scope == 0) {
+    const auto space = Sidebar().space_id;
+    return weak && !space.empty() &&
+           base::EqualsCaseInsensitiveASCII(*id, space) &&
+           ConfirmResetSpacePins(space);
+  }
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {
     RunPinnedSidebarAction(PinnedSidebarAction::kClear,
                            pinned_sidebar_.clear_ticket);
@@ -893,8 +1046,24 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
     if (command == "reload" && key.scope == 0)
       return ReloadPinnedSelectedPage(
           page.get(), sidebar_reload ? &*sidebar_reload : nullptr);
-    if (command == "developerTools" && key.scope == 0)
-      return HandlePinnedInspectorShortcut(page.get(), true);
+    if (key.scope == 0 &&
+        (command == "viewSource" || command == "developerTools" ||
+         command == "console" || command == "inspectElements")) {
+      if (!DeveloperActionsAvailable() ||
+          (split_layout_ && !SelectedSplitPaneMounted(page.get())) ||
+          !CanInspectPinnedPage(page.get()))
+        return false;
+      if (command == "developerTools") {
+        auto* tools =
+            DevToolsWindow::GetInstanceForInspectedWebContents(page.get());
+        if (tools && tools->IsDocked()) {
+          CloseDockedTools(tools);
+          return true;
+        }
+        if (!split_layout_)
+          return HandlePinnedInspectorShortcut(page.get(), true);
+      }
+    }
     return windows::PerformShortcutPageAction(*page, command);
   }
   return ui->perform_ui(key, command.c_str());
@@ -903,6 +1072,37 @@ static bool IsBrowserShortcutEditing(const std::string& command) {
   return command == "undo" || command == "redo" || command == "cut" ||
          command == "copy" || command == "paste" ||
          command == "pasteMatchingStyle" || command == "selectAll";
+}
+// A dock shares its browser HWND. Consume editing shortcuts after one
+// Chromium action, including remapped Paste. Never read the clipboard here.
+std::optional<bool> DispatchDockShortcut(ShortcutRouteKey key,
+                                         const std::string& command,
+                                         bool repeat) {
+  if (key.scope != 0 || key.parent)
+    return std::nullopt;
+  const auto dock = FocusedDockedTools();
+  if (!dock)
+    return std::nullopt;
+  if (command == "find" || command == "dismissFeature")
+    return false;
+  const bool close = command == "closeTab" || command == "developerTools";
+  if (!close && !IsBrowserShortcutEditing(command))
+    return std::nullopt;
+  const auto weak = weak_factory_.GetWeakPtr();
+  auto* tools = *dock;
+  if (!tools || !pinned_settings_shortcut_icon_ ||
+      !pinned_settings_shortcut_icon_->can_route(key, command.c_str()) ||
+      !weak || FocusedDockedTools() != dock)
+    return true;
+  if (close) {
+    if (!repeat)
+      CloseDockedTools(tools);
+  } else if (!repeat ||
+             (command != "paste" && command != "pasteMatchingStyle")) {
+    windows::PerformShortcutPageAction(*tools->GetDevToolsWebContents(),
+                                       command);
+  }
+  return true;
 }
 bool PreTranslateBrowserShortcut(const CHROME_MSG& message) {
   auto native = message;
@@ -915,11 +1115,19 @@ bool PreTranslateBrowserShortcut(const MSG& message,
       (message.message == WM_ACTIVATE && LOWORD(message.wParam) == WA_INACTIVE))
     shortcut_composing_ = false;
   const auto weak = weak_factory_.GetWeakPtr();
-  const auto route = CurrentShortcutRoute();
-  if (!weak || !route || pinned_recent_)
+  auto route = CurrentShortcutRoute();
+  if (!weak || pinned_recent_)
     return false;
-  if (message.hwnd != route->window && !IsChild(route->window, message.hwnd))
-    return false;
+  const bool editor_popup = !route || (message.hwnd != route->window &&
+                                       !IsChild(route->window, message.hwnd));
+  if (editor_popup) {
+    if (from_renderer || (route && route->scope != 0) ||
+        (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN))
+      return false;
+    route = EditorPopupShortcutRoute(message.hwnd);
+    if (!weak || !route)
+      return false;
+  }
   if (message.message == WM_IME_STARTCOMPOSITION)
     shortcut_composing_ = true;
   if (message.message == WM_IME_ENDCOMPOSITION)
@@ -946,6 +1154,14 @@ bool PreTranslateBrowserShortcut(const MSG& message,
     if (!MatchesDesktopShortcut(base::UTF8ToUTF16(binding.key),
                                 binding.modifiers, message))
       continue;
+    if (editor_popup && (!pinned_settings_shortcut_icon_ ||
+                         !pinned_settings_shortcut_icon_->can_route(
+                             *route, binding.command.c_str()) ||
+                         !weak))
+      return false;
+    if (const auto dock = DispatchDockShortcut(*route, binding.command,
+                                               message.lParam & (1L << 30)))
+      return *dock;
     if (!(message.lParam & (1L << 30)) ||
         IsBrowserShortcutEditing(binding.command) ||
         binding.command == "zoomIn" || binding.command == "zoomOut")
@@ -957,7 +1173,7 @@ bool PreTranslateBrowserShortcut(const MSG& message,
   }
   // Escape still belongs to native menus and dialogs when no browser action
   // handles it.
-  if (native_cancel)
+  if (native_cancel || editor_popup)
     return false;
   const auto defaults = BrowserShortcuts(scope + 4);
   if (!defaults || !weak)

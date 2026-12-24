@@ -36,6 +36,36 @@ inline Items Rows(const Object& data, const wchar_t* key) {
 inline void Put(const Object& obj, const wchar_t* key, const hstring& value) {
   obj.SetNamedValue(key, Value::CreateStringValue(value));
 }
+
+// The Space menu supplies Chromium IDs and Core returns UUID strings.
+// A profile change invalidates this particular menu even if the Space survives.
+struct LiveSpace {
+  hstring space;
+  hstring profile;
+
+  static bool Same(const hstring& left, const hstring& right) {
+    return !left.empty() && left.size() == right.size() &&
+           CompareStringOrdinal(left.c_str(), static_cast<int>(left.size()),
+                                right.c_str(), static_cast<int>(right.size()),
+                                TRUE) == CSTR_EQUAL;
+  }
+
+  bool Matches(const Object& data) const {
+    return Same(space, Text(data, L"space")) &&
+           Same(profile, Text(data, L"profile"));
+  }
+
+  hstring Name(const Object& data) const {
+    if (!Matches(data) || Text(data, L"name").empty())
+      return {};
+    for (const auto& row : Rows(data, L"spaces")) {
+      if (Same(space, Text(row, L"id")) && Same(profile, Text(row, L"profile")))
+        return Text(row, L"name");
+    }
+    return {};
+  }
+};
+
 inline Object Action(const wchar_t* op, const hstring& id = {}) {
   Object obj;
   Put(obj, L"op", op);
@@ -159,13 +189,13 @@ struct Form {
     });
     return box;
   }
-  void Interval(const Object& data) {
+  ComboBox Interval(const Object& data) {
     Items choices;
     for (const int m : {1, 5, 15, 30})
       choices.push_back(Choice(
           to_hstring(m), to_hstring(m) + (m == 1 ? L" minute" : L" minutes")));
-    Select(L"Refresh every", L"minutes", choices,
-           to_hstring(Number(data, L"minutes")), true);
+    return Select(L"Refresh every", L"minutes", choices,
+                  to_hstring(Number(data, L"minutes")), true);
   }
   void Customize(const Object& tab, const Items& filters) {
     Toggle(L"Show preview", L"enabled", Flag(tab, L"enabled"));

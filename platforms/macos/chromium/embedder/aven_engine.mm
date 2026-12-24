@@ -1,8 +1,10 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/automatic_downloads.h"
+#include "aven_embedder/import_history.h"
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
+#include "aven_embedder/page_screenshot.h"
 #include "aven_embedder/sidebar_playback.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
@@ -85,6 +87,7 @@
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/bind_post_task.h"
 #include "base/json/string_escape.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -206,6 +209,7 @@
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/stop_find_action.h"
 #include "content/public/common/url_utils.h"
 #include "net/base/net_errors.h"
@@ -948,18 +952,22 @@ class PageDelegate : public content::WebContentsObserver,
 
   bool PreHandleMouseEvent(content::WebContents*,
                            const blink::WebMouseEvent& event) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseDown ||
+        event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
+      const int flags = event.GetModifiers();
+      activation_modifiers_ = 0;
+      if (flags & blink::WebInputEvent::kShiftKey)
+        activation_modifiers_ |= NSEventModifierFlagShift;
+      if (flags & blink::WebInputEvent::kControlKey)
+        activation_modifiers_ |= NSEventModifierFlagControl;
+      if (flags & blink::WebInputEvent::kAltKey)
+        activation_modifiers_ |= NSEventModifierFlagOption;
+      if (flags & blink::WebInputEvent::kMetaKey)
+        activation_modifiers_ |= NSEventModifierFlagCommand;
+    }
     if (event.GetType() == blink::WebInputEvent::Type::kMouseDown) {
       page_->_lastClick = NSEvent.mouseLocation;
-      const int flags = event.GetModifiers();
-      page_->_lastClickModifiers = 0;
-      if (flags & blink::WebInputEvent::kShiftKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagShift;
-      if (flags & blink::WebInputEvent::kControlKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagControl;
-      if (flags & blink::WebInputEvent::kAltKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagOption;
-      if (flags & blink::WebInputEvent::kMetaKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagCommand;
+      page_->_lastClickModifiers = activation_modifiers_;
       page_->_lastClickTime = base::TimeTicks::Now();
     }
     return false;
@@ -1191,6 +1199,8 @@ class PageDelegate : public content::WebContentsObserver,
       content::WebContents*,
       const input::NativeWebKeyboardEvent& event) override {
     NSEvent* native = event.os_event.Get();
+    if (native.type == NSEventTypeKeyDown)
+      activation_modifiers_ = native.modifierFlags;
     if (native.keyCode != 53 ||
         (native.modifierFlags &
          (NSEventModifierFlagShift | NSEventModifierFlagControl |
@@ -1254,6 +1264,21 @@ class PageDelegate : public content::WebContentsObserver,
         [page->_engine.eventSink pageRequestedClose:page.identifier];
     });
   }
+  void WebContentsCreated(content::WebContents* source,
+                          const content::GlobalRenderFrameHostId& opener,
+                          const std::string& frame_name,
+                          const GURL& url,
+                          content::WebContents* child) override {
+    if (source && source == web_contents() && child && !child->HasOpener() &&
+        url.SchemeIsHTTPOrHTTPS() &&
+        source->GetPrimaryMainFrame()->GetGlobalId() == opener &&
+        (frame_name.empty() ||
+         base::EqualsCaseInsensitiveASCII(frame_name, "_blank"))) {
+      link_child_ = child->GetWeakPtr();
+      link_document_ = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    }
+  }
+
   content::WebContents* OpenURLFromTab(
       content::WebContents* source,
       const content::OpenURLParams& params,
@@ -1349,6 +1374,17 @@ class PageDelegate : public content::WebContentsObserver,
         *blocked = true;
       return nullptr;
     }
+    // With a suppressed opener Chromium has not started the request. Returning
+    // the preview after releasing the unused child lets Chromium load the
+    // original request (including referrer, initiator and body) exactly once.
+    if (blocked && contents && contents.get() == link_child_.get() &&
+        link_document_.AsRenderFrameHostIfValid() ==
+            web_contents()->GetPrimaryMainFrame() &&
+        !contents->HasOpener() &&
+        base::FeatureList::IsEnabled(features::kPwaNavigationCapturing) &&
+        ShouldReuseQuickView(source, target_url, disposition)) {
+      return web_contents();
+    }
     content::WebContents* result = contents.get();
     [page_->_engine
         adoptContents:std::move(contents)
@@ -1366,9 +1402,33 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
  private:
+  bool ShouldReuseQuickView(content::WebContents* source,
+                            const GURL& url,
+                            WindowOpenDisposition disposition) const {
+    AVPageImpl* page = page_;
+    if (!page || page->_closing || !page->_visible ||
+        source != web_contents() ||
+        disposition != WindowOpenDisposition::kNewForegroundTab ||
+        !url.SchemeIsHTTPOrHTTPS())
+      return false;
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (![sink
+            respondsToSelector:@selector(
+                                   shouldReuseQuickView:forNewLink:modifiers:)])
+      return false;
+    NSURL* target = [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())];
+    return target && [sink shouldReuseQuickView:page
+                                     forNewLink:target
+                                      modifiers:activation_modifiers_];
+  }
+
   void ClearMediaPlayers() { playback_ = {}; }
 
   __weak AVPageImpl* page_;
+  // Mouse release and keyboard activation may differ from the last mouse down.
+  NSUInteger activation_modifiers_ = 0;
+  base::WeakPtr<content::WebContents> link_child_;
+  content::WeakDocumentPtr link_document_;
   GURL history_url_;
   PageDialogs dialogs_;
   bool escape_handled_ = false;
@@ -1596,99 +1656,37 @@ class PageDelegate : public content::WebContentsObserver,
 - (void)copyRegion:(NSRect)region
            preview:(BOOL)preview
         completion:(void (^)(NSImage*))completion {
-  auto screenshots_disabled = [](const PrefService* prefs) {
-    return prefs && prefs->FindPreference(prefs::kDisableScreenshots) &&
-           prefs->GetBoolean(prefs::kDisableScreenshots);
-  };
   if (NSIsEmptyRect(self.screenshotViewport) ||
       !std::isfinite(NSMinX(region)) || !std::isfinite(NSMinY(region)) ||
       !std::isfinite(NSMaxX(region)) || !std::isfinite(NSMaxY(region)) ||
       NSIsEmptyRect(region) ||
-      !NSContainsRect(NSMakeRect(0, 0, 1, 1), region) ||
-      screenshots_disabled(g_browser_process->local_state()) ||
-      screenshots_disabled(
-          Profile::FromBrowserContext(_contents->GetBrowserContext())
-              ->GetPrefs())) {
+      !NSContainsRect(NSMakeRect(0, 0, 1, 1), region)) {
     completion(nil);
     return;
   }
-  auto* view = _contents->GetRenderWidgetHostView();
-  if (!view || !view->IsSurfaceAvailableForCopy()) {
-    completion(nil);
-    return;
-  }
-  const auto viewport = view->GetViewBounds().size();
-  gfx::Rect source = gfx::ToEnclosingRect(gfx::RectF(
-      region.origin.x * viewport.width(), region.origin.y * viewport.height(),
-      region.size.width * viewport.width(),
-      region.size.height * viewport.height()));
-  source.Intersect(gfx::Rect(viewport));
-  if (source.IsEmpty()) {
-    completion(nil);
-    return;
-  }
-  // Scale Gallery readback at the compositor. Full screenshots retain the
-  // normal device scale and capture limit.
-  const float limit =
-      preview ? std::min(480.f / source.width(), 320.f / source.height())
-              : 4096.f / std::max(source.width(), source.height());
-  const float scale = std::min(view->GetDeviceScaleFactor(), limit);
-  const auto document = _contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
-  view->CopyFromSurface(
-      source, gfx::ScaleToCeiledSize(source.size(), scale), base::Seconds(3),
-      base::BindPostTaskToCurrentDefault(base::BindOnce(^(
-          const content::CopyFromSurfaceResult& result) {
-        if (!document.AsRenderFrameHostIfValid() || !result ||
-            result->bitmap.drawsNothing()) {
-          completion(nil);
-          return;
-        }
-        completion(gfx::Image::CreateFrom1xBitmap(result->bitmap).AsNSImage());
-      })));
+  aven::screenshot::CopySurface(
+      *_contents,
+      {region.origin.x, region.origin.y, region.size.width, region.size.height},
+      preview, base::BindOnce(^(SkBitmap bitmap) {
+        completion(bitmap.drawsNothing()
+                       ? nil
+                       : gfx::Image::CreateFrom1xBitmap(bitmap).AsNSImage());
+      }));
 }
 - (void)screenshotElementAtPoint:(NSPoint)point
                       completion:(void (^)(NSValue*))completion {
-  if (NSIsEmptyRect(self.screenshotViewport) ||
-      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-      !(point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)) {
+  if (NSIsEmptyRect(self.screenshotViewport)) {
     completion(nil);
     return;
   }
-  auto* frame = _contents->GetPrimaryMainFrame();
-  const auto document = frame->GetWeakDocumentPtr();
-  const auto script = base::StringPrintf(R"JS(
-    (() => {
-      const w = innerWidth, h = innerHeight;
-      const node = document.elementFromPoint(%f * w, %f * h);
-      if (!node || node === document.body || node === document.documentElement)
-        return null;
-      const r = node.getBoundingClientRect();
-      const left = Math.max(0, r.left), top = Math.max(0, r.top);
-      const width = Math.min(w, r.right) - left;
-      const height = Math.min(h, r.bottom) - top;
-      return width > 0 && height > 0
-          ? [left / w, top / h, width / w, height / h] : null;
-    })()
-    )JS",
-                                         point.x, point.y);
-  frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value value) {
-        const auto* rect = value.GetIfList();
-        if (!document.AsRenderFrameHostIfValid() || !rect ||
-            rect->size() != 4 ||
-            !std::ranges::all_of(*rect, [](const base::Value& component) {
-              const auto number = component.GetIfDouble();
-              return number && *number >= 0 && *number <= 1;
-            })) {
-          completion(nil);
-          return;
-        }
-        completion([NSValue valueWithRect:NSMakeRect((*rect)[0].GetDouble(),
-                                                     (*rect)[1].GetDouble(),
-                                                     (*rect)[2].GetDouble(),
-                                                     (*rect)[3].GetDouble())]);
-      }),
-      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  aven::screenshot::ProbeElement(
+      *_contents, point.x, point.y,
+      base::BindOnce(^(aven::screenshot::Element rect) {
+        completion(rect[2] > 0 && rect[3] > 0
+                       ? [NSValue valueWithRect:NSMakeRect(rect[0], rect[1],
+                                                           rect[2], rect[3])]
+                       : nil);
+      }));
 }
 - (void)showPendingDevToolsPanel:(content::WebContents*)tools {
   if (!tools || _pendingDevToolsPanel.empty())
@@ -3622,63 +3620,20 @@ class ImportHistoryTask final : public history::HistoryDBTask {
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
-    if (!db) {
-      failed_ = true;
-      return true;
-    }
-
-    std::vector<base::Time> times;
-    for (const auto& row : rows_)
-      times.push_back(row.last_visit());
-    std::ranges::sort(times);
-    times.erase(std::unique(times.begin(), times.end()), times.end());
-    history::VisitVector visits;
-    if (!db->GetVisitsForTimes(times, &visits)) {
-      failed_ = true;
-      return true;
-    }
-    std::set<std::pair<history::URLID, base::Time>> existing;
-    for (const auto& visit : visits)
-      existing.emplace(visit.url_id, visit.visit_time);
-
-    history::URLRows additions;
-    for (const auto& row : rows_) {
-      if (backend->IsExpiredVisitTime(row.last_visit()))
-        continue;
-      const auto id = db->GetRowForURL(row.url(), nullptr);
-      if (!existing.contains({id, row.last_visit()}))
-        additions.push_back(row);
-    }
-    if (additions.empty())
-      return true;
-    backend->AddPagesWithDetails(additions,
-                                 history::SOURCE_OS_MIGRATION_IMPORTED);
-
-    if (!db->GetVisitsForTimes(times, &visits)) {
-      failed_ = true;
-      return true;
-    }
-    existing.clear();
-    for (const auto& visit : visits)
-      existing.emplace(visit.url_id, visit.visit_time);
-    for (const auto& row : additions) {
-      const auto id = db->GetRowForURL(row.url(), nullptr);
-      if (existing.contains({id, row.last_visit()}))
-        ++imported_;
-    }
+    result_ = aven::ImportHistory(backend, db, rows_, /*save=*/true,
+                                  aven::HistoryImportOrder::kSource);
     return true;
   }
 
   void DoneRunOnMainThread() override {
-    completion_(imported_,
-                failed_ ? @"Could not verify the history import." : nil);
+    completion_(result_.saved,
+                result_.error ? @"Could not verify the history import." : nil);
   }
 
  private:
   history::URLRows rows_;
   MigrationCount completion_;
-  NSInteger imported_ = 0;
-  bool failed_ = false;
+  aven::HistoryImportResult result_;
 };
 
 class ImportPasswordsJob final {

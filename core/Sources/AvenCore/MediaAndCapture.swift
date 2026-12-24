@@ -197,21 +197,32 @@ extension Workspace {
 }
 
 package struct CaptureRequest<PageID: Equatable>: Equatable {
-    package let tab: UUID
-    package let page: PageID
-    package let profile: UUID
-    package let url: URL?
-    private let generation = UUID()
+    package struct Source: Equatable {
+        package let tab: UUID
+        package let page: PageID
+        package let profile: UUID
+        package let url: URL?
 
-    package init(tab: UUID, page: PageID, profile: UUID, url: URL?) {
-        self.tab = tab
-        self.page = page
-        self.profile = profile
-        self.url = url
+        package init?(
+            tab: UUID, page: PageID, profile: UUID, url: URL?, developerMode: Bool, library: Bool, reader: Bool
+        ) {
+            guard developerMode, !library, !reader else { return nil }
+            self.tab = tab
+            self.page = page
+            self.profile = profile
+            self.url = url
+        }
     }
 
-    package func matches(tab: UUID?, page: PageID?, profile: UUID, url: URL?, enabled: Bool) -> Bool {
-        enabled && self.tab == tab && self.page == page && self.profile == profile && self.url == url
+    package let source: Source
+    private let generation = UUID()
+
+    package init(_ source: Source) {
+        self.source = source
+    }
+
+    package func matches(_ current: Source?) -> Bool {
+        source == current
     }
 }
 

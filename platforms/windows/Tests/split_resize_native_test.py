@@ -559,6 +559,8 @@ struct View{
 struct Pane{View*frame;View*web;View*selection;};
 struct Drop{gfx::Rect bounds;};
 struct Motion{void Stop(){}};
+struct DeveloperCaptureState{uint64_t serial;};
+constexpr int kCaptureClosed = 6;
 struct Resize{WidgetWeak widget;gfx::Rect bounds{0,0,900,600};uint64_t ticket=7,serial=9;Intent intent;SplitResize draft;
  unsigned dpi=192;POINT origin{900,0};Resize():draft(SplitLayout::kSideBySide,SplitDividers({0,0,900,600},SplitLayout::kSideBySide,{}).front(),{}){}};
 struct Api{int invalidations=0;void invalidate(HWND,void*,uint64_t){++invalidations;}};
@@ -591,7 +593,26 @@ struct Owner{
   };
  }
  bool HoldSplitRearrangement(const std::vector<gfx::Rect>&)const{return false;}
- void LayoutReader(){}
+ void LayoutPaneContents(size_t index){
+  const auto life=weak_factory_.GetWeakPtr();
+  const auto bounds=frame[index].GetLocalBounds();
+  web[index].SetBoundsRect(bounds);
+  if(life)selection[index].SetBoundsRect(bounds);
+ }
+ // Model the active resize check in CurrentCapture independently of pointer capture.
+ std::optional<DeveloperCaptureState> capture_;
+ bool retire_on_capture_close = false;
+ bool CurrentCapture(uint64_t serial) const {
+  assert(capture_ && capture_->serial == serial);
+  return !pinned_split_resize_;
+ }
+ void EndDeveloperCapture() {
+  assert(capture_);
+  capture_.reset();
+  events.push_back(kCaptureClosed);
+  if (retire_on_capture_close) *weak_factory_.alive = false;
+ }
+ void LayoutReader() { assert(*weak_factory_.alive); }
  void CancelPinnedSplitDrop(uint64_t,bool){}
  void PublishPinnedSplitControls(){events.push_back(3);}
  void PublishPinnedSplitResize(){events.push_back(4);if(on_publish)on_publish();}
@@ -605,6 +626,22 @@ struct Owner{
 ACTUAL
 };
 int main(){
+ Owner idle;
+ idle.pinned_split_resize_.reset();
+ idle.capture_ = DeveloperCaptureState{41};
+ idle.LayoutPanes();
+ assert(idle.capture_ && idle.capture_->serial == 41);
+ for (bool retire : {false, true}) {
+  Owner x;
+  x.capture_ = DeveloperCaptureState{41};
+  x.retire_on_capture_close = retire;
+  auto move = x.MovePinnedSplitResize(1,7,9,{1080,0},0,false);
+  assert(move.accepted == !retire && !x.capture_ && x.saves == 0);
+  if (retire)
+   assert((x.events == std::vector<int>{1,1,kCaptureClosed}));
+  else
+   assert((x.events == std::vector<int>{1,1,kCaptureClosed,2,4}));
+ }
  Owner o;auto moved=o.MovePinnedSplitResize(1,7,9,{1080,0},0,false);assert(moved.accepted&&!moved.snapped&&o.saves==0&&o.layouts==1);
  assert((o.events==std::vector<int>{1,1,2,4}));
  assert(o.widget.flushes==1&&o.native[0]==o.web[0].bounds&&o.native[1]==o.web[1].bounds);

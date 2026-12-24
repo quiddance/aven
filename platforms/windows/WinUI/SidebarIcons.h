@@ -421,12 +421,9 @@ class SidebarIcons {
     FontIcon fallback{nullptr};
     Image image{nullptr};
     if (!text.empty()) {
-      TextBlock label;
-      label.Text(text);
-      label.FontSize(size);
-      label.HorizontalAlignment(HorizontalAlignment::Center);
-      label.VerticalAlignment(VerticalAlignment::Center);
-      decoration = label;
+      decoration = SpaceIcon(text, fallback_foreground, size);
+      decoration.HorizontalAlignment(HorizontalAlignment::Center);
+      decoration.VerticalAlignment(VerticalAlignment::Center);
     } else {
       fallback = Glyph(L"\uE774", std::max(10.0, size - 2));
       if (fallback_foreground)

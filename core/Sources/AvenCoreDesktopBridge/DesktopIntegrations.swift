@@ -10,6 +10,43 @@ extension Dictionary where Key == String, Value == Any {
     func number(_ key: String) -> Int { self[key] as? Int ?? 0 }
 }
 
+// Only an explicit empty string means no connection. A malformed ID must
+// never clear an assignment or turn an edit into a new connection.
+private func vpnID(_ value: Any?) throws -> UUID? {
+    guard let text = value as? String else { throw WorkspaceStatus.invalid }
+    if text.isEmpty { return nil }
+    guard let id = UUID(uuidString: text) else { throw WorkspaceStatus.invalid }
+    return id
+}
+
+private struct VPNAssignment: Decodable {
+    let expectedId: String
+    let expectedDirect: Bool
+    let id: String
+    let revision: String
+    let direct: Bool
+
+    func apply(to configuration: inout VPNConfiguration, space: UUID) throws {
+        // Another window can refresh the shared settings snapshot while this
+        // dialog is open. Compare its own initial values with the saved route.
+        let current = configuration.spaces[space] ?? .init()
+        guard !current.enabled, current.connectionID == (try vpnID(expectedId)),
+            current.disconnectedTraffic == (expectedDirect ? .allowDirect : .block)
+        else { throw WorkspaceStatus.invalid }
+
+        let selected = try vpnID(id)
+        if let selected {
+            guard let version = UUID(uuidString: revision),
+                configuration.connections.contains(where: { $0.id == selected && $0.revision == version })
+            else { throw WorkspaceStatus.invalid }
+        } else if !revision.isEmpty {
+            throw WorkspaceStatus.invalid
+        }
+        configuration.spaces[space] = .init(
+            enabled: false, connectionID: selected, disconnectedTraffic: direct ? .allowDirect : .block)
+    }
+}
+
 @c(aven_core_workspace_integrations)
 public func desktopIntegrationQuery(
     _ handle: UnsafeMutableRawPointer?, _ request: UnsafePointer<CChar>?
@@ -37,8 +74,12 @@ public func desktopIntegrationQuery(
 }
 
 final class DesktopIntegrations {
-    let reads = DesktopIntegrationReads()
+    let reads: DesktopIntegrationReads
     private var vpn: VPNConfiguration?
+
+    init(fetch: LiveFolderAPI.Fetch? = nil) {
+        reads = DesktopIntegrationReads(fetch: fetch)
+    }
 
     func perform(_ input: IntegrationData, owner: DesktopWorkspace) throws -> IntegrationData {
         let op = input.string("op")
@@ -62,6 +103,14 @@ final class DesktopIntegrations {
             ]
             switch input.string("section") {
             case "vpn":
+                // Privacy may send just a Space or an empty initial selection.
+                // A Space menu supplies both identifiers and cannot fall back.
+                let requested = try vpnID(input["space"] ?? "")
+                if input["profile"] != nil {
+                    guard requested == space.id, input.id("profile") == profile.id else {
+                        throw WorkspaceStatus.invalid
+                    }
+                }
                 do {
                     var configuration = VPNConfiguration()
                     if FileManager.default.fileExists(atPath: owner.file.vpnURL.path) {
@@ -88,12 +137,23 @@ final class DesktopIntegrations {
                 output["automatic"] = live.automaticRefresh
                 output["minutes"] = live.refreshMinutes
                 output["discover"] = live.automaticConnections != false
+                output["defaultPeriod"] = LiveFolderActivityPeriod.defaultPeriod.rawValue
                 output["periods"] = LiveFolderActivityPeriod.allCases.map { ["id": $0.rawValue, "name": $0.title] }
                 output["services"] = LiveFolderService.allCases.map { ["id": $0.rawValue, "name": $0.rawValue] }
-                output["connections"] = prefs.liveFolderSources.compactMap { source -> IntegrationData? in
-                    guard source.profileID == profile.id else { return nil }
-                    let folder = space.folders.first { $0.live?.connectionID == source.connectionID }
+                let sources = prefs.liveFolderSources.filter { $0.profileID == profile.id }
+                let groups = Dictionary(grouping: sources, by: \.service)
+                var positions: [LiveFolderService: Int] = [:]
+                output["connections"] = sources.compactMap { source -> IntegrationData? in
+                    let service = source.service
+                    positions[service, default: 0] += 1
+                    let number = positions[service, default: 0]
+                    // A Space can attach one folder per service. Number before filtering so
+                    // the attached connection keeps the same label in every eligible Space.
+                    let folder = space.folders.first { $0.live?.service == service }
+                    guard folder == nil || folder?.live?.connectionID == source.connectionID else { return nil }
+                    let multiple = (groups[service]?.count ?? 0) > 1
                     return [
+                        "label": multiple ? "\(service.rawValue) \(number)" : service.rawValue,
                         "id": source.connectionID.uuidString, "revision": source.revision.uuidString,
                         "service": source.service.rawValue, "attached": folder != nil,
                         "dismissed": folder?.live?.dismissedItems.count ?? 0, "paused": source.paused,
@@ -103,7 +163,7 @@ final class DesktopIntegrations {
                         "assigned": source.includeAssigned, "authored": source.includeAuthored,
                         "mentions": source.includeMentions, "reviews": source.includeReviews,
                         "issues": source.includeIssues, "pulls": source.includePullRequests,
-                        "period": (source.activityPeriod ?? .allTime).rawValue,
+                        "period": source.effectiveActivityPeriod.rawValue,
                         "status": reads.status[source.connectionID] ?? "",
                     ]
                 }
@@ -150,6 +210,7 @@ final class DesktopIntegrations {
             live.refreshMinutes = input.number("minutes")
             guard live.isValid, try owner.mutate({ $0.updateProfilePreferences(profile.id) { $0.liveFolders = live } })
             else { throw WorkspaceStatus.invalid }
+            reads.prune(owner)
         case "essentialSettings", "service":
             var prefs = space.dynamicEssentials ?? .init()
             if op == "service" {
@@ -230,19 +291,16 @@ final class DesktopIntegrations {
     }
 
     private func saveVPN(_ input: IntegrationData, space: AvenSpace, file: URL) throws {
-        guard var next = vpn else { throw WorkspaceStatus.invalid }
-        let disk = FileManager.default.fileExists(atPath: file.path) ? try VPNConfiguration.read(from: file) : .init()
-        guard disk == next else { throw WorkspaceStatus.invalid }
-        let id = input.id("id")
-        let existing = next.connections.first { $0.id == id }
+        guard let snapshot = vpn else { throw WorkspaceStatus.invalid }
+        var next = FileManager.default.fileExists(atPath: file.path) ? try VPNConfiguration.read(from: file) : .init()
         if input.string("op") == "assign" {
-            guard (id == nil || existing != nil), next.spaces[space.id]?.enabled != true else {
-                throw WorkspaceStatus.invalid
-            }
-            next.spaces[space.id] = .init(
-                enabled: false, connectionID: id,
-                disconnectedTraffic: input.flag("direct") ? .allowDirect : .block)
+            let data = try JSONSerialization.data(withJSONObject: input)
+            let assignment = try JSONDecoder().decode(VPNAssignment.self, from: data)
+            try assignment.apply(to: &next, space: space.id)
         } else {
+            guard next == snapshot else { throw WorkspaceStatus.invalid }
+            let id = try vpnID(input["id"] ?? "")
+            let existing = next.connections.first { $0.id == id }
             guard id == nil || (existing != nil && existing?.revision == input.id("revision")) else {
                 throw WorkspaceStatus.invalid
             }

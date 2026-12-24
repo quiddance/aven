@@ -202,21 +202,13 @@ public struct LocalBrowserImport: Sendable {
 
     static func geckoBookmarks(_ file: URL) throws -> BookmarkImport {
         let database = try ImportDatabase(file, live: true)
-        var bookmarks = [BookmarkImport.GeckoBookmark]()
-        try database.read(
-            """
-            SELECT b.id, b.parent, b.guid, b.title, p.url FROM moz_bookmarks b
-            LEFT JOIN moz_places p ON b.type = 1 AND p.id = b.fk
-            WHERE b.type IN (1, 2)
-            ORDER BY b.parent, b.position LIMIT 20001
-            """
-        ) { row in
-            guard bookmarks.count < 20_000 else { throw WorkspaceMigrationError.oversizedFile }
-            bookmarks.append(
-                .init(
-                    id: row.integer(0), parent: row.integer(1), title: row.text(3) ?? "", url: row.text(4),
-                    guid: row.text(2)))
+        var reader = GeckoBookmarkReader()
+        try database.read(GeckoBookmarkReader.query) { row in
+            guard row.hasIntegers([0, 1]) else { throw WorkspaceMigrationError.invalidBookmarks }
+            try reader.append(
+                id: row.integer(0), parent: row.integer(1), guid: row.text(2), title: row.text(3) ?? "",
+                url: row.text(4))
         }
-        return try BookmarkImport.gecko(bookmarks)
+        return try reader.bookmarks()
     }
 }

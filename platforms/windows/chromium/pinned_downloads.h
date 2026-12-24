@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "aven_desktop/automatic_downloads.h"
+#include "aven_desktop/aven_core_bridge.h"
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/ui_bridge.h"
 #include "base/functional/callback.h"
@@ -40,6 +41,10 @@ class PinnedDownloads final
                            Scope scope = Scope::kRegular);
   ~PinnedDownloads() override;
 
+  void SetStartCallback(
+      base::RepeatingCallback<void(download::DownloadItem*)> callback) {
+    started_ = std::move(callback);
+  }
   bool SetProfile(Profile* profile);
   bool ready() const { return Manager() != nullptr; }
   void Publish(const UiApi& ui) { Publish(ui.downloads); }
@@ -53,13 +58,17 @@ class PinnedDownloads final
     });
   }
   void Act(Profile* current, DownloadAction action, uint64_t token);
-  std::vector<uint64_t> OpenableTokens(Profile* current) const;
+  download::DownloadItem* Openable(Profile* current, uint64_t token) const;
+  void PublishRecent(Profile* current,
+                     HWND owner,
+                     uint64_t generation,
+                     UpdateRecentDownloads update) const;
 
  private:
   using Item = download::DownloadItem;
   bool Allows(Profile* profile) const;
   static bool Includes(const Item& item);
-  static bool CanOpen(Item& item);
+  bool CanOpen(Item& item) const;
   static const wchar_t* Status(const Item& item);
 
   content::DownloadManager* Manager() const {
@@ -76,7 +85,10 @@ class PinnedDownloads final
   const Scope scope_;
   std::optional<download::AllDownloadItemNotifier> notifier_;
   std::map<std::string, uint64_t> visible_tokens_;
+  std::map<std::string, std::pair<std::wstring, base::Time>> completed_files_;
   uint64_t next_token_ = 0;
+  bool all_paused_ = false;
+  base::RepeatingCallback<void(Item*)> started_;
   base::RepeatingClosure refresh_;
   base::OneShotTimer publish_timer_;
 };
@@ -96,6 +108,7 @@ inline bool PinnedDownloads::SetProfile(Profile* profile) {
     return false;
   publish_timer_.Stop();
   visible_tokens_.clear();
+  completed_files_.clear();
   notifier_.reset();
   if (manager) {
     notifier_.emplace(
@@ -118,7 +131,7 @@ inline const wchar_t* PinnedDownloads::Status(const Item& item) {
     case Item::IN_PROGRESS:
       return item.IsPaused() ? L"Paused" : L"Downloading";
     case Item::COMPLETE:
-      return L"Completed";
+      return item.GetFileExternallyRemoved() ? L"File missing" : L"Completed";
     case Item::CANCELLED:
       return L"Cancelled";
     case Item::INTERRUPTED:
@@ -165,25 +178,33 @@ inline void PinnedDownloads::Publish(Sink sink) {
                         return running(*left);
                       return left->GetStartTime() > right->GetStartTime();
                     });
-  size_t active = 0;
-  bool indeterminate = false;
-  double received = 0, total = 0;
+  // Count every eligible running item. Only the row list is truncated.
+  std::vector<int64_t> received, totals;
+  std::vector<uint8_t> paused;
   for (const auto& item : items) {
     if (!running(*item))
       continue;
-    ++active;
-    if (item->GetTotalBytes() <= 0) {
-      indeterminate = true;
-    } else {
-      received += std::clamp(item->GetReceivedBytes(), int64_t{0},
-                             item->GetTotalBytes());
-      total += item->GetTotalBytes();
-    }
+    received.push_back(item->GetReceivedBytes());
+    totals.push_back(item->GetTotalBytes());
+    paused.push_back(item->IsPaused());
   }
+  const HMODULE core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+  const auto activity =
+      core ? reinterpret_cast<decltype(&aven_core_downloads_activity)>(
+                 GetProcAddress(core, "aven_core_downloads_activity"))
+           : nullptr;
+  int32_t all_paused = 0;
+  const double progress =
+      activity
+          ? activity(static_cast<intptr_t>(received.size()), received.data(),
+                     totals.data(), paused.data(), &all_paused)
+          : -1;
+  all_paused_ = all_paused != 0;
 
   std::vector<std::wstring> names;
   std::vector<DownloadDisplay> rows;
   std::map<std::string, uint64_t> current_tokens;
+  decltype(completed_files_) files;
   names.reserve(count);
   rows.reserve(count);
   for (size_t i = 0; i < count; ++i) {
@@ -192,8 +213,19 @@ inline void PinnedDownloads::Publish(Sink sink) {
     names.push_back(name.empty() ? L"Download" : name);
     const auto& guid = item.GetGuid();
     const auto previous = visible_tokens_.find(guid);
-    const uint64_t token =
-        previous == visible_tokens_.end() ? ++next_token_ : previous->second;
+    // A path change can leave the displayed basename unchanged. Revoke the
+    // old preview and action token before publishing a replacement binding.
+    if (item.GetState() == Item::COMPLETE) {
+      files.emplace(guid, std::pair{item.GetTargetFilePath().value(),
+                                    item.GetStartTime()});
+    }
+    const auto prior = completed_files_.find(guid);
+    const bool changed =
+        prior != completed_files_.end() &&
+        (!files.contains(guid) || prior->second != files.at(guid));
+    const uint64_t token = changed || previous == visible_tokens_.end()
+                               ? ++next_token_
+                               : previous->second;
     current_tokens.emplace(guid, token);
     const bool active_item = running(item);
     const int percent = item.PercentComplete();
@@ -203,28 +235,64 @@ inline void PinnedDownloads::Publish(Sink sink) {
                     item.CanResume() && (!active_item || item.IsPaused()),
                     active_item});
   }
+  completed_files_ = std::move(files);
   visible_tokens_ = std::move(current_tokens);
-  sink(rows.data(), rows.size(), active,
-       indeterminate || !total ? -1 : received / total);
+  sink(rows.data(), rows.size(), received.size(), progress);
 }
 
-inline bool PinnedDownloads::CanOpen(Item& item) {
-  return Includes(item) && item.GetState() == Item::COMPLETE &&
-         !item.GetFileExternallyRemoved() && item.CanOpenDownload();
+inline bool PinnedDownloads::CanOpen(Item& item) const {
+  // Chromium opens the full path. A checked target cannot authorize another
+  // path, even when a transfer still reports the same basename and GUID.
+  if (!Includes(item) || item.GetState() != Item::COMPLETE ||
+      item.GetFileExternallyRemoved() || item.GetTargetFilePath().empty() ||
+      item.GetFullPath() != item.GetTargetFilePath() || !item.CanOpenDownload())
+    return false;
+  // Only the private session has an in-memory identity for non-web sources.
+  // A regular transfer must also pass the repository's identity check.
+  const auto& source = item.GetURL();
+  return scope_ == Scope::kPrivate ||
+         (source.SchemeIsHTTPOrHTTPS() && !source.has_username() &&
+          !source.has_password() && source.spec().size() <= 8192);
 }
 
-inline std::vector<uint64_t> PinnedDownloads::OpenableTokens(
-    Profile* current) const {
-  std::vector<uint64_t> tokens;
+inline download::DownloadItem* PinnedDownloads::Openable(Profile* current,
+                                                         uint64_t token) const {
   auto* manager = Manager();
   if (!Allows(current) || !manager || manager->GetBrowserContext() != current)
-    return tokens;
-  for (const auto& [guid, token] : visible_tokens_) {
-    auto* item = manager->GetDownloadByGuid(guid);
-    if (item && CanOpen(*item))
-      tokens.push_back(token);
+    return nullptr;
+  const auto row = std::ranges::find(
+      visible_tokens_, token, &std::pair<const std::string, uint64_t>::second);
+  if (row == visible_tokens_.end())
+    return nullptr;
+  auto* item = manager->GetDownloadByGuid(row->first);
+  return item && CanOpen(*item) ? item : nullptr;
+}
+
+inline void PinnedDownloads::PublishRecent(Profile* current,
+                                           HWND owner,
+                                           uint64_t generation,
+                                           UpdateRecentDownloads update) const {
+  std::vector<RecentDownload> rows;
+  std::vector<std::string> hosts;
+  hosts.reserve(visible_tokens_.size());
+  auto* manager = Manager();
+  if (Allows(current) && manager && manager->GetBrowserContext() == current) {
+    for (const auto& [guid, token] : visible_tokens_) {
+      auto* item = manager->GetDownloadByGuid(guid);
+      if (!item || !Includes(*item) || item->GetState() != Item::COMPLETE ||
+          item->GetFileExternallyRemoved())
+        continue;
+      hosts.emplace_back(item->GetURL().host());
+      rows.push_back({token, item->GetStartTime().InSecondsFSinceUnixEpoch(),
+                      hosts.back().c_str(), CanOpen(*item),
+                      item->GetMimeType().starts_with("image/")});
+    }
   }
-  return tokens;
+  RecentDownloads snapshot;
+  snapshot.rows = rows.data();
+  snapshot.count = rows.size();
+  snapshot.all_paused = all_paused_;
+  update(owner, generation, &snapshot);
 }
 
 inline void PinnedDownloads::Act(Profile* current,
@@ -243,6 +311,9 @@ inline void PinnedDownloads::Act(Profile* current,
     return;
   const bool running = item->GetState() == Item::IN_PROGRESS;
   switch (action) {
+    case DownloadAction::kInspect:
+    case DownloadAction::kVerify:
+      return;  // Handled by WindowsWindow with an owner-scoped ticket.
     case DownloadAction::kOpen:
       if (CanOpen(*item))
         item->OpenDownload();
@@ -276,13 +347,17 @@ inline void PinnedDownloads::OnManagerInitialized(
 inline void PinnedDownloads::OnManagerGoingDown(
     content::DownloadManager* manager) {
   visible_tokens_.clear();
+  completed_files_.clear();
   SchedulePublish(manager);
 }
 
 inline void PinnedDownloads::OnDownloadCreated(
     content::DownloadManager* manager,
-    Item*) {
+    Item* item) {
   SchedulePublish(manager);
+  if (manager && manager == Manager() && started_ && item &&
+      item->GetState() == Item::IN_PROGRESS && Includes(*item))
+    started_.Run(item);
 }
 
 inline void PinnedDownloads::OnDownloadUpdated(

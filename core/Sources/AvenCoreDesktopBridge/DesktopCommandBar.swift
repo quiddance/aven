@@ -6,7 +6,7 @@ private enum ResultKind: Int32 {
 }
 
 private enum Submission: Int32 {
-    case none, provider, navigate, selectTab, newDocument, action, browse
+    case none, provider, navigate, selectTab, newDocument, action, browse, navigateNewTab
 }
 
 private enum SplitSubmission: Int32 {
@@ -383,33 +383,48 @@ private final class DesktopCommandBar {
                 ? suggestions?.request : nil, history: isPrivate ? nil : lookup, ordering: .adaptive(input))
     }
 
-    private func canOpen(_ url: URL, workspace: Workspace) -> Bool {
+    // Editing an Essential keeps its search context, but the navigation itself
+    // uses an ordinary tab in the Space's profile. A split has its own routing.
+    private func newTabProfile(in workspace: Workspace, asSplit: Bool) -> UUID? {
+        guard !asSplit, !addingSplit, let editTabID, let index = workspace.spaceIndex(spaceID),
+            let tab = workspace.spaces[index].tabs.first(where: { $0.id == editTabID }),
+            CommandBarSession.navigationTab(editingCurrent: true, selectedTab: tab) == nil
+        else { return nil }
+        return workspace.spaces[index].profileID
+    }
+
+    private func canOpen(_ url: URL, workspace: Workspace, asSplit: Bool = false) -> Bool {
         if scopedSplitPolicy {
             return isDesktopPage(url)
                 && (workspace.websiteProfile(for: url, isPrivate: false)
                     .map { id in workspace.profiles.contains { $0.id == id } } ?? true)
         }
+        let origin = newTabProfile(in: workspace, asSplit: asSplit) ?? profileID
         return isDesktopPage(url)
             && (!(addingSplit || child != nil)
-                || workspace.redirectProfile(for: url, originatingProfile: profileID, isPrivate: false) == nil)
+                || workspace.redirectProfile(for: url, originatingProfile: origin, isPrivate: false) == nil)
     }
 
-    private func navigationRow(preferences: ProfilePreferences, workspace: Workspace) -> CommandRow {
+    private func navigationRow(
+        preferences: ProfilePreferences, workspace: Workspace, asSplit: Bool = false
+    ) -> CommandRow {
         let query = workflow.query
         if let provider = workflow.provider {
             return CommandRow(
                 kind: .navigation, title: query, action: "Search \(provider.name)",
-                enabled: provider.url(for: query).map { canOpen($0, workspace: workspace) } ?? false)
+                enabled: provider.url(for: query).map { canOpen($0, workspace: workspace, asSplit: asSplit) } ?? false)
         }
         switch desktopNavigation(query, searchEngine: preferences.searchEngine) {
         case .page(let url):
             return CommandRow(
-                kind: .navigation, title: query, action: "Open URL", enabled: canOpen(url, workspace: workspace))
+                kind: .navigation, title: query, action: "Open URL",
+                enabled: canOpen(url, workspace: workspace, asSplit: asSplit))
         case .search(let url):
             return CommandRow(
                 kind: .navigation, id: nativeSearchEnabled ? Self.nativeSearchRowID : "", title: query,
                 action: "Search the Web",
-                enabled: searchURL(query, fallback: url).map { canOpen($0, workspace: workspace) } ?? false)
+                enabled: searchURL(query, fallback: url).map { canOpen($0, workspace: workspace, asSplit: asSplit) }
+                    ?? false)
         case .application, nil:
             return CommandRow(kind: .navigation, title: query, action: "Cannot Open Address", enabled: false)
         }
@@ -717,7 +732,11 @@ private final class DesktopCommandBar {
                 return (.action, id)
             }
         }
-        let canNavigate = navigationRow(preferences: context.preferences, workspace: context.workspace).enabled
+        let navigation: Submission =
+            newTabProfile(in: context.workspace, asSplit: asSplit) == nil ? .navigate : .navigateNewTab
+        let canNavigate = navigationRow(
+            preferences: context.preferences, workspace: context.workspace, asSplit: asSplit
+        ).enabled
         var resolved = workflow
         let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: asSplit)
         if !preview { workflow = resolved }
@@ -734,22 +753,24 @@ private final class DesktopCommandBar {
         case .navigate(let text, _):
             switch desktopNavigation(text, searchEngine: context.preferences.searchEngine) {
             case .page(let url):
-                guard child == nil || canOpen(url, workspace: context.workspace) else { return (.none, nil) }
-                return (.navigate, url.absoluteString)
+                guard child == nil || canOpen(url, workspace: context.workspace, asSplit: asSplit)
+                else { return (.none, nil) }
+                return (navigation, url.absoluteString)
             case .search(let fallback):
                 guard let url = searchURL(text, fallback: fallback),
-                    child == nil || canOpen(url, workspace: context.workspace)
+                    child == nil || canOpen(url, workspace: context.workspace, asSplit: asSplit)
                 else { return (.none, nil) }
-                return (.navigate, url.absoluteString)
+                return (navigation, url.absoluteString)
             default: return (.none, nil)
             }
         case .search(let text, let provider, _):
             let url =
                 provider.map { $0.url(for: text) }
                 ?? searchURL(text, fallback: context.preferences.searchEngine.url(text))
-            guard let url, isDesktopPage(url), child == nil || canOpen(url, workspace: context.workspace)
+            guard let url, isDesktopPage(url),
+                child == nil || canOpen(url, workspace: context.workspace, asSplit: asSplit)
             else { return (.none, nil) }
-            return (.navigate, url.absoluteString)
+            return (navigation, url.absoluteString)
         case .selectTab(let tab, _):
             guard let tab = context.space.tabs.first(where: { $0.id == tab }), isDesktopPage(tab.url)
             else { return (.none, nil) }

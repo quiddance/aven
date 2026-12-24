@@ -36,8 +36,12 @@ Log VLOG(int){return {};}
 struct WindowHandle {}; using HWND=WindowHandle*;
 WindowHandle owner_handle, viewport_handle;using UINT=unsigned;struct POINT{int x,y;};
 HWND GetCapture(){return &owner_handle;}unsigned GetWindowThreadProcessId(HWND,void*){return 1;}unsigned GetCurrentThreadId(){return 1;}
-UINT GetDpiForWindow(HWND){return 96;}HWND GetParent(HWND){return &owner_handle;}bool IsWindowVisible(HWND){return true;}bool ScreenToClient(HWND,POINT*){return true;}
-namespace base{int ClampRound(double v){return int(v);} }
+UINT dpi=96;UINT GetDpiForWindow(HWND){return dpi;}HWND GetParent(HWND){return &owner_handle;}bool IsWindowVisible(HWND){return true;}bool ScreenToClient(HWND,POINT*){return true;}
+struct RECT {int left,top,right,bottom;};
+bool GetClientRect(HWND,RECT* rect){*rect={0,0,1500,1000};return true;}
+bool PtInRect(const RECT* r,POINT p){return p.x>=0&&p.x<r->right&&p.y>=0&&p.y<r->bottom;}
+namespace base{int ClampFloor(double value){return static_cast<int>(__builtin_floor(value));}
+int ClampRound(double v){return int(v);} }
 namespace gfx{
 struct Point{int x,y;Point(int a,int b):x(a),y(b){}};struct Size{int w=300,h=400;};
 struct Rect{int id=0;bool operator==(const Rect&)const=default;Size size()const{return {};}};
@@ -63,7 +67,13 @@ struct Preview{std::optional<size_t>pane=0;PageRef page;views::Widget*renderer=n
 struct Board{gfx::Rect GetLocalBounds(){return {};}std::unique_ptr<views::Label>slot;views::Label*AddChildView(std::unique_ptr<views::Label>v){slot=std::move(v);return slot.get();}};
 std::vector<gfx::Rect>ResizedSplitFrames(gfx::Rect,SplitLayout,int){return {{0},{1}};}
 struct Owner{
- Factory weak_factory_;HWND host_=&owner_handle;bool pinned_split_drop_bound_=true;uint64_t pinned_split_ticket_=0;
+ Factory weak_factory_;HWND host_=&owner_handle;struct Shape {
+  int left, right;
+  bool Contains(int x, int y) const { return x >= left && x < right && y >= 0 && y < 600; }
+ };
+ std::optional<Shape> sidebar_page_shape_;
+ UINT sidebar_page_shape_dpi_ = 96;
+ bool pinned_split_drop_bound_=true;uint64_t pinned_split_ticket_=0;
  struct Api{bool captured(HWND,void*,uint64_t,HWND,bool){return true;}}api;Api*pinned_split_drop_api_=&api;
  Board board;Board*board_=&board;std::unique_ptr<views::Widget>renderer_=std::make_unique<views::Widget>();
  Page first{"a"},second{"b"};std::array<Web,2>webs{{{&first},{&second}}};struct Pane{Web*web;};std::array<Pane,2>panes_{{{&webs[0]},{&webs[1]}}};
@@ -76,7 +86,7 @@ struct Owner{
  Page*active(){return &first;}std::string SidebarPageTabID(Page*p){return p->id;}
  std::optional<Plan>PreviewSplitDrop(const std::string&,gfx::Point,gfx::Rect,const std::vector<std::string>&,std::optional<SplitLayout>,int){return Plan{};}
  std::optional<Intent>PrepareRegularSplitDrop(const std::string&,SplitLayout,const std::vector<std::string>&){return Intent{};}
- bool RestorePinnedSplitDragLayout(){return true;}
+ int restores=0;bool RestorePinnedSplitDragLayout(){++restores;return true;}
  bool CurrentPinnedSplitDragPreview(){auto saved=pinned_split_preview_;bool valid=saved&&saved->current&&saved->renderer==renderer_.get();if(on_current)on_current();return valid;}
  bool ShowPinnedSplitDragPreview(const std::string&,uint64_t,POINT,gfx::Size){++shows;if(!pinned_split_preview_){pinned_split_preview_=std::make_shared<Preview>();pinned_split_preview_->page=&first;pinned_split_preview_->renderer=renderer_.get();webs[0].page=nullptr;}return true;}
  void CancelPinnedSplitDrop(uint64_t,bool){++cancels;if(pinned_split_preview_)webs[0].page=pinned_split_preview_->page;pinned_split_preview_.reset();pinned_split_drop_.reset();}
@@ -86,6 +96,41 @@ struct Owner{
             + r"""
 };
 int main(){
+ for (bool left : {false, true}) {
+  dpi = 144;
+  const int covered = left ? 299 : 1200, visible = left ? 300 : 1199;
+  Owner o;
+  o.sidebar_page_shape_dpi_ = dpi;
+  o.sidebar_page_shape_ = left ? Owner::Shape{200,1000} : Owner::Shape{0,800};
+  auto preview = [&](int x, bool up = false, uint64_t row = 0) {
+    return o.PreviewPinnedSplitDrop(o.host_, "a", row, 7, {x, 100}, up);
+  };
+  assert(!preview(covered) && !o.shows);
+  assert(preview(visible) && o.shows == 1);
+  assert(!preview(covered) && o.restores == 1 && o.pinned_split_drop_);
+  assert(!preview(covered, true) && o.restores == 2 && !o.pinned_split_drop_->released);
+  o.CancelPinnedSplitDrop(7, false);
+  assert(preview(visible, false, 41));
+  assert(!preview(covered, true, 41) && !o.pinned_split_drop_ && !o.pinned_split_preview_);
+  // During dismissal the retained shape still excludes the covered edge.
+  assert(!preview(covered));
+  o.sidebar_page_shape_.reset();
+  assert(preview(covered));
+  o.sidebar_page_shape_ = Owner::Shape{0,1000};
+  o.sidebar_page_shape_dpi_ = 96;
+  assert(!preview(visible, true) && !o.pinned_split_drop_);
+ }
+ dpi = 240;
+ {Owner o;
+  for(auto outside:{POINT{-1,2},POINT{2,-1},POINT{1500,2},POINT{2,1000}}) {
+   assert(!o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, outside, false));
+   assert(o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, {0,2}, false));
+   assert(!o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, outside, true));
+   assert(o.pinned_split_drop_&&!o.pinned_split_drop_->released);
+   o.CancelPinnedSplitDrop(7,false);
+  }
+ }
+ dpi = 96;
  {Owner o;for(int n=0;n<4;++n)assert(o.PreviewPinnedSplitDrop(&owner_handle,"a",0,7,{10+n,20},false));assert(o.shows==4&&!o.webs[0].page&&o.pinned_split_preview_->page==&o.first&&!o.cancels);o.CancelPinnedSplitDrop(7,false);assert(o.webs[0].page==&o.first);}
  {Owner o;o.webs[0].page=nullptr;assert(!o.PreviewPinnedSplitDrop(&owner_handle,"a",0,7,{10,20},false)&&o.cancels==1&&!o.shows);}
  for(int mode=0;mode<5;++mode){Owner o;assert(o.PreviewPinnedSplitDrop(&owner_handle,"a",0,7,{10,20},false));auto saved=o.pinned_split_preview_;

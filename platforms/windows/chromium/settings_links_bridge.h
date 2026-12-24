@@ -117,8 +117,8 @@ struct PinnedSettingsLinksApi {
   void (*cancel_reload)(void* source_context);
 };
 using GetPinnedSettingsLinksApi = const PinnedSettingsLinksApi* (*)();
-inline constexpr uint32_t kPinnedSettingsLinksVersion = 2;
+inline constexpr uint32_t kPinnedSettingsLinksVersion = 3;
 inline constexpr char kGetPinnedSettingsLinksApiSymbol[] =
-    "AvenGetPinnedSettingsLinksApi1";
+    "AvenGetPinnedSettingsLinksApi3";
 }  // namespace aven
 #endif

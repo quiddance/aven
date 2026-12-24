@@ -109,10 +109,13 @@ final class WorkspaceFile {
         #endif
     }
 
+    private(set) var created = false
+
     func load() throws -> Workspace {
         guard try regularFileExists() else {
             let workspace = Workspace()
             try save(workspace)
+            created = true
             return workspace
         }
         let data = try Data(contentsOf: url)

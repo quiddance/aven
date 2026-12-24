@@ -2,9 +2,7 @@ package transport
 
 import (
 	"context"
-
 	"errors"
-
 	"net"
 	"net/netip"
 )
@@ -47,11 +45,12 @@ func (c *UDPConn) writeDirect(payload []byte, peer netip.AddrPort, tos byte) (in
 		c.mu.Unlock()
 		return 0, errors.New("too many UDP peers")
 	}
-	c.peers[peer] = true
-	c.mu.Unlock()
 	if err := c.sendTrafficClass(tos); err != nil {
+		c.mu.Unlock()
 		return 0, err
 	}
+	c.peers[peer] = true
+	c.mu.Unlock()
 	return c.direct.WriteToUDPAddrPort(payload, peer)
 }
 

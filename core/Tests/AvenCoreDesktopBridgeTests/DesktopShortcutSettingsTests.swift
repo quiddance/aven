@@ -119,6 +119,71 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testViewSourceMenuAndLegacyChordsShareOneOverride() throws {
+        let legacy = ShortcutBinding("u", modifiers: control | (1 << 19))
+        XCTAssertEqual(
+            desktopWindowsShortcuts(nil, scope: .regular)[.viewSource], [.init("u", modifiers: control), legacy])
+        XCTAssertEqual(BrowserCommand.viewSource.defaultBindings(on: .linux), [legacy])
+        try withWorkspace { owner, _ in
+            let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.org/source")))
+            try owner.mutate {
+                $0.spaces[0].tabs = [tab]
+                $0.spaces[0].selectedTabID = tab.id
+            }
+            let plan = try XCTUnwrap(
+                desktopShortcutIntent(
+                    in: try XCTUnwrap(owner.snapshot), command: "viewSource", selected: tab.id.uuidString,
+                    flags: 16, library: -1, isPrivate: false))
+            defer { plan.deallocate() }
+            let json = try JSONSerialization.jsonObject(with: Data(String(cString: plan).utf8)) as? [String: Any]
+            XCTAssertEqual(json?["kind"] as? String, "pageAction")
+            XCTAssertEqual(json?["command"] as? String, "viewSource")
+            XCTAssertEqual(
+                edit(owner, token: try catalog(owner).token, command: .viewSource, key: "k", modifiers: control), 0)
+            let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+            XCTAssertEqual(
+                desktopWindowsShortcuts(overrides, scope: .regular)[.viewSource], [.init("k", modifiers: control)])
+        }
+    }
+
+    func testDeveloperModeTargetsOnlyTheLiveRegularSelection() throws {
+        try withWorkspace { owner, _ in
+            let tab = AvenTab(url: try XCTUnwrap(URL(string: "http://localhost:8080/editor")))
+            try owner.mutate {
+                $0.spaces[0].tabs = [tab]
+                $0.spaces[0].selectedTabID = tab.id
+            }
+            let workspace = try XCTUnwrap(owner.snapshot)
+            func intent(flags: Int32 = 16, library: Int32 = -1, privateWindow: Bool = false) throws -> [String: Any]? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "developerMode", selected: tab.id.uuidString, flags: flags,
+                        library: library, isPrivate: privateWindow)
+                else { return nil }
+                defer { text.deallocate() }
+                return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            }
+            let plan = try XCTUnwrap(intent())
+            XCTAssertEqual(plan["kind"] as? String, "developerMode")
+            XCTAssertEqual(plan["id"] as? String, tab.id.uuidString)
+            XCTAssertNil(try intent(flags: 0))
+            XCTAssertNil(try intent(flags: 17))
+            XCTAssertNil(try intent(library: 3))
+            XCTAssertNil(try intent(privateWindow: true))
+            XCTAssertEqual(
+                desktopWindowsShortcuts(nil, scope: .regular)[.developerMode],
+                [ShortcutBinding("d", modifiers: control | (1 << 19))])
+            XCTAssertEqual(
+                edit(owner, token: try catalog(owner).token, command: .developerMode, key: "k", modifiers: control), 0)
+            let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+            for scope in DesktopShortcutScope.allCases {
+                XCTAssertEqual(
+                    desktopWindowsShortcuts(overrides, scope: scope)[.developerMode],
+                    scope == .regular ? [ShortcutBinding("k", modifiers: control)] : [])
+            }
+        }
+    }
+
     func testClearArchiveRequiresRegularOwnerAndDoesNotMutateOnRequest() throws {
         try withWorkspace { owner, _ in
             XCTAssertEqual(
@@ -199,6 +264,98 @@ final class DesktopShortcutSettingsTests: XCTestCase {
             XCTAssertEqual(saved.tabNavigation, [pin.id: navigation])
             XCTAssertThrowsError(try clear(owner.revision))
         }
+    }
+
+    func testTabActionsSupportCustomBindingsOnlyInEligibleWindows() throws {
+        try withWorkspace { owner, _ in
+            for (command, key) in [(BrowserCommand.muteTab, "k"), (.replacePin, "y"), (.resetSpacePins, "q")] {
+                let binding = ShortcutBinding(key, modifiers: control | (1 << 19))
+                XCTAssertEqual(
+                    edit(
+                        owner, token: try catalog(owner).token, command: command,
+                        key: key, modifiers: binding.modifiers), 0)
+                for scope in DesktopShortcutScope.allCases {
+                    let allowed = scope == .regular || (scope == .privateWindow && command == .muteTab)
+                    XCTAssertEqual(scope.accepts(command), allowed)
+                    XCTAssertEqual(desktopWindowsShortcuts(nil, scope: scope)[command], [])
+                    let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                    XCTAssertEqual(desktopWindowsShortcuts(overrides, scope: scope)[command], allowed ? [binding] : [])
+                }
+                XCTAssertEqual(edit(owner, token: try catalog(owner).token, action: 1, command: command), 0)
+                let disabled = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                XCTAssertEqual(desktopWindowsShortcuts(disabled, scope: .regular)[command], [])
+            }
+        }
+    }
+
+    func testResetSpacePinsShortcutTargetsTheSelectedSpaceEvenWithOnlySleepingPins() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/"))
+        var pin = AvenTab(url: url)
+        func intent(selected: String = "", flags: Int32 = 0, isPrivate: Bool = false) throws -> String? {
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: "resetSpacePins", selected: selected,
+                    flags: flags, library: -1, isPrivate: isPrivate)
+            else { return nil }
+            defer { text.deallocate() }
+            let result = try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            XCTAssertEqual(result?["kind"] as? String, "resetPins")
+            return result?["id"] as? String
+        }
+        XCTAssertNil(try intent())
+        pin.pinned = true
+        pin.essential = true
+        pin.pinnedURL = url
+        workspace.spaces[0].tabs = [pin]
+        XCTAssertEqual(try intent(), workspace.spaces[0].id.uuidString)
+        XCTAssertNil(try intent(flags: 1))
+        XCTAssertNil(try intent(isPrivate: true))
+        let ordinary = AvenTab(url: url)
+        workspace.spaces[0].tabs.append(ordinary)
+        workspace.spaces[0].selectedTabID = ordinary.id
+        XCTAssertNil(try intent(selected: pin.id.uuidString))
+        XCTAssertEqual(try intent(selected: ordinary.id.uuidString, flags: 16), workspace.spaces[0].id.uuidString)
+        workspace.spaces[0].tabs = [ordinary]
+        XCTAssertNil(try intent(selected: ordinary.id.uuidString, flags: 16))
+    }
+
+    func testTabActionsRequireAnEligibleLiveSelection() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/current?q=1#part"))
+        var tab = AvenTab(url: url, title: "Current")
+        var workspace = Workspace()
+        workspace.spaces[0].selectedTabID = tab.id
+        func intent(
+            _ command: BrowserCommand, flags: Int32 = 16, library: Int32 = -1,
+            isPrivate: Bool = false, selected: UUID? = nil
+        ) throws -> [String: Any]? {
+            workspace.spaces[0].tabs = [tab]
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: command.rawValue, selected: (selected ?? tab.id).uuidString,
+                    flags: flags, library: library, isPrivate: isPrivate)
+            else { return nil }
+            defer { text.deallocate() }
+            return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+        }
+        XCTAssertNil(try intent(.replacePin))
+        XCTAssertEqual(try intent(.muteTab, isPrivate: true)?["kind"] as? String, "tabAction")
+        tab.pinned = true
+        tab.pinnedURL = url
+        XCTAssertNil(try intent(.replacePin))
+        tab.pinnedURL = URL(string: "https://example.test/home")
+        XCTAssertNil(try intent(.replacePin, isPrivate: true))
+        for command in [BrowserCommand.muteTab, .replacePin] {
+            XCTAssertEqual(try intent(command)?["id"] as? String, tab.id.uuidString)
+            XCTAssertNil(try intent(command, flags: 0))
+            XCTAssertNil(try intent(command, flags: 17))
+            XCTAssertNil(try intent(command, library: 0))
+            XCTAssertNil(try intent(command, selected: UUID()))
+        }
+        tab.essential = true
+        XCTAssertEqual(try intent(.replacePin)?["address"] as? String, url.absoluteString)
+        tab.pendingWebNavigation = true
+        XCTAssertNil(try intent(.replacePin))
     }
 
     func testSharePageUsesTheSelectedLiveTabAndAssignedBinding() throws {

@@ -1,5 +1,6 @@
 <!-- PR title format is <fix|feat|chore>(<platform>): <TICKET> <description>. -->
 <!-- If there is a Linear ticket, add its ID on a separate line below. Prefix it with "Fixes" for completed work or "Refs" for partial work. -->
+<!-- For new macOS features, check every other client’s Linear issue against the reviewed design, screenshots and full spec. Use Refs for outstanding parity work. -->
 
 ## What changed
 

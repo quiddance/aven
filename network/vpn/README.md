@@ -15,11 +15,11 @@ Website TLS stays with the browser; the helper forwards its TCP bytes.
 
 ## Browser protocol
 
-Launch with two inherited **Unix stream socket pairs**, marked close-on-exec
+On macOS launch with two inherited **Unix stream socket pairs**, marked close-on-exec
 after adoption. Keep both parent ends in the trusted browser process:
 
 - **FD 3:** setup, authentication and status. Send a four-byte big-endian JSON
-  length, followed by a version-2 `setup` from `cmd/aven-vpn`. It includes a Space
+  length, followed by the version-2 [`setup`](internal/helper/session.go). It includes a Space
   UUID, nonzero generation and public gateway/protocol configuration. Username,
   password, gateway cookies and one-time answers are not setup fields.
 - Authentication events have an ID and generation. The browser returns an
@@ -145,9 +145,16 @@ direct TCP cancellation, and a real OpenConnect server changing routes on recove
 
 The Swift clients share AvenCore connection configuration, credential scope and routing policy. In this module, broker.ServeFlows owns validation and flow lifetime. The Unix adapter accepts data descriptors and passes streams to it. Stack.PumpPackets owns the common packet lifecycle. The Unix packet adapter supplies complete datagrams and truncation flags. The Apple helper still uses those entry points through Serve and Pump.
 
-For the Windows ARM64 and x64 portability check, build the two libraries on the host.
+For Windows ARM64 and x64 portability, cross-compile the `broker`, `transport`,
+`openconnect` and `internal/helper` tests with `-tags vpnfixtures` on macOS.
+Use the [Windows helper verification procedure](../../docs/VPN_TESTING.md#windows-arm64-helper--17-december-2026)
+for the build commands and guest checks. Only a run in the matching guest
+exercises the Windows process and pipe adapters.
 
-    GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build ./broker ./transport
-    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./broker ./transport
+### Windows helper contract
 
-These targets check shared library compilation only. The current OpenConnect provider, helper entry point and browser network-service integration still require Mac APIs. Windows needs its own authenticated channel, provider and scoped network-service adapters before it can advertise a connected Space. Nonzero UDP traffic-class requests on the Windows direct path are rejected until the socket adapter supports them. See [Space VPN](../../docs/SPACE_VPN.md).
+The parent creates two local, single-instance, overlapped byte pipes, connects both ends itself, and transfers only the client handles to a dedicated child. The parent retains both server ends. `RunWindows` checks the server process, removes inheritance and requires cancellable I/O. The setup and authentication frames use the shared version-2 protocol. No local proxy or externally supplied pipe name is used.
+
+For each flow, the trusted parent transfers two new connected client handles into that child exactly once. The flow channel carries the exact 36 ASCII bytes of the setup Space UUID, the child read and write handle values as two unsigned big-endian 64-bit integers, then the length-prefixed `broker.Request` with its generation. Serialize this entire transfer. Keep the control channel and process handle private to the parent. A failed transfer requires retiring the helper. A wrong Space terminates the channel. A stale generation refuses the flow. The reply and data use the per-flow pipes, so a TCP writer can close while the reader drains.
+
+The packet interface uses a separate overlapped message pipe. The fixture substitutes a local userspace IP peer for the Windows gateway provider. Direct Windows UDP supports unmarked packets. A rejected traffic marking does not authorize that peer as a reply source. See [Space VPN](../../docs/SPACE_VPN.md) for the remaining browser and provider requirements.

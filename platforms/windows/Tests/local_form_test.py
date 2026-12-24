@@ -32,7 +32,7 @@ class LocalFormTest(unittest.TestCase):
         end = window.index("std::map<void*, std::shared_ptr<WindowsWindow::PinnedGlanceController>>&", start)
         pretranslate = body(window, "bool PreTranslate(const MSG& message)")
         keyboard = body(window, "\n  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(")
-        self.assertIn("web_prompt_.id() || LocalFormSession::IsPresenting(*this)", pretranslate)
+        self.assertIn("web_prompt_.id() || LocalFormSession::IsPresenting(*this)", " ".join(pretranslate.split()))
         self.assertLess(pretranslate.index("prompt_key_("), pretranslate.index("const bool prompt_visible"))
         self.assertLess(
             keyboard.index("LocalFormSession::IsPresenting(*this)"), keyboard.index("PreTranslateSplitShortcut(")
@@ -197,13 +197,19 @@ int main(){
                 "bool BrowsingSurfaceAvailable(",
                 "bool CanUsePageHistory(",
                 "bool CanPresentRegularPages()",
+                "void RenderSidebarFrame()",
+                "bool DeferSidebarLayout(",
+                "bool RetryDeferredSidebarLayout(",
                 "bool CanSwipeSpace()",
             )
         )
         code = r"""
 #include <cassert>
 #include <map>
+#include <memory>
 #include <vector>
+#include "MOTION_HEADER"
+using namespace aven::winui;
 using HWND=int;
 using XamlRoot=int;
 struct UIElement{
@@ -225,13 +231,18 @@ struct ToolTip{};
 enum class Visibility{Visible,Collapsed};
 int GetForegroundWindow(){return 1;}
 bool IsWindowEnabled(HWND){return true;}
+bool IsWindowVisible(HWND owner){return owner==1;}
+bool IsIconic(HWND){return false;}
 bool GetCapture(){return false;}
 struct Peer{
+ bool IsLoaded()const{return true;}
  int XamlRoot()const{return 2;}
  bool OwnsPopup(UIElement)const{return false;}
  bool OwnsReader(UIElement)const{return false;}
  bool FolderOwnsPopup(UIElement child)const{return child.id==5;}
+ bool TabMenuOwnsPopup(UIElement child)const{return child.id==6;}
  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
+ bool OwnsSpaceEditorPopup(UIElement child)const{return child.id==8;}
  bool covers_page()const{return false;}
  bool presented()const{return false;}
  bool open()const{return false;}
@@ -244,7 +255,8 @@ struct Peer{
  bool FolderHoverCanYield()const{return swipe;}
  bool DragActive()const{return false;}
  bool sidebar_visible()const{return true;}
- bool sidebar_revealed()const{return false;}
+ bool revealed=false;
+ bool sidebar_revealed()const{return revealed;}
  Peer LockedSpaceRoot()const{return {};}
  auto Visibility()const{return ::Visibility::Collapsed;}
  bool InlineTabRenameActive()const{return false;}
@@ -253,15 +265,91 @@ struct View{
  int native_=1;
  Peer root_,command_bar_,spaces_,recent_tabs_,library_,page_actions_,toast_,split_board_,split_resize_,find_bar_;
  Peer store_,space_editor_;
- bool pinned_sidebar_pointer_=true,sidebar_motion_=false,resizing_=false,application_quit_key_=false;
+ bool pinned_sidebar_pointer_=true,resizing_=false,application_quit_key_=false;
+ std::shared_ptr<int> sidebar_motion_lifetime_=std::make_shared<int>();
+ int sidebar_motion_generation_=0, layouts=0, stops=0;
+ std::optional<SidebarSlide> sidebar_motion_;
+ double sidebar_motion_width_=326;
+ bool sidebar_motion_left_=true;
+ struct {void Opacity(double){}} sidebar_;
+ struct {void X(double){}} sidebar_offset_;
+ bool sidebar_layout_pending_=false,unload_prompt_presented_=false,naming_presented_=false;
+ bool SidebarEditorOpen()const{return false;}
+ int clips=0,hides=0;
+ void LayoutPage(bool same_source=true){
+   if(DeferSidebarLayout(has_page_,same_source))return;
+   ++clips;++layouts;
+   if(!has_page_)++hides;
+ }
+ void StopSidebarMotion(){++stops;sidebar_motion_.reset();LayoutPage();}
  bool find_open_=false,has_page_=true;
- bool HasCompetingCommandSurface(bool)const{return false;}
+ bool HasCompetingCommandSurface(bool, bool)const{return false;}
  decltype(&OwnsLocalFormPopup) owns_form_popup_=&OwnsLocalFormPopup;
  METHODS
 };
 int main(){
  View view;
  assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ // No special permission for a menu, nested popup or unknown child.
+ // The last admitted frame stays painted until all blockers leave.
+ for (bool dock : {false,true}) {
+   const auto target=SidebarFrame::For(326,true,dock);
+   view.sidebar_motion_.emplace(SidebarFrame{},target);
+   view.RenderSidebarFrame();
+   view.sidebar_motion_->current=SidebarFrame::For(178,true,dock);
+   const auto before=view.sidebar_motion_->current;
+   const int layouts=view.layouts,stops=view.stops;
+   popups.push_back({{9}});
+   view.LayoutPage(); // Ordinary loading update before first blocked render tick.
+   assert(view.sidebar_layout_pending_ && view.clips==layouts);
+   view.RenderSidebarFrame();
+   view.LayoutPage(); // Title update between blocked ticks.
+   assert(view.clips==layouts && !view.RetryDeferredSidebarLayout());
+   assert(!view.CanPresentRegularPages()&&!view.CanUsePageHistory()&&!view.CanSwipeSpace());
+   assert(view.sidebar_motion_ && view.sidebar_motion_->deferred);
+   popups.push_back({{10}});
+   view.sidebar_motion_->start=SidebarSlide::Clock::time_point{};
+   view.RenderSidebarFrame();
+   popups.pop_back();
+   view.RenderSidebarFrame();
+   assert(view.layouts==layouts && view.stops==stops && view.sidebar_motion_);
+   assert(view.sidebar_motion_->current.inset==before.inset &&
+          view.sidebar_motion_->current.clip==before.clip);
+   popups.clear();
+   // Even when eligibility returns before the deadline, settle immediately.
+   view.sidebar_motion_->start=SidebarSlide::Clock::now();
+   view.RenderSidebarFrame();
+   assert(!view.sidebar_motion_ && view.layouts==layouts+1 && view.stops==stops+1);
+   assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ }
+ view.store_.revealed=true;
+ const int before=view.layouts;
+ popups.push_back({{9}});
+ view.LayoutPage();
+ assert(view.sidebar_layout_pending_ && view.clips==before && !view.RetryDeferredSidebarLayout());
+ popups.clear();
+ assert(view.RetryDeferredSidebarLayout() && view.layouts==before+1 && !view.sidebar_layout_pending_);
+ popups.push_back({{9}});
+ view.LayoutPage();
+ view.has_page_=false;
+ view.LayoutPage();
+ assert(view.hides==1 && !view.sidebar_layout_pending_);
+ view.has_page_=true;
+ view.LayoutPage();
+ view.LayoutPage(false); // Replaced selected page, invalidate pending publication.
+ assert(!view.sidebar_layout_pending_);
+ view.LayoutPage();
+ view.native_=0;
+ view.LayoutPage();
+ assert(!view.sidebar_layout_pending_);
+ view.native_=1;
+ view.store_.revealed=false;
+ popups.clear();
+ assert(!view.RetryDeferredSidebarLayout());
+ popups.push_back({{6}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ popups.push_back({{7}});assert(!view.CanPresentRegularPages());
+ popups.clear();
  Overlay overlay{2,{3}};
  active_prompts[42]={&overlay,{1,2},true,false};
  auto& session=active_prompts.at(42);
@@ -276,6 +364,10 @@ int main(){
  active_prompts.clear();assert(!view.CanPresentRegularPages());
  popups.clear();assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
  assert(view.CanSwipeSpace());
+ popups.push_back({{8}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory()&&!view.CanSwipeSpace());
+ popups.push_back({{4}});
+ assert(!view.CanPresentRegularPages()); popups.clear();
  popups.push_back({{5}});
  assert(!view.CanUsePageHistory(true));
  view.spaces_.click=true;
@@ -289,7 +381,9 @@ int main(){
         with tempfile.TemporaryDirectory(prefix="aven-form-layout-") as directory:
             fixture = Path(directory) / "layout.cc"
             fixture.write_text(
-                code.replace("OWNERSHIP", body(overlay, "bool OwnsLocalFormPopup(")).replace("METHODS", methods)
+                code.replace("OWNERSHIP", body(overlay, "bool OwnsLocalFormPopup("))
+                .replace("METHODS", methods)
+                .replace("MOTION_HEADER", str(ui / "SidebarMotion.h"))
             )
             run_fixture(fixture)
 

@@ -26,7 +26,7 @@ struct TabFavicon: View {
             if tab.folioID != nil {
                 Image(avenSymbol: "doc.text", size: size - 2)
             } else if let icon = tab.icon {
-                Text(icon).font(.system(size: size))
+                SpaceIcon(symbol: icon).font(.system(size: size))
             } else if let image = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:)) {
                 Image(nsImage: image).resizable().scaledToFit()
             } else { Image(avenSymbol: "globe", size: size - 2).foregroundStyle(.secondary) }
@@ -557,15 +557,24 @@ struct TabList: View {
                                 WhatsNewSidebarTab(store: store)
                             }
                         }
-                        LazyVStack(spacing: 3) {
-                            ForEach(order.regular, id: \.self) { item in
-                                if case .tab(let id) = item, let tab = tabs[id] {
-                                    if let split = current.split(containing: id) {
-                                        SplitSidebarRow(split: split, space: current, store: store, open: open)
-                                    } else {
-                                        SidebarTab(tab: tab, space: current, store: store, edit: beginEdit, open: open)
-                                    }
-                                }
+                        RegularTabRows(
+                            snapshot: .init(
+                                space: current, order: order, tabs: tabs,
+                                enabled: !reduceMotion && !manager && dropEnabled && !store.isSpaceLocked(current.id))
+                        ) { id in
+                            if let split = current.split(containing: id) {
+                                SplitSidebarRow(split: split, space: current, store: store, open: open)
+                            } else if let tab = tabs[id] {
+                                SidebarTab(tab: tab, space: current, store: store, edit: beginEdit, open: open)
+                            }
+                        } departing: { id, prior in
+                            if let split = prior.space.split(containing: id) {
+                                SplitSidebarStrip(tabIDs: split.tabIDs, store: store, snapshot: prior.tabs)
+                            } else if let tab = prior.tabs[id] {
+                                SidebarTabLabel(
+                                    tab: tab, store: store, selected: prior.space.selectedTabID == id,
+                                    developer: false, picked: false, detail: false, open: nil,
+                                    renaming: .constant(false))
                             }
                         }
                         .transformAnchorPreference(key: SidebarRowBounds.self, value: .bounds) { $0[.tabs] = $1 }
@@ -687,6 +696,8 @@ struct SplitSidebarStrip: View {
     var closeGroupTitle = "Close Split View"
     var draggedIDs = Set<UUID>()
     var selectedForClose = Set<UUID>()
+    var snapshot: [UUID: AvenTab]?
+    @Environment(\.connectedTabInset) private var connectedInset
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
@@ -700,12 +711,14 @@ struct SplitSidebarStrip: View {
     var body: some View {
         HStack(spacing: 4) {
             ForEach(tabIDs, id: \.self) { id in
-                if let tab = store.tabForDisplay(id) { segment(tab) }
+                if let tab = snapshot?[id] ?? store.tabForDisplay(id) { segment(tab) }
             }
         }
         .padding(4)
         .frame(height: 37)
+        .padding(.vertical, -connectedInset)
         .background(.primary.opacity(rowOpacity), in: RoundedRectangle(cornerRadius: 11))
+        .padding(.vertical, connectedInset)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
@@ -909,6 +922,7 @@ private struct SidebarTabLabel: View {
     @Binding var renaming: Bool
     @State private var hovered = false
     @State private var returnHovered = false
+    @Environment(\.connectedTabInset) private var connectedInset
     @EnvironmentObject private var drag: TabDragSession
     @Environment(\.quickViewCoordinator) private var quickViews
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -980,6 +994,7 @@ private struct SidebarTabLabel: View {
                 QuickViewTabButton(coordinator: quickViews, tabID: tab.id)
             }
         }.environment(\.sidebarHoverEnabled, !selected).frame(height: rowHeight)
+            .padding(.vertical, -connectedInset)
             .background { if developer { SidebarDeveloperStripes(radius: detail ? 5 : 11) } }
             .background(
                 Color.primary.opacity(
@@ -988,6 +1003,7 @@ private struct SidebarTabLabel: View {
                 in: RoundedRectangle(cornerRadius: detail ? 5 : 11)
             )
             .modifier(TabSelectionStyle(store: store, id: tab.id, active: selected, radius: detail ? 5 : 11))
+            .padding(.vertical, connectedInset)
             .contentShape(Rectangle()).onHover {
                 hovered = $0; if !$0 { returnHovered = false }
             }

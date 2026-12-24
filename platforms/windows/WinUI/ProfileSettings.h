@@ -6,6 +6,7 @@
 #include <memory>
 #include <utility>
 #include "AvenPrompt.h"
+#include "IconPicker.h"
 #include "ProfileSettingsSnapshot.h"
 #include "SettingsStyle.h"
 
@@ -167,11 +168,20 @@ class ProfileSettings {
   bool readable() const { return readable_; }
   bool accessible() const { return readable_ && snapshot_.accessible; }
   bool dialog_open() const { return !!dialog_; }
+  FrameworkElement editing_root() const {
+    return dialog_ && !composing() &&
+                   (!icon_picker_ || !icon_picker_->EmojiPopupOpen())
+               ? dialog_.Content().try_as<FrameworkElement>()
+               : nullptr;
+  }
   bool has_draft() const { return draft_ != nullptr; }
+  bool calling() const { return calling_; }
   bool composing() const { return composing_name_ || composing_icon_; }
   void Dismiss() {
-    if (dialog_)
-      dialog_.Hide();
+    if (!dialog_ || composing() ||
+        (icon_picker_ && icon_picker_->DismissEmojiPopup()))
+      return;
+    dialog_.Hide();
   }
   void Close() {
     dialog_lifetime_.reset();
@@ -196,7 +206,7 @@ class ProfileSettings {
     const bool valid =
         read && next.calls == 1 && next.valid && next.selected == profile;
     if (valid) {
-      if (snapshot_.selected != profile) {
+      if (!readable_ || snapshot_.selected != profile) {
         Close();
         local_error_.clear();
       }
@@ -273,11 +283,12 @@ class ProfileSettings {
         (kind == AVEN_PROFILE_CLEAR_ARCHIVE && !snapshot_.archived_count))
       return;
     const auto life = std::weak_ptr<int>(lifetime_);
+    const auto close = callbacks_.close_draft;
     auto* value = callbacks_.open_draft(context_, settings_,
                                         snapshot_.selected.c_str(), kind);
     if (life.expired()) {
       if (value)
-        callbacks_.close_draft(value);
+        close(value);
       return;
     }
     if (!value) {
@@ -292,6 +303,9 @@ class ProfileSettings {
                                CopyDraft) ||
         values.calls != 1) {
       DisposeDraft();
+      local_error_ =
+          L"Could not read this profile. Reopen the dialog to try again.";
+      Render();
       return;
     }
     try {
@@ -326,20 +340,20 @@ class ProfileSettings {
         name_.MaxLength(4096);
         name_.Text(to_hstring(values.name));
         Name(name_, L"Profile name");
-        icon_ = TextBox();
-        icon_.Header(box_value(L"Emoji (optional)"));
-        icon_.MaxLength(64);
-        icon_.Text(to_hstring(values.icon));
-        Name(icon_, L"Profile emoji, optional");
+        icon_picker_ =
+            IconPicker::Create(to_hstring(values.icon), L"Use Default");
+        icon_picker_->emoji.MaxLength(64);
         content.Children().Append(name_);
-        content.Children().Append(icon_);
-        content.Children().Append(ProfileSettingsLabel(
-            L"Use Windows key + period to choose an emoji."));
-        for (const auto& field : {name_, icon_}) {
-          field.TextChanged([this, weak](auto&&, auto&&) {
-            if (!weak.expired())
-              ValidateDraft();
-          });
+        content.Children().Append(icon_picker_->view);
+        icon_picker_->changed = [this, weak] {
+          if (!weak.expired())
+            ValidateDraft();
+        };
+        name_.TextChanged([this, weak](auto&&, auto&&) {
+          if (!weak.expired())
+            ValidateDraft();
+        });
+        for (const auto& field : {name_, icon_picker_->emoji}) {
           field.TextCompositionStarted(
               [this, weak](const auto& sender, auto&&) {
                 if (weak.expired())
@@ -372,6 +386,7 @@ class ProfileSettings {
                   L"history stay separate."));
       }
       dialog_error_ = ProfileSettingsLabel(L"");
+      dialog_error_.Visibility(Visibility::Collapsed);
       Automation::AutomationProperties::SetLiveSetting(
           dialog_error_, Automation::Peers::AutomationLiveSetting::Polite);
       content.Children().Append(dialog_error_);
@@ -398,8 +413,13 @@ class ProfileSettings {
               }
             });
       });
-      if (editing)
+      if (editing) {
+        dialog_.Opened([this, weak](auto&&, auto&&) {
+          if (!weak.expired())
+            name_.Focus(FocusState::Programmatic);
+        });
         ValidateDraft();
+      }
       dialog_.ShowAsync();
     } catch (const hresult_error&) {
       DisposeDraft();
@@ -408,21 +428,29 @@ class ProfileSettings {
     }
   }
   bool ValidateDraft() {
-    if (!draft_ || composing() || owner_.expired())
+    if (!draft_ || calling_ || draft_saved_ || composing() || owner_.expired())
       return false;
     DraftValues values;
-    const auto name = to_string(name_.Text()), icon = to_string(icon_.Text());
+    const auto name = to_string(name_.Text()),
+               icon = to_string(icon_picker_->Value());
     const bool read =
+        name.find('\0') == std::string::npos &&
+        icon.find('\0') == std::string::npos &&
         callbacks_.edit_draft(context_, settings_, draft_, name.c_str(),
                               icon.c_str(), &values, CopyDraft);
     const bool valid = read && values.calls == 1 && values.valid;
     dialog_.IsPrimaryButtonEnabled(valid);
+    dialog_error_.Visibility(valid ? Visibility::Collapsed
+                                   : Visibility::Visible);
     dialog_error_.Text(
-        valid ? L"" : L"Enter a profile name and, optionally, one emoji.");
+        valid
+            ? L""
+            : L"Enter a name. The optional icon can be a preset or one emoji.");
     return valid;
   }
   bool SaveDraft() {
-    if (!CanAct() || !draft_ || composing() ||
+    if (!CanAct() || !draft_ || draft_saved_ || composing() ||
+        (icon_picker_ && icon_picker_->EmojiPopupOpen()) ||
         ((draft_kind_ == AVEN_PROFILE_CREATE ||
           draft_kind_ == AVEN_PROFILE_EDIT) &&
          !ValidateDraft()))
@@ -434,6 +462,9 @@ class ProfileSettings {
       unsigned calls = 0;
     } result;
     calling_ = true;
+    dialog_.IsPrimaryButtonEnabled(false);
+    dialog_error_.Text(L"Saving changes\u2026");
+    dialog_error_.Visibility(Visibility::Visible);
     const bool accepted = callbacks_.save_draft(
         context_, settings_, draft_, &result,
         [](void* sink, const char* id) {
@@ -451,11 +482,13 @@ class ProfileSettings {
     calling_ = false;
     draft_saved_ = accepted && result.calls == 1 && !result.id.empty();
     saved_id_ = result.id;
-    if (!draft_saved_)
+    if (!draft_saved_) {
+      dialog_.IsPrimaryButtonEnabled(true);
       dialog_error_.Text(result.error.empty()
                              ? L"The profile changed or could not be saved. "
                                L"Cancel and reopen this dialog to try again."
                              : result.error);
+    }
     return draft_saved_;
   }
   void DisposeDraft() {
@@ -465,7 +498,7 @@ class ProfileSettings {
     if (draft_)
       callbacks_.close_draft(std::exchange(draft_, nullptr));
     name_ = nullptr;
-    icon_ = nullptr;
+    icon_picker_.reset();
     dialog_error_ = nullptr;
     composing_name_ = false;
     composing_icon_ = false;
@@ -480,6 +513,7 @@ class ProfileSettings {
     count_.Text(!readable_ || row == snapshot_.profiles.end()
                     ? L""
                     : L"Spaces using this profile: " + to_hstring(row->spaces));
+    manage_.IsEnabled(readable_ && !snapshot_.pending);
     create_.IsEnabled(readable_ && !snapshot_.pending);
     edit_.IsEnabled(ready);
     remove_.IsEnabled(ready && snapshot_.can_remove);
@@ -522,7 +556,8 @@ class ProfileSettings {
   std::string saved_id_, menu_profile_;
   ContentDialog dialog_{nullptr};
   event_token closed_token_{};
-  TextBox name_{nullptr}, icon_{nullptr};
+  TextBox name_{nullptr};
+  std::shared_ptr<IconPicker> icon_picker_;
   TextBlock dialog_error_{nullptr};
 };
 }  // namespace aven::winui

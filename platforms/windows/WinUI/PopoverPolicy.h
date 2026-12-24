@@ -39,9 +39,9 @@ struct PopoverFrame {
   double x, y, width, height;
 };
 
+// Native Chromium anchors have no XAML Button. Both paths are in root DIPs.
 inline std::optional<PopoverFrame> FitPopover(PopoverEdge edge,
-                                              const Button& anchor,
-                                              const XamlRoot& root,
+                                              PopoverFrame anchor,
                                               double width,
                                               double height,
                                               double panel_width,
@@ -51,19 +51,30 @@ inline std::optional<PopoverFrame> FitPopover(PopoverEdge edge,
   const auto fit = core ? reinterpret_cast<Fit>(
                               GetProcAddress(core, "aven_core_popover_frame"))
                         : nullptr;
-  if (!fit || !anchor || !root || !root.Content() ||
-      anchor.XamlRoot() != root || !anchor.IsLoaded() || !anchor.IsEnabled() ||
+  double args[] = {width,        height,        anchor.x,    anchor.y,
+                   anchor.width, anchor.height, panel_width, panel_height};
+  if (!fit || !fit(static_cast<int32_t>(edge), args, 8))
+    return std::nullopt;
+  return PopoverFrame{args[0], args[1], args[2], args[3]};
+}
+
+inline std::optional<PopoverFrame> FitPopover(PopoverEdge edge,
+                                              const Button& anchor,
+                                              const XamlRoot& root,
+                                              double width,
+                                              double height,
+                                              double panel_width,
+                                              double panel_height) {
+  if (!anchor || !root || !root.Content() || anchor.XamlRoot() != root ||
+      !anchor.IsLoaded() || !anchor.IsEnabled() ||
       anchor.Visibility() != Visibility::Visible)
     return std::nullopt;
   const auto bounds =
       anchor.TransformToVisual(root.Content().as<UIElement>())
           .TransformBounds({0, 0, static_cast<float>(anchor.ActualWidth()),
                             static_cast<float>(anchor.ActualHeight())});
-  double args[] = {width,        height,        bounds.X,    bounds.Y,
-                   bounds.Width, bounds.Height, panel_width, panel_height};
-  if (!fit(static_cast<int32_t>(edge), args, 8))
-    return std::nullopt;
-  return PopoverFrame{args[0], args[1], args[2], args[3]};
+  return FitPopover(edge, {bounds.X, bounds.Y, bounds.Width, bounds.Height},
+                    width, height, panel_width, panel_height);
 }
 
 }  // namespace aven::winui

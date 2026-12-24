@@ -49,7 +49,7 @@ struct QuickViewHost<Content: View>: View {
 
 private struct QuickViewPresentation: View {
     @ObservedObject var session: GlanceSession
-    let coordinator: GlanceCoordinator
+    @ObservedObject var coordinator: GlanceCoordinator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var origin: CGPoint?
     @State private var started = false
@@ -211,8 +211,14 @@ private struct QuickViewPresentation: View {
                 .accessibilityLabel("Close Quick View").accessibilityValue(session.closeHighlighted ? closeHint : "")
             Button { coordinator.maximize(session) } label: { Image(avenSymbol: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
                 .disabled(session.page == nil).help("Maximize into a New Tab").accessibilityLabel("Maximize Quick View")
-            Button {} label: { Image(avenSymbol: "rectangle.split.2x1").frame(width: 28, height: 28) }
-                .disabled(true).help("Open in Split — Coming Soon").accessibilityLabel("Open in Split (Coming Soon)")
+            Button {
+                coordinator.openInSplit(session)
+            } label: {
+                Image(avenSymbol: "rectangle.split.2x1").frame(width: 28, height: 28)
+            }
+            .disabled(!coordinator.canOpenInSplit(session))
+            .help("Open in Split")
+            .accessibilityLabel("Open in Split")
         }.font(.system(size: 12, weight: .semibold)).buttonStyle(AvenButtonStyle(layout: .icon(28)))
             .padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
     }

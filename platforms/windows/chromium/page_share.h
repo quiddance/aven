@@ -66,32 +66,31 @@ inline PageSharePlatform SystemPageSharePlatform() {
           IsSystemPageShareOwner};
 }
 
+// Check the same bounded strings before advertising Share and before WinRT
+// constructs a package. Page Actions passes an ASCII GURL and UTF-16 title.
+template <typename Address, typename Title>
+bool CanSharePageText(const Address& url,
+                      const Title& title,
+                      bool text = false) {
+  return !url.empty() && url.size() <= (text ? 2147483647u : 32768u) &&
+         title.size() <= 32768 &&
+         url.find(typename Address::value_type{}) == Address::npos &&
+         title.find(typename Title::value_type{}) == Title::npos;
+}
+
 inline HRESULT MakePageShareData(const std::wstring& url,
                                  const std::wstring& title,
-                                 PageShareData** output) {
+                                 PageShareData** output,
+                                 bool text = false) {
   using Microsoft::WRL::ComPtr;
   using Microsoft::WRL::Wrappers::HStringReference;
   using namespace ABI::Windows::ApplicationModel::DataTransfer;
   if (!output)
     return E_POINTER;
   *output = nullptr;
-  // Match the manager's bounded text boundary before constructing WinRT values.
-  if (url.empty() || url.size() > 32768 || title.size() > 32768 ||
-      url.find(L'\0') != std::wstring::npos ||
-      title.find(L'\0') != std::wstring::npos)
+  if (!CanSharePageText(url, title, text))
     return E_INVALIDARG;
-  ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory> factory;
-  HRESULT result = RoGetActivationFactory(
-      HStringReference(RuntimeClass_Windows_Foundation_Uri).Get(),
-      IID_PPV_ARGS(&factory));
-  if (FAILED(result))
-    return result;
-  ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
-  result = factory->CreateUri(
-      HStringReference(url.c_str(), static_cast<unsigned>(url.size())).Get(),
-      &uri);
-  if (FAILED(result))
-    return result;
+  HRESULT result;
   ComPtr<IInspectable> instance;
   result = RoActivateInstance(
       HStringReference(
@@ -101,12 +100,26 @@ inline HRESULT MakePageShareData(const std::wstring& url,
   if (FAILED(result))
     return result;
   ComPtr<PageShareData> data;
-  ComPtr<IDataPackage2> links;
   ComPtr<IDataPackagePropertySet> properties;
-  if (FAILED(result = instance.As(&data)) || FAILED(result = data.As(&links)) ||
-      FAILED(result = links->SetWebLink(uri.Get())) ||
+  if (FAILED(result = instance.As(&data)) ||
       FAILED(result = data->get_Properties(&properties)))
     return result;
+  const HStringReference value(url.c_str(), static_cast<unsigned>(url.size()));
+  if (text) {
+    if (FAILED(result = data->SetText(value.Get())))
+      return result;
+  } else {
+    ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory> factory;
+    ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
+    ComPtr<IDataPackage2> links;
+    if (FAILED(result = RoGetActivationFactory(
+                   HStringReference(RuntimeClass_Windows_Foundation_Uri).Get(),
+                   IID_PPV_ARGS(&factory))) ||
+        FAILED(result = factory->CreateUri(value.Get(), &uri)) ||
+        FAILED(result = data.As(&links)) ||
+        FAILED(result = links->SetWebLink(uri.Get())))
+      return result;
+  }
   const auto& label = title.empty() ? url : title;
   result = properties->put_Title(
       HStringReference(label.c_str(), static_cast<unsigned>(label.size()))
@@ -126,7 +139,7 @@ class WindowsPageShare {
   WindowsPageShare(const WindowsPageShare&) = delete;
   WindowsPageShare& operator=(const WindowsPageShare&) = delete;
 
-  bool Share(std::wstring url, std::wstring title);
+  bool Share(std::wstring url, std::wstring title, bool text = false);
   void Cancel();
 
  private:
@@ -185,7 +198,9 @@ inline void WindowsPageShare::CancelRequest(
 inline void WindowsPageShare::Cancel() {
   CancelRequest(state_);
 }
-inline bool WindowsPageShare::Share(std::wstring url, std::wstring title) {
+inline bool WindowsPageShare::Share(std::wstring url,
+                                    std::wstring title,
+                                    bool text) {
   const auto state = state_;
   CancelRequest(state);
   const auto generation = state->generation;
@@ -193,7 +208,7 @@ inline bool WindowsPageShare::Share(std::wstring url, std::wstring title) {
       !state->platform.show)
     return false;
   Microsoft::WRL::ComPtr<PageShareData> data;
-  if (FAILED(MakePageShareData(url, title, &data)) ||
+  if (FAILED(MakePageShareData(url, title, &data, text)) ||
       !IsCurrent(state, generation))
     return false;
   Microsoft::WRL::ComPtr<PageShareManager> manager;

@@ -180,7 +180,7 @@ extension Workspace {
     }
 
     package mutating func setTabIcon(_ id: UUID, icon: String?) -> Bool {
-        guard icon == nil || icon?.count == 1, let position = tabLocation(id) else { return false }
+        guard icon.map(SpaceSymbols.accepts) ?? true, let position = tabLocation(id) else { return false }
         spaces[position.space].tabs[position.tab].icon = icon
         return true
     }
@@ -190,7 +190,13 @@ extension Workspace {
             spaces[position.space].tabs[position.tab].pinned,
             spaces[position.space].tabs[position.tab].liveItem == nil
         else { return false }
-        spaces[position.space].tabs[position.tab].pinnedURL = url
+        var tab = spaces[position.space].tabs[position.tab]
+        // Only the current document can supply a title for a new destination.
+        if url == tab.url, url != tab.pinnedURL {
+            tab.pinnedTitle = tab.title
+        }
+        tab.pinnedURL = url
+        spaces[position.space].tabs[position.tab] = tab
         return true
     }
 
@@ -207,7 +213,7 @@ extension Workspace {
         var copy = AvenTab(url: original.url, title: original.title)
         copy.profileID = navigationProfile(websiteProfile ?? original.profileID, inSpace: position.space)
         copy.customTitle = original.activeCustomTitle
-        spaces[position.space].tabs.append(copy)
+        spaces[position.space].insertConnectedTab(copy, after: position.tab)
         return copy.id
     }
 

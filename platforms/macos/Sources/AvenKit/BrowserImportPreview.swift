@@ -31,10 +31,11 @@ public struct BrowserImportPreview: Sendable {
             symbol = source.space.symbol
             self.profile = profile
             profileID = source.profile
-            essentials = source.space.tabs.filter(\.isEssential).count
-            pins = source.space.tabs.filter { $0.pinned && !$0.isEssential }.count
-            tabs = source.space.tabs.filter { !$0.pinned }.count
-            folders = source.space.folders.count
+            let counts = BrowserSpaceCounts(source.space)
+            essentials = counts.essentials
+            pins = counts.pins
+            tabs = counts.tabs
+            folders = counts.folders
         }
     }
 

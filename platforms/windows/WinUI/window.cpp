@@ -1170,6 +1170,15 @@ class AvenWindow {
     return true;
   }
 
+  bool IsPrimaryWinUIPopup(HWND popup) const {
+    wchar_t name[96]{};
+    return popup && popup != hwnd_ && PrimaryOwnsActivation(popup) &&
+           IsWindowVisible(popup) &&
+           GetClassNameW(popup, name, std::size(name)) &&
+           std::wstring_view(name) ==
+               L"Microsoft.UI.Content.PopupWindowSiteBridge";
+  }
+
   bool PreTranslatePinnedMessage(void* context,
                                  HWND owner,
                                  HWND viewport,
@@ -1197,6 +1206,9 @@ class AvenWindow {
          GetAncestor(target, GA_ROOTOWNER) == owner)) {
       const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
       try {
+        if (OwnsPinnedRegularRegistration(owner, context) &&
+            view_->EscapeMemberDrag(owner, *message))
+          return true;
         view_->FolderObserveOutside(*message);
       } catch (const hresult_error&) {
       }
@@ -1231,13 +1243,7 @@ class AvenWindow {
         return false;
       }
       if (target != site && !IsChild(site, target)) {
-        const HWND popup = GetAncestor(target, GA_ROOT);
-        wchar_t name[96]{};
-        if (!popup || popup == owner || !PrimaryOwnsActivation(popup) ||
-            !IsWindowVisible(popup) ||
-            !GetClassNameW(popup, name, std::size(name)) ||
-            std::wstring_view(name) !=
-                L"Microsoft.UI.Content.PopupWindowSiteBridge") {
+        if (!IsPrimaryWinUIPopup(GetAncestor(target, GA_ROOT))) {
           return false;
         }
         const auto root = view_->Root().XamlRoot();
@@ -2505,6 +2511,36 @@ class AvenWindow {
     view_->SetBrowserShortcutLabels(std::move(labels));
     return true;
   }
+  bool ShowDeveloperCapture(ShortcutRouteKey key, const CaptureDisplay& data) {
+    if (key.scope || key.generation || key.parent ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_)
+      return false;
+    if (data.event != CaptureEvent::kClose &&
+        (primary_close_queued_ || regular_close_queued_ || unload_dialog_ ||
+         settings_.open()))
+      return false;
+    return view_->ShowDeveloperCapture(key, data);
+  }
+
+  bool SetDeveloperMode(ShortcutRouteKey key,
+                        uint64_t ticket,
+                        bool enabled,
+                        bool source,
+                        DeveloperMenuAction invoke) {
+    if (key.scope || key.generation || key.parent ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    std::function<void()> toggle, view_source;
+    if (ticket && invoke) {
+      toggle = [=] { invoke(key, ticket, false); };
+      if (source)
+        view_source = [=] { invoke(key, ticket, true); };
+    }
+    view_->SetDeveloperMode(ticket && enabled, std::move(toggle),
+                            std::move(view_source));
+    return true;
+  }
   bool BindShortcutRoute(ShortcutRouteKey key) {
     if (key.scope != 0 || key.generation || key.parent ||
         !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
@@ -2520,11 +2556,22 @@ class AvenWindow {
     if (key.scope == 4)
       return key.parent == hwnd_ &&
              settings_.CanShortcutInput(key.window, key.context, command);
-    return key.scope == 0 && !key.generation && !key.parent &&
-           OwnsPinnedTabFocus(key.context, key.window) && view_ &&
-           (std::string_view(command).starts_with("settings/")
-                ? settings_.CanSelectCommandSection(key.window, key.context)
-                : view_->CanBrowserShortcut(command));
+    if (key.scope != 0 || key.generation ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_)
+      return false;
+    // For an editor popup, the regular route also carries the exact input
+    // HWND. Require both native ownership and focus within the XAML panel.
+    if (key.parent) {
+      const auto popup = GetAncestor(key.parent, GA_ROOT);
+      const auto front = GetForegroundWindow();
+      return key.parent == GetFocus() && (front == hwnd_ || front == popup) &&
+             IsPrimaryWinUIPopup(popup) && IsWindowEnabled(popup) &&
+             view_->CanBrowserShortcut(command, /*editor_popup=*/true) &&
+             key.parent == GetFocus();
+    }
+    return std::string_view(command).starts_with("settings/")
+               ? settings_.CanSelectCommandSection(key.window, key.context)
+               : view_->CanBrowserShortcut(command);
   }
   bool CanReloadSidebar(ShortcutRouteKey key, HWND input) const {
     if (key.scope != 0 || !input || GetFocus() != input || !island_ || !site_ ||
@@ -2540,12 +2587,23 @@ class AvenWindow {
       return false;
     if (key.scope == 4)
       return settings_.PerformShortcutInput(key.window, key.context, command);
+    const std::string_view id(command);
+    if (id == "fullscreen") {
+      // Release a transient edge or divider before changing screen geometry.
+      const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+      view_->ResetReveal();
+      if (lifetime.expired() || !CanShortcutRoute(key, command))
+        return false;
+    }
     const auto window = native_ ? native_.AppWindow() : primary_app_window_;
     if (winui::PerformShortcutWindow(window, command))
       return true;
-    const std::string_view id(command);
     if (id.starts_with("settings/"))
       return settings_.SelectCommandSection(id.substr(9));
+    // WinUI can remember its last focused control while the page owns input.
+    if (id == "dismissFeature" && OwnsIslandFocus(key.window) &&
+        view_->DismissFocusedDownloadHover())
+      return true;
     return view_->PerformBrowserShortcut(command);
   }
   bool AdmitPinnedShortcuts(HWND owner,
@@ -2729,6 +2787,25 @@ class AvenWindow {
   bool RefreshWebsiteSettings(HWND owner, void* context) {
     return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
            settings_.RefreshWebsiteSettings(owner, context);
+  }
+
+  bool OfferSetupImport(HWND owner, void* context, void (*open)(void*)) {
+    if (!open || !view_ || !OwnsPinnedTabFocus(context, owner) ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    view_->OfferSetupImport(context, open);
+    return true;
+  }
+
+  bool StartSetupImport(HWND owner, void* context) {
+    if (!pinned_settings_open_ || !OwnsPinnedTabFocus(context, owner) ||
+        primary_close_queued_ || regular_close_queued_ || unload_dialog_ ||
+        !settings_.CanSelectCommandSection(owner, context) ||
+        !settings_.StartSetupImport())
+      return false;
+    if (view_)
+      view_->SetupImportOpened();
+    return true;
   }
 
   bool BindPinnedProfiles(HWND owner,
@@ -3080,6 +3157,19 @@ class AvenWindow {
   bool ShowFind(bool focus) { return view_->ShowFind(focus); }
   void HideFind() { view_->HideFind(); }
   void UpdateFind(int total, int active) { view_->UpdateFind(total, active); }
+  uint64_t Recent(const RecentDownloads& update) {
+    return view_ && primary_ready_ && !primary_close_queued_ &&
+                   !regular_close_queued_
+               ? view_->Recent(update)
+               : 0;
+  }
+
+  void DownloadStarted(POINT origin) {
+    if (view_ && primary_ready_ && !primary_close_queued_ &&
+        !regular_close_queued_)
+      view_->DownloadStarted(origin);
+  }
+
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     if (view_ && primary_ready_ && !primary_close_queued_ &&
         !regular_close_queued_)
@@ -3570,14 +3660,8 @@ class AvenWindow {
           return owns && IsWindowVisible(owner) && !settings_.open() &&
                  !unload_dialog_;
         },
-        [this, owner] {
-          if (!island_ || !site_)
-            return false;
-          const HWND site =
-              Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
-          return site && GetParent(site) == owner && IsIslandTabFocused(site);
-        },
-        create_with_icon, first_icon_length);
+        [this, owner] { return OwnsIslandFocus(owner); }, create_with_icon,
+        first_icon_length);
   }
 
   bool BindPinnedSpaceEditor(HWND owner,
@@ -3669,6 +3753,12 @@ class AvenWindow {
           (IsRegularSecondary() && !full_regular_window_))))
       return false;
     return view_->BindFolder(owner, callbacks);
+  }
+  bool BindFolderDrop(HWND owner,
+                      void* context,
+                      PreparePinnedFolderDrop prepare) {
+    return OwnsPinnedRegularRegistration(owner, context) && view_ &&
+           view_->BindFolderDrop(owner, context, prepare);
   }
   bool FolderCanPresent(HWND owner,
                         void* context,
@@ -4131,6 +4221,13 @@ class AvenWindow {
            GetForegroundWindow() == owner && CanRestorePageFocus(owner);
   }
 
+  bool OwnsIslandFocus(HWND owner) const {
+    if (!island_ || !site_)
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    return site && GetParent(site) == owner && IsIslandTabFocused(site);
+  }
+
   bool IsIslandTabFocused(HWND site) const {
     const HWND focus = GetFocus();
     if (!site || !focus || (focus != site && !IsChild(site, focus)) ||
@@ -4214,6 +4311,11 @@ class AvenWindow {
     view_callbacks_.context = this;
     view_callbacks_.action = [](void* context, Action action, size_t index) {
       auto& host = *static_cast<AvenWindow*>(context);
+      // Full secondary windows share the primary title controls. Preserve
+      // their ordinary page or selected split-pane focus path.
+      if (action == Action::kDismiss && index == kRegularSidebarFocusArgument &&
+          host.IsRegularSecondary())
+        index = 0;
       host.callbacks_.action(host.callbacks_.context, action, index);
     };
     view_callbacks_.resolve = [](void* context, const wchar_t* text,
@@ -4639,8 +4741,12 @@ class AvenWindow {
     }
     // A rapid return must not restore an in-flight sidebar reveal, even if
     // this window handed activation to its own Downloads popup.
-    if (view_)
+    if (view_) {
+      // Timers skip samples while an owned popup has the foreground. Drop
+      // the deadline now even if activation returns before the next tick.
+      view_->HoldSidebarReveal();
       view_->InterruptSelectedTabReveal();
+    }
     if (lifetime.expired() || library_popup_)
       return;
     const auto queue =
@@ -4777,13 +4883,17 @@ class AvenWindow {
           break;
         case WM_ENABLE:
           if (wparam && self->hwnd_ == hwnd && self->primary_lifetime_ &&
-              self->primary_ready_ && !self->IsRegularSecondary() &&
+              self->primary_ready_ &&
+              (!self->IsRegularSecondary() ||
+               (self->full_regular_window_ &&
+                self->OwnsPinnedRegularChildFooter(
+                    self->callbacks_.context))) &&
               !self->primary_close_queued_ && !self->regular_close_queued_ &&
               self->view_ && self->island_ && self->site_ &&
               IsWindowEnabled(hwnd) && IsWindowVisible(hwnd) &&
               !IsIconic(hwnd)) {
-            // Recheck page presentation when a native modal re-enables its
-            // owner.
+            // Navigation can dismiss capture while Save disables the owner.
+            // Re-evaluate the current page, never the parked preview.
             self->Resize();
           }
           break;
@@ -6356,6 +6466,18 @@ const PinnedSettingsProfilesApi pinned_settings_profiles_api = {
       const auto target = FindPinnedRegularOwner(owner, context);
       return target && target->HidePinnedProfileManagement(
                            owner, context, settings, area, profile);
+    },
+    [](HWND owner, void* context, void (*open)(void*)) {
+      const auto target = pinned_browser_application
+                              ? FindPinnedRegularOwner(owner, context)
+                              : nullptr;
+      return target && target->OfferSetupImport(owner, context, open);
+    },
+    [](HWND owner, void* context) {
+      const auto target = pinned_browser_application
+                              ? FindPinnedRegularOwner(owner, context)
+                              : nullptr;
+      return target && target->StartSetupImport(owner, context);
     },
 };
 
@@ -8545,7 +8667,7 @@ const SidebarSelectionApi sidebar_selection_api = {
 };
 
 const SpacesManagerApi spaces_manager_api = {
-    2,
+    kSpacesManagerVersion,
     sizeof(SpacesManagerApi),
     [](HWND owner,
        void* context,
@@ -8788,7 +8910,7 @@ extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
   aven::EndPrompt(token, approved);
 }
 
-extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
+extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi11() {
   return &aven::api;
 }
 
@@ -8836,6 +8958,21 @@ extern "C" __declspec(dllexport) void AvenBindInlineTabRename1(
     aven::InlineTabRenameCallbacks callbacks) {
   if (aven::window && aven::launch)
     aven::window->BindInlineTabRename(owner, callbacks);
+}
+
+extern "C" __declspec(dllexport) const aven::PinnedFolderDropApi*
+AvenGetPinnedFolderDropApi1() {
+  static const aven::PinnedFolderDropApi api{
+      aven::kPinnedFolderDropVersion, sizeof(aven::PinnedFolderDropApi),
+      [](HWND owner, void* context, aven::PreparePinnedFolderDrop prepare) {
+        try {
+          const auto target = aven::FindPinnedRegularOwner(owner, context);
+          return target && target->BindFolderDrop(owner, context, prepare);
+        } catch (...) {
+          return false;
+        }
+      }};
+  return &api;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedFolderApi*
@@ -9142,6 +9279,32 @@ extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
   target->ConfirmUnload(is_reload, context, resolved, page_origin);
 }
 
+extern "C" __declspec(dllexport) bool AvenDeveloperCapture1(
+    aven::ShortcutRouteKey key,
+    const aven::CaptureDisplay& data) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(key.window, key.context);
+    return target && target->ShowDeveloperCapture(key, data);
+  } catch (...) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenSetDeveloperMode1(
+    aven::ShortcutRouteKey key,
+    uint64_t ticket,
+    bool enabled,
+    bool source,
+    aven::DeveloperMenuAction invoke) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(key.window, key.context);
+    return target &&
+           target->SetDeveloperMode(key, ticket, enabled, source, invoke);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenCanReloadSidebar1(
     aven::ShortcutRouteKey key,
     HWND input) {
@@ -9206,7 +9369,7 @@ AvenGetSpaceEditorAutosave1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularSpaceEditorApi*
-AvenGetPinnedRegularSpaceEditor1() {
+AvenGetPinnedRegularSpaceEditor2() {
   static const aven::PinnedRegularSpaceEditorApi api{
       [](HWND owner, void* context, const aven::SpaceStyleDisplay& style) {
         try {
@@ -9295,7 +9458,7 @@ AvenGetPinnedGlanceUiApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedGlanceRegularFactoryApi*
-AvenGetPinnedGlanceRegularFactoryApi1() {
+AvenGetPinnedGlanceRegularFactoryApi2() {
   return &aven::pinned_glance_regular_factory_api;
 }
 
@@ -9330,7 +9493,7 @@ AvenGetRecentTabsApi() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularWindowUiApi*
-AvenGetPinnedRegularWindowUiApi1() {
+AvenGetPinnedRegularWindowUiApi2() {
   return &aven::pinned_regular_window_ui_api;
 }
 
@@ -9340,7 +9503,7 @@ AvenGetPinnedSplitResizeApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::TabWindowDragApi*
-AvenGetPinnedTabWindowDragApi1() {
+AvenGetPinnedTabWindowDragApi3() {
   return &aven::tab_window_drag_api;
 }
 
@@ -9471,6 +9634,58 @@ extern "C" __declspec(dllexport) bool AvenSyncPrivateWindowTabs1(
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
     return false;
+  }
+}
+
+extern "C" __declspec(dllexport) uint64_t
+AvenUpdateRecentDownloads1(HWND owner,
+                           uint64_t private_generation,
+                           const aven::RecentDownloads* update) {
+  if (!owner || !update || update->count > 12 ||
+      (update->count && !update->rows) ||
+      GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+    return 0;
+  try {
+    if (private_generation) {
+      if (const auto target =
+              aven::FindPrivateWindow({owner, private_generation}))
+        return target->Recent(*update);
+    } else if (aven::window && aven::window->hwnd() == owner) {
+      return aven::window->Recent(*update);
+    } else {
+      for (const auto& [handle, target] : aven::regular_windows)
+        if (target->hwnd() == owner)
+          return target->Recent(*update);
+    }
+  } catch (...) {
+    // A retired window cannot validate a file presentation.
+  }
+  return 0;
+}
+
+extern "C" __declspec(dllexport) void AvenWindowDownloadStarted1(
+    HWND owner,
+    uint64_t private_generation,
+    POINT origin) {
+  if (!owner ||
+      GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+    return;
+  try {
+    if (private_generation) {
+      if (const auto target =
+              aven::FindPrivateWindow({owner, private_generation}))
+        target->DownloadStarted(origin);
+    } else if (aven::window && aven::window->hwnd() == owner) {
+      aven::window->DownloadStarted(origin);
+    } else {
+      for (const auto& [handle, target] : aven::regular_windows)
+        if (target->hwnd() == owner) {
+          target->DownloadStarted(origin);
+          break;
+        }
+    }
+  } catch (...) {
+    // A retiring UI must not affect the download.
   }
 }
 
@@ -9981,7 +10196,7 @@ AvenGetPinnedRegularChildControls1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularChildAppearanceApi*
-AvenGetPinnedRegularChildAppearance1() {
+AvenGetPinnedRegularChildAppearance2() {
   return &aven::pinned_regular_child_appearance_api;
 }
 
@@ -10053,7 +10268,7 @@ AvenGetSidebarSelectionApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::SpacesManagerApi*
-AvenGetSpacesManagerApi2() {
+AvenGetSpacesManagerApi3() {
   return &aven::spaces_manager_api;
 }
 
@@ -10068,7 +10283,7 @@ AvenGetDebuggingSettings1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedTrafficControlApi*
-AvenGetPinnedTrafficControlApi1() {
+AvenGetPinnedTrafficControlApi2() {
   return &aven::pinned_traffic_control_api;
 }
 
@@ -10078,7 +10293,7 @@ AvenGetPinnedLinkHoverApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedSettingsShortcutIconApi*
-AvenGetPinnedSettingsShortcutIconApi1() {
+AvenGetPinnedSettingsShortcutIconApi3() {
   return &aven::pinned_settings_shortcut_icon_api;
 }
 
@@ -10088,12 +10303,12 @@ AvenGetPinnedSettingsProfilesApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedSettingsLinksApi*
-AvenGetPinnedSettingsLinksApi1() {
+AvenGetPinnedSettingsLinksApi3() {
   return &aven::pinned_settings_links_api;
 }
 
 extern "C" __declspec(dllexport) const aven::ApplicationQuitUiApi*
-AvenGetApplicationQuitUiApi1() {
+AvenGetApplicationQuitUiApi2() {
   return &aven::application_quit_ui_api;
 }
 

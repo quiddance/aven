@@ -138,6 +138,11 @@ class SettingsHeader {
     }
   }
 
+  void Select(Section section) {
+    Clear();
+    Visit(section, nullptr);
+  }
+
   void Selected(Section section) {
     if (section != current_) {
       if (!returning_) {

@@ -208,17 +208,7 @@ class AutofillSettings {
   }
   void Render() {
     updating_ = true;
-    bool labels_changed = picker_.Items().Size() != snapshot_.profiles.size();
-    if (!labels_changed)
-      for (size_t index = 0; index < snapshot_.profiles.size(); ++index)
-        labels_changed |=
-            unbox_value<hstring>(picker_.Items().GetAt(uint32_t(index))) !=
-            hstring(snapshot_.profiles[index].label());
-    if (labels_changed) {
-      picker_.Items().Clear();
-      for (const auto& row : snapshot_.profiles)
-        picker_.Items().Append(box_value(hstring(row.label())));
-    }
+    UpdateSettingsProfileOptions(picker_, snapshot_.profiles);
     const auto selected = std::ranges::find(
         snapshot_.profiles, snapshot_.selected, &SettingsProfileRow::id);
     picker_.SelectedIndex(selected == snapshot_.profiles.end()

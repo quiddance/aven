@@ -33,7 +33,7 @@ struct TrafficControlCallbacks {
   bool operator==(const TrafficControlCallbacks&) const = default;
 };
 
-inline constexpr uint32_t kPinnedTrafficControlVersion = 1;
+inline constexpr uint32_t kPinnedTrafficControlVersion = 2;
 struct PinnedTrafficControlApi {
   uint32_t version;
   uint32_t size;
@@ -59,7 +59,7 @@ struct PinnedTrafficControlApi {
 };
 using GetPinnedTrafficControlApi = const PinnedTrafficControlApi* (*)();
 inline constexpr char kGetPinnedTrafficControlApiSymbol[] =
-    "AvenGetPinnedTrafficControlApi1";
+    "AvenGetPinnedTrafficControlApi2";
 
 }  // namespace aven
 

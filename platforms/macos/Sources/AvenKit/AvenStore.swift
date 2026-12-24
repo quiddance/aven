@@ -2,7 +2,6 @@ import AppKit
 import AvenBridge
 import AvenCore
 import Combine
-import Network
 import QuartzCore
 
 @MainActor
@@ -122,6 +121,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     package var auxiliarySourceClosed: ((UUID) -> Void)?
     public var auxiliaryPageActivated: ((String) -> Void)?
     public var auxiliaryPageCreated: ((AVPage, String, String) -> Bool)?
+    package var reuseQuickViewLink: ((AVPage, URL, Bool) -> Bool)?
     public var ownsAuxiliaryPage: ((String) -> Bool)?
     public var hoveredLinkChanged: ((UUID, URL?) -> Void)?
     public var hoverPreviewPageID: UUID?
@@ -397,17 +397,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
     public func developerMode(for id: UUID) -> Bool {
         guard let tab = tab(id) else { return false }
-        return developerModeOverrides[id] ?? Self.isLocalDevelopmentURL(tab.url)
+        return DeveloperMode.enabled(for: tab.url, override: developerModeOverrides[id])
     }
 
     static func isLocalDevelopmentURL(_ url: URL) -> Bool {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-            let host = url.host(percentEncoded: false)?.lowercased().trimmingCharacters(
-                in: CharacterSet(charactersIn: "[]."))
-        else { return false }
-        if host == "localhost" || host.hasSuffix(".localhost") { return true }
-        if let address = IPv4Address(host) { return address.rawValue.first == 127 }
-        return IPv6Address(host) == .loopback
+        DeveloperMode.isLocalDevelopmentURL(url)
     }
     public func pageForDisplay(_ id: UUID) -> AVPage? {
         guard let profile = workspace.profile(forTab: id), isProfileAccessible(profile) else { return nil }
@@ -1760,6 +1754,13 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 showToast("Opened tab in background", symbol: "plus.square.on.square", tabID: id)
             }
         }
+    }
+
+    public func shouldReuseQuickView(_ page: AVPage, for url: URL, modifiers: UInt) -> Bool {
+        guard !page.accessLocked else { return false }
+        let owner = regularWindows?.eventStore(for: page.identifier) ?? self
+        let flags = NSEvent.ModifierFlags(rawValue: modifiers).intersection(ShortcutBinding.modifierMask)
+        return owner.reuseQuickViewLink?(page, url, !flags.isEmpty) == true
     }
 
     public func openLink(_ url: URL, opener: String, modifiers: UInt, screenPoint: NSPoint) -> Bool {

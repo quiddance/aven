@@ -1,7 +1,9 @@
 #ifndef AVEN_WINDOWS_WINUI_BROWSER_IMPORT_H_
 #define AVEN_WINDOWS_WINUI_BROWSER_IMPORT_H_
 
-#include "BookmarkSources.h"
+#include <map>
+
+#include "BrowserProfileSources.h"
 #include "SettingsStyle.h"
 
 namespace aven::winui {
@@ -17,47 +19,89 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         callbacks_(callbacks),
         owner_(std::move(owner)) {}
 
+  ~BrowserImport() {
+    if (history_timer_)
+      history_timer_.Stop();
+    if (cancelled_)
+      cancelled_->store(true);
+  }
+
   void Mount(const StackPanel& section) {
     section.Spacing(10);
     section.Children().Append(SettingsText(L"Workspace data", 15, true));
     launch_.Content(box_value(L"Import Browser Data\u2026"));
     Name(launch_, L"Import Browser Data");
-    landing_ = SettingsCard(SettingsRow(L"Import bookmarks as pins", launch_));
+    landing_ =
+        SettingsCard(SettingsRow(L"Bookmarks and browser profiles", launch_));
     section.Children().Append(landing_);
     StackPanel body;
     body.Spacing(12);
-    body.Children().Append(SettingsText(L"Import bookmarks", 14, true));
-    body.Children().Append(
-        SettingsText(L"Add pins and folders to one Space. Existing pins and "
-                     L"source files stay unchanged.",
-                     13, false, true));
-    source_.Items().Append(box_value(L"From a file"));
-    for (const auto& browser : kImportBrowsers)
-      source_.Items().Append(box_value(browser.name));
-    for (auto combo : {source_, profiles_, spaces_}) {
+    // Automation focus can move without requesting a keyboard scroll.
+    const auto reveal = [](auto&&, const RoutedEventArgs& event) {
+      if (auto field = event.OriginalSource().try_as<Control>();
+          field && field.FocusState() != FocusState::Pointer) {
+        BringIntoViewOptions options;
+        options.AnimationDesired(false);
+        field.StartBringIntoView(options);
+      }
+    };
+    launch_.GotFocus(reveal);
+    body.GotFocus(reveal);
+    body.RenderTransform(offset_);
+    body_ = body;
+    body.Children().Append(SettingsText(L"Import Browser Data", 14, true));
+    body.Children().Append(SettingsText(
+        L"Import bookmarks, supported Spaces and available site icons. "
+        L"Close the source browser first. Sign-ins, cookies, passwords and "
+        L"extensions are excluded. "
+        L"Source files and existing work stay intact.",
+        13, false, true));
+    source_.Items().Append(box_value(L"Bookmark file"));
+    if (callbacks_.profiles()) {
+      for (const auto* name : {L"Chromium profile folder",
+                               L"Opera profile folder", L"Zen profile folder",
+                               L"Arc sidebar export", L"Dia Markdown export",
+                               L"Zen session export", L"Installed browsers"})
+        source_.Items().Append(box_value(name));
+    }
+    for (auto combo : {source_, spaces_}) {
       combo.HorizontalAlignment(HorizontalAlignment::Stretch);
       combo.MinWidth(0);
     }
     Configure(source_, L"Import from");
-    Configure(profiles_, L"Source profile");
     Configure(spaces_, L"Destination Space and profile");
     spaces_.PlaceholderText(L"Choose a Space");
-    pick_.Content(box_value(L"Choose File\u2026"));
-    Name(pick_, L"Choose bookmark file");
+    existing_.Content(box_value(L"Add these bookmarks to an existing Space"));
+    Name(existing_, L"Add these bookmarks to an existing Space");
     inputs_.Spacing(10);
     inputs_.Children().Append(source_);
-    inputs_.Children().Append(profiles_);
-    inputs_.Children().Append(pick_);
     inputs_.Children().Append(file_);
+    inputs_.Children().Append(pick_);
+    inputs_.Children().Append(tiles_);
+    inputs_.Children().Append(existing_);
+    history_.Content(box_value(L"Include browsing history for new profiles"));
+    Name(history_, L"Include browsing history for new profiles");
+    inputs_.Children().Append(history_);
     inputs_.Children().Append(spaces_);
     body.Children().Append(inputs_);
+    disclosure_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    disclosure_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    disclosure_.Header(box_value(L"Review Spaces"));
+    Name(disclosure_, L"Review Spaces");
+    disclosure_.Content(details_);
+    details_.Spacing(8);
+    disclosure_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetLiveSetting(
         message_, Automation::Peers::AutomationLiveSetting::Polite);
     body.Children().Append(message_);
+    body.Children().Append(disclosure_);
     StackPanel actions;
     actions.Spacing(8);
     actions.Orientation(Orientation::Horizontal);
     actions.HorizontalAlignment(HorizontalAlignment::Right);
+    back_.Content(box_value(L"Back"));
+    back_.Visibility(Visibility::Collapsed);
+    actions.Children().Append(back_);
     actions.Children().Append(cancel_);
     actions.Children().Append(action_);
     body.Children().Append(actions);
@@ -73,11 +117,26 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       if (auto self = weak.lock(); self && self->Editing())
         self->ChangeSource();
     });
-    for (auto combo : {spaces_, profiles_})
-      combo.SelectionChanged([weak](auto&&, auto&&) {
-        if (auto self = weak.lock(); self && self->Editing())
-          self->UpdateAction();
-      });
+    const auto update = [weak](auto&&, auto&&) {
+      if (auto self = weak.lock(); self && self->Editing())
+        self->UpdateAction();
+    };
+    spaces_.SelectionChanged(update);
+    existing_.Checked(update);
+    existing_.Unchecked(update);
+    source_.Loaded([weak](auto&&, auto&&) {
+      if (auto self = weak.lock())
+        self->FocusSource();
+    });
+    tiles_.SizeChanged([weak](auto&&, auto&&) {
+      if (auto self = weak.lock())
+        self->LayoutTiles();
+    });
+    back_.Click([weak](auto&&, auto&&) {
+      if (auto self = weak.lock();
+          self && !self->applying_ && self->step_ == Step::kReview)
+        self->Retry(L"");
+    });
     pick_.Click([weak](auto&&, auto&&) {
       if (auto self = weak.lock(); self && self->Editing())
         self->QueuePicker();
@@ -92,11 +151,17 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     });
   }
 
+  bool busy() const {
+    return picker_pending_ || step_ == Step::kReading || applying_;
+  }
+
   bool Dismiss(bool focus = true) {
     if (step_ == Step::kClosed)
       return false;
+    if (applying_ && focus)
+      return true;
     if (focus) {
-      for (auto combo : {source_, profiles_, spaces_}) {
+      for (auto combo : {source_, spaces_}) {
         if (combo.IsDropDownOpen()) {
           combo.IsDropDownOpen(false);
           return true;
@@ -104,14 +169,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       }
     }
     ++operation_;
+    if (cancelled_)
+      cancelled_->store(true);
+    if (motion_)
+      motion_.Stop();
+    applying_ = false;
+    ResetReview();
     step_ = Step::kClosed;
-    draft_.reset();
-    files_.clear();
+    ClearSources();
     targets_.clear();
     selected_ = {};
     origin_.clear();
     spaces_.Items().Clear();
-    profiles_.Items().Clear();
     source_.SelectedIndex(-1);
     file_.Text(L"");
     editor_.Visibility(Visibility::Collapsed);
@@ -119,6 +188,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     if (focus)
       launch_.Focus(FocusState::Programmatic);
     return true;
+  }
+
+  bool SavingHistory(const char* profile) const {
+    return profile && applying_ && include_history_ && Reviewing("") &&
+           extras_ && history_index_ < extras_->history.size() &&
+           extras_->history[history_index_].profile == profile;
   }
 
   bool Reviewing(const char* space) const {
@@ -130,7 +205,15 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   enum class Step { kClosed, kChoose, kReading, kReview, kDone };
   struct Target {
     std::string id, profile;
-    std::wstring label;
+    std::wstring space_name, profile_name;
+    bool disambiguate = false;
+    bool operator==(const Target&) const = default;
+    std::wstring Label() const {
+      auto label = space_name + L"  \u2014  " + profile_name;
+      if (disambiguate)
+        label += L"\n" + std::wstring(to_hstring(id));
+      return label;
+    }
   };
   struct Counts {
     int32_t pins = 0, folders = 0, duplicates = 0, skipped = 0;
@@ -161,81 +244,232 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     message_.Text(text);
     message_.Visibility(text.empty() ? Visibility::Collapsed
                                      : Visibility::Visible);
-  }
-  void Begin() {
-    if (owner_.expired() || step_ != Step::kClosed)
+    if (text.empty())
       return;
+    using namespace Automation::Peers;
+    try {
+      auto peer = FrameworkElementAutomationPeer::FromElement(message_);
+      if (!peer)
+        peer = FrameworkElementAutomationPeer::CreatePeerForElement(message_);
+      if (peer)
+        peer.RaiseAutomationEvent(AutomationEvents::LiveRegionChanged);
+    } catch (const hresult_error&) {
+      // A disconnected accessibility client must not interrupt the import.
+    }
+  }
+
+  // A first-run handoff may select Advanced before the editor is loaded.
+  // Only the original presentation gets to request focus once.
+  void FocusSource() {
+    if (!Editing() || focus_operation_ != operation_ || !source_.IsLoaded())
+      return;
+    focus_operation_ = 0;
+    if (GetForegroundWindow() != settings_ || !IsWindowEnabled(settings_))
+      return;
+    source_.Focus(FocusState::Programmatic);
+    BringIntoViewOptions options;
+    options.AnimationDesired(false);
+    source_.StartBringIntoView(options);
+  }
+
+  std::vector<Target> ReadTargets() const {
+    std::vector<Target> targets;
     const bool read = callbacks_.targets(
-        context_, settings_, &targets_,
+        context_, settings_, &targets,
         [](void* sink, const char* id, const char* profile, const char* name,
            const char* profile_name) {
           auto& rows = *static_cast<std::vector<Target>*>(sink);
-          rows.push_back({id, profile,
-                          std::wstring(to_hstring(name)) + L"  \u2014  " +
-                              std::wstring(to_hstring(profile_name))});
+          rows.push_back({id, profile, std::wstring(to_hstring(name)),
+                          std::wstring(to_hstring(profile_name))});
         });
-    if (owner_.expired())
-      return;
     if (!read)
-      targets_.clear();
-    for (const auto& row : targets_)
-      spaces_.Items().Append(box_value(hstring(row.label)));
+      return {};
+    std::map<std::wstring, size_t> counts;
+    for (const auto& row : targets)
+      ++counts[row.Label()];
+    for (auto& row : targets)
+      row.disambiguate = counts.at(row.Label()) > 1;
+    return targets;
+  }
+
+ public:
+  bool Begin() {
+    if (owner_.expired() || step_ != Step::kClosed)
+      return false;
+    targets_ = ReadTargets();
+    if (owner_.expired())
+      return false;
+    for (const auto& row : targets_) {
+      const auto label = row.Label();
+      if (!row.disambiguate) {
+        spaces_.Items().Append(box_value(hstring(label)));
+        continue;
+      }
+      ComboBoxItem item;
+      item.Content(SettingsText(label.c_str()));
+      Name(item, hstring(label));
+      spaces_.Items().Append(item);
+    }
     if (targets_.size() == 1)
       spaces_.SelectedIndex(0);
     landing_.Visibility(Visibility::Collapsed);
     editor_.Visibility(Visibility::Visible);
     source_.SelectedIndex(0);
+    applying_ = false;
+    cancel_.IsEnabled(true);
+    back_.IsEnabled(true);
     step_ = Step::kChoose;
     inputs_.Visibility(Visibility::Visible);
-    EnableInputs(!targets_.empty());
+    EnableInputs(true);
     action_.Content(box_value(L"Review"));
     cancel_.Content(box_value(L"Cancel"));
     cancel_.Visibility(Visibility::Visible);
     ChangeSource();
-    if (targets_.empty()) {
-      Message(
-          L"No regular Space is available. Create a regular Space before "
-          L"importing.");
-      cancel_.Focus(FocusState::Programmatic);
-    } else {
-      source_.Focus(FocusState::Programmatic);
-    }
+    focus_operation_ = operation_;
+    FocusSource();
+    Animate(false);
+    return Editing();
   }
+
+ private:
+  enum class Source {
+    kBookmarks,
+    kChromium,
+    kOpera,
+    kZen,
+    kArc,
+    kDia,
+    kSession,
+    kInstalled
+  };
+  Source Choice() const { return static_cast<Source>(source_.SelectedIndex()); }
+  bool Folder() const {
+    return Choice() >= Source::kChromium && Choice() <= Source::kZen;
+  }
+
   void EnableInputs(bool enabled) {
     source_.IsEnabled(enabled);
-    spaces_.IsEnabled(enabled);
-    pick_.IsEnabled(enabled);
-    profiles_.IsEnabled(enabled && !files_.empty());
+    spaces_.IsEnabled(enabled && !targets_.empty());
+    pick_.IsEnabled(enabled &&
+                    (Choice() != Source::kBookmarks || !targets_.empty()));
+    existing_.IsEnabled(enabled);
+    history_.IsEnabled(enabled);
+    for (const auto& check : checks_)
+      check.IsEnabled(enabled);
+  }
+
+  void ClearSources() {
+    bookmark_ = {};
+    rows_.clear();
+    checks_.clear();
+    tiles_.Children().Clear();
+    history_.IsChecked(false);
+    existing_.IsChecked(false);
   }
 
   void ChangeSource() {
-    files_.clear();
-    profiles_.Items().Clear();
-    const int index = source_.SelectedIndex();
-    const bool direct =
-        index > 0 && static_cast<size_t>(index) <= std::size(kImportBrowsers);
-    pick_.Visibility(direct ? Visibility::Collapsed : Visibility::Visible);
-    profiles_.Visibility(direct ? Visibility::Visible : Visibility::Collapsed);
-    file_.Visibility(direct ? Visibility::Collapsed : Visibility::Visible);
-    if (direct) {
-      files_ = BrowserBookmarkFiles(kImportBrowsers[index - 1]);
-      for (const auto& file : files_)
-        profiles_.Items().Append(box_value(hstring(file.name)));
-      profiles_.IsEnabled(!files_.empty());
-      profiles_.SelectedIndex(files_.empty() ? -1 : 0);
-      Message(files_.empty()
-                  ? L"No local bookmark files found. Try a file export instead."
-                  : L"");
-    } else {
-      file_.Text(L"Bookmark HTML, Markdown links or Chromium bookmark JSON");
-      Message(L"");
+    ++operation_;
+    ClearSources();
+    const bool installed = Choice() == Source::kInstalled;
+    const bool standalone = Choice() == Source::kBookmarks;
+    EnableInputs(true);
+    const wchar_t* title = installed  ? L"Find browsers"
+                           : Folder() ? L"Choose Folder\u2026"
+                                      : L"Choose File\u2026";
+    pick_.Content(box_value(title));
+    Name(pick_, standalone ? L"Choose bookmark file" : title);
+    file_.Text(
+        standalone  ? L"Bookmark HTML, Markdown links or Chromium bookmark JSON"
+        : installed ? L"Look for available local bookmark and Zen session "
+                      L"files. Select which profiles to read."
+        : Choice() == Source::kChromium ? L"Choose User Data or one profile "
+                                          L"for Chrome, Edge, Brave or Vivaldi."
+        : Choice() == Source::kOpera ? L"Choose Opera Stable or one profile. "
+                                       L"Speed Dial and Trash are excluded."
+        : Choice() == Source::kZen
+            ? L"Choose Zen, Profiles or one profile. "
+              L"Import sessions, bookmarks and available site icons."
+        : Choice() == Source::kArc ? L"Choose a sidebar JSON export. Missing "
+                                     L"profile links use separate profiles."
+        : Choice() == Source::kDia
+            ? L"Choose a Markdown export. Each Space gets a separate profile."
+            : L"Choose a Zen JSON or JSONLZ4 session. No adjacent files are "
+              L"read.");
+    Message(standalone && targets_.empty()
+                ? L"Create a regular Space before importing a bookmark file."
+                : L"");
+    UpdateAction();
+  }
+
+  void LayoutTiles() {
+    const int columns = tiles_.ActualWidth() >= 660   ? 3
+                        : tiles_.ActualWidth() >= 420 ? 2
+                                                      : 1;
+    const int count = static_cast<int>(checks_.size());
+    const int lines = (count + columns - 1) / columns;
+    if (static_cast<int>(tiles_.ColumnDefinitions().Size()) == columns &&
+        static_cast<int>(tiles_.RowDefinitions().Size()) == lines &&
+        layout_current_)
+      return;
+    layout_current_ = true;
+    tiles_.ColumnDefinitions().Clear();
+    tiles_.RowDefinitions().Clear();
+    for (int i = 0; i < columns; ++i)
+      tiles_.ColumnDefinitions().Append(ColumnDefinition());
+    for (int i = 0; i < lines; ++i) {
+      RowDefinition line;
+      line.Height({0, GridUnitType::Auto});
+      tiles_.RowDefinitions().Append(line);
     }
+    for (int i = 0; i < count; ++i) {
+      const auto tile = tiles_.Children()
+                            .GetAt(static_cast<uint32_t>(i))
+                            .as<FrameworkElement>();
+      Grid::SetRow(tile, i / columns);
+      Grid::SetColumn(tile, i % columns);
+    }
+  }
+
+  void ShowSources(BrowserSources result) {
+    ClearSources();
+    rows_ = std::move(result.rows);
+    for (const auto& row : rows_) {
+      CheckBox check;
+      check.MinWidth(0);
+      check.HorizontalAlignment(HorizontalAlignment::Stretch);
+      check.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+      check.FlowDirection(FlowDirection::RightToLeft);
+      auto label = SettingsText(row.name.c_str());
+      label.FlowDirection(FlowDirection::LeftToRight);
+      check.Content(label);
+      check.IsChecked(rows_.size() == 1);
+      Name(check, hstring(row.name));
+      const auto update = [weak = weak_from_this()](auto&&, auto&&) {
+        if (auto self = weak.lock(); self && self->Editing())
+          self->UpdateAction();
+      };
+      check.Checked(update);
+      check.Unchecked(update);
+      checks_.push_back(check);
+      auto tile = SettingsCard(check, {10, 6, 10, 6});
+      tile.Margin({2, 2, 2, 2});
+      tiles_.Children().Append(tile);
+    }
+    layout_current_ = false;
+    LayoutTiles();
+    if (!result.error.empty())
+      Message(result.error);
+    else
+      Message(rows_.empty() ? L"No supported local data found. Choose a "
+                              L"readable profile or export."
+                            : L"Selected profiles and Spaces are added "
+                              L"separately. Existing work stays in place.");
     UpdateAction();
   }
 
   // A modal file dialog must not block the button's UI Automation Invoke.
   void QueuePicker() {
-    if (picker_pending_)
+    if (picker_pending_ || !pick_.IsEnabled())
       return;
     picker_pending_ = true;
     if (!pick_.DispatcherQueue().TryEnqueue(
@@ -244,7 +478,6 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
               if (!self)
                 return;
               if (self->Editing() && self->operation_ == token &&
-                  self->source_.SelectedIndex() == 0 &&
                   GetForegroundWindow() == self->settings_)
                 self->Pick();
               self->picker_pending_ = false;
@@ -255,55 +488,185 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
   void Pick() {
-    BookmarkSource file;
     const auto token = operation_;
-    const HRESULT result = PickBookmarkFile(settings_, file);
-    if (!Editing() || token != operation_ ||
-        result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+    const auto choice = Choice();
+    if (choice == Source::kBookmarks) {
+      BookmarkSource file;
+      const auto result = PickBookmarkFile(settings_, file);
+      if (!Editing() || token != operation_ ||
+          result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        return;
+      ClearSources();
+      if (SUCCEEDED(result)) {
+        bookmark_ = std::move(file);
+        file_.Text(bookmark_.name);
+        Message(L"");
+      } else {
+        file_.Text(L"");
+        Message(L"Choose a local HTML, Markdown or Chromium bookmark file.");
+      }
+      UpdateAction();
       return;
-    files_.clear();
-    if (SUCCEEDED(result)) {
-      files_.push_back(std::move(file));
-      file_.Text(files_.front().name);
-      Message(L"");
-    } else {
-      file_.Text(L"");
-      Message(L"Choose a local HTML, Markdown or Chromium bookmark file.");
     }
-    UpdateAction();
+    std::wstring path;
+    if (choice != Source::kInstalled) {
+      const auto result = PickImportPath(settings_, path, Folder(), !Folder());
+      if (!Editing() || token != operation_ ||
+          result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        return;
+      if (FAILED(result)) {
+        ClearSources();
+        Retry(
+            L"Could not open that selection. Try another local folder or "
+            L"export.");
+        return;
+      }
+      if (!Folder()) {
+        const auto format = choice == Source::kArc   ? AVEN_BROWSER_ARC
+                            : choice == Source::kDia ? AVEN_BROWSER_DIA
+                                                     : AVEN_BROWSER_ZEN;
+        ShowSources(
+            {{{path.substr(path.find_last_of(L'\\') + 1), path, format, {}}},
+             {}});
+        return;
+      }
+    }
+    ClearSources();
+    StartReading(L"Looking for supported profiles\u2026");
+    Discover(weak_from_this(), action_.DispatcherQueue(), operation_, choice,
+             path, callbacks_, cancelled_);
   }
-  size_t SourceIndex() const {
-    return source_.SelectedIndex() == 0
-               ? 0
-               : static_cast<size_t>(profiles_.SelectedIndex());
+
+  static fire_and_forget Discover(
+      std::weak_ptr<BrowserImport> weak,
+      Microsoft::UI::Dispatching::DispatcherQueue queue,
+      uint64_t token,
+      Source choice,
+      std::wstring path,
+      BookmarkImportCallbacks callbacks,
+      std::shared_ptr<std::atomic_bool> cancelled) {
+    BrowserSources found;
+    try {
+      co_await resume_background();
+      if (choice == Source::kInstalled) {
+        found = AvailableBrowserProfiles(callbacks, cancelled);
+      } else {
+        const bool opera = choice == Source::kOpera;
+        const bool zen = choice == Source::kZen;
+        found = FindBrowserProfiles(path,
+                                    opera ? L"Opera"
+                                    : zen ? L"Zen"
+                                          : L"Chromium",
+                                    opera ? AVEN_BROWSER_OPERA
+                                    : zen ? AVEN_BROWSER_ZEN
+                                          : AVEN_BROWSER_CHROMIUM,
+                                    true, callbacks, cancelled);
+      }
+    } catch (...) {
+      found = {{}, L"Could not list these profiles. Try a local export."};
+    }
+    if (cancelled->load())
+      co_return;
+    queue.TryEnqueue([weak, token, found = std::move(found)]() mutable {
+      auto self = weak.lock();
+      if (!self || self->owner_.expired() || self->operation_ != token)
+        return;
+      self->step_ = Step::kChoose;
+      self->EnableInputs(true);
+      self->ShowSources(std::move(found));
+      if (self->checks_.empty())
+        self->pick_.Focus(FocusState::Programmatic);
+      else
+        self->checks_.front().Focus(FocusState::Programmatic);
+    });
   }
-  bool Ready() const {
-    return Editing() && SourceIndex() < files_.size() &&
-           static_cast<size_t>(spaces_.SelectedIndex()) < targets_.size();
+
+  std::vector<BrowserProfileSource> Chosen() const {
+    std::vector<BrowserProfileSource> selected;
+    for (size_t i = 0; i < checks_.size(); ++i)
+      if (checks_[i].IsChecked() && checks_[i].IsChecked().Value())
+        selected.push_back(rows_[i]);
+    return selected;
   }
-  void UpdateAction() { action_.IsEnabled(Ready()); }
+
+  bool Existing() const {
+    return Choice() == Source::kBookmarks ||
+           (existing_.IsChecked() && existing_.IsChecked().Value());
+  }
+
+  bool CanAppend(const std::vector<BrowserProfileSource>& rows) const {
+    return rows.size() == 1 && rows.front().format == AVEN_BROWSER_CHROMIUM &&
+           rows.front().has_bookmarks && !targets_.empty();
+  }
+
+  bool Ready(const std::vector<BrowserProfileSource>& rows) const {
+    if (!Editing())
+      return false;
+    if (Existing() &&
+        static_cast<size_t>(spaces_.SelectedIndex()) >= targets_.size())
+      return false;
+    if (Choice() == Source::kBookmarks)
+      return !bookmark_.path.empty() && rows.empty();
+    return Existing() ? CanAppend(rows) : !rows.empty();
+  }
+
+  void UpdateAction() {
+    const auto selected = Chosen();
+    const bool can_append = CanAppend(selected);
+    existing_.Visibility(can_append ? Visibility::Visible
+                                    : Visibility::Collapsed);
+    if (!can_append && existing_.IsChecked() && existing_.IsChecked().Value())
+      existing_.IsChecked(false);
+    spaces_.Visibility(Existing() ? Visibility::Visible
+                                  : Visibility::Collapsed);
+    const bool history =
+        !Existing() && callbacks_.history() &&
+        std::any_of(selected.begin(), selected.end(),
+                    [](const auto& row) { return row.has_history; });
+    if (!history && history_.IsChecked() && history_.IsChecked().Value())
+      history_.IsChecked(false);
+    history_.Visibility(history ? Visibility::Visible : Visibility::Collapsed);
+    action_.IsEnabled(Ready(selected));
+  }
+
+  void StartReading(const wchar_t* message) {
+    ++operation_;
+    cancelled_ = std::make_shared<std::atomic_bool>(false);
+    step_ = Step::kReading;
+    EnableInputs(false);
+    action_.IsEnabled(false);
+    Message(message);
+    cancel_.Focus(FocusState::Programmatic);
+  }
 
   void Advance() {
-    if (owner_.expired())
+    if (owner_.expired() || applying_)
       return;
     if (step_ == Step::kDone) {
       Dismiss();
     } else if (step_ == Step::kReview) {
       Apply(true);
-    } else if (Ready()) {
-      selected_ = targets_[spaces_.SelectedIndex()];
-      const auto& file = files_[SourceIndex()];
-      origin_ = source_.SelectedIndex() == 0
-                    ? file.name
-                    : std::wstring(
-                          kImportBrowsers[source_.SelectedIndex() - 1].name) +
-                          L" \u00b7 " + file.name;
-      step_ = Step::kReading;
-      EnableInputs(false);
-      action_.IsEnabled(false);
-      Message(L"Reading bookmarks\u2026");
-      Read(weak_from_this(), action_.DispatcherQueue(), ++operation_, file,
-           callbacks_);
+    } else if (Editing()) {
+      auto rows = Chosen();
+      if (!Ready(rows))
+        return;
+      BookmarkSource file;
+      selected_ = {};
+      if (Existing()) {
+        selected_ = targets_[spaces_.SelectedIndex()];
+        file = rows.empty()
+                   ? bookmark_
+                   : BookmarkSource{rows.front().name, rows.front().path,
+                                    AVEN_BOOKMARK_CHROMIUM};
+        origin_ = file.name;
+        rows.clear();
+      }
+      StartReading(rows.empty()
+                       ? L"Reading bookmarks\u2026"
+                       : L"Reading selected profiles and Spaces\u2026");
+      Read(weak_from_this(), action_.DispatcherQueue(), operation_,
+           std::move(file), std::move(rows), callbacks_, cancelled_,
+           history_.IsChecked() && history_.IsChecked().Value());
     }
   }
 
@@ -311,70 +674,305 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                               Microsoft::UI::Dispatching::DispatcherQueue queue,
                               uint64_t token,
                               BookmarkSource file,
-                              BookmarkImportCallbacks callbacks) {
+                              std::vector<BrowserProfileSource> rows,
+                              BookmarkImportCallbacks callbacks,
+                              std::shared_ptr<std::atomic_bool> cancelled,
+                              bool history) {
+    BookmarkRead result;
+    auto extras = std::make_shared<BrowserExtras>();
     try {
       co_await resume_background();
-      auto result = ReadBookmarks(file, callbacks);
-      queue.TryEnqueue([weak, token, result = std::move(result)] {
-        auto self = weak.lock();
-        if (!self || self->owner_.expired() || self->operation_ != token)
-          return;
-        self->draft_ = result.draft;
-        if (self->draft_)
-          self->Apply(false);
-        else
-          self->Retry(result.error);
-      });
+      if (cancelled->load())
+        co_return;
+      result = rows.empty() ? ReadBookmarks(file, callbacks)
+                            : ReadBrowserProfiles(*extras, history, rows,
+                                                  callbacks, cancelled);
     } catch (...) {
-      queue.TryEnqueue([weak, token] {
-        if (auto self = weak.lock();
-            self && !self->owner_.expired() && self->operation_ == token)
-          self->Retry(L"Could not read this file. Try another export.");
-      });
+      result = {{}, L"Could not read this selection. Try another export."};
     }
+    queue.TryEnqueue(
+        [weak, token, extras, history, result = std::move(result)] {
+          auto self = weak.lock();
+          if (!self || self->owner_.expired() || self->operation_ != token)
+            return;
+          self->draft_ = result.draft;
+          if (!self->draft_) {
+            self->Retry(result.error);
+            return;
+          }
+          self->extras_ = extras;
+          self->include_history_ = history;
+          self->excluded_ = result.error;
+          self->Apply(false);
+        });
+  }
+
+  void ResetReview() {
+    if (history_timer_)
+      history_timer_.Stop();
+    history_timer_ = nullptr;
+    history_job_.reset();
+    history_index_ = 0;
+    saved_visits_ = 0;
+    extras_.reset();
+    draft_.reset();
+    excluded_.clear();
+    profile_counts_ = {};
+    details_.Children().Clear();
+    disclosure_.IsExpanded(false);
+    disclosure_.Visibility(Visibility::Collapsed);
+    back_.Visibility(Visibility::Collapsed);
   }
 
   void Retry(const std::wstring& message) {
-    draft_.reset();
+    ResetReview();
     step_ = Step::kChoose;
     inputs_.Visibility(Visibility::Visible);
     EnableInputs(true);
     action_.Content(box_value(L"Review"));
     UpdateAction();
     Message(message);
-    source_.Focus(FocusState::Programmatic);
+    focus_operation_ = operation_;
+    FocusSource();
+    Animate(true);
   }
+
+  struct ProfileCounts {
+    Counts counts;
+    int32_t profiles = 0, essentials = 0, tabs = 0;
+    std::vector<std::wstring> details;
+    static void Copy(void* sink,
+                     const char* space,
+                     const char* profile,
+                     int32_t essentials,
+                     int32_t pins,
+                     int32_t tabs,
+                     int32_t folders,
+                     int32_t profiles,
+                     int32_t duplicates,
+                     int32_t skipped) {
+      auto& self = *static_cast<ProfileCounts*>(sink);
+      self.profiles = profiles;
+      self.essentials += essentials;
+      self.tabs += tabs;
+      self.counts.pins += pins;
+      self.counts.folders += folders;
+      self.counts.duplicates = duplicates;
+      self.counts.skipped = skipped;
+      self.details.push_back(std::wstring(to_hstring(space)) + L"  ·  " +
+                             std::wstring(to_hstring(profile)) + L"\n" +
+                             Counts::Number(essentials, L"Essential") +
+                             L"  ·  " + Counts::Number(pins, L"pin") +
+                             L"  ·  " + Counts::Number(tabs, L"tab") +
+                             L"  ·  " + Counts::Number(folders, L"folder"));
+    }
+
+    std::wstring Summary() const {
+      return Counts::Number(profiles, L"new profile") + L"  ·  " +
+             Counts::Number(static_cast<int32_t>(details.size()), L"Space") +
+             L"\n" + Counts::Number(essentials, L"Essential") + L"  ·  " +
+             Counts::Number(tabs, L"tab") + L"\n" + counts.Summary();
+    }
+  };
 
   void Apply(bool commit) {
     Counts counts;
     const auto data = draft_;
     const auto token = operation_;
-    const bool ok = callbacks_.apply(
-        context_, settings_, data.get(), selected_.id.c_str(),
-        selected_.profile.c_str(), commit, &counts, Counts::Copy);
+    const bool profiles = selected_.id.empty();
+    if (commit) {
+      applying_ = true;
+      action_.IsEnabled(false);
+      back_.IsEnabled(false);
+      cancel_.IsEnabled(false);
+      Message(profiles ? L"Saving profiles and Spaces\u2026"
+                       : L"Saving bookmarks\u2026");
+    }
     if (owner_.expired() || token != operation_)
       return;
+    if (!profiles) {
+      // Recheck both identities and both rendered names after the worker
+      // returns, and again immediately before consuming the reviewed draft.
+      const auto current = ReadTargets();
+      if (owner_.expired() || token != operation_)
+        return;
+      if (std::find(current.begin(), current.end(), selected_) ==
+          current.end()) {
+        Dismiss(false);
+        if (Begin() && !targets_.empty())
+          Message(
+              L"The destination changed. Choose a file or profile and review "
+              L"again.");
+        return;
+      }
+    }
+    const bool ok =
+        profiles
+            ? callbacks_.apply_profiles(context_, settings_, data.get(), commit,
+                                        &profile_counts_, ProfileCounts::Copy)
+            : callbacks_.apply(context_, settings_, data.get(),
+                               selected_.id.c_str(), selected_.profile.c_str(),
+                               commit, &counts, Counts::Copy);
+    if (owner_.expired() || token != operation_)
+      return;
+    applying_ = false;
+    back_.IsEnabled(true);
+    cancel_.IsEnabled(true);
     if (!ok) {
       Retry(
-          L"Could not apply this import. Check the Space and review again, or "
-          L"reopen Import Browser Data.");
+          L"Could not apply this import. Review the selection again, or reopen "
+          L"Import Browser Data.");
       return;
     }
-    const bool done = commit || !counts.pins;
+    if (commit && profiles && extras_ && !extras_->history.empty()) {
+      applying_ = true;
+      back_.IsEnabled(false);
+      cancel_.IsEnabled(false);
+      BeginHistory();
+      return;
+    }
+    ShowResult(commit, counts);
+  }
+
+  void BeginHistory() {
+    const auto token = operation_;
+    try {
+      history_timer_ = action_.DispatcherQueue().CreateTimer();
+      history_timer_.Interval(std::chrono::milliseconds(100));
+      history_timer_.IsRepeating(true);
+      history_timer_.Tick([weak = weak_from_this(), token](auto&&, auto&&) {
+        if (auto self = weak.lock();
+            self && !self->owner_.expired() && self->operation_ == token)
+          self->AdvanceHistory();
+      });
+      history_timer_.Start();
+      AdvanceHistory();
+    } catch (const hresult_error&) {
+      if (!owner_.expired() && operation_ == token) {
+        excluded_ +=
+            L"\nCould not confirm history. Check History before retrying.";
+        FinishHistory();
+      }
+    }
+  }
+
+  void AdvanceHistory() {
+    auto data = extras_;
+    if (!data || !applying_ || history_index_ >= data->history.size())
+      return;
+    const auto token = operation_;
+    auto& source = data->history[history_index_];
+    if (!history_job_) {
+      Message(L"Saving history for " + source.source + L" (" +
+              std::to_wstring(history_index_ + 1) + L" of " +
+              std::to_wstring(data->history.size()) + L")");
+      if (owner_.expired() || operation_ != token)
+        return;
+      auto draft = draft_;
+      auto* job = callbacks_.save_history(context_, settings_, draft.get(),
+                                          source.profile.c_str(), &source,
+                                          SourceVisits::Emit);
+      if (owner_.expired() || operation_ != token) {
+        if (job)
+          callbacks_.close_history(job);
+        return;
+      }
+      history_started_ = GetTickCount64();
+      if (job)
+        history_job_.reset(job, callbacks_.close_history);
+    }
+    ImportHistoryStatus status;
+    if (history_job_) {
+      status = callbacks_.history_status(history_job_.get());
+      if (!status.done && GetTickCount64() - history_started_ < 120000)
+        return;
+      history_job_.reset();
+    }
+    if (!status.done || status.failed)
+      excluded_ +=
+          L"\n" + source.source +
+          L" — could not verify all visits. Check History before retrying.";
+    saved_visits_ += status.saved;
+    data->duplicates += status.duplicates;
+    data->skipped += status.skipped;
+    if (++history_index_ == data->history.size())
+      FinishHistory();
+  }
+
+  void FinishHistory() {
+    if (history_timer_)
+      history_timer_.Stop();
+    applying_ = false;
+    ShowResult(true, {});
+  }
+
+  void ShowResult(bool commit, const Counts& counts) {
+    const bool profiles = selected_.id.empty();
+    const bool done = commit || (!profiles && !counts.pins);
     step_ = done ? Step::kDone : Step::kReview;
     inputs_.Visibility(Visibility::Collapsed);
     if (done) {
       draft_.reset();
       cancel_.Visibility(Visibility::Collapsed);
     }
-    std::wstring title = commit        ? L"Imported into "
-                         : counts.pins ? L"Import into "
-                                       : L"No new pins for ";
-    Message(title + selected_.label + L"\n" + origin_ + L"\n\n" +
-            counts.Summary());
+    back_.Visibility(done ? Visibility::Collapsed : Visibility::Visible);
+    if (profiles) {
+      if (!commit) {
+        for (const auto& line : profile_counts_.details)
+          details_.Children().Append(SettingsText(line.c_str(), 13));
+        disclosure_.Visibility(Visibility::Visible);
+      }
+      std::wstring title = commit ? L"Imported\n" : L"Ready to import\n";
+      title += profile_counts_.Summary();
+      if (extras_ && extras_->icons)
+        title += L"\n" + Counts::Number(extras_->icons, L"site icon");
+      if (extras_ && include_history_)
+        title +=
+            L"\nHistory — " +
+            Counts::Number(commit ? saved_visits_ : extras_->visits, L"visit") +
+            (commit ? L" saved" : L" to check") + L", " +
+            Counts::Number(extras_->duplicates, L"duplicate") + L", " +
+            std::to_wstring(extras_->skipped) + L" skipped";
+      Message(title + (excluded_.empty() ? L"" : L"\n\n" + excluded_));
+    } else {
+      std::wstring title = commit        ? L"Imported into "
+                           : counts.pins ? L"Import into "
+                                         : L"No new pins for ";
+      Message(title + selected_.Label() + L"\n" + origin_ + L"\n\n" +
+              counts.Summary());
+    }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     action_.IsEnabled(true);
     action_.Focus(FocusState::Programmatic);
+    Animate(false);
+  }
+
+  void Animate(bool back) {
+    using namespace Microsoft::UI::Xaml::Media::Animation;
+    if (motion_)
+      motion_.Stop();
+    motion_ = Storyboard();
+    const bool move =
+        Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+    const auto add = [&](const DependencyObject& target,
+                         const wchar_t* property, double from, double to) {
+      DoubleAnimation animation;
+      animation.From(
+          box_value(from).as<Windows::Foundation::IReference<double>>());
+      animation.To(box_value(to).as<Windows::Foundation::IReference<double>>());
+      animation.Duration({std::chrono::milliseconds(move ? 220 : 100),
+                          DurationType::TimeSpan});
+      CubicEase ease;
+      ease.EasingMode(EasingMode::EaseOut);
+      animation.EasingFunction(ease);
+      Storyboard::SetTarget(animation, target);
+      Storyboard::SetTargetProperty(animation, property);
+      motion_.Children().Append(animation);
+    };
+    add(body_, L"Opacity", 0, 1);
+    if (move)
+      add(offset_, L"X", back ? -24 : 24, 0);
+    motion_.Begin();
   }
 
   HWND settings_;
@@ -382,17 +980,33 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   BookmarkImportCallbacks callbacks_;
   std::weak_ptr<int> owner_;
   Step step_ = Step::kClosed;
-  uint64_t operation_ = 0;
-  bool picker_pending_ = false;
+  uint64_t operation_ = 0, focus_operation_ = 0;
+  bool picker_pending_ = false, layout_current_ = false, applying_ = false;
   std::vector<Target> targets_;
-  std::vector<BookmarkSource> files_;
+  BookmarkSource bookmark_;
+  std::vector<BrowserProfileSource> rows_;
+  std::vector<CheckBox> checks_;
   Target selected_;
-  std::wstring origin_;
+  std::wstring origin_, excluded_;
+  ProfileCounts profile_counts_;
   std::shared_ptr<void> draft_;
+  std::shared_ptr<std::atomic_bool> cancelled_;
   Border editor_{nullptr}, landing_{nullptr};
-  StackPanel inputs_;
-  ComboBox source_, profiles_, spaces_;
-  Button launch_, pick_, action_, cancel_;
+  StackPanel body_{nullptr}, inputs_, details_;
+  Grid tiles_;
+  ComboBox source_, spaces_;
+  CheckBox existing_, history_;
+  bool include_history_ = false;
+  std::shared_ptr<BrowserExtras> extras_;
+  std::shared_ptr<void> history_job_;
+  size_t history_index_ = 0;
+  uint64_t history_started_ = 0;
+  int32_t saved_visits_ = 0;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer history_timer_{nullptr};
+  Expander disclosure_;
+  Button launch_, pick_, action_, cancel_, back_;
+  TranslateTransform offset_;
+  Microsoft::UI::Xaml::Media::Animation::Storyboard motion_{nullptr};
   TextBlock file_ = SettingsText(L"", 13, false, true);
   TextBlock message_ = SettingsText(L"");
 };

@@ -345,6 +345,7 @@ std::optional<std::string> CaptureApplicationQuitDraft(
       result.Set("tint", base::WideToUTF8(style.tint ? style.tint : L""));
       result.Set("appearance", int32_t(style.appearance));
       result.Set("opacity", style.opacity);
+      result.Set("grain", style.grain);
       result.Set("gradientCount", style.gradient_count);
       result.Set("hue", style.hue);
       result.Set("spread", style.spread);

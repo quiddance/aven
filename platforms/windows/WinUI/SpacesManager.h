@@ -9,9 +9,11 @@
 #include <vector>
 
 #include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Windows.Data.Json.h>
 
 #include "AvenPrompt.h"
 #include "../chromium/spaces_manager_bridge.h"
+#include "IntegrationSettings.h"
 #include "SidebarSpaces.h"
 
 namespace aven::winui {
@@ -129,6 +131,7 @@ class SpacesManager {
       lock_auto_started_ = true;
   }
   void DismissForms() {
+    CancelGroupFocus();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
@@ -151,10 +154,23 @@ class SpacesManager {
       editor_->Close(false);
   }
 
+  void SetEditorDock(double sidebar, bool left) {
+    editor_sidebar_ = sidebar;
+    editor_left_ = left;
+  }
   void Layout(double width, double height) {
     ResizeFolderPreviews();
-    if (editor_)
-      editor_->Layout(width, height, width, true);
+    if (!editor_)
+      return;
+    // The sidebar can open this editor before the Library has ever been
+    // measured. Use the invoking window while its Library is collapsed.
+    if (const auto source = sidebar_editor_anchor_.get();
+        source && source.XamlRoot()) {
+      const auto size = source.XamlRoot().Size();
+      width = size.Width;
+      height = size.Height;
+    }
+    editor_->Layout(width, height, editor_sidebar_, editor_left_);
   }
 
   void Focus() {
@@ -169,15 +185,60 @@ class SpacesManager {
                           std::function<bool()> current) {
     return SpaceMenu(space, anchor, std::move(current));
   }
+  void EditSidebarSpace(const SidebarSpaces& sidebar,
+                        const Button& anchor,
+                        SpaceEditor::Entry entry,
+                        bool hidden_sidebar) {
+    // A hidden sidebar disables its entire subtree until the editor opens.
+    // EditSpace still checks the selected Space, permission and live ticket.
+    if (!bound() || busy_ || drag_ || dialog_ || !anchor ||
+        anchor != sidebar.SpaceEditorAnchor() || !anchor.IsLoaded() ||
+        (!hidden_sidebar && !anchor.IsEnabled()) || !anchor.XamlRoot() ||
+        anchor.Visibility() != Visibility::Visible ||
+        GetForegroundWindow() != owner_ || !IsWindowEnabled(owner_))
+      return;
+    const auto id = sidebar.SelectedSpaceID();
+    if (id.empty() || id != SelectedSpace())
+      return;
+    // Like a menu selection, a shortcut can originate outside the manager.
+    // Limit that permission to this synchronous, ticketed edit request.
+    DispatchMenuChoice([&] { EditSpace(id, anchor, entry); });
+  }
   void NewSpace(const std::string& space) {
     CreateForm(SpacesManagerAction::kCreateSpace, space);
   }
-  void AppendWebsiteProfile(const MenuFlyout& menu,
-                            const FrameworkElement& source,
-                            const std::string& id,
-                            std::optional<size_t> pane,
-                            const std::string& column = {},
-                            std::function<bool()> sidebar_current = {}) {
+  void AppendTabActions(const MenuFlyout& menu,
+                        const FrameworkElement& source,
+                        const std::string& id,
+                        std::optional<size_t> pane,
+                        const std::string& column = {},
+                        std::function<bool()> sidebar_current = {}) {
+    // Keep the action controls stable while the menu is attached to a
+    // reusable sidebar button. Each opening supplies a new ticketed handler.
+    using Action = SpacesManagerAction;
+    auto invoke = std::make_shared<std::function<void(Action)>>();
+    const auto command = [&](const wchar_t* label, Action action) {
+      return MenuItem(label, true, [invoke, action] {
+        const auto callback = *invoke;
+        if (callback)
+          callback(action);
+      });
+    };
+    const auto copy = command(L"Copy Link", Action::kCopyLink);
+    const auto share = command(L"Share…", Action::kShare);
+    const auto icon = command(L"Change Icon…", Action::kChangeTabIcon);
+    const auto mute = command(L"Mute", Action::kToggleMute);
+    const auto reset =
+        command(L"Reset to Original URL", Action::kReturnPinnedURL);
+    MenuFlyoutSubItem pinned;
+    pinned.Text(L"Edit Pinned Page");
+    const auto replace =
+        command(L"Replace Pinned URL with Current", Action::kReplacePinnedURL);
+    pinned.Items().Append(replace);
+    pinned.Items().Append(command(L"Edit…", Action::kEditPinnedURL));
+    for (const auto& item : {copy, share, icon, mute, reset})
+      menu.Items().Append(item);
+    menu.Items().Append(pinned);
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Website Profile");
     profiles.Visibility(Visibility::Collapsed);
@@ -207,9 +268,14 @@ class SpacesManager {
     // pane's real tab ID on opening, then require its exact revision on click.
     menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
                   anchor = make_weak(source), flyout = make_weak(menu),
-                  profiles, move, id, pane, column, choice,
+                  profiles, move, id, pane, column, choice, invoke, copy, share,
+                  icon, mute, reset, pinned, replace,
                   sidebar_current](auto&&, auto&&) {
       ++choice->opening;
+      *invoke = {};
+      for (const auto& item : {copy, share, icon, mute, reset})
+        item.Visibility(Visibility::Collapsed);
+      pinned.Visibility(Visibility::Collapsed);
       choice->commit = {};
       profiles.Visibility(Visibility::Collapsed);
       profiles.Items().Clear();
@@ -248,7 +314,24 @@ class SpacesManager {
             dialog_ || !menu || !source || source.ContextFlyout() != menu ||
             opening != choice->opening)
           return;
-        const auto send = [this, space, target, action, destination, ticket] {
+        const auto send = [this, space, target, action, destination, ticket,
+                           sidebar] {
+          if (action == Action::kEditPinnedURL ||
+              action == Action::kChangeTabIcon) {
+            const auto column = entries_.find(space);
+            if (column == entries_.end() || column->second->locked)
+              return;
+            const auto& rows = column->second->rows;
+            const auto row = std::ranges::find(rows, target, &Row::id);
+            if (row == rows.end() || row->ticket != ticket ||
+                !Allowed(*row, action))
+              return;
+            if (action == Action::kChangeTabIcon)
+              IconForm(space, target, false, sidebar);
+            else
+              TextForm(space, target, action, L"Edit Pinned Page", sidebar);
+            return;
+          }
           if (action == SpacesManagerAction::kMoveTab && destination.empty()) {
             CreateForm(SpacesManagerAction::kCreateSpace, space, target,
                        ticket);
@@ -280,6 +363,29 @@ class SpacesManager {
         // Retire this verified menu so Closed can dispatch the choice once.
         menu.Hide();
       };
+      // Manager sends the actual pane ID (including the anchor pane).
+      // Only a bare sidebar split wrapper lacks an individual target.
+      if (pane || !column.empty() || row->kind != SidebarRowKind::kSplit) {
+        *invoke = [choose](Action action) { choose(action, {}); };
+        if (Allowed(*row, Action::kCopyLink))
+          copy.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kShare))
+          share.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kChangeTabIcon))
+          icon.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kToggleMute)) {
+          mute.Text(row->muted ? L"Unmute" : L"Mute");
+          mute.Visibility(Visibility::Visible);
+        }
+        if (row->kind == SidebarRowKind::kEssential) {
+          reset.IsEnabled(Allowed(*row, Action::kReturnPinnedURL));
+          reset.Visibility(Visibility::Visible);
+        }
+        if (Allowed(*row, Action::kEditPinnedURL)) {
+          replace.IsEnabled(Allowed(*row, Action::kReplacePinnedURL));
+          pinned.Visibility(Visibility::Visible);
+        }
+      }
       if (Allowed(*row, SpacesManagerAction::kMoveTab)) {
         const auto source_id = row->id;
         const auto ticket = row->ticket;
@@ -350,8 +456,15 @@ class SpacesManager {
     return nullptr;
   }
 
+  bool InlineTabRenameActive() const {
+    for (const auto& [id, column] : entries_)
+      if (!column->locked && column->sidebar->InlineTabRenameActive())
+        return true;
+    return false;
+  }
+
   bool EditorComposing() const {
-    if (editor_ && editor_->composing())
+    if (form_composing_ || (editor_ && editor_->composing()))
       return true;
     for (const auto& [id, column] : entries_)
       if (!column->locked && column->folder_bound &&
@@ -363,12 +476,16 @@ class SpacesManager {
   bool DismissModal() {
     if (CancelDrag())
       return true;
+    if (PickerOpen())
+      return true;
     if (dialog_) {
-      DismissForms();
+      if (!form_composing_)
+        DismissForms();
       return true;
     }
     if (editor_ && editor_->presented()) {
-      editor_->Close();
+      if (!editor_->composing())
+        editor_->Close();
       return true;
     }
     for (const auto& [id, column] : entries_)
@@ -393,6 +510,11 @@ class SpacesManager {
     if (!bound() || !owner_ || !IsWindowVisible(owner_) ||
         !IsWindowEnabled(owner_))
       return false;
+    // A final, synchronous save may run after the owner loses activation.
+    // Only allow the editor's own retained draft, never a menu or dialog.
+    if (!request && editor_ && editor_->committing_ && editor_->dirty_ &&
+        editor_->SavedSpaceMatches(editor_->draft_.id))
+      return true;
     const auto front = GetForegroundWindow();
     if (front != owner_ && GetWindow(front, GW_OWNER) != owner_)
       return false;
@@ -417,6 +539,19 @@ class SpacesManager {
            FocusWithin(root_);
   }
 
+  void RepositionSpaceEditor() {
+    if (editor_)
+      editor_->Reposition();
+  }
+  bool FinishSpaceEdit() { return !editor_ || editor_->Finish(false); }
+  bool SpaceAutosavePresented() const {
+    return editor_ && editor_->autosave() && editor_->presented();
+  }
+  void DeactivateSpaceEditor() {
+    if (editor_)
+      editor_->Deactivate();
+  }
+
   bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
     return !editor_ || editor_->SetApplicationQuit(key, pending);
   }
@@ -431,8 +566,64 @@ class SpacesManager {
     }
     return editor_->SnapshotApplicationQuit(key, context, visit);
   }
+  void ApplyTheme(Windows::UI::Color surface, ElementTheme theme) {
+    // The editor can bind after the first palette update. Its floating
+    // panel has a separate XAML root and needs its own opaque surface.
+    const bool changed = editor_surface_ != surface || editor_theme_ != theme ||
+                         editor_contrast_ != style_.high_contrast();
+    editor_contrast_ = style_.high_contrast();
+    editor_surface_ = surface;
+    editor_theme_ = theme;
+    if (editor_)
+      editor_->ApplyTheme(surface, theme);
+    if (changed) {
+      RefreshBrushes();
+    } else if (editor_ && editor_->presented()) {
+      // Auto and transparency can change without changing a forced active
+      // palette. Refresh only the card that owns the local sample.
+      const auto found = entries_.find(editor_->draft_.id);
+      if (found != entries_.end() && found->second->sample)
+        PaintColumn(*found->second);
+    }
+  }
+
+
+  void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
+    first_icon_length_ = length;
+    if (editor_)
+      editor_->SetFirstIconLength(length);
+  }
+
+  bool SidebarEditorPresented() const {
+    return editor_ && editor_->presented() && sidebar_editor_anchor_.get();
+  }
+
+  bool OwnsSpaceEditorPopup(const UIElement& child) const {
+    return editor_ && editor_->presented() && editor_->Floating() &&
+           editor_->popup_.IsOpen() &&
+           (child == editor_->panel_ ||
+            editor_->icon_picker_->OwnsEmojiPopup(child));
+  }
+  bool PickerOpen() const {
+    return (editor_ && editor_->PickerOpen()) ||
+           (dialog_ && form_picker_open_ && form_picker_open_());
+  }
+  bool ModalPresented() const {
+    return dialog_ || (editor_ && editor_->presented());
+  }
+  bool InlineEditorPresented() const {
+    return editor_ && editor_->presented() && !editor_->Floating();
+  }
   bool bound() const { return owner_ && context_ && action_; }
   bool HasEligiblePrivateProfile() const { return !profiles_.empty(); }
+  bool PreviewingSpace(std::string_view id) const {
+    if (!editor_ || !editor_->presented() || !editor_->dirty_ ||
+        editor_->draft_.id != id)
+      return false;
+    const auto found = entries_.find(editor_->draft_.id);
+    return found != entries_.end() && CanPreviewEditor(*found->second);
+  }
+
   void SetPreview(std::function<void(const SpaceStyleDisplay&)> preview) {
     preview_ = std::move(preview);
   }
@@ -484,23 +675,28 @@ class SpacesManager {
     return result;
   }
 
+  void BindIntegrations(integrations::Query query) {
+    integration_binding_ = std::make_shared<int>(0);
+    integrations_ = std::move(query);
+    const auto life = std::weak_ptr<int>(lifetime_);
+    RetireInvalidLiveMenu();
+    if (!life.expired() && integration_current_)
+      DismissForms();
+  }
+
   void Bind(HWND owner,
             void* context,
             SpacesManagerCallback action,
             SpacesManagerCommitStyle save,
-            std::function<void()> layout = {}) {
+            std::function<void()> layout = {},
+            const Grid& editor_host = nullptr) {
     Clear();
     owner_ = owner;
     context_ = context;
     action_ = action;
     save_ = save;
     editor_layout_ = std::move(layout);
-    if (editor_) {
-      const auto root = editor_->Root();
-      uint32_t index;
-      if (root_.Children().IndexOf(root, index))
-        root_.Children().RemoveAt(index);
-    }
+    editor_host_ = editor_host ? editor_host : root_;
     editor_.reset();
     if (owner && action && save) {
       editor_ = std::make_unique<SpaceEditor>(
@@ -512,29 +708,45 @@ class SpacesManager {
           },
           [this](const SpaceStyleDisplay& style) {
             const auto found = entries_.find(style.id);
-            if (found != entries_.end() && found->second->selected && preview_)
+            if (found == entries_.end())
+              return;
+            PaintColumn(*found->second);
+            if (CanPreviewEditor(*found->second) && preview_)
               preview_(style);
           },
           [this, life = std::weak_ptr<int>(lifetime_)](bool presented, bool) {
-            if (!presented && !life.expired() && editor_layout_)
+            if (life.expired())
+              return;
+            if (!presented)
+              sidebar_editor_anchor_ = {};
+            if (editor_layout_ && (!presented || SidebarEditorPresented()))
               editor_layout_();
           });
+      editor_->ApplyTheme(editor_surface_, editor_theme_);
+      editor_->SetFirstIconLength(first_icon_length_);
       editor_->EnableAutosave();
       editor_->SetPinnedOwner(owner, [this] {
-        return bound() && root_.IsLoaded() &&
-               root_.Visibility() == Visibility::Visible &&
-               GetForegroundWindow() == owner_;
+        if (!bound() || GetForegroundWindow() != owner_)
+          return false;
+        if (const auto source = sidebar_editor_anchor_.get())
+          return source.IsLoaded() && source.IsEnabled() &&
+                 source.Visibility() == Visibility::Visible;
+        return root_.IsLoaded() && root_.Visibility() == Visibility::Visible;
       });
-      root_.Children().Append(editor_->Root());
+      editor_host_.Children().Append(editor_->Root());
     }
   }
 
   void Clear() {
     menu_binding_ = std::make_shared<int>(0);
+    pending_pin_reset_.reset();
     const bool live_at_entry = static_cast<bool>(lifetime_);
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
+    RetireInvalidLiveMenu();
+    if (live_at_entry && life.expired())
+      return;
     FinishDrag(false);
     ResetFormState();
     if ((live_at_entry && life.expired()) || generation != form_generation_ ||
@@ -547,8 +759,8 @@ class SpacesManager {
     if (editor_) {
       editor_->Close(false);
       uint32_t index;
-      if (root_.Children().IndexOf(editor_->Root(), index))
-        root_.Children().RemoveAt(index);
+      if (editor_host_.Children().IndexOf(editor_->Root(), index))
+        editor_host_.Children().RemoveAt(index);
     }
     if (dialog_)
       dialog_.Hide();
@@ -558,6 +770,7 @@ class SpacesManager {
     entries_.clear();
     ordered_.clear();
     pending_order_.reset();
+    CancelGroupFocus();
     profiles_.clear();
   }
 
@@ -568,6 +781,66 @@ class SpacesManager {
               const wchar_t* status) {
     if (!lifetime_ || !bound())
       return false;
+    if (dialog_ && row_form_ && !RowFormCurrent(*row_form_, columns)) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto generation = form_generation_;
+      const auto dialog = dialog_;
+      const auto body = form_body_.get();
+      // Row edits are synchronous. There is no authentication request to
+      // cancel. Invalidate the callbacks before hiding or clearing controls.
+      active_request_ = 0;
+      ResetFormState();
+      if (body) {
+        body.Visibility(Visibility::Collapsed);
+        if (const auto input = body.try_as<TextBox>())
+          input.Text(L"");
+      }
+      if (life.expired() || !bound() || generation != form_generation_)
+        return false;
+      if (dialog_ == dialog)
+        dialog.Hide();
+      if (life.expired() || !bound() || generation != form_generation_)
+        return false;
+    }
+    // Native publication checks the editor's base before issuing a new
+    // ticket. Retire stale drafts before replacing the application quit base,
+    // including a hidden draft retained for retry after a failed save.
+    if (editor_ && editor_->saved_ &&
+        (editor_->presented() || editor_->dirty_)) {
+      const auto& id = editor_->saved_->id;
+      const auto previous = entries_.find(id);
+      const auto current = std::ranges::find_if(
+          columns, [&](const auto& item) { return item.id && id == item.id; });
+      if (previous == entries_.end() || current == columns.end() ||
+          !EditorCurrent(*previous->second, *current)) {
+        const auto life = std::weak_ptr<int>(lifetime_);
+        const bool reset_preview = editor_->presented() && editor_->dirty_ &&
+                                   previous != entries_.end() &&
+                                   previous->second->selected;
+        editor_->StopTimer();
+        editor_->dirty_ = false;
+        editor_->save_failed_ = false;
+        editor_->saved_.reset();
+        editor_->Hide(false);
+        if (reset_preview && !life.expired() && bound() && preview_) {
+          // A publication can arrive before or after the active-style event.
+          // Repaint from its current selection, never from the retired draft.
+          const auto selected = std::ranges::find_if(
+              columns, [](const auto& item) { return item.selected; });
+          if (selected != columns.end() && !selected->locked &&
+              selected->style.id && selected->id &&
+              std::string_view(selected->id) == selected->style.id) {
+            preview_(selected->style);
+          } else {
+            SpaceStyleDisplay fallback{"", L"", L"", L""};
+            fallback.effective_opacity = appearance::kDefaultBackgroundOpacity;
+            preview_(fallback);
+          }
+        }
+        if (life.expired() || !bound())
+          return false;
+      }
+    }
     // A ticket change invalidates the entire drag, including folders that
     // were under the pointer before another window changed the destination.
     if (drag_ && (protection.busy || !DragSnapshotCurrent(columns))) {
@@ -661,8 +934,8 @@ class SpacesManager {
           column.root, static_cast<int32_t>(columns.size()));
       Name(column.edit, hstring(L"Edit " + column.name));
       column.edit.IsEnabled(Allowed(column, SpacesManagerAction::kEditSpace));
-      column.left.IsEnabled(value.can_move_left);
-      column.right.IsEnabled(value.can_move_right);
+      column.left.IsEnabled(!column.locked && value.can_move_left);
+      column.right.IsEnabled(!column.locked && value.can_move_right);
       Name(column.left, hstring(L"Move " + column.name + L" Left"));
       Name(column.right, hstring(L"Move " + column.name + L" Right"));
       column.locked_view.Visibility(column.locked ? Visibility::Visible
@@ -676,11 +949,15 @@ class SpacesManager {
       return std::ranges::find(order, entry.first) == order.end();
     });
     ordered_ = std::move(order);
+    const auto updated_binding = std::weak_ptr<int>(menu_binding_);
+    RetireInvalidLiveMenu();
+    if (updated_binding.expired())
+      return false;
     ResizeFolderPreviews();
     for (const auto& id : ordered_) {
       auto& column = *entries_.at(id);
       column.header.ContextFlyout(SpaceMenu(id));
-      column.more.ContextFlyout(SpaceMenu(id));
+      column.more.ContextFlyout(SpaceMenu(id, column.more));
       PublishRows(column);
     }
     for (const auto& id : ordered_)
@@ -706,12 +983,31 @@ class SpacesManager {
     }
     if (active_request_ && result.request == active_request_) {
       form_result_busy_ = result.busy;
-      RefreshFormInputState();
-      SetStatus(form_error_, result.message ? result.message : L"");
-      if (!result.busy && result.succeeded) {
+      // A refused submission is editable again only after checking its
+      // source against this publication.
+      if (!result.busy && (result.succeeded || guarded_form_ticket_))
         active_request_ = 0;
-        if (dialog_)
-          dialog_.Hide();
+      SetStatus(form_error_, result.message ? result.message : L"");
+      if (!result.busy && result.succeeded && dialog_) {
+        guarded_form_ticket_ = 0;
+        dialog_.Hide();
+      }
+    }
+    if (dialog_ && (guarded_form_ticket_ || integration_current_) &&
+        !active_request_) {
+      const auto current = entries_.find(form_space_);
+      if (current == entries_.end() ||
+          (integration_current_ ? !integration_current_()
+                                : !RefreshFormTicket(*current->second))) {
+        const auto life = std::weak_ptr<int>(lifetime_);
+        const auto dialog = dialog_;
+        ResetFormState();
+        if (life.expired() || !bound())
+          return false;
+        if (dialog_ == dialog)
+          dialog.Hide();
+        if (life.expired() || !bound())
+          return false;
       }
     }
     RefreshFormInputState();
@@ -719,7 +1015,16 @@ class SpacesManager {
       form_auth_fields_();
     RefreshAuthenticationRetry();
     RefreshStorageFields();
-    CompleteColumnMove(result);
+    if (pending_pin_reset_ && pending_pin_reset_->request == result.request) {
+      try {
+        UpdatePinReset(result);
+      } catch (const hresult_error&) {
+        // A retiring focus or automation peer cannot reject publication.
+      }
+    } else {
+      CompleteGroup(result);
+      CompleteColumnMove(result);
+    }
     return true;
   }
 
@@ -728,6 +1033,8 @@ class SpacesManager {
   struct Profile {
     std::string id;
     std::wstring name, icon;
+
+    bool operator==(const Profile&) const = default;
   };
 
   struct Row {
@@ -793,12 +1100,98 @@ class SpacesManager {
     std::vector<Profile> profiles;
     Grid root, header, footer, locked_view;
     Border tint_wash;
+    std::unique_ptr<BrowserBackground> sample;
     ContentControl icon;
     TextBlock title, profile;
     Button edit{nullptr}, left{nullptr}, right{nullptr}, more{nullptr};
     std::unique_ptr<SidebarSpaces> sidebar;
     std::map<std::string, weak_ref<Button>> drag_buttons;
   };
+
+  struct PendingPinReset {
+    uint64_t request;
+    std::string id;
+    std::weak_ptr<int> column;
+    weak_ref<Button> anchor;
+    std::function<bool()> current;
+    bool announced = false;
+  };
+
+  void ResetPins(const std::string& id,
+                 uint64_t ticket,
+                 const weak_ref<Button>& anchor,
+                 const std::function<bool()>& current) {
+    const auto found = entries_.find(id);
+    if (pending_pin_reset_ || busy_ || drag_ || dialog_ ||
+        found == entries_.end() || found->second->ticket != ticket ||
+        found->second->locked ||
+        !Allowed(*found->second, SpacesManagerAction::kResetSpacePins))
+      return;
+    // The initial busy publication can arrive inside Send. Capture the
+    // invoking control first, without retaining a closing menu or column.
+    const auto request = request_serial_ + 1;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    PendingPinReset reset{request, id, found->second->menu_lifetime, anchor,
+                          current};
+    if (!PinResetAnchor(reset))
+      return;
+    pending_pin_reset_ = std::move(reset);
+    if (!Send(id, SpacesManagerAction::kResetSpacePins, {}, {}, {}, {},
+              SpacesManagerProtectionMethod::kNone, ticket) &&
+        !life.expired() && pending_pin_reset_ &&
+        pending_pin_reset_->request == request)
+      pending_pin_reset_.reset();
+  }
+
+  Button PinResetAnchor(const PendingPinReset& reset) const {
+    const auto found = entries_.find(reset.id);
+    const auto button = reset.anchor.get();
+    if (!bound() || drag_ || dialog_ || (editor_ && editor_->presented()) ||
+        found == entries_.end() || found->second->locked ||
+        reset.column.lock() != found->second->menu_lifetime ||
+        (reset.current && !reset.current()) || !button || !button.IsLoaded() ||
+        !button.IsEnabled() || !button.XamlRoot() || !VisibleInTree(button) ||
+        GetForegroundWindow() != owner_ || !IsWindowEnabled(owner_) ||
+        !IsWindowVisible(owner_) || IsIconic(owner_) || GetCapture())
+      return nullptr;
+    return button;
+  }
+
+  void UpdatePinReset(const SpacesManagerResult& result) {
+    if (result.busy) {
+      if (std::exchange(pending_pin_reset_->announced, true))
+        return;
+      if (const auto button = PinResetAnchor(*pending_pin_reset_)) {
+        const auto& column = *entries_.at(pending_pin_reset_->id);
+        const hstring message(L"Waiting to reset pinned tabs in “" +
+                              column.name + L"”.");
+        auto peer = Automation::Peers::FrameworkElementAutomationPeer::
+            CreatePeerForElement(button);
+        if (peer)
+          peer.RaiseNotificationEvent(
+              Automation::Peers::AutomationNotificationKind::Other,
+              Automation::Peers::AutomationNotificationProcessing::
+                  CurrentThenMostRecent,
+              message, L"Aven.ResetSpacePins");
+      }
+      return;
+    }
+    // Native presents and announces the terminal toast, including refusal.
+    // Return keyboard focus to the original control on either outcome.
+    const auto reset = std::exchange(pending_pin_reset_, std::nullopt);
+    const auto button = PinResetAnchor(*reset);
+    if (!button || busy_ || request_serial_ != reset->request)
+      return;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto island = button.XamlRoot().ContentIsland();
+    if (!island)
+      return;
+    const auto focus =
+        Microsoft::UI::Input::InputFocusController::GetForIsland(island);
+    if (focus && focus.TrySetFocus() && !life.expired() &&
+        request_serial_ == reset->request && PinResetAnchor(*reset) == button)
+      button.Focus(FocusState::Programmatic);
+  }
 
   struct ColumnMove {
     std::string id;
@@ -888,6 +1281,48 @@ class SpacesManager {
            (column.capabilities & SpacesManagerCapability(action));
   }
 
+  struct CreationTarget {
+    SpacesManagerAction action;
+    std::weak_ptr<int> source;
+    std::string profile_id;
+    std::wstring name;
+    bool locked, protected_space, moving;
+    std::vector<Profile> profiles;
+    weak_ref<CheckBox> private_space;
+  };
+
+  bool RefreshFormTicket(const Column& column) {
+    const bool exact = column.ticket == guarded_form_ticket_;
+    if (!creation_target_)
+      return exact;
+    const auto& target = *creation_target_;
+    // The combo box retains its original indices. Never reinterpret them
+    // against a reordered, renamed or replaced set of profiles.
+    if (target.source.lock() != column.menu_lifetime ||
+        target.profile_id != column.profile_id || target.name != column.name ||
+        target.locked != column.locked ||
+        target.protected_space != column.protected_space ||
+        !Allowed(column, target.action) ||
+        (target.action == SpacesManagerAction::kCreateSpace &&
+         target.profiles != profiles_))
+      return false;
+    if (exact)
+      return true;
+    // A background tab update rotates all tickets. Only plain creation can
+    // follow that refresh. Moves, profile changes and secrets stay pinned.
+    if (target.moving || column.locked)
+      return false;
+    if (target.action == SpacesManagerAction::kCreateSpace) {
+      const auto toggle = target.private_space.get();
+      if (!toggle || !toggle.IsChecked() || toggle.IsChecked().Value())
+        return false;
+    } else if (target.action != SpacesManagerAction::kCreateFolder) {
+      return false;
+    }
+    guarded_form_ticket_ = column.ticket;
+    return true;
+  }
+
   bool StorageRequired(const std::string& space) const {
     const auto column = entries_.find(space);
     return column != entries_.end() &&
@@ -899,21 +1334,24 @@ class SpacesManager {
            (column->second->capabilities & kSpacesStorageReady);
   }
 
+  static bool VisibleInTree(DependencyObject node) {
+    for (; node; node = VisualTreeHelper::GetParent(node)) {
+      if (const auto element = node.try_as<UIElement>();
+          element && (element.Visibility() != Visibility::Visible ||
+                      element.Opacity() <= 0))
+        return false;
+    }
+    return true;
+  }
+
   static void SetStatus(const TextBlock& status, const hstring& message) {
     if (status.Text() == message)
       return;
     Automation::AutomationProperties::SetLiveSetting(
         status, Automation::Peers::AutomationLiveSetting::Off);
     status.Text(message);
-    if (message.empty() || !status.IsLoaded())
+    if (message.empty() || !status.IsLoaded() || !VisibleInTree(status))
       return;
-    for (DependencyObject node = status; node;
-         node = VisualTreeHelper::GetParent(node)) {
-      if (const auto element = node.try_as<UIElement>();
-          element && (element.Visibility() != Visibility::Visible ||
-                      element.Opacity() <= 0))
-        return;
-    }
     auto peer =
         Automation::Peers::FrameworkElementAutomationPeer::FromElement(status);
     if (!peer)
@@ -1261,7 +1699,8 @@ class SpacesManager {
     SpacesManagerRequest request{};
     request.ticket = ticket;
     request.request = ++request_serial_;
-    if (submitting_form_ && action != SpacesManagerAction::kValidateSecret &&
+    if (submitting_form_ && action != SpacesManagerAction::kValidateName &&
+        action != SpacesManagerAction::kValidateSecret &&
         action != SpacesManagerAction::kCheckMoveTab) {
       active_request_ = request.request;
       form_space_ = space;
@@ -1287,6 +1726,57 @@ class SpacesManager {
     return action_(context_, request);
   }
 
+  static bool EditorCurrent(const Column& before,
+                            const SpacesManagerColumn& after) {
+    return before.has_style && !before.locked && after.ticket &&
+           !after.locked && after.id && after.profile_id && after.style.id &&
+           before.id == after.id && before.id == after.style.id &&
+           before.profile_id == after.profile_id &&
+           before.protected_space == after.protected_space &&
+           before.method == after.method &&
+           (after.capabilities &
+            SpacesManagerCapability(SpacesManagerAction::kEditSpace)) &&
+           (before.ticket == after.ticket ||
+            (after.capabilities & kSpacesEditorCurrent));
+  }
+
+  static bool CanPreviewEditor(const Column& column) {
+    return column.selected && !column.locked && column.has_style &&
+           Allowed(column, SpacesManagerAction::kEditSpace);
+  }
+
+  void PaintColumn(Column& column) {
+    // A background edit belongs to this card only. Keep its contrast low
+    // enough for the current window's labels and restore the saved wash on
+    // dismissal. Never expose a preview through the lock view.
+    const bool editing =
+        editor_ && editor_->presented() && editor_->draft_.id == column.id;
+    if (editing && !column.selected && !column.locked &&
+        !style_.high_contrast()) {
+      if (!column.sample) {
+        Grid host;
+        host.Opacity(.23);
+        host.CornerRadius(Radius(16));
+        host.IsHitTestVisible(false);
+        column.sample = std::make_unique<BrowserBackground>();
+        column.sample->Attach(host);
+        column.tint_wash.Background(style_.clear());
+        column.tint_wash.Child(host);
+      }
+      column.sample->PreviewSample(editor_->draft_.Display());
+      return;
+    }
+    if (column.sample) {
+      column.tint_wash.Child(nullptr);
+      column.sample.reset();
+    }
+    const auto tint =
+        ParseSpaceTint(editing ? editor_->draft_.tint : column.tint);
+    column.tint_wash.Background(
+        tint && !column.locked && !style_.high_contrast() ? Brush(*tint, .23)
+                                                          : style_.clear());
+  }
+
   void RefreshBrushes() {
     if (dialog_) {
       const auto xaml = dialog_.XamlRoot();
@@ -1297,8 +1787,7 @@ class SpacesManager {
     create_.Background(Brush(style_.primary().Color(), 0.08));
     for (auto& [id, column] : entries_) {
       column->root.Background(Brush(style_.primary().Color(), 0.035));
-      const auto tint = ParseSpaceTint(column->tint.c_str());
-      column->tint_wash.Background(tint ? Brush(*tint, 0.23) : style_.clear());
+      PaintColumn(*column);
       column->root.BorderBrush(
           Brush(style_.primary().Color(), column->selected ? 0.12 : 0.035));
       column->title.Foreground(style_.primary());
@@ -1405,6 +1894,141 @@ class SpacesManager {
     return item;
   }
 
+  // Ticket changes invalidate a pending menu choice, but normal refreshes
+  // must not discard a draft for the same Space, profile and window.
+  std::function<bool()> IntegrationScope(const Column& column) const {
+    return [this, life = std::weak_ptr<int>(lifetime_),
+            binding = std::weak_ptr<int>(menu_binding_),
+            query = std::weak_ptr<int>(integration_binding_),
+            source = std::weak_ptr<int>(column.menu_lifetime), id = column.id,
+            profile = column.profile_id,
+            protected_space = column.protected_space] {
+      if (life.expired() || binding.expired() || query.expired() ||
+          source.expired() || !bound() || !integrations_ || profile.empty() ||
+          id.empty())
+        return false;
+      const auto found = entries_.find(id);
+      return found != entries_.end() && found->second->ticket &&
+             source.lock() == found->second->menu_lifetime &&
+             found->second->profile_id == profile && !found->second->locked &&
+             found->second->protected_space == protected_space;
+    };
+  }
+
+  void RetireInvalidLiveMenu() {
+    if (!live_menu_current_ || live_menu_current_())
+      return;
+    const auto submenu = open_live_menu_.get();
+    open_live_menu_ = {};
+    live_menu_current_ = {};
+    if (submenu) {
+      submenu.IsEnabled(false);
+      submenu.Items().Clear();
+    }
+  }
+
+  void ShowSpaceVPN(const std::string& id,
+                    const weak_ref<Button>& origin,
+                    const std::function<bool()>& valid) {
+    if (!valid() || ModalPresented() || busy_ || drag_)
+      return;
+    const auto anchor = origin.get();
+    if (!anchor || !anchor.IsLoaded() || !anchor.XamlRoot())
+      return;
+    auto assignment = std::make_shared<integrations::VPNAssignment>(
+        integrations_, to_hstring(id), to_hstring(entries_.at(id)->profile_id));
+    if (!valid() || ModalPresented() || busy_ || drag_ || !anchor.IsLoaded() ||
+        !anchor.XamlRoot())
+      return;
+    ScrollViewer scroller;
+    scroller.MaxHeight(
+        std::max(140.0, anchor.XamlRoot().Size().Height - 200.0));
+    scroller.Content(assignment->root());
+    const bool editable = assignment->Ready();
+    form_space_ = id;
+    integration_current_ = valid;
+    form_picker_open_ = [assignment] { return assignment->PickerOpen(); };
+    ShowForm(
+        L"Space VPN", scroller, editable ? L"Done" : L"",
+        [this, valid, assignment] {
+          if (!valid() || !assignment->Ready())
+            return false;
+          const auto generation = form_generation_;
+          if (!assignment->Commit())
+            return false;
+          // Assignment is synchronous. No later Space action will close it.
+          if (valid() && generation == form_generation_ && dialog_)
+            dialog_.Hide();
+          return true;
+        },
+        std::nullopt, ContentDialogButton::Close);
+    FinishIntegrationForm(origin, valid, !editable);
+  }
+
+  void ShowLiveFolders(const std::string& id,
+                       const weak_ref<Button>& origin,
+                       const std::function<bool()>& valid,
+                       const hstring& error = {}) {
+    if (!valid() || ModalPresented() || busy_ || drag_)
+      return;
+    const auto anchor = origin.get();
+    const auto xaml = anchor ? anchor.XamlRoot() : nullptr;
+    if (!xaml || !anchor.IsLoaded())
+      return;
+    ScrollViewer scroller;
+    scroller.MaxHeight(std::max(140.0, xaml.Size().Height - 200.0));
+    std::shared_ptr<integrations::Panel> panel;
+    if (error.empty()) {
+      panel = std::make_shared<integrations::Panel>(integrations_);
+      panel->ShowLiveSpace(to_hstring(id),
+                           to_hstring(entries_.at(id)->profile_id));
+      if (!valid() || ModalPresented())
+        return;
+      scroller.Content(panel->root());
+    } else {
+      scroller.Content(Caption(error.c_str()));
+    }
+    form_space_ = id;
+    integration_current_ = valid;
+    form_picker_open_ = [panel] { return panel && panel->PickerOpen(); };
+    ShowForm(
+        L"Live Folders", scroller, L"", [] { return false; }, std::nullopt,
+        ContentDialogButton::Close);
+    FinishIntegrationForm(origin, valid, true);
+  }
+
+  void FinishIntegrationForm(const weak_ref<Button>& origin,
+                             const std::function<bool()>& valid,
+                             bool close_only) {
+    if (!valid())
+      return;
+    if (!dialog_) {
+      ResetFormState();
+      return;
+    }
+    const auto xaml = dialog_.XamlRoot();
+    if (xaml)
+      SetFormWidth(std::clamp(xaml.Size().Width - 48.0, 280.0, 520.0));
+    if (close_only)
+      dialog_.CloseButtonText(L"Done");
+    dialog_.Closed(
+        [this, valid, origin, generation = form_generation_](auto&&, auto&&) {
+          if (!valid() || generation != form_generation_)
+            return;
+          root_.DispatcherQueue().TryEnqueue(
+              Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+              [this, valid, origin, generation] {
+                if (!valid() || generation != form_generation_ ||
+                    ModalPresented() || GetForegroundWindow() != owner_)
+                  return;
+                const auto button = origin.get();
+                if (button && button.IsLoaded() && button.IsEnabled() &&
+                    VisibleInTree(button))
+                  button.Focus(FocusState::Programmatic);
+              });
+        });
+  }
+
   MenuFlyout SpaceMenu(const std::string& id,
                        const Button& anchor = nullptr,
                        std::function<bool()> current = {}) {
@@ -1417,14 +2041,14 @@ class SpacesManager {
         [this, life = std::weak_ptr<int>(lifetime_), id,
          binding = std::weak_ptr<int>(menu_binding_),
          column_lifetime = std::weak_ptr<int>(column.menu_lifetime),
-         capabilities = column.capabilities,
+         ticket = column.ticket, capabilities = column.capabilities,
          protected_space = column.protected_space, locked = column.locked,
-         profile = column.profile_id, current = std::move(current)] {
+         profile = column.profile_id, current] {
           if (life.expired() || binding.expired() ||
               column_lifetime.expired() || (current && !current()))
             return false;
           const auto found = entries_.find(id);
-          return found != entries_.end() &&
+          return found != entries_.end() && found->second->ticket == ticket &&
                  found->second->capabilities == capabilities &&
                  found->second->protected_space == protected_space &&
                  found->second->locked == locked &&
@@ -1433,15 +2057,38 @@ class SpacesManager {
     const FrameworkElement source =
         anchor ? anchor.as<FrameworkElement>() : column.header;
     const auto weak_menu = make_weak(menu);
-    const auto make_item = [this, weak_menu, source, eligible](
+    // Native profile assignment and Library entry require the regular
+    // window to own focus again. A menu popup can still own it at Click.
+    const auto pending = std::make_shared<std::function<void()>>();
+    menu.Closed([this, pending, eligible, weak_menu, origin = make_weak(source),
+                 id, ticket = column.ticket](auto&&, auto&&) {
+      auto invoke = std::exchange(*pending, nullptr);
+      if (!invoke || !eligible())
+        return;
+      root_.DispatcherQueue().TryEnqueue(
+          Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+          [this, eligible, weak_menu, origin, id, ticket,
+           invoke = std::move(invoke)] {
+            if (!eligible() || entries_.at(id)->ticket != ticket ||
+                GetForegroundWindow() != owner_ || dialog_ || busy_)
+              return;
+            const auto anchor = origin.get();
+            const auto menu = weak_menu.get();
+            if (anchor && anchor.IsLoaded() && anchor.XamlRoot() &&
+                (!menu || !menu.IsOpen()))
+              DispatchMenuChoice(invoke);
+          });
+    });
+    const auto origin = make_weak(source);
+    const auto make_item = [this, weak_menu, origin, eligible](
                                const wchar_t* title, bool enabled,
                                std::function<void()> invoke) {
       return MenuItem(
           title, enabled,
-          [this, weak_menu, source, eligible, invoke = std::move(invoke)] {
+          [this, weak_menu, origin, eligible, invoke = std::move(invoke)] {
             const auto menu = weak_menu.get();
             if (menu && eligible())
-              MenuChoice(menu, source, invoke);
+              MenuChoice(menu, origin.get(), invoke);
           });
     };
     const auto append = [&](const wchar_t* title, SpacesManagerAction action,
@@ -1465,8 +2112,21 @@ class SpacesManager {
              [this, id] { ProtectionForm(id, false); });
     }
     menu.Items().Append(MenuFlyoutSeparator());
-    append(L"Edit Space…", SpacesManagerAction::kEditSpace,
-           [this, id, anchor] { EditSpace(id, anchor); });
+    const auto edit = [&](const wchar_t* title, SpaceEditor::Entry entry) {
+      append(title, SpacesManagerAction::kEditSpace,
+             [this, id, origin, entry, pending] {
+               // Return focus to the owner before opening a second popup.
+               // The menu's Closed handler revalidates the anchor and ticket.
+               *pending = [this, id, origin, entry] {
+                 if (const auto trigger = origin.get())
+                   EditSpace(id, trigger.try_as<Button>(), entry);
+               };
+             });
+    };
+    edit(L"Change Space Icon…", SpaceEditor::Entry::kIcon);
+    edit(L"Rename Space…", SpaceEditor::Entry::kName);
+    edit(L"Edit Theme Color…", SpaceEditor::Entry::kTheme);
+
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Set Profile");
     profiles.IsEnabled(!column.protected_space);
@@ -1474,13 +2134,16 @@ class SpacesManager {
       ToggleMenuFlyoutItem item;
       item.Text(profile.name);
       item.IsChecked(profile.id == column.profile_id);
-      item.Click([this, id, profile = profile.id, weak_menu, source, eligible](
-                     auto&&, auto&&) {
+      item.Click([this, id, profile = profile.id, weak_menu, origin, eligible,
+                  pending](auto&&, auto&&) {
         const auto menu = weak_menu.get();
-        if (menu && eligible())
-          MenuChoice(menu, source, [this, id, profile] {
+        if (!menu || !eligible() || !MenuCurrent(menu, origin.get()))
+          return;
+        *pending = [this, id, profile] {
+          if (entries_.at(id)->profile_id != profile)
             Send(id, SpacesManagerAction::kAssignProfile, {}, profile);
-          });
+        };
+        menu.Hide();
       });
       profiles.Items().Append(item);
     }
@@ -1489,30 +2152,178 @@ class SpacesManager {
         L"New Profile…", !column.protected_space,
         [this, id] { CreateForm(SpacesManagerAction::kCreateProfile, id); }));
     menu.Items().Append(profiles);
+    const auto open_vpn = std::make_shared<std::function<void()>>();
+    const auto vpn = make_item(L"Space VPN…", false,
+                               [pending, open_vpn] { *pending = *open_vpn; });
+    menu.Items().Append(vpn);
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"New Folder…", SpacesManagerAction::kCreateFolder,
            [this, id] { CreateForm(SpacesManagerAction::kCreateFolder, id); });
+    MenuFlyoutSubItem live;
+    live.Text(L"Live Folders");
+    live.IsEnabled(false);
+    menu.Items().Append(live);
+    menu.Opening([this, id, eligible, live, vpn, open_vpn, pending, make_item,
+                  button = make_weak(anchor ? anchor : column.more)](auto&&,
+                                                                     auto&&) {
+      *open_vpn = {};
+      vpn.IsEnabled(false);
+      live.Items().Clear();
+      live.IsEnabled(false);
+      if (!eligible())
+        return;
+      const auto valid = IntegrationScope(*entries_.at(id));
+      if (!valid() || busy_ || drag_ || ModalPresented())
+        return;
+      *open_vpn = [this, id, button, valid] {
+        if (valid())
+          ShowSpaceVPN(id, button, valid);
+      };
+      vpn.IsEnabled(true);
+      const auto profile = to_hstring(entries_.at(id)->profile_id);
+      auto request = integrations::Action(L"settings");
+      integrations::Put(request, L"space", to_hstring(id));
+      integrations::Put(request, L"profile", profile);
+      integrations::Put(request, L"section", L"live");
+      const auto query = integrations_;
+      const auto data = query(request);
+      if (!eligible() || !valid())
+        return;
+      open_live_menu_ = make_weak(live);
+      live_menu_current_ = valid;
+      live.IsEnabled(true);
+      const integrations::LiveSpace scope{to_hstring(id), profile};
+      if (!data.HasKey(L"error") && !scope.Name(data).empty()) {
+        for (const auto& row : integrations::Rows(data, L"connections")) {
+          const auto action = integrations::Scoped(data, L"addExisting", row);
+          auto service = integrations::Text(row, L"label");
+          if (service.empty())
+            service = integrations::Text(row, L"service");
+          const bool attached = integrations::Flag(row, L"attached");
+          auto item = make_item(
+              service.c_str(), !attached,
+              [this, id, button, valid, action, pending] {
+                *pending = [this, id, button, valid, action] {
+                  if (!valid() || busy_ || drag_ || ModalPresented())
+                    return;
+                  const auto send = integrations_;
+                  const auto result = send(action);
+                  if (valid() && !integrations::Flag(result, L"changed")) {
+                    const auto error = integrations::Text(result, L"error");
+                    ShowLiveFolders(id, button, valid,
+                                    error.empty()
+                                        ? hstring(L"Couldn’t add this folder.")
+                                        : error);
+                  }
+                };
+              });
+          if (attached) {
+            item.Icon(SymbolIcon(Symbol::Accept));
+            Automation::AutomationProperties::SetName(item,
+                                                      service + L", added");
+          }
+          live.Items().Append(item);
+        }
+      }
+      if (live.Items().Size())
+        live.Items().Append(MenuFlyoutSeparator());
+      live.Items().Append(make_item(L"Live Folder Settings…", true,
+                                    [this, id, button, valid, pending] {
+                                      *pending = [this, id, button, valid] {
+                                        ShowLiveFolders(id, button, valid);
+                                      };
+                                    }));
+    });
     menu.Items().Append(MenuFlyoutSeparator());
+    append(L"New Space…", SpacesManagerAction::kCreateSpace,
+           [this, id, pending] { *pending = [this, id] { NewSpace(id); }; });
+    for (const bool left : {true, false}) {
+      menu.Items().Append(
+          make_item(left ? L"Move Space Left" : L"Move Space Right",
+                    (left ? column.left : column.right).IsEnabled(),
+                    [this, id, left, pending] {
+                      *pending = [this, id, left] { MoveColumn(id, left); };
+                    }));
+    }
+    MenuFlyoutSubItem share;
+    share.Text(L"Share Space");
+    const bool can_share =
+        !column.protected_space && !column.locked &&
+        Allowed(column, SpacesManagerAction::kCopySpaceLinks);
+    share.IsEnabled(can_share);
+    for (const auto action : {SpacesManagerAction::kCopySpaceLinks,
+                              SpacesManagerAction::kShareSpaceLinks}) {
+      share.Items().Append(make_item(
+          action == SpacesManagerAction::kCopySpaceLinks ? L"Copy Web Links"
+                                                         : L"Share Web Links…",
+          can_share && Allowed(column, action), [this, id, action, pending] {
+            *pending = [this, id, action] { Send(id, action); };
+          }));
+    }
+    menu.Items().Append(share);
     MenuFlyoutSubItem export_menu;
     export_menu.Text(L"Export “" + column.name + L"” into Folder");
-    export_menu.IsEnabled(Allowed(column, SpacesManagerAction::kExportSpace));
+    bool can_export = false;
     for (const auto& target : ordered_) {
       if (target == id)
         continue;
       const auto& destination = *entries_.at(target);
+      const bool allowed = Allowed(column, SpacesManagerAction::kExportSpace) &&
+                           !destination.locked && destination.ticket;
+      can_export |= allowed;
       export_menu.Items().Append(make_item(
-          destination.name.c_str(), !destination.locked, [this, id, target] {
-            Send(id, SpacesManagerAction::kExportSpace, {}, target);
+          destination.name.c_str(), allowed,
+          [this, id, target, pending, ticket = destination.ticket,
+           life = std::weak_ptr<int>(destination.menu_lifetime)] {
+            *pending = [this, id, target, life, ticket] {
+              const auto found = entries_.find(target);
+              if (!life.expired() && found != entries_.end() &&
+                  found->second->ticket == ticket && !found->second->locked)
+                Send(id, SpacesManagerAction::kExportSpace, {}, target);
+            };
           }));
     }
+    export_menu.IsEnabled(can_export);
     menu.Items().Append(export_menu);
     menu.Items().Append(MenuFlyoutSeparator());
     if (manage_spaces_) {
-      menu.Items().Append(
-          make_item(L"Manage Spaces…", true, [this] { manage_spaces_(); }));
+      menu.Items().Append(make_item(L"Manage Spaces…", true, [this, pending] {
+        *pending = manage_spaces_;
+      }));
       menu.Items().Append(MenuFlyoutSeparator());
     }
-    append(L"Delete Space", SpacesManagerAction::kDeleteSpace);
+    // A context click on the non-focusable card header returns to its
+    // Space Settings button. Sidebar and footer triggers retain their own.
+    append(L"Reset Pinned Tabs in This Space…",
+           SpacesManagerAction::kResetSpacePins,
+           [this, id, ticket = column.ticket, pending, current,
+            button = make_weak(anchor ? anchor : column.more)] {
+             *pending = [this, id, ticket, current, button] {
+               ResetPins(id, ticket, button, current);
+             };
+           });
+    menu.Items().Append(MenuFlyoutSeparator());
+    append(L"Delete Space", SpacesManagerAction::kDeleteSpace,
+           [this, id, pending, ticket = column.ticket] {
+             *pending = [this, id, ticket] {
+               const auto& space = *entries_.at(id);
+               const auto title = L"Delete “" + space.name + L"”?";
+               form_space_ = id;
+               guarded_form_ticket_ = ticket;
+               ShowForm(
+                   title.c_str(),
+                   Caption(L"This closes its tabs and removes its pins, "
+                           L"folders and Space rules. The browsing "
+                           L"profile stays available. This cannot be undone."),
+                   L"Delete",
+                   [this, id, ticket] {
+                     return Send(id, SpacesManagerAction::kDeleteSpace, {}, {},
+                                 {}, {}, SpacesManagerProtectionMethod::kNone,
+                                 ticket);
+                   },
+                   std::nullopt, ContentDialogButton::Close);
+             };
+           });
     return menu;
   }
 
@@ -1548,7 +2359,7 @@ class SpacesManager {
       append(L"Unsplit Tabs", SpacesManagerAction::kDissolveSplit);
       append(L"Close Split View", SpacesManagerAction::kCloseSplit);
       if (source && source.try_as<Button>())
-        AppendWebsiteProfile(menu, source, id, std::nullopt, space);
+        AppendTabActions(menu, source, id, std::nullopt, space);
       return menu;
     }
     if (row.kind == SidebarRowKind::kFolder) {
@@ -1562,11 +2373,6 @@ class SpacesManager {
       append(L"Remove Folder, Keep Pins", SpacesManagerAction::kRemoveFolder);
       return menu;
     }
-    append(L"Copy Link", SpacesManagerAction::kCopyLink);
-    append(L"Share…", SpacesManagerAction::kShare);
-    menu.Items().Append(MenuFlyoutSeparator());
-    append(L"Change Icon…", SpacesManagerAction::kChangeTabIcon,
-           [this, space, id] { IconForm(space, id, false); });
     const auto rename_chosen = std::make_shared<bool>(false);
     append(L"Rename…", SpacesManagerAction::kRenameTab,
            [rename_chosen] { *rename_chosen = true; });
@@ -1588,30 +2394,12 @@ class SpacesManager {
               id, sidebar.controls_[current - sidebar.last_.begin()].button);
       });
     });
-    append(row.muted ? L"Unmute" : L"Mute", SpacesManagerAction::kToggleMute);
-    if (row.pinned) {
-      MenuFlyoutSubItem pinned;
-      pinned.Text(L"Edit Pinned Page");
-      pinned.Items().Append(
-          make_item(L"Replace Pinned URL with Current",
-                    Allowed(row, SpacesManagerAction::kReplacePinnedURL),
-                    [this, space, id] {
-                      Send(space, SpacesManagerAction::kReplacePinnedURL, id);
-                    }));
-      pinned.Items().Append(
-          make_item(L"Edit…", Allowed(row, SpacesManagerAction::kEditPinnedURL),
-                    [this, space, id] {
-                      TextForm(space, id, SpacesManagerAction::kEditPinnedURL,
-                               L"Edit Pinned Page");
-                    }));
-      menu.Items().Append(pinned);
-    }
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"Open in Split View", SpacesManagerAction::kOpenSplit);
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
-    AppendWebsiteProfile(menu, source, id, std::nullopt, space);
+    AppendTabActions(menu, source, id, std::nullopt, space);
     menu.Items().Append(MenuFlyoutSeparator());
     append(row.pinned ? L"Remove Pin" : L"Pin",
            row.pinned ? SpacesManagerAction::kUnpinTab
@@ -1619,45 +2407,142 @@ class SpacesManager {
     return menu;
   }
 
-  void EditSpace(const std::string& id, const Button& anchor = nullptr) {
+  void EditSpace(const std::string& id,
+                 const Button& anchor = nullptr,
+                 SpaceEditor::Entry entry = SpaceEditor::Entry::kName) {
+    if (!editor_ || editor_->presented() || dialog_ || busy_)
+      return;
+    if (editor_->dirty_ && !editor_->SavedSpaceMatches(id) &&
+        !FinishSpaceEdit())
+      return;
     const auto found = entries_.find(id);
-    if (!editor_ || found == entries_.end() ||
+    if (found == entries_.end() || found->second->locked ||
         !Allowed(*found->second, SpacesManagerAction::kEditSpace) ||
         !Send(id, SpacesManagerAction::kEditSpace))
       return;
     auto& column = *found->second;
-    auto style = column.style;
-    style.id = column.id.c_str();
-    style.name = column.name.c_str();
-    style.symbol = column.symbol.c_str();
-    style.tint = column.tint.c_str();
-    editor_->UpdateSaved(style);
-    editor_->Open(anchor ? anchor : column.edit);
+    sidebar_editor_anchor_ = anchor && anchor != column.more
+                                 ? make_weak(anchor)
+                                 : weak_ref<Button>{};
+    Layout(root_.ActualWidth(), root_.ActualHeight());
+    editor_->UpdateSaved(column.style);
+    editor_->Open(anchor ? anchor : column.edit, entry);
+    if (editor_->presented())
+      PaintColumn(column);
+  }
+
+  // A dialog is hosted independently of its sidebar or Manager column.
+  // Retire its contents when the addressed row is no longer published.
+  struct RowFormTarget {
+    std::string space, id, profile;
+    SpacesManagerAction action;
+    bool sidebar;
+    SidebarRowKind kind;
+    std::wstring original;
+    uint64_t ticket;
+  };
+
+  static bool RowFormCurrent(RowFormTarget& target,
+                             std::span<const SpacesManagerColumn> columns) {
+    for (const auto& column : columns) {
+      if (!column.id || target.space != column.id)
+        continue;
+      if (column.locked || (target.sidebar && !column.selected) || !column.rows)
+        return false;
+      for (size_t index = 0; index < column.row_count; ++index) {
+        const auto& row = column.rows[index];
+        if (!row.display.id || target.id != row.display.id)
+          continue;
+        if (!row.ticket || !row.display.profile_id ||
+            target.profile != row.display.profile_id ||
+            target.kind != row.display.kind ||
+            !(row.capabilities & SpacesManagerCapability(target.action)))
+          return false;
+        const wchar_t* value = row.display.title;
+        if (target.action == SpacesManagerAction::kEditPinnedURL)
+          value = row.pinned_url && *row.pinned_url ? row.pinned_url : row.url;
+        else if (target.action == SpacesManagerAction::kChangeTabIcon)
+          value = row.display.icon;
+        if (target.original != (value ? value : L""))
+          return false;
+        // Unrelated workspace changes also rotate all row tickets. Advance
+        // only while the authorized field still has its original value.
+        target.ticket = row.ticket;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool SubmitRowForm(std::wstring_view value) {
+    if (!row_form_ || !row_form_->ticket)
+      return false;
+    const auto target = *row_form_;
+    return Send(target.space, target.action, target.id, {}, value, {},
+                SpacesManagerProtectionMethod::kNone, target.ticket);
   }
 
   void TextForm(const std::string& space,
                 const std::string& id,
                 SpacesManagerAction action,
-                const wchar_t* title) {
-    form_space_ = space;
+                const wchar_t* title,
+                bool sidebar = false) {
     const auto column = entries_.find(space);
     if (dialog_ || column == entries_.end())
       return;
     const auto row = std::ranges::find(column->second->rows, id, &Row::id);
     if (row == column->second->rows.end())
       return;
+    form_space_ = space;
     TextBox input;
-    Name(input, action == SpacesManagerAction::kEditPinnedURL ? L"Name or URL"
-                                                              : L"Name");
-    input.Text(action == SpacesManagerAction::kEditPinnedURL ? row->pinned_url
-                                                             : row->title);
-    ShowForm(title, input, L"Save", [this, space, id, action, input] {
-      const auto text = input.Text();
-      return Send(space, action, id, {}, {text.c_str(), text.size()});
-    });
+    const bool pin = action == SpacesManagerAction::kEditPinnedURL;
+    const auto& original =
+        pin ? (row->pinned_url.empty() ? row->url : row->pinned_url)
+            : row->title;
+    RowFormTarget target{space,   id,        row->profile_id, action,
+                         sidebar, row->kind, original,        row->ticket};
+    Name(input, pin ? L"Saved URL" : L"Name");
+    input.Text(original);
+    WatchFormComposition(input, input);
+    if (pin)
+      input.Header(box_value(L"Saved URL"));
+    ShowForm(
+        title, input, L"Save",
+        [this, input] {
+          const auto text = input.Text();
+          return SubmitRowForm({text.c_str(), text.size()});
+        },
+        std::move(target));
   }
 
-  void IconForm(const std::string& space, const std::string& id, bool folder) {
+  void IconForm(const std::string& space,
+                const std::string& id,
+                bool folder,
+                bool sidebar = false) {
+    if (!folder) {
+      const auto column = entries_.find(space);
+      if (dialog_ || column == entries_.end())
+        return;
+      const auto& rows = column->second->rows;
+      const auto row = std::ranges::find(rows, id, &Row::id);
+      if (row == rows.end())
+        return;
+      form_space_ = space;
+      auto picker = IconPicker::Create(row->icon, L"Use Website Icon");
+      WatchFormComposition(picker->emoji, picker->view);
+      form_picker_open_ = [picker] { return picker->EmojiPopupOpen(); };
+      ShowForm(
+          L"Change Icon", picker->view, L"Save",
+          [this, picker] {
+            const auto text = picker->Value();
+            return SubmitRowForm({text.c_str(), text.size()});
+          },
+          RowFormTarget{space, id, row->profile_id,
+                        SpacesManagerAction::kChangeTabIcon, sidebar, row->kind,
+                        row->icon, row->ticket});
+      return;
+    }
     static constexpr const wchar_t* icons[] = {
         L"📁", L"💻", L"🛠️",  L"📚", L"🌿", L"🏠", L"💼", L"🎨", L"🎮",
         L"🎵", L"⭐️", L"🔖", L"🧪", L"💬", L"📰", L"✈️",  L"🍿", L"🛒"};
@@ -1689,18 +2574,11 @@ class SpacesManager {
     }
     form.Children().Append(grid);
     form.Children().Append(input);
-    if (!folder) {
-      auto reset = style_.MakeButton(L"Use Website Icon");
-      reset.Content(box_value(L"Use Website Icon"));
-      reset.Click([input](auto&&, auto&&) { input.Text(L""); });
-      form.Children().Append(reset);
-    }
-    ShowForm(L"Change Icon", form, L"Save", [this, space, id, folder, input] {
+    WatchFormComposition(input, form);
+    ShowForm(L"Change Icon", form, L"Save", [this, space, id, input] {
       const auto text = input.Text();
-      return Send(space,
-                  folder ? SpacesManagerAction::kChangeFolderIcon
-                         : SpacesManagerAction::kChangeTabIcon,
-                  id, {}, {text.c_str(), text.size()});
+      return Send(space, SpacesManagerAction::kChangeFolderIcon, id, {},
+                  {text.c_str(), text.size()});
     });
   }
 
@@ -1728,14 +2606,35 @@ class SpacesManager {
     resize(resize, dialog_);
   }
 
-  void ShowForm(const wchar_t* title,
-                const FrameworkElement& body,
-                const wchar_t* primary,
-                std::function<bool()> submit) {
+  // A workspace update can hide the native viewport while the modal still
+  // owns input. Reapply normal presentation checks after its popup leaves.
+  void QueueFormLayout(uint64_t generation) {
+    if (!editor_layout_ || !bound())
+      return;
+    root_.DispatcherQueue().TryEnqueue(
+        Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+        [this, generation, life = std::weak_ptr<int>(lifetime_),
+         binding = std::weak_ptr<int>(menu_binding_)] {
+          if (life.expired() || binding.expired() || !bound() || dialog_ ||
+              generation != form_generation_)
+            return;
+          if (const auto layout = editor_layout_)
+            layout();
+        });
+  }
+
+  void ShowForm(
+      const wchar_t* title,
+      const FrameworkElement& body,
+      const wchar_t* primary,
+      std::function<bool()> submit,
+      std::optional<RowFormTarget> target = std::nullopt,
+      ContentDialogButton default_button = ContentDialogButton::Primary) {
     const auto xaml =
         root_.XamlRoot() ? root_.XamlRoot() : locked_root_.XamlRoot();
     if (dialog_ || !xaml)
       return;
+    row_form_ = std::move(target);
     dialog_ = ContentDialog();
     dialog_.XamlRoot(xaml);
     SetFormWidth(350);
@@ -1755,7 +2654,7 @@ class SpacesManager {
     form_body_ = make_weak(body);
     dialog_.CloseButtonText(L"Cancel");
     dialog_.PrimaryButtonText(primary);
-    dialog_.DefaultButton(ContentDialogButton::Primary);
+    dialog_.DefaultButton(default_button);
     RefreshFormValidity();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto request = ++form_generation_;
@@ -1773,7 +2672,7 @@ class SpacesManager {
         return;
       const auto focused =
           Input::FocusManager::GetFocusedElement(current.XamlRoot());
-      if (focused &&
+      if (focused && Within(focused.try_as<DependencyObject>(), current) &&
           (focused.try_as<TextBox>() || focused.try_as<PasswordBox>()))
         return;
       const auto first = [&](auto&& self,
@@ -1799,7 +2698,8 @@ class SpacesManager {
           args.Cancel(true);
           if (life.expired() || request != form_generation_ ||
               dialog.get() != dialog_ || !body.get() ||
-              form_body_.get() != body.get() || busy_ || form_result_busy_)
+              form_body_.get() != body.get() || busy_ || form_composing_ ||
+              form_result_busy_)
             return;
           form_result_busy_ = true;
           RefreshFormInputState();
@@ -1822,24 +2722,65 @@ class SpacesManager {
                 dialog.get() != dialog_ || !body.get() ||
                 form_body_.get() != body.get())
               return;
+            if (integration_current_) {
+              SetStatus(form_error_,
+                        L"Couldn’t save this assignment. Close "
+                        L"and reopen Space VPN to try again.");
+              return;
+            }
             SetStatus(
                 form_error_,
-                hstring(error_.empty()
-                            ? L"The change was not applied. Please try again."
-                            : error_));
+                hstring(
+                    !guarded_form_ticket_ && !error_.empty()
+                        ? error_
+                        : L"The change was not applied. Please try again."));
           }
         });
     dialog_.Closed(
-        [this, life, request, dialog = make_weak(dialog_)](auto&&, auto&&) {
-          if (life.expired() || request != form_generation_ ||
-              dialog.get() != dialog_)
+        [this, life, request, dialog = make_weak(dialog_),
+         binding = std::weak_ptr<int>(menu_binding_)](auto&&, auto&&) {
+          if (life.expired() || binding.expired() ||
+              request != form_generation_ || dialog.get() != dialog_)
             return;
           ResetFormState();
-          if (!life.expired() && request == form_generation_ &&
-              dialog.get() == dialog_)
-            dialog_ = nullptr;
+          if (life.expired() || binding.expired() ||
+              request != form_generation_ || dialog.get() != dialog_)
+            return;
+          dialog_ = nullptr;
+          QueueFormLayout(request);
         });
     dialog_.ShowAsync();
+  }
+
+  void WatchFormComposition(const TextBox& field,
+                            const FrameworkElement& form) {
+    const auto live = [this, life = std::weak_ptr<int>(lifetime_),
+                       body = make_weak(form)] {
+      return !life.expired() && body.get() && form_body_.get() == body.get();
+    };
+    field.TextCompositionStarted([this, live](auto&&, auto&&) {
+      if (live()) {
+        form_composing_ = true;
+        RefreshFormValidity();
+      }
+    });
+    field.TextCompositionEnded([this, live](auto&&, auto&&) {
+      if (live()) {
+        form_composing_ = false;
+        RefreshFormValidity();
+      }
+    });
+  }
+
+  static Expander IconOptions(const wchar_t* title,
+                              const std::shared_ptr<IconPicker>& picker) {
+    Expander expander;
+    Name(expander, title);
+    expander.Header(box_value(title));
+    expander.HorizontalAlignment(HorizontalAlignment::Stretch);
+    expander.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    expander.Content(picker->view);
+    return expander;
   }
 
   void CreateForm(SpacesManagerAction action,
@@ -1847,7 +2788,7 @@ class SpacesManager {
                   const std::string& row = {},
                   uint64_t expected_ticket = 0) {
     const auto found = entries_.find(space);
-    if (dialog_ || found == entries_.end())
+    if (dialog_ || found == entries_.end() || !Allowed(*found->second, action))
       return;
     if (!row.empty()) {
       const auto* source = FindRow(*found->second, row);
@@ -1855,12 +2796,15 @@ class SpacesManager {
           !Allowed(*source, SpacesManagerAction::kMoveTab))
         return;
     }
+    const auto& source = *found->second;
+    guarded_form_ticket_ = source.ticket;
     form_space_ = space;
     StackPanel form;
     form.Spacing(20);
     TextBox name;
     Name(name, L"Name");
     name.PlaceholderText(L"Name");
+    WatchFormComposition(name, form);
     form.Children().Append(name);
     ComboBox profile;
     Name(profile, L"Profile");
@@ -1876,10 +2820,20 @@ class SpacesManager {
                           : source_profile == ids.end()
                               ? 0
                               : static_cast<int>(source_profile - ids.begin()));
-    TextBox icon;
-    Name(icon, L"Profile Icon");
-    icon.PlaceholderText(L"Icon (optional)");
+    std::shared_ptr<IconPicker> icon, space_icon;
+    TextBox profile_name;
+    Name(profile_name, L"Profile name");
+    profile_name.Header(box_value(L"Profile name"));
     CheckBox private_space;
+    creation_target_ = CreationTarget{action,
+                                      source.menu_lifetime,
+                                      source.profile_id,
+                                      source.name,
+                                      source.locked,
+                                      source.protected_space,
+                                      !row.empty(),
+                                      profiles_,
+                                      make_weak(private_space)};
     Name(private_space, L"Private Space");
     private_space.Content(box_value(L"Private Space"));
     StackPanel protection;
@@ -1894,38 +2848,73 @@ class SpacesManager {
     protection.Visibility(Visibility::Collapsed);
     if (action == SpacesManagerAction::kCreateSpace) {
       form.Children().Append(private_space);
+      StackPanel regular;
+      regular.Spacing(12);
+      space_icon =
+          IconPicker::Create(L"circle.fill", L"Use Default", L"circle.fill");
+      Name(space_icon->emoji, L"Space emoji");
+      WatchFormComposition(space_icon->emoji, form);
+      regular.Children().Append(IconOptions(L"Choose Space icon", space_icon));
+      StackPanel extra;
+      extra.Spacing(12);
+      profile.Items().Append(box_value(L"New Profile…"));
       if (ids.empty())
-        form.Children().Append(
-            Caption(L"A new profile will be created because the existing "
-                    L"profiles belong to private Spaces."));
-      else
-        form.Children().Append(profile);
-      form.Children().Append(protection);
-      private_space.Checked([this, life = std::weak_ptr<int>(lifetime_),
-                             profile, protection, method, secret, private_space,
-                             body = make_weak(form)](auto&&, auto&&) {
-        if (life.expired() || form_body_.get() != body.get())
+        profile.SelectedIndex(0);
+      regular.Children().Append(profile);
+      extra.Visibility(ids.empty() ? Visibility::Visible
+                                   : Visibility::Collapsed);
+      WatchFormComposition(profile_name, form);
+      extra.Children().Append(profile_name);
+      icon = IconPicker::Create(L"", L"Use Default");
+      Name(icon->emoji, L"Profile emoji");
+      WatchFormComposition(icon->emoji, form);
+      extra.Children().Append(IconOptions(L"Choose Profile icon", icon));
+      regular.Children().Append(extra);
+      form.Children().Append(regular);
+      profile.SelectionChanged([this, life = std::weak_ptr<int>(lifetime_),
+                                body = make_weak(form), extra,
+                                index = static_cast<int>(ids.size())](
+                                   const auto& sender, auto&&) {
+        if (life.expired() || !body.get() || form_body_.get() != body.get())
           return;
-        profile.Visibility(Visibility::Collapsed);
-        protection.Visibility(Visibility::Visible);
-        if (dialog_) {
-          SetFormWidth(410);
-          dialog_.PrimaryButtonText(L"Create Private Space");
-        }
+        const bool show =
+            sender.template as<ComboBox>().SelectedIndex() == index;
+        extra.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
         RefreshFormValidity();
-        if (!life.expired())
-          QueuePasswordFocus(method, secret, private_space);
       });
+      profile_name.TextChanged([this, life = std::weak_ptr<int>(lifetime_),
+                                body = make_weak(form)](auto&&, auto&&) {
+        if (!life.expired() && body.get() && form_body_.get() == body.get())
+          RefreshFormValidity();
+      });
+      form.Children().Append(protection);
+      private_space.Checked(
+          [this, life = std::weak_ptr<int>(lifetime_), regular, protection,
+           method, secret, body = make_weak(form)](const auto& sender, auto&&) {
+            const auto private_space = sender.template as<CheckBox>();
+            if (life.expired() || !body.get() || form_body_.get() != body.get())
+              return;
+            regular.Visibility(Visibility::Collapsed);
+            protection.Visibility(Visibility::Visible);
+            if (dialog_) {
+              SetFormWidth(410);
+              dialog_.PrimaryButtonText(L"Create Private Space");
+            }
+            RefreshFormValidity();
+            if (!life.expired())
+              QueuePasswordFocus(method, secret, private_space);
+          });
       private_space.Unchecked([this, life = std::weak_ptr<int>(lifetime_),
-                               profile, protection, secret, confirmation, name,
-                               private_space,
-                               body = make_weak(form)](auto&&, auto&&) {
-        if (life.expired() || form_body_.get() != body.get())
+                               regular, protection, secret, confirmation, name,
+                               body = make_weak(form)](const auto& sender,
+                                                       auto&&) {
+        const auto private_space = sender.template as<CheckBox>();
+        if (life.expired() || !body.get() || form_body_.get() != body.get())
           return;
         secret.Password(L"");
         confirmation.Password(L"");
         protection.Visibility(Visibility::Collapsed);
-        profile.Visibility(Visibility::Visible);
+        regular.Visibility(Visibility::Visible);
         if (dialog_) {
           SetFormWidth(350);
           dialog_.PrimaryButtonText(L"Create");
@@ -1962,18 +2951,26 @@ class SpacesManager {
             });
       });
     } else if (action == SpacesManagerAction::kCreateProfile) {
-      form.Children().Append(icon);
+      icon = IconPicker::Create(L"", L"Use Default");
+      WatchFormComposition(icon->emoji, form);
+      form.Children().Append(icon->view);
       form.Children().Append(
           Caption(L"This space’s tabs will reopen in the new profile, with "
                   L"separate cookies and logins."));
     }
+    form_picker_open_ = [profile, method, icon, space_icon] {
+      return profile.IsDropDownOpen() || method.IsDropDownOpen() ||
+             (icon && icon->EmojiPopupOpen()) ||
+             (space_icon && space_icon->EmojiPopupOpen());
+    };
     const auto title = action == SpacesManagerAction::kCreateSpace
                            ? (row.empty() ? L"New Space" : L"Move to New Space")
                        : action == SpacesManagerAction::kCreateFolder
                            ? L"New Folder"
                            : L"New Profile";
     form_valid_ = [this, space, action, name, private_space, method, fallback,
-                   secret, confirmation] {
+                   secret, confirmation, profile, profile_name,
+                   inline_index = static_cast<int>(ids.size())] {
       const auto title = name.Text();
       if (!Send(space, SpacesManagerAction::kValidateName, {}, {},
                 {title.c_str(), title.size()}))
@@ -1981,8 +2978,16 @@ class SpacesManager {
       const bool protect = action == SpacesManagerAction::kCreateSpace &&
                            private_space.IsChecked() &&
                            private_space.IsChecked().Value();
-      if (!protect)
-        return true;
+      if (!protect) {
+        if (action != SpacesManagerAction::kCreateSpace)
+          return true;
+        const int selected = profile.SelectedIndex();
+        if (selected != inline_index)
+          return selected >= 0 && selected < inline_index;
+        const auto value = profile_name.Text();
+        return Send(space, SpacesManagerAction::kValidateName, {}, {},
+                    {value.c_str(), value.size()});
+      }
       if (!StorageReady(space))
         return false;
       if (!CanEnroll(method))
@@ -2003,7 +3008,12 @@ class SpacesManager {
     ShowForm(
         title, form, L"Create",
         [this, space, row, action, name, profile, ids, private_space, method,
-         fallback, secret, confirmation, icon, expected_ticket] {
+         fallback, secret, confirmation, icon, space_icon, profile_name,
+         expected_ticket] {
+          if (!guarded_form_ticket_ || form_space_ != space)
+            return false;
+          const auto ticket =
+              row.empty() ? guarded_form_ticket_ : expected_ticket;
           const auto text = name.Text();
           if (!Send(space, SpacesManagerAction::kValidateName, {}, {},
                     {text.c_str(), text.size()}))
@@ -2013,7 +3023,40 @@ class SpacesManager {
                                private_space.IsChecked().Value();
           if (protect && !CanEnroll(method))
             return false;
-          auto value = protect ? secret.Password() : icon.Text();
+          if (!protect && action == SpacesManagerAction::kCreateSpace) {
+            const int selected = profile.SelectedIndex();
+            if (selected < 0 || static_cast<size_t>(selected) > ids.size())
+              return false;
+            const bool create_profile =
+                static_cast<size_t>(selected) == ids.size();
+            const auto symbol =
+                SpaceEditor::IconValue(*space_icon, first_icon_length_);
+            using namespace Windows::Data::Json;
+            JsonObject draft;
+            draft.SetNamedValue(L"name", JsonValue::CreateStringValue(text));
+            draft.SetNamedValue(
+                L"symbol",
+                JsonValue::CreateStringValue(
+                    symbol.empty() ? hstring(L"circle.fill") : symbol));
+            if (create_profile) {
+              draft.SetNamedValue(L"profileName", JsonValue::CreateStringValue(
+                                                      profile_name.Text()));
+              const auto mark =
+                  SpaceEditor::IconValue(*icon, first_icon_length_);
+              if (!mark.empty())
+                draft.SetNamedValue(L"profileIcon",
+                                    JsonValue::CreateStringValue(mark));
+            }
+            const auto json = draft.Stringify();
+            return Send(space, SpacesManagerAction::kCreateSpaceDraft, row,
+                        create_profile ? "" : ids[selected],
+                        {json.c_str(), json.size()}, {},
+                        SpacesManagerProtectionMethod::kNone, ticket);
+          }
+          auto value = protect ? secret.Password()
+                       : icon
+                           ? SpaceEditor::IconValue(*icon, first_icon_length_)
+                           : hstring{};
           if (protect && ProtectionMode(method, fallback) != 2) {
             const auto confirm = confirmation.Password();
             if (!Send(space, SpacesManagerAction::kValidateSecret, {}, {},
@@ -2034,7 +3077,7 @@ class SpacesManager {
                        : SelectedMethod(method);
           const bool accepted = Send(
               space, action, row, destination, {text.c_str(), text.size()},
-              {value.c_str(), value.size()}, protection_method, expected_ticket,
+              {value.c_str(), value.size()}, protection_method, ticket,
               protection_method == SpacesManagerProtectionMethod::kDeviceOwner
                   ? 2
                   : 1,
@@ -2187,17 +3230,22 @@ class SpacesManager {
                    : L"This password stays bound to this device's hardware.");
       RefreshFormValidity();
     };
-    const auto changed = [this, life, method, secret](auto&&, auto&&) {
-      if (life.expired() || form_method_.get() != method)
+    const auto changed = [this, life, source = make_weak(method),
+                          field = make_weak(secret)](auto&&, auto&&) {
+      const auto method = source.get();
+      const auto secret = field.get();
+      if (life.expired() || !method || !secret || form_method_.get() != method)
         return;
       form_auth_fields_();
-      QueuePasswordFocus(method, secret, method);
+      if (!life.expired() && form_method_.get() == method)
+        QueuePasswordFocus(method, secret, method);
     };
     method.SelectionChanged(changed);
     fallback.Checked(changed);
     fallback.Unchecked(changed);
-    const auto secret_changed = [this, life, method](auto&&, auto&&) {
-      if (!life.expired() && form_method_.get() == method)
+    const auto secret_changed = [this, life, source = make_weak(method)](
+                                    auto&&, auto&&) {
+      if (!life.expired() && source.get() && form_method_.get() == source.get())
         RefreshFormValidity();
     };
     secret.PasswordChanged(secret_changed);
@@ -2511,7 +3559,9 @@ class SpacesManager {
     Windows::Foundation::Point origin;
     weak_ref<Button> button;
     weak_ref<FrameworkElement> source;
-    bool started = false, split = false;
+    bool started = false, split = false, groupable = false;
+    Windows::Foundation::Point grip{};
+    double opacity = 1;
     std::optional<SidebarSpaces::DragFace> face;
     Windows::Foundation::Point point{};
     ScrollEdge edge;
@@ -2593,6 +3643,10 @@ class SpacesManager {
                                args.GetCurrentPoint(root_).Position(),
                                make_weak(button),
                                source};
+                  const auto bounds = Bounds(current);
+                  drag_->grip = {drag_->origin.X - bounds.X,
+                                 drag_->origin.Y - bounds.Y};
+                  drag_->opacity = current.Opacity();
                 })),
             true);
       };
@@ -2813,10 +3867,13 @@ class SpacesManager {
           } else if (!below) {
             if (row.id == drag_->row)
               return {};
-            if (!drag_->split && point.Y > bounds.Y + edge &&
-                point.Y < bottom - edge)
+            if (drag_->groupable && point.Y > bounds.Y + edge &&
+                point.Y < bottom - edge) {
+              if (!column.folder_bound)
+                return {};
               return Drop{id,     "",  row.id, SpacesManagerPlacement::kPins,
                           bounds, true};
+            }
           }
           // A root anchor can be either a loose pin or a folder. Skip
           // displayed children and the retained drag source.
@@ -3036,7 +4093,10 @@ class SpacesManager {
         drag_->face = source_column->second->sidebar->DragVisual(
             *row, row->kind == SidebarRowKind::kEssential);
       }
-      source.Opacity(0.35);
+      drag_->groupable = row->kind == SidebarRowKind::kRegular ||
+                         row->kind == SidebarRowKind::kPin ||
+                         row->kind == SidebarRowKind::kFolderTab;
+      source.Opacity(drag_->opacity * 0.35);
       drag_->started = true;
       drag_layer_.Children().Append(drag_->face->root);
     }
@@ -3048,8 +4108,9 @@ class SpacesManager {
     if (drop_) {
       const auto life = std::weak_ptr<int>(lifetime_);
       const auto serial = drag_->serial;
-      const bool allowed =
-          DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab);
+      const bool allowed = DispatchDrop(
+          *drop_, drop_->group ? SpacesManagerAction::kCheckGroupTabs
+                               : SpacesManagerAction::kCheckMoveTab);
       if (life.expired() || !drag_ || drag_->serial != serial)
         return;
       if (!allowed)
@@ -3077,8 +4138,10 @@ class SpacesManager {
       face.icon.Height(tile ? 24 : 16);
       face.icon_offset.X(tile ? (face.root.Width() - 44) / 2 : 0);
     }
-    Canvas::SetLeft(face.root, point.X - 20);
-    Canvas::SetTop(face.root, point.Y - (tile ? 26 : 18.5));
+    Canvas::SetLeft(face.root, point.X - std::clamp<double>(drag_->grip.X, 0,
+                                                            face.root.Width()));
+    Canvas::SetTop(face.root, point.Y - std::clamp<double>(drag_->grip.Y, 0,
+                                                           face.root.Height()));
     UpdateDragScroll(point);
   }
 
@@ -3126,9 +4189,10 @@ class SpacesManager {
       RestoreDropLayout();
       return;
     }
-    // Group and order can use the same pin as anchor. A previous
-    // insertion placeholder must not survive a switch to the area cue.
-    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder) {
+    // A row-edge cue must not push a pin out from under the pointer.
+    // Reserve space only for broad section targets and the Essential grid.
+    if (drop_->group || drop_->bounds.Height == 2 ||
+        drop_->placement == SpacesManagerPlacement::kFolder) {
       RestoreDropLayout();
       return;
     }
@@ -3226,7 +4290,7 @@ class SpacesManager {
     const auto context = context_;
     const auto request_serial = ++request_serial_;
     if (const auto source = gesture.source.get())
-      source.Opacity(1);
+      source.Opacity(gesture.opacity);
     if (gesture.started) {
       suppressed_space_ = gesture.space;
       suppressed_row_ = gesture.row;
@@ -3251,16 +4315,12 @@ class SpacesManager {
           });
     // Native may synchronously publish or ask for a cross-profile unload.
     // Everything after this call belongs to the captured request, not this UI.
-    if (destination && destination->group) {
-      GroupForm(gesture.space, gesture.row, gesture.ticket, destination->space,
-                destination->anchor);
-      return;
-    }
     if (destination && callback && context) {
       SpacesManagerRequest request{};
       request.ticket = gesture.ticket;
       request.request = request_serial;
-      request.action = SpacesManagerAction::kMoveTab;
+      request.action = destination->group ? SpacesManagerAction::kGroupTabs
+                                          : SpacesManagerAction::kMoveTab;
       request.source_space = gesture.space.c_str();
       request.row = gesture.row.c_str();
       request.destination_space = destination->space.c_str();
@@ -3269,60 +4329,73 @@ class SpacesManager {
       request.placement = destination->placement;
       const auto scope = std::make_shared<uint64_t>(request.request);
       dispatch_scope_ = scope;
-      callback(context, request);
+      if (destination->group) {
+        const auto column = entries_.find(destination->space);
+        if (column == entries_.end() || column->second->locked)
+          return;
+        PendingGroup group{
+            request_serial, destination->space, destination->anchor, {}};
+        for (const auto& row : column->second->rows) {
+          if (row.kind == SidebarRowKind::kFolder)
+            group.previous_folders.push_back(row.id);
+        }
+        pending_group_ = std::move(group);
+      }
+      const auto life = std::weak_ptr<int>(lifetime_);
+      if (!callback(context, request) && !life.expired() && pending_group_ &&
+          pending_group_->request == request_serial)
+        pending_group_.reset();
     }
   }
 
-  void GroupForm(const std::string& space,
-                 const std::string& row,
-                 uint64_t ticket,
-                 const std::string& destination,
-                 const std::string& anchor) {
-    if (dialog_)
+  struct PendingGroup {
+    uint64_t request;
+    std::string space, anchor;
+    std::vector<std::string> previous_folders;
+  };
+
+  void CancelGroupFocus() {
+    pending_group_.reset();
+    ++group_generation_;
+  }
+
+  void CompleteGroup(const SpacesManagerResult& result) {
+    if (!pending_group_ || result.request != pending_group_->request ||
+        result.busy)
       return;
-    form_space_ = space;
-    TextBox name;
-    Name(name, L"Folder name");
-    name.PlaceholderText(L"Folder name");
-    form_valid_ = [this, space, name] {
-      const auto text = name.Text();
-      return Send(space, SpacesManagerAction::kValidateName, {}, {},
-                  {text.c_str(), text.size()});
-    };
-    name.TextChanged([this, life = std::weak_ptr<int>(lifetime_),
-                      body = make_weak(name)](auto&&, auto&&) {
-      if (!life.expired() && form_body_.get() == body.get())
-        RefreshFormValidity();
-    });
-    ShowForm(L"New Folder", name, L"Create",
-             [this, space, row, ticket, destination, anchor, name] {
-               const auto current = entries_.find(space);
-               if (current == entries_.end())
-                 return false;
-               const auto source = FindRow(*current->second, row);
-               const auto text = name.Text();
-               if (!source || source->ticket != ticket ||
-                   !Send(space, SpacesManagerAction::kValidateName, {}, {},
-                         {text.c_str(), text.size()}))
-                 return false;
-               SpacesManagerRequest request{};
-               request.ticket = ticket;
-               request.request = ++request_serial_;
-               active_request_ = request.request;
-               request.action = SpacesManagerAction::kGroupTabs;
-               request.source_space = space.c_str();
-               request.row = row.c_str();
-               request.destination_space = destination.c_str();
-               request.folder = "";
-               request.anchor = anchor.c_str();
-               request.placement = SpacesManagerPlacement::kPins;
-               request.text = text.c_str();
-               request.text_count = text.size();
-               return action_(context_, request);
-             });
+    const auto group = std::exchange(pending_group_, std::nullopt);
+    const auto found = entries_.find(group->space);
+    if (!result.succeeded || found == entries_.end() || found->second->locked)
+      return;
+    // A cross-profile move may replace the source ID. The original
+    // destination pin must now belong to a newly created folder, never an
+    // existing folder that acquired the pin before this result arrived.
+    const auto& rows = found->second->rows;
+    const auto pin = std::ranges::find(rows, group->anchor, &Row::id);
+    if (pin == rows.end() || pin->kind != SidebarRowKind::kFolderTab ||
+        pin->folder.empty() ||
+        std::ranges::find(group->previous_folders, pin->folder) !=
+            group->previous_folders.end())
+      return;
+    // Defer the live folder query until native publication has unwound.
+    root_.DispatcherQueue().TryEnqueue(
+        [this, life = std::weak_ptr<int>(lifetime_), group,
+         ticket = found->second->ticket, generation = group_generation_] {
+          if (life.expired() || generation != group_generation_ || !bound() ||
+              drag_ || dialog_ || (editor_ && editor_->presented()) ||
+              GetForegroundWindow() != owner_ || !root_.IsLoaded() ||
+              root_.Visibility() != Visibility::Visible)
+            return;
+          const auto column = entries_.find(group->space);
+          if (column == entries_.end() || column->second->ticket != ticket ||
+              column->second->locked || !column->second->folder_bound)
+            return;
+          column->second->sidebar->RenameGroup(group->anchor, {});
+        });
   }
 
   void ResetFormState() {
+    row_form_.reset();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto request = std::exchange(active_request_, 0);
     const auto space = std::exchange(form_space_, {});
@@ -3334,6 +4407,11 @@ class SpacesManager {
     const auto secrets = std::exchange(form_secrets_, {});
     const auto controls = std::exchange(form_control_state_, {});
     form_valid_ = {};
+    form_picker_open_ = {};
+    form_composing_ = false;
+    guarded_form_ticket_ = 0;
+    integration_current_ = {};
+    creation_target_.reset();
     form_auth_fields_ = {};
     form_body_ = {};
     form_method_ = {};
@@ -3396,7 +4474,8 @@ class SpacesManager {
 
   void RefreshFormValidity() {
     if (dialog_)
-      dialog_.IsPrimaryButtonEnabled(!busy_ && !form_result_busy_ &&
+      dialog_.IsPrimaryButtonEnabled(!busy_ && !form_composing_ &&
+                                     !form_result_busy_ &&
                                      (!form_valid_ || form_valid_()));
   }
 
@@ -3642,6 +4721,7 @@ class SpacesManager {
   std::function<void()> manage_spaces_;
   std::function<void()> editor_layout_;
   Grid root_, locked_root_;
+  Grid editor_host_{nullptr};
   XamlRoot::Changed_revoker folder_resize_;
   StackPanel lock_body_;
   TextBlock lock_title_, lock_error_;
@@ -3666,19 +4746,39 @@ class SpacesManager {
   bool submitting_form_ = false;
   std::weak_ptr<uint64_t> dispatch_scope_;
   bool chosen_menu_scope_ = false;
-  std::function<bool()> form_valid_;
+  integrations::Query integrations_;
+  std::shared_ptr<int> integration_binding_;
+  std::function<bool()> integration_current_, live_menu_current_;
+  weak_ref<MenuFlyoutSubItem> open_live_menu_;
+  std::function<bool()> form_valid_, form_picker_open_;
   std::function<void()> form_auth_fields_;
   weak_ref<ComboBox> form_method_;
   weak_ref<FrameworkElement> form_body_;
   std::vector<std::pair<weak_ref<Control>, bool>> form_control_state_;
   bool form_result_busy_ = false, lock_result_busy_ = false,
        form_inputs_blocked_ = false;
+  uint64_t guarded_form_ticket_ = 0;
+  std::optional<CreationTarget> creation_target_;
+  bool form_composing_ = false;
   bool lock_storage_sealing_ = false;
   std::string form_space_;
+  std::optional<RowFormTarget> row_form_;
+  weak_ref<Button> sidebar_editor_anchor_;
+  Windows::UI::Color editor_surface_ =
+      Windows::UI::ViewManagement::UISettings().GetColorValue(
+          Windows::UI::ViewManagement::UIColorType::Background);
+  double editor_sidebar_ = 0;
+  bool editor_left_ = true;
+  ElementTheme editor_theme_ = ElementTheme::Default;
+  SpaceEditor::FirstIconLength first_icon_length_;
+  bool editor_contrast_ = false;
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;
   std::optional<ColumnMove> pending_order_;
+  std::optional<PendingPinReset> pending_pin_reset_;
+  std::optional<PendingGroup> pending_group_;
+  uint64_t group_generation_ = 0;
   std::vector<Profile> profiles_;
   std::vector<std::string> owned_target_ids_;
   bool busy_ = false;

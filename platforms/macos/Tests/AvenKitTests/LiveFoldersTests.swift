@@ -299,6 +299,64 @@ final class LiveFoldersTests: XCTestCase {
     }
 
     @MainActor
+    func testEditingAWebsiteConnectionUsesOnlyTheCurrentIdentityForThatSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let profile = store.space.profileID, space = store.space.id
+        let client = LiveFolders(store: store, credentials: TestLiveFolderKeys())
+        defer { client.stop() }
+        let first = String(repeating: "a", count: 64), second = String(repeating: "b", count: 64)
+        var source = LiveFolderSource(service: .gitlab, site: URL(string: "https://first.example.test"))
+        source.sessionURL = source.site
+        source.paused = true
+        source.sessionIdentity = first
+        _ = try XCTUnwrap(store.applyWorkspace { $0.configureLiveFolder(source, inSpace: space) })
+        @MainActor func saved() throws -> LiveFolderSource {
+            try XCTUnwrap(store.profilePreferences(profile).liveFolderSources.first)
+        }
+        @MainActor func observe(_ identity: String) throws {
+            let current = try saved()
+            XCTAssertTrue(
+                store.applyWorkspace {
+                    $0.publishLiveItems(
+                        [], removed: [], identity: identity, source: current, profile: profile, open: [])
+                })
+        }
+
+        var draft = try saved()
+        draft.includeAuthored = false
+        try observe(second)
+        try await client.configure(draft, spaceID: space, secret: "", user: "")
+        XCTAssertEqual(try saved().sessionIdentity, second)
+        XCTAssertEqual(store.space.folders.first?.live?.sessionIdentity, second)
+        XCTAssertFalse(try saved().includeAuthored)
+        do {
+            try await client.configure(draft, spaceID: space, secret: "", user: "")
+            XCTFail("Accepted an outdated connection revision")
+        } catch LiveFolderAPIError.invalid {}
+
+        draft = try saved()
+        XCTAssertTrue(store.applyWorkspace { $0.clearLiveAccount(draft, profile: profile, open: []) })
+        try await client.configure(draft, spaceID: space, secret: "", user: "")
+        XCTAssertNil(try saved().sessionIdentity)
+
+        try observe(first)
+        draft = try saved()
+        draft.site = URL(string: "https://second.example.test")
+        draft.sessionURL = draft.site
+        try await client.configure(draft, spaceID: space, secret: "", user: "")
+        XCTAssertNil(try saved().sessionIdentity)
+
+        try observe(second)
+        draft = try saved()
+        draft.sessionURL = nil
+        try await client.configure(draft, spaceID: space, secret: "fixture-token", user: "")
+        XCTAssertNil(try saved().sessionIdentity)
+        XCTAssertNil(store.space.folders.first?.live?.sessionIdentity)
+    }
+
+    @MainActor
     func testChangingAProfileConnectionsServerRequiresANewTokenBeforeAnyWrite() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))

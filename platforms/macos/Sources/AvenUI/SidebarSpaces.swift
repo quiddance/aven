@@ -76,7 +76,10 @@ struct SidebarSpaces<Pane: View>: View {
                         && swipeSession.swipe == nil && swipeSession.nativeDestination == nil
                     pane(space)
                         .frame(width: width, height: geometry.size.height)
-                        .background(SpacePaneMarker(id: space.id, single: slide == nil && swipeSession.swipe == nil))
+                        .backgroundPreferenceValue(TabRowsMoving.self) { moving in
+                            // Never reuse a frozen frame of a departing tab on a later Space switch.
+                            SpacePaneMarker(id: space.id, single: !moving && slide == nil && swipeSession.swipe == nil)
+                        }
                         .allowsHitTesting(interactive)
                         .accessibilityHidden(!selected)
                         .environment(\.sidebarDropEnabled, dropEnabled && interactive)

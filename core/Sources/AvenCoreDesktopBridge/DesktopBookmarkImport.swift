@@ -4,7 +4,7 @@ import Foundation
 final class DesktopBookmarkImport {
     let bookmarks: BookmarkImport
     private weak var owner: DesktopWorkspace?
-    private var reviewed: AvenSpace?
+    private var reviewed: (space: AvenSpace, profileName: String)?
     private var finished = false
 
     init(_ bookmarks: BookmarkImport) {
@@ -27,21 +27,23 @@ final class DesktopBookmarkImport {
 
     func review(in workspace: DesktopWorkspace, space id: UUID, profile: UUID) throws -> BookmarkImport.Summary {
         reviewed = nil
-        guard !finished, let space = Self.destinations(in: workspace).first(where: { $0.0.id == id })?.0,
+        guard !finished, let (space, destination) = Self.destinations(in: workspace).first(where: { $0.0.id == id }),
             space.profileID == profile
         else { throw WorkspaceStatus.invalid }
         owner = workspace
-        reviewed = space
+        reviewed = (space, destination.name)
         return bookmarks.preview(in: space)
     }
 
     func save(in workspace: DesktopWorkspace, space id: UUID, profile: UUID) throws -> BookmarkImport.Summary {
-        guard !finished, owner === workspace, !workspace.visiting, let expected = reviewed,
+        guard !finished, owner === workspace, !workspace.visiting, let (expected, profileName) = reviewed,
             expected.id == id, expected.profileID == profile, Self.available(expected, in: workspace)
         else { throw WorkspaceStatus.invalid }
         reviewed = nil
         let summary = try workspace.mutate { state in
-            guard let index = state.spaceIndex(id), state.canUseProfile(profile, inSpace: id) else {
+            guard let index = state.spaceIndex(id), state.canUseProfile(profile, inSpace: id),
+                state.profiles.contains(where: { $0.id == profile && $0.name == profileName })
+            else {
                 throw WorkspaceStatus.invalid
             }
             let space = state.spaces[index]

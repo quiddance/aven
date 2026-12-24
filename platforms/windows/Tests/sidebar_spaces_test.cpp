@@ -3122,6 +3122,8 @@ struct SidebarSpacesTest {
     for (size_t i : {size_t{1}, size_t{2}, size_t{4}, size_t{5}})
       Check(sidebar.Draggable(sidebar.last_[i]),
             "A qualified same-Space tab kind cannot drag");
+    Check(!sidebar.Draggable(sidebar.last_[3]),
+          "A folder header was admitted as a moving tab");
     auto unavailable = sidebar.last_[1];
     unavailable.profile_id.clear();
     Check(!sidebar.Draggable(unavailable),
@@ -3271,10 +3273,17 @@ struct SidebarSpacesTest {
     cue.anchor = "folder-a";
     Check(!sidebar.DragCueChangesPlacement(cue),
           "An unchanged first folder child still shows a cue");
+    sidebar.drag_->batch_epoch = 1;
+    Check(sidebar.DragCueChangesPlacement(cue),
+          "The grabbed member suppressed a mixed batch cue");
+    sidebar.drag_->batch_epoch = 0;
     sidebar.drag_->id = "pin-a";
-    cue.operation = PinnedTabPlacement::kPins;
+    cue.operation = PinnedTabPlacement::kBeforeFolder;
     Check(!sidebar.DragCueChangesPlacement(cue),
-          "Following folder blocks changed the last loose Pin append cue");
+          "A pin already beside its folder gained a cue");
+    cue.operation = PinnedTabPlacement::kPins;
+    Check(sidebar.DragCueChangesPlacement(cue),
+          "Appending after the last folder was mistaken for a no-op");
     cue.operation = PinnedTabPlacement::kTabs;
     Check(sidebar.DragCueChangesPlacement(cue),
           "A real Pin-to-Tabs transfer was mistaken for a no-op");
@@ -3522,10 +3531,9 @@ struct SidebarSpacesTest {
                                                  slot_index) &&
                 sidebar.rows_.Children().IndexOf(sidebar.controls_[1].button,
                                                  folder_index) &&
-                slot_index < folder_index &&
+                slot_index > folder_index + 1 &&
                 sidebar.last_.size() == std::size(folder_only),
-            "Root-Pins append region is missing, follows folders or changes "
-            "model rows");
+            "Root-Pins append region must follow the whole folder block");
       // Give the real ScrollViewer an extent without resizing its outer owner.
       sidebar.list_content_.MinHeight(800);
       sidebar.Root().UpdateLayout();
@@ -3604,7 +3612,7 @@ struct SidebarSpacesTest {
                 root_pin->operation == PinnedTabPlacement::kPins &&
                 root_pin->ticket == 90 && root_pin->bounds.Height == 2 &&
                 root_pin->bounds.Y == end.Y + end.Height / 2 - 1,
-            "The actual pre-folder root-Pins end region lost its semantic "
+            "The actual post-folder root-Pins end region lost its semantic "
             "insertion target");
       const auto folder = sidebar.RowBounds(sidebar.controls_[1].button);
       const auto folder_drop = sidebar.ResolveDrop(
@@ -3742,11 +3750,12 @@ struct SidebarSpacesTest {
                 sidebar.TabClickBlocked("ordinary-a"),
             "Busy layout did not retain only the latest real-point request");
       sidebar.drag_->released = true;
-      sidebar.ProcessDragInput({{50, 60}, true});
+      sidebar.ProcessDragInput({{50, 60}, true, true});
       sidebar.ProcessDragInput({{70, 80}, false});
-      sidebar.RememberDragInput({90, 100}, true);
+      sidebar.RememberDragInput({{90, 100}, true, false});
       Check(sidebar.drag_->pending_input &&
                 sidebar.drag_->pending_input->release &&
+                sidebar.drag_->pending_input->alt &&
                 sidebar.drag_->pending_input->point.X == 50 &&
                 sidebar.drag_->pending_input->point.Y == 60 &&
                 sidebar.drag_->generation == 71 && sidebar.drag_->serial == 9 &&
@@ -3877,6 +3886,16 @@ struct SidebarSpacesTest {
                 {},   {},   {}, false,
                 true, true, 95, PinnedTabPlacement::kEssentials};
         sidebar.PreviewEssentials(destination);
+        for (size_t index = 0; count < 12 && index < count; ++index) {
+          const auto& shifts = sidebar.drag_->shifted;
+          const auto shifted =
+              std::ranges::find(shifts, sidebar.controls_[index + 1].root,
+                                &SidebarSpaces::DragShift::element);
+          Check(
+              shifted != shifts.end() &&
+                  shifted->delay == std::min(140, static_cast<int>(index) * 20),
+              "An Essential follower lost its capped stagger");
+        }
         const size_t total = count == 12 ? 12 : count + 1;
         const size_t columns = std::min(total, size_t{4});
         const float height =
@@ -3910,6 +3929,27 @@ struct SidebarSpacesTest {
                                  8))) < 0.1 &&
                   destination->bounds.Y == grid.Y + slot / columns * 60,
               "The next Essential did not reserve the expected column/row");
+        if (count == 4 || count == 8) {
+          const auto check_shift = [&](float expected) {
+            for (const auto& element :
+                 {heading_element,
+                  sidebar.list_viewport_.as<FrameworkElement>()}) {
+              const auto& shifts = sidebar.drag_->shifted;
+              const auto shift = std::ranges::find(
+                  shifts, element, &SidebarSpaces::DragShift::element);
+              Check(shift != shifts.end() && shift->layout_shift_y == expected,
+                    "The heading and list lost their shared grid offset");
+            }
+          };
+          check_shift(60);
+          std::optional<SidebarSpaces::DropIntent> outside;
+          sidebar.PreviewEssentials(outside);
+          check_shift(0);
+          sidebar.PreviewEssentials(destination);
+          check_shift(60);
+          if (count == 8)
+            sidebar.CancelDrag();
+        }
         sidebar.EndDrag(count != 4 && count != 12);
         if (count == 11)
           sidebar.StopReturningMotion();
@@ -3950,7 +3990,26 @@ struct SidebarSpacesTest {
       peek.SetLibraryAvailable(true);
       const DownloadDisplay transfer{
           17, L"fixture.bin", L"Downloading", 0.5, true, true, false, true};
+      peek.Update(std::span(&transfer, 1), 13, -1);
+      RecentDownloads activity;
+      activity.all_paused = true;
+      peek.Recent(activity);
+      Check(
+          !peek.progress_ring_.IsIndeterminate() &&
+              peek.controls_[0].status.Text() ==
+                  L"Downloading · 13 transfers" &&
+              peek.indicator_icon_.Glyph() == icons::FontGlyph(L"pause.fill") &&
+              Automation::AutomationProperties::GetName(peek.Control()) ==
+                  L"Downloads, 13 in progress" &&
+              Automation::AutomationProperties::GetItemStatus(peek.Control()) ==
+                  L"All paused, Progress unknown",
+          "Unknown all-paused activity must remain legible without spinning");
+      activity.all_paused = false;
+      peek.Recent(activity);
       peek.Update(std::span(&transfer, 1), 1, 0.5);
+      Check(Automation::AutomationProperties::GetItemStatus(peek.Control()) ==
+                L"50 percent",
+            "Downloads lost its accessible progress status");
       Check(!ToolTipService::GetToolTip(peek.Control()) &&
                 Automation::AutomationProperties::GetName(peek.Control()) ==
                     L"Downloads, 1 in progress",
@@ -4048,6 +4107,8 @@ struct SidebarSpacesTest {
                 Input::FocusManager::GetFocusedElement(peek_host.XamlRoot()) ==
                     original_focus,
             "Inline Downloads lost rows, footer clearance or original focus");
+      Check(!peek.DismissFocusedHover() && peek.IsOpen(),
+            "Hover stole Escape from the original text field");
       peek.Close();
       const auto masked = [](const UIElement& element) {
         const auto control = element.try_as<Control>();
@@ -4142,6 +4203,67 @@ struct SidebarSpacesTest {
                 std::abs(private_backdrop_bottom.Y -
                          geometry_host.ActualHeight()) < 0.01,
             "Private Downloads moved the footer or left a bottom-edge gap");
+      const DownloadDisplay completed{
+          21, L"recent.txt", L"Completed", 1, false, false, false, false};
+      peek.Update(std::span(&completed, 1), 0, -1);
+      const RecentDownload recent{21, 1000, "example.test", true, false};
+      RecentDownloads snapshot;
+      snapshot.rows = &recent;
+      snapshot.count = 1;
+      peek.Recent(snapshot);
+      const auto recent_button = peek.controls_[0].open;
+      RecentDownloads reply;
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.token = 21;
+      reply.ticket = peek.Recent(reply);
+      Check(reply.ticket && !recent_button.IsEnabled() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"recent.txt" &&
+                std::wstring_view(peek.controls_[0].status.Text())
+                    .ends_with(L"example.test"),
+            "Unchecked completion offered Open or lost the source");
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(recent_button.IsEnabled() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"Open recent.txt",
+            "Eligible completion did not expose Open");
+      peek_host.UpdateLayout();
+      Check(recent_button.Focus(FocusState::Keyboard) &&
+                peek.DismissFocusedHover() && !peek.IsOpen() &&
+                Input::FocusManager::GetFocusedElement(peek_host.XamlRoot()) ==
+                    peek.Control() &&
+                !peek.DismissFocusedHover(),
+            "Downloads Escape did not return focus to its footer button");
+      peek.ShowHover();
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.identity = nullptr;
+      reply.ticket = peek.Recent(reply);
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(recent_button.IsEnabled(),
+            "Reopened Downloads failed to restore verified Open");
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.identity = "replacement";
+      Check(!peek.Recent(reply),
+            "A different file identity passed the Open check");
+      reply.event = RecentDownloads::Event::kMissing;
+      peek.Recent(reply);
+      Check(!recent_button.IsEnabled() && !recent_button.IsTabStop() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"recent.txt" &&
+                Automation::AutomationProperties::GetItemStatus(
+                    recent_button) == L"File missing",
+            "Missing file retained its Open action");
+      peek.Close();
+      peek.ShowHover();
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(!recent_button.IsEnabled(),
+            "A retired observation enabled Open on a new presentation");
       peek.Close();
       PumpUntil(
           [&] {
@@ -5033,6 +5155,7 @@ struct SidebarSpacesTest {
     second.id = "55555555-5555-5555-5555-555555555555";
     second.title = L"Avenue Two";
     second.url = L"https://second.test/";
+    header.flags |= kPinnedFolderCollapsed;
     auto nonempty = std::make_shared<FolderPreview::Snapshot>();
     nonempty->Append(header);
     nonempty->Append(row);
@@ -5048,13 +5171,32 @@ struct SidebarSpacesTest {
                   std::vector<UIElement>{first_button, second_button}) ==
                   first_button,
           "A retained filtered member loses its focus target");
+    const FolderPreview::Drop candidate_drop{member, second.id, 17, true,
+                                             false};
+    Check(!preview.CheckDrop(candidate_drop, false),
+          "Missing preview placement binding accepted a drop");
+    preview.prepare_drop_ = [](void*, HWND, uint64_t token, const char*,
+                               const char*, uint64_t ticket, bool incoming,
+                               bool after, bool prepare) -> uint64_t {
+      return (token == 12 || token == 13) && ticket == 17 && incoming &&
+             !after && !prepare;
+    };
+    Check(preview.CheckDrop(candidate_drop, false),
+          "Current visible insertion edge rejected");
+    nonempty->rows.front().flags |= kPinnedFolderManaged;
+    Check(!preview.CheckDrop(candidate_drop, false),
+          "Managed preview accepted a manual drop");
+    nonempty->rows.front().flags &= ~kPinnedFolderManaged;
+    preview.shown_drop_ = candidate_drop;
     const auto old_offset = preview.list_.VerticalOffset();
     auto hidden = row;
     hidden.title = L"Other";
     hidden.return_url = L"https://home.test/";
     hidden.flags &= ~kPinnedFolderSelectAvailable;
     const PinnedFolderRow filtered[] = {header, hidden, second};
-    Check(preview.Refresh(12, 13, filtered) && preview.matches_.size() == 1 &&
+    Check(preview.Refresh(12, 13, filtered) && !preview.shown_drop_ &&
+              !preview.CheckDrop(candidate_drop, false) &&
+              preview.matches_.size() == 1 &&
               preview.matches_[0] == second.id &&
               preview.rows_.Children().Size() == 1 &&
               preview.rows_.Children().GetAt(0) == second_button &&
@@ -5695,7 +5837,9 @@ struct SidebarSpacesTest {
       column.profile_count = 1;
       column.selected = rows[index].selected;
       column.ticket = 101 + index;
+      column.can_move_left = index > 0;
       column.capabilities =
+          SpacesManagerCapability(SpacesManagerAction::kMoveSpaceLeft) |
           SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
     }
     const auto publish = [&] {
@@ -5849,7 +5993,14 @@ struct SidebarSpacesTest {
                 picker.controls_[0].button == first &&
                 picker.controls_[1].button == second,
             "An unrelated publication retired the footer menu or buttons");
-      invoke(menu, L"Delete Space");
+      invoke(menu, L"Move Space Left");
+      Check(!target.actions && !target.selections,
+            "A retained footer menu dispatched with a replacement ticket");
+      Check(picker.OpenSpaceSettings("second", second),
+            "Fresh menu could not address the inactive Space");
+      invoke(picker.settings_menu_, L"Move Space Left");
+      PumpUntil([&] { return target.actions == 1; },
+                "Inactive footer move did not dispatch after dismissal");
       Check(target.actions == 1 && target.action_space == "second" &&
                 target.ticket == columns[1].ticket && target.selections == 0 &&
                 menu_current(),
@@ -5942,19 +6093,29 @@ struct SidebarSpacesTest {
             "Retained footer menu accepted changed Space protection");
       Check(picker.OpenSpaceSettings("second", current_button),
             "Locked footer target could not open its existing menu");
-      bool unlock = false, disabled_edit = false, disabled_profile = false;
+      bool unlock = false, extra_action = false, disabled_profile = false;
+      int disabled_shortcuts = 0;
       for (const auto& item : picker.settings_menu_.Items()) {
         if (const auto action = item.try_as<MenuFlyoutItem>()) {
           if (action.Text() == L"Unlock Private Space…")
             unlock = action.IsEnabled();
-          if (action.Text() == L"Edit Space…")
-            disabled_edit = !action.IsEnabled();
+          if ((action.Text() == L"Move Space Left" ||
+               action.Text() == L"Move Space Right" ||
+               action.Text() == L"Delete Space") &&
+              action.IsEnabled())
+            extra_action = true;
+          if ((action.Text() == L"Rename Space…" ||
+               action.Text() == L"Change Space Icon…" ||
+               action.Text() == L"Edit Theme Color…") &&
+              !action.IsEnabled())
+            ++disabled_shortcuts;
         } else if (const auto submenu = item.try_as<MenuFlyoutSubItem>();
                    submenu && submenu.Text() == L"Set Profile") {
           disabled_profile = !submenu.IsEnabled();
         }
       }
-      Check(unlock && disabled_edit && disabled_profile,
+      Check(unlock && !extra_action && disabled_profile &&
+                disabled_shortcuts == 3,
             "Footer menu changed locked/protected manager capabilities");
       columns[1].protected_space = columns[1].locked = false;
       columns[1].capabilities =
@@ -5974,6 +6135,8 @@ struct SidebarSpacesTest {
                 });
           },
           "Footer menu did not close before editor layout check");
+      const Windows::UI::Color dark_surface{255, 35, 39, 46};
+      manager.ApplyTheme(dark_surface, ElementTheme::Dark);
       manager.Bind(
           hwnd, &target, action,
           [](void*, uint64_t, const SpaceStyleDisplay&) { return true; },
@@ -5988,21 +6151,48 @@ struct SidebarSpacesTest {
                         popup.Child().template try_as<ToolTip>());
                   });
           });
+      const auto editor_panel =
+          manager.editor_->Root().Children().GetAt(1).as<Border>();
+      const auto check_editor_surface = [&](Windows::UI::Color surface,
+                                            ElementTheme theme) {
+        const auto background =
+            editor_panel.Background().try_as<SolidColorBrush>();
+        const bool contrast =
+            Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+        Check(background && background.Color() == surface &&
+                  editor_panel.RequestedTheme() ==
+                      (contrast ? ElementTheme::Default : theme),
+              "Space editor lost its opaque window surface or theme");
+      };
+      check_editor_surface(dark_surface, ElementTheme::Dark);
       columns[1].capabilities |=
           SpacesManagerCapability(SpacesManagerAction::kEditSpace);
       publish();
       manager.Layout(host.ActualWidth(), host.ActualHeight());
       manager.EditSpace("second", current_button);
-      Check(manager.editor_ && manager.editor_->presented() &&
-                editor_notifications->empty(),
-            "Footer target editor did not open without changing page layout");
+      Check(manager.SidebarEditorPresented() &&
+                *editor_notifications == std::vector<bool>({true}),
+            "Footer editor did not notify its sidebar on open");
+      const Windows::UI::Color light_surface{255, 248, 249, 252};
+      manager.ApplyTheme(light_surface, ElementTheme::Light);
+      check_editor_surface(light_surface, ElementTheme::Light);
       Check(manager.DismissModal(), "Footer target editor did not dismiss");
-      Check(*editor_notifications == std::vector<bool>({false}) &&
-                editor_popup_closed && !manager.editor_->presented(),
+      Check(*editor_notifications == std::vector<bool>({true, false}) &&
+                editor_popup_closed && !manager.SidebarEditorPresented() &&
+                !manager.editor_->presented(),
             "Manager editor did not refresh layout after its popup closed");
       manager.EditSpace("second", current_button);
+      Check(manager.Update(std::span(columns, 1), {}, {}, {}, L"") &&
+                !manager.editor_->presented() &&
+                !manager.editor_->SavedSpaceMatches("second") &&
+                !manager.SidebarEditorPresented(),
+            "Removed Space retained its editor or pending draft");
+      publish();
+      manager.EditSpace("second", current_button);
       manager.DismissForms();
-      Check(*editor_notifications == std::vector<bool>({false}) &&
+      Check(*editor_notifications ==
+                    std::vector<bool>({true, false, true, false, true}) &&
+                !manager.SidebarEditorPresented() &&
                 !manager.editor_->presented(),
             "Manager editor teardown notified a partially retiring owner");
 
@@ -6937,6 +7127,7 @@ struct SidebarSpacesTest {
         style.tint = L"#5577AA";
         style.appearance = requested_appearance;
         style.effective_opacity = 0.45;
+        style.effective_grain = 0.6;
         style.gradient_count = gradient_count;
         style.hue = 0.2;
         style.second_hue = 0.6;
@@ -6971,16 +7162,21 @@ struct SidebarSpacesTest {
                     title.Root().Background() == sidebar.Background() &&
                     root.Background() != sidebar.Background(),
                 "Sidebar/title no longer reveal the common root backdrop");
-          if (high_contrast || gradient_count == 0) {
-            Check(base.Background().as<SolidColorBrush>().Color().A == 255,
-                  "Non-material chrome lost its opaque fallback");
-          } else {
-            const auto stops =
-                base.Background().as<LinearGradientBrush>().GradientStops();
-            Check(stops.Size() == 2 && stops.GetAt(0).Color().A == 255 &&
-                      stops.GetAt(1).Color().A == 255,
-                  "Gradient chrome lost its opaque fallback");
-          }
+          const auto stops =
+              base.Background().as<LinearGradientBrush>().GradientStops();
+          Check(stops.Size() == 2 && stops.GetAt(0).Color().A == 255 &&
+                    stops.GetAt(1).Color().A == 255,
+                "Non-material chrome lost its opaque fallback");
+          Check((stops.GetAt(0).Color() == stops.GetAt(1).Color()) ==
+                    (high_contrast || !gradient_count),
+                "Retained diagonal did not switch between solid and gradient");
+          const auto texture = base.Child().as<Controls::Image>();
+          Check(!texture.IsHitTestVisible() &&
+                    (texture.Visibility() == Visibility::Visible) ==
+                        (!high_contrast &&
+                         Windows::UI::ViewManagement::UISettings()
+                             .AdvancedEffectsEnabled()),
+                "Grain intercepted input or ignored accessibility settings");
           Check(bottom.Visibility() == (!high_contrast && gradient_count == 3
                                             ? Visibility::Visible
                                             : Visibility::Collapsed),
@@ -7181,11 +7377,11 @@ struct SidebarSpacesTest {
     };
     struct State {
       std::vector<ProfileRow> rows{{"personal", L"Personal", L"", 1},
-                                   {"work", L"Work", L"W", 2}};
+                                   {"work", L"Work", L"leaf.fill", 2}};
       bool allowed = true, readable = true, accessible = true, refuse = false,
            duplicate = false;
       int32_t hours = 12;
-      std::string document = "https://docs.new", last_profile;
+      std::string document = "https://docs.new", last_profile, saved_icon;
       uint64_t revision = 1;
       uint32_t available = 31, controlled = 1, values = 1;
       unsigned writes = 0, saves = 0, disposed = 0, opened = 0;
@@ -7286,8 +7482,8 @@ struct SidebarSpacesTest {
         },
         +[](void* context, HWND, const char* profile, int32_t kind) -> void* {
           auto& state = *static_cast<State*>(context);
-          return new Draft{&state, profile, "Original",
-                           "",     kind,    state.revision};
+          return new Draft{&state,      profile, "Original",
+                           "leaf.fill", kind,    state.revision};
         },
         +[](void*, HWND, void* value, void* sink,
             AvenCoreProfileEditVisitor visit) {
@@ -7315,6 +7511,7 @@ struct SidebarSpacesTest {
           }
           ++state.saves;
           ++state.revision;
+          state.saved_icon = draft.icon;
           saved(sink, draft.profile.c_str());
           return true;
         },
@@ -7344,9 +7541,24 @@ struct SidebarSpacesTest {
           "count");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
+    Check(profiles.icon_picker_ &&
+              profiles.icon_picker_->emoji.Text().empty() &&
+              profiles.icon_picker_->Value() == L"leaf.fill",
+          "A named profile icon leaked its catalog key into the emoji field");
+    profiles.composing_icon_ = true;
+    profiles.Dismiss();
+    Check(profiles.dialog_ && !profiles.SaveDraft() && !state.saves,
+          "Profile composition allowed a shortcut dismissal or save");
+    profiles.composing_icon_ = false;
+    profiles.name_.Text(L"");
+    Check(
+        !profiles.ValidateDraft() && !profiles.dialog_.IsPrimaryButtonEnabled(),
+        "Blank profile name enabled Save");
     profiles.name_.Text(L"Owned unsaved draft");
+    profiles.icon_picker_->Set(L"briefcase.fill");
     profiles.Refresh("work");
-    Check(profiles.dialog_ && profiles.name_.Text() == L"Owned unsaved draft",
+    Check(profiles.dialog_ && profiles.name_.Text() == L"Owned unsaved draft" &&
+              profiles.icon_picker_->Value() == L"briefcase.fill",
           "Harmless profile refresh erased its dialog draft");
     state.refuse = true;
     Check(!profiles.SaveDraft() &&
@@ -7363,8 +7575,13 @@ struct SidebarSpacesTest {
           "Cancel did not release the profile draft without saving");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
+    Check(profiles.icon_picker_->Value() == L"leaf.fill",
+          "Cancelled icon was reused when reopening the editor");
     profiles.name_.Text(L"Saved");
-    Check(profiles.SaveDraft(), "Valid exact-profile draft was refused");
+    profiles.icon_picker_->Set(L"briefcase.fill");
+    Check(profiles.SaveDraft() && state.saved_icon == "briefcase.fill" &&
+              !profiles.SaveDraft(),
+          "Exact-profile draft failed to commit one preset icon");
     profiles.dialog_.Hide();
     PumpUntil([&] { return !profiles.dialog_; });
     Check(state.saves == 1 && state.disposed == 2 && changed == "work",
@@ -7393,6 +7610,28 @@ struct SidebarSpacesTest {
     Check(autofill.Refresh() && autofill.selected() == "personal" &&
               autofill.toggles_[0].IsOn() && !autofill.toggles_[0].IsEnabled(),
           "Autofill did not display its actual managed effective value");
+    const auto option = [&] {
+      return autofill.picker_.Items().GetAt(1).as<ComboBoxItem>();
+    };
+    const auto original = option();
+    Check(Automation::AutomationProperties::GetHelpText(
+              autofill.picker_.Items().GetAt(0).as<ComboBoxItem>()) ==
+                  L"Person" &&
+              state.rows.front().icon.empty(),
+          "Default profile glyph is missing or changed the saved icon");
+    Check(
+        Automation::AutomationProperties::GetName(original) == L"Work" &&
+            Automation::AutomationProperties::GetHelpText(original) == L"Leaf",
+        "A preset leaked its catalog key into the accessible profile name");
+    ++state.rows[1].spaces;
+    Check(autofill.Refresh() && option() == original,
+          "A count-only refresh replaced a profile picker item");
+    state.rows[1].icon = L"\U0001F33F";
+    Check(autofill.Refresh() && option() != original &&
+              Automation::AutomationProperties::GetHelpText(option()) ==
+                  L"\U0001F33F" &&
+              autofill.selected() == "personal",
+          "An icon-only refresh lost the selected profile or emoji");
     auto writes = state.writes;
     autofill.Set(AutofillPreference::kSavePasswords, false);
     Check(state.writes == writes,
@@ -10435,7 +10674,7 @@ struct SidebarSpacesTest {
       MenuFlyoutItem sibling;
       sibling.Text(L"Duplicate");
       menu.Items().Append(sibling);
-      manager.AppendWebsiteProfile(menu, button, first.id, pane);
+      manager.AppendTabActions(menu, button, first.id, pane);
       button.ContextFlyout(menu);
     };
     const auto verify = [&](std::optional<bool> assigned,
@@ -10443,8 +10682,17 @@ struct SidebarSpacesTest {
       const auto menu = button.ContextFlyout().as<MenuFlyout>();
       menu.ShowAt(button);
       PumpUntil([&] { return menu.IsOpen(); });
-      const auto profiles = menu.Items().GetAt(1).as<MenuFlyoutSubItem>();
-      const auto move = menu.Items().GetAt(2).as<MenuFlyoutSubItem>();
+      const auto submenu = [&](const wchar_t* title) {
+        for (const auto& entry : menu.Items()) {
+          const auto item = entry.try_as<MenuFlyoutSubItem>();
+          if (item && item.Text() == title)
+            return item;
+        }
+        return MenuFlyoutSubItem{nullptr};
+      };
+      const auto profiles = submenu(L"Website Profile");
+      const auto move = submenu(L"Move to");
+      Check(profiles && move, "Missing profile or move submenu");
       const bool movable = !first.panes.empty();
       Check(move.Text() == L"Move to" &&
                 move.Visibility() ==
@@ -10647,6 +10895,28 @@ struct SidebarSpacesTest {
           Check(manager.drop_ &&
                     manager.drop_->placement == SpacesManagerPlacement::kPins,
                 "Previous Tabs target swallowed the Pins area");
+          if (source_index == 2) {
+            const auto pin = manager.Bounds(controls(SidebarRowKind::kPin));
+            manager.drag_->groupable = true;
+            Check(!manager.ResolveDrop(center(pin)),
+                  "An unavailable folder editor offered a center drop");
+            column.folder_bound = true;
+            const auto above = manager.ResolveDrop({pin.X + 10, pin.Y + 1});
+            manager.drop_ = above;
+            manager.PreviewDrop();
+            manager.Root().UpdateLayout();
+            Check(!manager.drop_placeholder_.Parent() &&
+                      manager.Bounds(controls(SidebarRowKind::kPin)) == pin,
+                  "An edge placeholder displaced the pin center");
+            const auto group = manager.ResolveDrop(center(pin));
+            const auto below =
+                manager.ResolveDrop({pin.X + 10, pin.Y + pin.Height - 1});
+            Check(above && !above->group && above->bounds.Height == 2 &&
+                      group && group->group && group->anchor == above->anchor &&
+                      below && !below->group && below->bounds.Height == 2,
+                  "A manager pin lost its edge, group, edge targets");
+            column.folder_bound = false;
+          }
           manager.drop_ = manager.ResolveDrop(source_index ? pins : tabs);
           const auto placement = manager.drop_->placement;
           manager.PreviewDrop();
@@ -11267,11 +11537,17 @@ struct SidebarSpacesTest {
           menu_current = std::move(current);
           return MenuFlyout();
         };
+        const auto prepare = [&] {
+          return sidebar.PrepareSpaceSettingsMenu(
+              sidebar.space_settings_scope_->heading);
+        };
         sidebar.BindSpaceSettings(bind_menu);
+        Check(menu_builds == 0 && !sidebar.pinned_heading_.ContextFlyout(),
+              "The heading cached a menu before the manager could bind");
+        const auto current_menu = prepare();
         Check(menu_space == "space-a" && sidebar.space_settings_.IsEnabled() &&
-                  sidebar.pinned_heading_.ContextFlyout(),
-              "Space settings did not bind the heading's current Space");
-        const auto current_menu = sidebar.pinned_heading_.ContextFlyout();
+                  current_menu,
+              "Space settings did not resolve the heading's current Space");
         const auto current_source = menu_current;
         Check(menu_builds == 1 && current_source(),
               "The first Space menu source is not current");
@@ -11282,21 +11558,29 @@ struct SidebarSpacesTest {
         };
         publish(collapsed, 28);
         Check(menu_builds == 1 && current_source() &&
-                  sidebar.pinned_heading_.ContextFlyout() == current_menu,
+                  sidebar.space_settings_scope_->popup == current_menu,
               "A harmless same-Space publication rebuilt the settings menu");
+        const auto refreshed = prepare();
+        Check(refreshed && refreshed != current_menu && menu_builds == 2 &&
+                  !current_source() && menu_current(),
+              "A second request reused the first menu or its authority");
+        const auto refreshed_source = menu_current;
         sidebar.BindSpaceSettings(bind_menu);
-        Check(menu_builds == 2 && !current_source() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() != current_menu,
+        Check(!refreshed_source() && prepare() && menu_builds == 3 &&
+                  menu_current() &&
+                  sidebar.space_settings_scope_->popup != refreshed,
               "Replacing the factory retained an old Space menu admission");
         const auto rebound_source = menu_current;
         HWND menu_owner = nullptr;
         check_hresult(
             owner.value.as<::IWindowNative>()->get_WindowHandle(&menu_owner));
         publish(collapsed, 28, menu_owner);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!rebound_source() && menu_current(),
               "Changing owner retained the previous menu admission");
         const auto owner_source = menu_current;
         publish(collapsed, 28);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!owner_source() && !rebound_source() && menu_current(),
               "Restoring an owner revived its previous menu admission");
         const auto restored_source = menu_current;
@@ -11314,11 +11598,13 @@ struct SidebarSpacesTest {
              false},
         };
         publish(other_space, 29);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!restored_source() && menu_current(),
               "Switching Space retained the previous menu admission");
         const auto other_source = menu_current;
         check_pinned_heading(L"Work", L"\uE70D");
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!other_source() && !rebound_source() && menu_current(),
               "Returning to a Space revived an already retired menu");
         check_pinned_heading(L"Home", L"\uE76C");
@@ -11326,10 +11612,12 @@ struct SidebarSpacesTest {
         check_pinned_heading(L"Home", L"\uE76C");
         const auto pinned_source = menu_current;
         sidebar.Update(collapsed);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!pinned_source() && menu_current(),
               "Changing browser mode retained its previous menu admission");
         const auto legacy_source = menu_current;
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!legacy_source() && !pinned_source() && menu_current(),
               "Restoring browser mode revived its previous menu admission");
         std::function<bool()> retired_during_factory;
@@ -11338,11 +11626,12 @@ struct SidebarSpacesTest {
                                       std::function<bool()> current) {
           retired_during_factory = std::move(current);
           sidebar.BindSpaceSettings(bind_menu);
-          reentrant_menu = sidebar.pinned_heading_.ContextFlyout();
+          reentrant_menu = prepare();
           return MenuFlyout();
         });
-        Check(!retired_during_factory() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() == reentrant_menu,
+        Check(!prepare() && retired_during_factory &&
+                  !retired_during_factory() && menu_current() &&
+                  sidebar.space_settings_scope_->popup == reentrant_menu,
               "An old factory completion replaced the reentrant binding menu");
         const auto generation = sidebar.space_motion_generation_;
         sidebar.CancelMotion();
@@ -11424,8 +11713,14 @@ struct SidebarSpacesTest {
         const auto private_width = appearance::kSidebarWidth;
         Check(privacy.PresentedSidebarWidth(private_width) == 0,
               "Hidden private sidebar retained a page rail");
-        privacy.sidebar_closing_width_ = private_width;
-        Check(privacy.PresentedSidebarWidth(private_width) == private_width &&
+        privacy.sidebar_motion_.emplace(SidebarFrame{private_width, 0},
+                                        SidebarFrame{});
+        const auto private_start = SidebarSlide::Clock::now();
+        privacy.sidebar_motion_->Advance(private_start);
+        privacy.sidebar_motion_->Advance(private_start +
+                                         std::chrono::microseconds(63700));
+        Check(privacy.PresentedSidebarWidth(private_width) ==
+                      std::round(private_width * 0.23) &&
                   !privacy.sidebar_visible_ &&
                   !privacy.sidebar_host_.IsHitTestVisible() &&
                   !privacy.sidebar_host_.IsEnabled(),
@@ -11466,7 +11761,7 @@ struct SidebarSpacesTest {
   static void SpacesProtectionState(OwnedWindow& owner,
                                     const Grid& application_host) {
     SpacesManagerApi bridge{
-        2, sizeof(SpacesManagerApi),
+        kSpacesManagerVersion, sizeof(SpacesManagerApi),
         [](HWND, void*, SpacesManagerCallback, SpacesManagerCommitStyle) {
           return true;
         },
@@ -11476,17 +11771,19 @@ struct SidebarSpacesTest {
            const wchar_t*) { return true; },
         [](HWND, void*, uint64_t) { return true; }};
     Check(ValidSpacesManagerApi(&bridge),
-          "Spaces API2 rejected its exact layout");
-    bridge.version = 1;
-    Check(!ValidSpacesManagerApi(&bridge),
-          "Spaces API2 accepted a mixed Api1 layout");
+          "Spaces API rejected its exact layout");
     bridge.version = 2;
+    Check(!ValidSpacesManagerApi(&bridge),
+          "Spaces API accepted a column without grain");
+    bridge.version = kSpacesManagerVersion;
     --bridge.size;
     Check(!ValidSpacesManagerApi(&bridge),
-          "Spaces API2 accepted a mismatched struct size");
+          "Spaces API accepted a mismatched struct size");
     struct Provider {
       SpacesManager* manager = nullptr;
       uint64_t request = 0, precheck_request = 0;
+      uint64_t draft_ticket = 0;
+      std::string draft_profile;
       unsigned validations = 0, submissions = 0, cancellations = 0;
       unsigned installations = 0;
       unsigned authentication_reads = 0;
@@ -11513,6 +11810,11 @@ struct SidebarSpacesTest {
           }
           if (request.action == SpacesManagerAction::kValidateName)
             return request.text_count != 0;
+          if (request.action == SpacesManagerAction::kCreateSpaceDraft) {
+            state.draft_ticket = request.ticket;
+            state.draft_profile = request.destination_space;
+            return true;
+          }
           if (request.action == SpacesManagerAction::kReadAuthentication) {
             ++state.authentication_reads;
             return true;
@@ -11781,8 +12083,36 @@ struct SidebarSpacesTest {
     };
     PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
               "Manager autosave editor did not mount");
+    {
+      auto& editor = *manager.editor_;
+      editor.Layout(760, 520, 320, true);
+      editor.SetSection(true);
+      PumpUntil(
+          [&] {
+            return editor.wheel_.ActualWidth() == 204 &&
+                   editor.add_color_.ActualHeight() > 0;
+          },
+          "Minimum-height wheel did not mount");
+      const auto top = [&](const FrameworkElement& element) {
+        return element.TransformToVisual(editor.theme_)
+            .TransformPoint({0, 0})
+            .Y;
+      };
+      const auto bottom = top(editor.wheel_) + editor.wheel_.ActualHeight();
+      Check(top(editor.gradient_) >= bottom &&
+                top(editor.remove_color_) >= bottom &&
+                top(editor.add_color_) >= bottom,
+            "A gradient command can cover a minimum-size wheel handle");
+      editor.SetSection(false);
+      manager.Layout(host.ActualWidth(), host.ActualHeight());
+    }
     const auto name = editor_name();
     name.Text(L"Owned newer draft");
+    ++column.ticket;
+    column.capabilities |= kSpacesEditorCurrent;
+    publish();
+    Check(manager.editor_->presented() && name.Text() == L"Owned newer draft",
+          "Unrelated ticket rotation retired a dirty manager draft");
     column.name = L"Owned acknowledged earlier";
     column.style.name = column.name;
     publish();
@@ -11802,8 +12132,9 @@ struct SidebarSpacesTest {
       column.style.name = column.name;
       column.style.symbol = column.symbol;
       column.style.tint = column.tint;
+      ++column.ticket;
       publish();
-      Check(name.Text() == L"Owned newer draft",
+      Check(manager.editor_->presented() && name.Text() == L"Owned newer draft",
             "Synchronous saved publication replaced the live manager draft");
       return true;
     };
@@ -11813,12 +12144,104 @@ struct SidebarSpacesTest {
               preview_tint == L"#547596",
           "Manager dismissal did not flush once or restore the acknowledged "
           "saved appearance");
+    column.capabilities &= ~kSpacesEditorCurrent;
+    {
+      SpacesManagerColumn pair[] = {column, column};
+      auto& inactive = pair[1];
+      inactive.id = "space-b";
+      inactive.name = L"Inactive";
+      inactive.ticket = column.ticket + 1;
+      inactive.selected = false;
+      inactive.style.id = inactive.id;
+      inactive.style.name = inactive.name;
+      Check(manager.Update(pair, std::span(&profile, 1), access, result, L""),
+            "Inactive manager card refused");
+      const auto pencil = manager.entries_.at(inactive.id)->edit;
+      Check(pencil.Focus(FocusState::Keyboard),
+            "Inactive Space pencil refused focus");
+      manager.EditSpace(inactive.id);
+      PumpUntil(
+          [&] {
+            const auto field = editor_name();
+            return manager.editor_->presented() && field &&
+                   field.Text() == inactive.name &&
+                   Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                       field;
+          },
+          "Inactive Space did not focus its Name field");
+      manager.editor_->Close();
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                   pencil;
+          },
+          "Inactive Space editor did not restore its pencil");
+      publish();
+    }
+    provider.save = [](uint64_t, const SpaceStyleDisplay&) { return false; };
+    for (const bool hidden : {false, true}) {
+      manager.EditSpace(column.id);
+      PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
+                "Could not open stale editor fixture");
+      editor_name().Text(L"Unsaved local name");
+      if (hidden)
+        manager.editor_->Deactivate();
+      ++column.ticket;
+      column.name = hidden ? L"External hidden" : L"External visible";
+      column.style.name = column.name;
+      publish();
+      const PreparedCloseKey key{1, 1};
+      bool cleared = false;
+      Check(!manager.editor_->presented() &&
+                !manager.editor_->SavedSpaceMatches(column.id) &&
+                manager.SetApplicationQuit(key, true) &&
+                manager.SnapshotApplicationQuit(
+                    key, &cleared,
+                    [](void* context, const SpaceStyleDisplay* base,
+                       const SpaceStyleDisplay* draft) {
+                      *static_cast<bool*>(context) = !base && !draft;
+                    }) &&
+                cleared && manager.SetApplicationQuit(key, false),
+            "External style change retained a stale draft for quit");
+    }
     provider.save = {};
     manager.SetPreview({});
     column.name = L"Owned Space";
     column.tint = L"";
     column.style = {column.id, column.name, column.symbol, column.tint};
     publish();
+    {
+      const auto more = manager.entries_.at(column.id)->more;
+      const auto menu = more.ContextFlyout().as<MenuFlyout>();
+      Check(more.Focus(FocusState::Keyboard),
+            "Manager settings button refused focus");
+      menu.ShowAt(more);
+      MenuFlyoutItem rename{nullptr};
+      for (const auto& item : menu.Items())
+        if (const auto command = item.try_as<MenuFlyoutItem>();
+            command && command.Text() == L"Rename Space…")
+          rename = command;
+      PumpUntil([&] { return rename && menu.IsOpen() && rename.IsLoaded(); },
+                "Manager Rename command did not mount");
+      Check(rename.Focus(FocusState::Keyboard),
+            "Manager Rename command refused focus");
+      Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(
+          rename)
+          .GetPattern(Automation::Peers::PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
+                "Manager settings did not open Rename");
+      Check(!manager.SidebarEditorPresented(),
+            "Manager settings editor acquired the sidebar reveal");
+      manager.editor_->Close();
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                   more;
+          },
+          "Manager editor did not return focus to its settings button");
+    }
     manager.create_.Focus(FocusState::Programmatic);
     PumpUntil([&] { return manager.FocusWithin(manager.Root()); },
               "Manager autosave dismissal did not restore current focus");
@@ -11854,6 +12277,87 @@ struct SidebarSpacesTest {
               "Genuine unreleased manager gesture was not canceled");
     Check(!manager.drop_ && !manager.finishing_drag_,
           "Manager queued cancellation retained drop or cleanup state");
+    manager.NewSpace(column.id);
+    PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
+              "Inline profile dialog did not mount");
+    {
+      const auto dialog = manager.dialog_;
+      const auto body = manager.form_body_.get();
+      const auto name = named(named, body, L"Name").as<TextBox>();
+      const auto choices = named(named, body, L"Profile").as<ComboBox>();
+      choices.SelectedIndex(1);
+      const auto extra = named(named, body, L"Profile name").as<TextBox>();
+      name.Text(L"New studio");
+      extra.Text(L"Studio profile");
+      ++column.ticket;
+      publish();
+      Check(manager.dialog_ == dialog && name.Text() == L"New studio" &&
+                choices.SelectedIndex() == 1 &&
+                extra.Text() == L"Studio profile" &&
+                dialog.IsPrimaryButtonEnabled(),
+            "Unrelated refresh discarded an inline profile or its Space");
+      named(named, body, L"Private Space")
+          .as<CheckBox>()
+          .IsChecked(
+              box_value(true).as<Windows::Foundation::IReference<bool>>());
+      ++column.ticket;
+      publish();
+      PumpUntil([&] { return !manager.dialog_; },
+                "Private creation followed a replaced ticket");
+    }
+    // A veto can arrive together with a profile replacement, or before it.
+    // The replacement retains its predecessor's name and combo box index.
+    for (const bool concurrent : {false, true}) {
+      result = {};
+      publish();
+      manager.NewSpace(column.id);
+      PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
+                "New Space retry dialog did not mount");
+      const auto dialog = manager.dialog_;
+      const auto name =
+          named(named, manager.form_body_.get(), L"Name").as<TextBox>();
+      name.Text(L"Retry draft");
+      ++column.ticket;
+      publish();
+      Check(manager.dialog_ == dialog && name.Text() == L"Retry draft",
+            "Background tab update retired a regular Space draft");
+      const auto primary = named(named, dialog, L"PrimaryButton").as<Button>();
+      PumpUntil([&] { return primary.IsEnabled(); },
+                "New Space name did not enable Create");
+      Automation::Peers::ButtonAutomationPeer(primary)
+          .GetPattern(Automation::Peers::PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+      const auto request = manager.active_request_;
+      Check(provider.draft_ticket == column.ticket &&
+                provider.draft_profile == profile.id,
+            "Creation submitted an obsolete ticket or another profile");
+      const auto cancelled = provider.cancellations;
+      result = {request, true, false, L"Pending"};
+      publish();
+      Check(request && manager.active_request_ == request &&
+                manager.form_result_busy_ && !name.IsEnabled(),
+            "Pending creation lost the active request");
+      result = {request, false, false, L"Try again"};
+      if (!concurrent) {
+        publish();
+        Check(manager.dialog_ == dialog && !manager.active_request_ &&
+                  !manager.form_result_busy_ && name.IsEnabled() &&
+                  name.Text() == L"Retry draft" &&
+                  dialog.IsPrimaryButtonEnabled(),
+              "A refusal on the current ticket did not preserve the draft");
+        result = {};
+      }
+      ++column.ticket;
+      profile.id = "profile-replacement";
+      publish();
+      PumpUntil([&] { return !manager.dialog_; },
+                "A stale retry dialog survived a replacement publication");
+      profile.id = "profile-a";
+      Check(!manager.active_request_ && provider.cancellations == cancelled,
+            "A terminal refusal sent a second cancellation");
+    }
+    result = {};
     // Retain the closed popup tree while testing fresh form ownership.
     ContentDialog retired_dialog{nullptr};
     FrameworkElement retired_body{nullptr};

@@ -9,8 +9,7 @@ import Foundation
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
-        BrowserCommand.newDocument, .hideOthers, .reader, .resetSpacePins,
-        .muteTab, .replacePin, .developerMode, .hideApp,
+        BrowserCommand.newDocument, .hideOthers, .reader, .hideApp,
     ].contains(command)
 }
 
@@ -23,7 +22,7 @@ enum DesktopShortcutScope: Int32, CaseIterable {
         guard desktopWindowsShortcutImplemented(command), ShortcutScope(rawValue: rawValue)!.accepts(command) else {
             return false
         }
-        if command == .clearArchive { return self == .regular }
+        if command == .clearArchive || command == .developerMode || command == .viewSource { return self == .regular }
         // An unavailable native route must not consume a page or editor chord.
         switch self {
         case .regular, .recentTabs: return true

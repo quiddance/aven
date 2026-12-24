@@ -25,9 +25,6 @@ const (
 	maxFlows    = 1024
 )
 
-// Each request starts with one version byte and one SCM_RIGHTS stream descriptor,
-// followed by a 4-byte JSON length and that many bytes. Read the marker with
-// recvmsg before reading the frame: Darwin has no Unix SOCK_SEQPACKET support.
 // One helper serves one Space/generation; profile selection is not a route key.
 type Request struct {
 	Version    int    `json:"version"`
@@ -45,7 +42,8 @@ type Response struct {
 
 // Stream is one authenticated data channel from the native broker adapter.
 type Stream interface {
-	net.Conn
+	io.ReadWriteCloser
+	SetWriteDeadline(time.Time) error
 	CloseWrite() error
 }
 
@@ -104,6 +102,9 @@ func ServeFlows(ctx context.Context, control io.Closer, tunnel *transport.Stack,
 	}
 }
 
+// ReadRequest reads one length-prefixed flow request after the platform's channel transfer.
+func ReadRequest(conn io.Reader) ([]byte, error) { return readFrame(conn, maxRequest) }
+
 func readFrame(conn io.Reader, maximum uint32) ([]byte, error) {
 	var length [4]byte
 	if _, err := io.ReadFull(conn, length[:]); err != nil {
@@ -118,7 +119,10 @@ func readFrame(conn io.Reader, maximum uint32) ([]byte, error) {
 	return data, err
 }
 
-func writeResponse(conn net.Conn, response Response) error {
+func writeResponse(conn interface {
+	io.Writer
+	SetWriteDeadline(time.Time) error
+}, response Response) error {
 	data, err := json.Marshal(response)
 	if err != nil {
 		return err

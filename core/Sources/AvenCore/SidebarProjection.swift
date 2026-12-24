@@ -12,6 +12,7 @@ package struct SidebarRows {
     package private(set) var items: [TabStackItem] = []
     package private(set) var pins: [TabStackItem] = []
     package private(set) var regular: [TabStackItem] = []
+    package let connections: [UUID: Connection]
 
     package private(set) var roots: [AvenSpace.PinnedItem] = []
     package private(set) var folderTabs: [UUID: [AvenTab]] = [:]
@@ -44,7 +45,9 @@ package struct SidebarRows {
         items = pins
         if !manager || space.tabs.contains(where: \.pinned) || !space.folders.isEmpty { items.append(.divider) }
         if !manager { items.append(.newTab) }
-        regular = space.sidebarTabRows.map { .tab($0.id) }
+        let rows = space.sidebarTabRows
+        connections = Self.connections(in: rows)
+        regular = rows.map { .tab($0.id) }
         items += regular
     }
 

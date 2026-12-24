@@ -24,10 +24,28 @@ enum DesktopSpacesManagerOperation: Int32 {
     case moveLeft, moveRight, createFolder, toggleFolder, renameFolder, folderIcon, removeFolder
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
-    case replaceWebsiteProfile, clearArchive
+    case replaceWebsiteProfile, clearArchive, spaceLinks
 }
 
 extension AvenTab {
+    // A live folder owns its destinations. Ordinary pins and Essentials use
+    // the same saved-address policy in the sidebar and Spaces Manager.
+    var canReplaceDesktopPinnedAddress: Bool {
+        pinned && liveItem == nil && canReplacePinnedURL && pendingWebNavigation != true && isDesktopPage(url)
+    }
+
+    var desktopPinnedAddressFlags: UInt32 {
+        guard pinned, liveItem == nil else { return 0 }
+        let edit: UInt32 = 1 << 9
+        let replace: UInt32 = 1 << 10
+        return canReplaceDesktopPinnedAddress ? edit | replace : edit
+    }
+
+    var desktopRowActionFlags: UInt32 {
+        let link: UInt32 = pendingWebNavigation != true && isDesktopPage(url) ? 1 << 15 : 0
+        return desktopPinnedAddressFlags | link
+    }
+
     var canSetDesktopWebsiteProfile: Bool {
         liveItem == nil && folioID == nil && keepsSourceProfile != true && pendingWebNavigation != true
             && isDesktopPage(url) && assignableWebsiteHost != nil
@@ -60,7 +78,7 @@ extension DesktopWorkspace {
                 let index = workspace.spaceIndex(id)
             else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
-            if operation != .moveLeft && operation != .moveRight && operation != .createSpace {
+            if operation != .createSpace {
                 guard self.protectedAccess.isAccessible(space) else { throw WorkspaceStatus.unsupported }
             }
             func tab() throws -> UUID {
@@ -91,11 +109,17 @@ extension DesktopWorkspace {
                 guard let row, space.folders.contains(where: { $0.id == row }) else { throw WorkspaceStatus.invalid }
                 changed = workspace.removeFolder(row, inSpace: id)
             case .renameTab: changed = workspace.renameTab(try tab(), name: text)
-            case .tabIcon: changed = workspace.setTabIcon(try tab(), icon: text.isEmpty ? nil : text)
-            case .editPinnedURL: changed = workspace.editPinnedURL(try tab(), address: text)
+            case .tabIcon:
+                guard desktopTabIconValid(text) else { throw WorkspaceStatus.invalid }
+                changed = workspace.setTabIcon(try tab(), icon: text.isEmpty ? nil : text)
+            case .editPinnedURL:
+                guard desktopPinnedAddressValid(text) else { throw WorkspaceStatus.invalid }
+                changed = workspace.editPinnedURL(try tab(), address: text)
             case .replacePinnedURL:
                 let tab = try tab()
-                guard let source = space.tabs.first(where: { $0.id == tab }), source.pinned else {
+                guard let source = space.tabs.first(where: { $0.id == tab }),
+                    source.canReplaceDesktopPinnedAddress
+                else {
                     throw WorkspaceStatus.invalid
                 }
                 changed = workspace.editPinnedURL(tab, address: source.url.absoluteString)
@@ -133,7 +157,7 @@ extension DesktopWorkspace {
                     workspace.selectTab(copied, visitedAt: Date())
                 else { throw WorkspaceStatus.invalid }
                 return copied
-            case .replaceWebsiteProfile:
+            case .replaceWebsiteProfile, .spaceLinks:
                 throw WorkspaceStatus.invalid
             case .websiteProfile:
                 let tab = try tab()
@@ -177,6 +201,17 @@ extension DesktopWorkspace {
     }
 }
 
+// The shared editor also accepts native destinations such as file URLs.
+// Desktop saved pins must be returnable through the web navigation adapter.
+private func desktopPinnedAddressValid(_ text: String) -> Bool {
+    BrowserEditorInput.pinnedURL(text).map(isDesktopPage) ?? false
+}
+
+// Empty restores the website icon. A composed emoji is one Character.
+private func desktopTabIconValid(_ text: String) -> Bool {
+    text.isEmpty || (SpaceSymbols.accepts(text) && text.first?.isWhitespace == false)
+}
+
 func desktopSpacesManagerText(_ value: UnsafePointer<CChar>?, count: UInt64) -> String? {
     guard count <= 65_536 else { return nil }
     if count == 0 { return "" }
@@ -210,6 +245,27 @@ public func applyDesktopSpacesManager(
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
         let child = source.flatMap { owner.regularWindow(for: $0) }
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
+        if operation == .tabIcon, !desktopTabIconValid(text) {
+            status?.pointee = WorkspaceStatus.invalid.rawValue
+            error?.pointee = copyString("Choose an icon, enter one emoji or use the website icon.")
+            return nil
+        }
+        if operation == .editPinnedURL, !desktopPinnedAddressValid(text) {
+            status?.pointee = WorkspaceStatus.invalid.rawValue
+            error?.pointee = copyString("Enter a full address, such as https://example.com.")
+            return nil
+        }
+        // Read-only command. Never publish a workspace mutation to obtain sharing text.
+        if operation == .spaceLinks {
+            guard rawRow.isEmpty, rawTarget.isEmpty, text.isEmpty, !owner.visiting,
+                owner.revision == revision, owner.commandRevisions(in: child?.id)?.rows == rows,
+                owner.spaceIsAccessible(space), let snapshot = owner.commandSnapshot(in: child?.id),
+                let links = snapshot.spaces.first(where: { $0.id == space })?.webLinksText,
+                !links.contains("\0")
+            else { throw WorkspaceStatus.invalid }
+            outcome(.ok, status: status, error: error)
+            return copyString(links)
+        }
         let result = try owner.applySpacesManager(
             in: child?.id, revision: revision, rows: rows, operation: operation, space: space,
             row: UUID(uuidString: rawRow), target: UUID(uuidString: rawTarget), text: text)
@@ -280,10 +336,13 @@ extension Workspace {
             let space = entry.space
             let unavailable = locked.contains(space.id)
             var flags: UInt32 =
-                (entry.selected ? 1 : 0) | (entry.canMoveLeft ? 2 : 0) | (entry.canMoveRight ? 4 : 0)
+                (entry.selected ? 1 : 0)
+                | (!unavailable && entry.canMoveLeft ? 2 : 0) | (!unavailable && entry.canMoveRight ? 4 : 0)
                 | (space.protection != nil ? 8 : 0) | (unavailable ? 16 : 0)
                 | (canDeleteSpace && space.protection == nil ? 32 : 0)
                 | (canExportSpace(space) && !unavailable ? 64 : 0)
+            if !unavailable && space.canShareWebLinks { flags |= 1 << 8 }
+            if !unavailable && space.hasPins { flags |= 1 << 9 }
             #if os(Windows)
                 if space.protection?.storageVersion == 2 { flags |= 128 }
             #endif
@@ -354,6 +413,7 @@ extension Workspace {
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
+                | tab.desktopRowActionFlags
                 | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
                 | (tab.liveItem == nil && tab.pendingWebNavigation != true ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)

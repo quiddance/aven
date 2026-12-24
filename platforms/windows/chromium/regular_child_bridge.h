@@ -90,7 +90,7 @@ struct PinnedRegularChildAppearanceApi {
 using GetPinnedRegularChildAppearanceApi =
     const PinnedRegularChildAppearanceApi* (*)();
 inline constexpr char kGetPinnedRegularChildAppearanceApiSymbol[] =
-    "AvenGetPinnedRegularChildAppearance1";
+    "AvenGetPinnedRegularChildAppearance2";
 
 struct PinnedRegularChildFooterApi {
   // Rows are borrowed for this call. The callback context is the current

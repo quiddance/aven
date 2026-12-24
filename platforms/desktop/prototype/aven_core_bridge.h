@@ -98,6 +98,16 @@ enum AvenCoreDownloadFlags {
   AVEN_DOWNLOAD_CAN_HIDE = 1u << 6,
 };
 
+// All admitted active transfers, including rows outside the hover list.
+// A negative result means empty or unknown progress. Age is a UTF-8 label
+// for Unix seconds, released with aven_core_dispose_string.
+double aven_core_downloads_activity(intptr_t count,
+                                    const int64_t* received,
+                                    const int64_t* totals,
+                                    const uint8_t* paused,
+                                    int32_t* all_paused);
+char* aven_core_download_age(double started, double now);
+
 // Session-only records. Use one handle on the native host's UI thread.
 AvenCoreDownloadsHandle aven_core_downloads_open(void);
 void aven_core_downloads_close(AvenCoreDownloadsHandle downloads);
@@ -174,11 +184,15 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
+  AVEN_WORKSPACE_MUTED = 1u << 8,
+  AVEN_WORKSPACE_EDIT_PINNED_URL = 1u << 9,
+  AVEN_WORKSPACE_REPLACE_PINNED_URL = 1u << 10,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
   AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
   // Only folder detail and Spaces Manager header rows.
   AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
+  AVEN_WORKSPACE_EXPORT_LINK = 1u << 15,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -292,7 +306,8 @@ int32_t aven_core_workspace_lock_spaces(AvenCoreWorkspaceHandle,
                                         const char* space_id,
                                         uint64_t preserving_request);
 // Optional complete read-only manager projection, including inactive Spaces.
-// Column flags: selected1,left2,right4,protected8,locked16,delete32,export64.
+// Column flags: selected1,left2,right4,protected8,locked16,delete32,export64,
+// encrypted128,shareableLinks256,resettablePins512.
 // Row kinds/flags use the existing Workspace enums; kind TAB rows belonging
 // to split members carry metadata only. Profile space_id is empty for the
 // ordinary New Space choices, otherwise it identifies a column's choices.
@@ -365,6 +380,8 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_WEBSITE_PROFILE,
   AVEN_SPACES_REPLACE_WEBSITE_PROFILE,
   AVEN_SPACES_CLEAR_ARCHIVE,
+  // Read only. Returns UTF-8 text instead of an ID, disposed identically.
+  AVEN_SPACES_WEB_LINKS,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);
@@ -398,6 +415,11 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CHECK_TRANSFER = 9,
   AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
   AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
+  // As CREATE_SPACE, with a JSON name field containing name, symbol and
+  // optional profileName/profileIcon when no target profile was selected.
+  AVEN_SPACE_CHANGE_CREATE_DRAFT = 12,
+  AVEN_SPACE_CHANGE_CHECK_GROUP_TABS = 13,
+  AVEN_SPACE_CHANGE_RESET_PINS = 14,
 };
 // Pure window-local selection. Supply non-null UTF-8 strings and
 // comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve
@@ -430,6 +452,7 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
 // tab UUIDs. Close has no destination or placement. Prefix verified unloaded
 // pins with '-' to remove them. All close members need retirement. Move uses
 // an unmarked list, destination and placement. Only rekeyed tabs retire.
+// RESET_PINS takes only a Space. Every pin retires and keeps its saved row.
 // Commit and cancel use the Space in the header returned at prepare.
 int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,
                                          AvenCoreRegularWindowHandle,
@@ -811,14 +834,21 @@ enum AvenCoreRegularSidebarAction {
   AVEN_REGULAR_SIDEBAR_PLACE_BEFORE = 4,
   AVEN_REGULAR_SIDEBAR_PLACE_AFTER = 5,
   AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST = 6,
+  AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN = 7,
+  AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER = 8,
+  AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER = 9,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE = 260,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER = 261,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_FOLDER_FIRST = 262,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_GROUP_WITH_PIN = 263,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE_FOLDER = 264,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER_FOLDER = 265,
 };
 // Pins: item/anchor null or empty. Folder: item UUID, anchor null or empty.
 // Reorder: distinct ordinary item/anchor UUIDs in the expected Space, with the
 // same pending/conflict/no-op/save-failure policy as the old primary reorder.
-// Place uses the anchor tab's current section; folder-first takes a folder
+// Folder-first inserts inside a folder. Before/after-folder place a loose
+// pin beside it. All three take a folder UUID. Other placements use a tab
 // UUID. Validate counterparts perform the same checks without saving or
 // changing state. A self-anchor validates the source and is an unchanged
 // placement. An error string, when returned, uses aven_core_dispose_string.
@@ -1247,6 +1277,60 @@ int32_t aven_core_workspace_visit_spaces_manager_with_pages(
     uint64_t* rows_revision,
     void* pages,
     AvenCoreTabLoaded loaded);
+
+// One live tab's override (-1 automatic, 0 off, 1 on). Returns -1 for
+// unavailable addresses and 0 or 1 for the effective visibility.
+int32_t aven_core_developer_mode(const char* address, int32_t setting);
+
+// Create a ticket for the selected, displayed web pane. Tab and profile are
+// UUIDs, page is a nonzero live page identity and url is the committed URL.
+// Supply the current pane again before consuming asynchronous results. Destroy
+// each successful ticket once, after its last use.
+void* aven_core_capture_create(const char* tab,
+                               uint64_t page,
+                               const char* profile,
+                               const char* url,
+                               int32_t developer,
+                               int32_t library,
+                               int32_t reader);
+int32_t aven_core_capture_matches(const void* ticket,
+                                  const char* tab,
+                                  uint64_t page,
+                                  const char* profile,
+                                  const char* url,
+                                  int32_t developer,
+                                  int32_t library,
+                                  int32_t reader);
+void aven_core_capture_destroy(void* ticket);
+
+// Unit coordinates use the visible web viewport's top-left origin.
+int32_t aven_core_capture_valid_point(double x, double y);
+int32_t aven_core_capture_valid_rect(double x,
+                                     double y,
+                                     double width,
+                                     double height);
+// Pointer inputs are local DIPs. Finite endpoints clamp to the viewport.
+// Returns 1 on success, 0 on failure.
+int32_t aven_core_capture_point(double width,
+                                double height,
+                                double x,
+                                double y,
+                                double* unit_x,
+                                double* unit_y);
+// Pass dragging = 1 once this gesture has begun dragging. Returns -1 on
+// failure, 0 for a click, 1 for a drag too small to capture, 2 for a valid
+// drag. Only positive results write the normalized rectangle.
+int32_t aven_core_capture_drag(double width,
+                               double height,
+                               double start_x,
+                               double start_y,
+                               double end_x,
+                               double end_y,
+                               int32_t dragging,
+                               double* unit_x,
+                               double* unit_y,
+                               double* unit_width,
+                               double* unit_height);
 
 // Optional paired projections. Both borrow the same type of live-page
 // predicate synchronously, without retaining the host or changing disclosure.
@@ -2080,6 +2164,7 @@ enum AvenCoreCommandBarSubmission {
   // Value 4 is reserved by AVEN_PROFILE_COMMAND_NEW_DOCUMENT.
   AVEN_COMMAND_RUN_ACTION = 5,
   AVEN_COMMAND_BROWSE_ACTIONS,
+  AVEN_COMMAND_NAVIGATE_NEW_TAB,
 };
 
 // Optional on Windows. Legacy and dedicated split sessions retain the old
@@ -2256,6 +2341,23 @@ enum AvenCoreSpaceAppearance {
 // closed if either optional policy export is absent.
 int32_t aven_core_space_secret_is_valid(const char* text, uint64_t byte_count);
 uint32_t aven_core_space_retry_seconds(uint32_t failures);
+
+// Preview 1 (solid), 2 or 3 colors without saving. Handle -1 resolves the
+// supplied palette, 0 moves the primary, and 1 or 2 adjusts a trio's spread.
+// Hues use turns. All inputs must be finite. On success (1), unused hues are
+// zero. Invalid input or a locked handle returns 0 and leaves outputs intact.
+int32_t aven_core_space_gradient_resolve(int32_t count,
+                                         double hue,
+                                         double spread,
+                                         double saturation,
+                                         int32_t handle,
+                                         double requested_hue,
+                                         double requested_saturation,
+                                         double* primary,
+                                         double* second,
+                                         double* third,
+                                         double* resolved_spread,
+                                         double* resolved_saturation);
 
 // Opacity/grain overrides use -1 to inherit the workspace default. Effective
 // values are always 0...1. Gradient count is 0, 2, or 3.

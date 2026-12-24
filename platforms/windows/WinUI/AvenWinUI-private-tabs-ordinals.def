@@ -23,7 +23,6 @@ EXPORTS
     AvenGetPinnedBrowserUiApi1 @21
     AvenGetPinnedPageActionsApi1 @22
     AvenGetPinnedPrivateWindowApi1 @23
-    AvenGetPinnedRegularChildAppearance1 @24
     AvenGetPinnedRegularChildControls1 @25
     AvenGetPinnedTabFocusApi1 @26
     AvenGetPrimaryIslandApi1 @27
@@ -39,7 +38,6 @@ EXPORTS
     AvenGetReopenArchiveApi1 @37
     AvenGetSettingsApi @38
     AvenGetSpaceEditorAutosave1 @39
-    AvenGetUiApi10 @40
     AvenOpenPinnedPrimaryWithPlacement1 @41
     AvenOpenPinnedRegularChild1 @42
     AvenPreTranslatePinnedBrowserMessage1 @43
@@ -66,9 +64,7 @@ EXPORTS
     AvenGetPinnedSearchProviderSettingsApi1 @64
     AvenGetPinnedProfileSearchSettingsApi1 @65
     AvenGetPinnedQuickViewApi1 @66
-    AvenGetPinnedRegularWindowUiApi1 @67
     AvenGetPinnedProfileDownloadSettingsApi1 @68
-    AvenGetPinnedRegularSpaceEditor1 @69
     AvenBindPinnedDuplicateTab1 @70
     AvenUpdatePinnedPrivateWindowPage1 @71
     AvenShowPinnedToast1 @72
@@ -76,7 +72,6 @@ EXPORTS
     AvenGetPinnedRecentTabsApi1 @74
     AvenGetPinnedSplitApi1 @75
     AvenGetPinnedGlanceUiApi1 @76
-    AvenGetPinnedGlanceRegularFactoryApi1 @77
     AvenGetPinnedMediaLibraryApi1 @78
     AvenGetPinnedSpaceProfilesApi1 @79
     AvenGetPinnedSidebarFaviconsApi1 @80
@@ -86,18 +81,12 @@ EXPORTS
     AvenPresentPinnedPrivateWindowPage1 @84
     AvenGetCommandPresentationApi1 @85
     AvenGetMediaPanelApi1 @86
-    AvenGetSpacesManagerApi2 @87
     AvenGetPinnedQuickViewMotionApi1 @88
     AvenGetPinnedSettingsGeneralApi1 @91
     AvenGetPinnedSplitDropApi1 @89
-    AvenGetPinnedTrafficControlApi1 @90
     AvenGetPinnedLinkHoverApi1 @92
     AvenGetPinnedSettingsProfilesApi1 @93
-    AvenGetPinnedSettingsShortcutIconApi1 @94
-    AvenGetPinnedSettingsLinksApi1 @95
-    AvenGetPinnedTabWindowDragApi1 @96
     AvenGetPinnedSplitResizeApi1 @97
-    AvenGetApplicationQuitUiApi1 @98
     AvenSetPinnedPageActionCertificate1 @99
     AvenSetPinnedSitePermission1 @100
   AvenSetPinnedPasswordPrompt1 @101
@@ -131,3 +120,19 @@ EXPORTS
     AvenGetArchiveTools1 @134
     AvenSetGlanceSitePermission1 @135
     AvenSetPageReloadEligibility1 @136
+    AvenGetUiApi11 @137
+    AvenGetPinnedRegularChildAppearance2 @138
+    AvenGetPinnedRegularWindowUiApi2 @139
+    AvenGetPinnedGlanceRegularFactoryApi2 @140
+    AvenGetSpacesManagerApi3 @141
+    AvenGetPinnedTrafficControlApi2 @142
+    AvenGetPinnedSettingsShortcutIconApi3 @143
+    AvenGetPinnedTabWindowDragApi3 @144
+    AvenGetApplicationQuitUiApi2 @145
+    AvenGetPinnedRegularSpaceEditor2 @146
+    AvenGetPinnedSettingsLinksApi3 @147
+    AvenGetPinnedFolderDropApi1 @148
+    AvenSetDeveloperMode1 @149
+    AvenWindowDownloadStarted1 @150
+    AvenUpdateRecentDownloads1 @151
+    AvenDeveloperCapture1 @152

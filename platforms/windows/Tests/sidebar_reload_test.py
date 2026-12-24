@@ -226,6 +226,10 @@ struct WebContents {
 };
 }
 using Page=content::WebContents;
+struct DevToolsWindow {
+  static DevToolsWindow* GetInstanceForInspectedWebContents(Page*){assert(false);return nullptr;}
+  bool IsDocked(){assert(false);return false;}
+};
 struct Pane {Page* web;content::Frame* frame;};
 struct Renderer {HWND hwnd=H(10);bool IsClosed(){return false;}};
 namespace views {HWND HWNDForWidget(Renderer* r){return r->hwnd;}}
@@ -273,6 +277,12 @@ struct Owner {
   std::function<bool(HWND)> can_use_page_history_=[](auto){return true;};
   enum class Command {kExplicitReload,kBack};
   void Run(Command action){assert(action==Command::kExplicitReload);++selected->reloads;}
+  // Reload must never consult a pane's developer actions or close its inspector.
+  bool split_layout_=true;
+  bool DeveloperActionsAvailable(){assert(false);return false;}
+  bool SelectedSplitPaneMounted(Page*){assert(false);return false;}
+  bool CanInspectPinnedPage(Page*){assert(false);return false;}
+  void CloseDockedTools(DevToolsWindow*){assert(false);}
   bool HandlePinnedInspectorShortcut(Page*,bool){assert(false);return false;}
   bool CanGoBack(Page*){assert(false);return false;}
   PAGE

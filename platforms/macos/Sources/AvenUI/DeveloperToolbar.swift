@@ -16,7 +16,8 @@ final class DeveloperCapture: ObservableObject {
 
     @Published var result: Result?
     @Published private(set) var pending = false
-    private var request: CaptureRequest<ObjectIdentifier>?
+    private typealias Request = CaptureRequest<ObjectIdentifier>
+    private var request: Request?
 
     func cancel() {
         request = nil
@@ -24,43 +25,48 @@ final class DeveloperCapture: ObservableObject {
         if result != nil { result = nil }
     }
 
+    private func source(in store: AvenStore) -> Request.Source? {
+        guard let tab = store.selectedTab, let page = store.pageForDisplay(tab.id) else { return nil }
+        return Request.Source(
+            tab: tab.id, page: ObjectIdentifier(page), profile: store.selectedProfileID, url: page.committedURL,
+            developerMode: store.developerMode, library: store.librarySection != nil,
+            reader: store.readerArticle?.tabID == tab.id)
+    }
+
     func matches(store: AvenStore) -> Bool {
-        guard let request else { return false }
-        return request.matches(
-            tab: store.selectedTab?.id, page: store.pageForDisplay(request.tab).map(ObjectIdentifier.init),
-            profile: store.selectedProfileID, url: store.pageForDisplay(request.tab)?.committedURL,
-            enabled: store.developerMode && store.librarySection == nil && store.readerArticle?.tabID != request.tab)
+        request?.matches(source(in: store)) == true
     }
 
     func selectRegion(store: AvenStore) {
-        guard !pending, let tab = store.selectedTab, let page = store.pageForDisplay(tab.id) else { return }
-        let selecting = store.selectingScreenshotRegion && request?.tab == tab.id
+        guard !pending, let source = source(in: store) else { return }
+        let selecting = store.selectingScreenshotRegion && request?.matches(source) == true
         cancel()
-        if !selecting {
-            request = CaptureRequest(
-                tab: tab.id, page: ObjectIdentifier(page), profile: store.selectedProfileID, url: page.committedURL)
-        }
+        if !selecting { request = Request(source) }
         store.selectingScreenshotRegion = !selecting
     }
 
     func resultBinding(region: Bool, tab: UUID) -> Binding<Result?> {
         let owner = request
         return Binding {
-            guard self.request == owner, owner?.tab == tab, let result = self.result,
+            guard self.request == owner, owner?.source.tab == tab, let result = self.result,
                 (result.region != nil) == region
             else { return nil }
             return result
         } set: { value in
-            if self.request == owner, owner?.tab == tab, let result = self.result, (result.region != nil) == region {
+            if self.request == owner, owner?.source.tab == tab, let result = self.result,
+                (result.region != nil) == region
+            {
                 self.result = value
             }
         }
     }
 
     func capture(page: AVPage, bounds: CGRect? = nil, store: AvenStore) {
-        guard !pending, let tab = store.selectedTab, store.pageForDisplay(tab.id) === page else { return }
-        let ticket = CaptureRequest(
-            tab: tab.id, page: ObjectIdentifier(page), profile: store.selectedProfileID, url: page.committedURL)
+        guard !pending, let source = source(in: store), source.page == ObjectIdentifier(page) else { return }
+        if let bounds {
+            guard CaptureGeometry.isUnitRect(bounds), request?.matches(source) != false else { return }
+        }
+        let ticket = Request(source)
         request = ticket
         pending = true
         result = nil
@@ -70,15 +76,9 @@ final class DeveloperCapture: ObservableObject {
             Task { @MainActor in
                 guard let self, self.pending, self.request == ticket else { return }
                 self.pending = false
-                guard let store, let page,
-                    ticket.matches(
-                        tab: store.selectedTab?.id, page: store.pageForDisplay(ticket.tab).map(ObjectIdentifier.init),
-                        profile: store.selectedProfileID, url: page.committedURL,
-                        enabled: store.developerMode && store.librarySection == nil
-                            && store.readerArticle?.tabID != ticket.tab)
-                else { return }
+                guard let store, page != nil, self.matches(store: store) else { return }
                 if let image {
-                    self.result = Result(image: image, region: bounds, profile: ticket.profile, host: ticket.url?.host)
+                    self.result = Result(image: image, region: bounds, profile: source.profile, host: source.url?.host)
                 } else {
                     store.showToast("Screenshot unavailable", symbol: "exclamationmark")
                 }
@@ -304,7 +304,7 @@ struct RegionCaptureOverlay: View {
             case .active(let point):
                 NSCursor.crosshair.set()
                 guard !dragging else { return }
-                latestPoint = normalized(point, in: size)
+                latestPoint = CaptureGeometry.normalized(point, in: size)
                 inspectLatestPoint()
             case .ended:
                 latestPoint = nil
@@ -315,25 +315,30 @@ struct RegionCaptureOverlay: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    let distance = hypot(value.translation.width, value.translation.height)
-                    guard dragging || distance >= 4 else { return }
+                    guard
+                        case .drag(let rect, _) = CaptureGeometry.gesture(
+                            from: value.startLocation, to: value.location, in: size, dragging: dragging)
+                    else { return }
                     dragging = true
                     latestPoint = nil
-                    selection = region(from: value.startLocation, to: value.location, in: size)
+                    selection = rect
                 }
                 .onEnded { value in
-                    if dragging {
-                        let selected = region(from: value.startLocation, to: value.location, in: size)
-                        if selected.width * size.width >= 2, selected.height * size.height >= 2 { capture(selected) }
-                        dragging = false
-                        selection = nil
-                        return
-                    }
-                    let point = normalized(value.location, in: size)
-                    page.screenshotElement(at: point) { rect in
-                        Task { @MainActor in
-                            if active, let rect { capture(rect.rectValue) }
+                    let gesture = CaptureGeometry.gesture(
+                        from: value.startLocation, to: value.location, in: size, dragging: dragging)
+                    dragging = false
+                    selection = nil
+                    switch gesture {
+                    case .drag(let rect, true):
+                        capture(rect)
+                    case .click(let point):
+                        page.screenshotElement(at: point) { rect in
+                            Task { @MainActor in
+                                if active, let rect { capture(rect.rectValue) }
+                            }
                         }
+                    case .drag(_, false), nil:
+                        return
                     }
                 }
         )
@@ -364,7 +369,7 @@ struct RegionCaptureOverlay: View {
                 requesting = false
                 guard active, !dragging, let latestPoint else { return }
                 guard latestPoint == point else { inspectLatestPoint(); return }
-                let next = rect?.rectValue
+                let next = rect.flatMap { CaptureGeometry.isUnitRect($0.rectValue) ? $0.rectValue : nil }
                 guard next != element else { return }
                 if !reduceMotion, element != nil, next != nil {
                     withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.14)) { element = next }
@@ -375,14 +380,6 @@ struct RegionCaptureOverlay: View {
         }
     }
 
-    private func normalized(_ point: CGPoint, in size: CGSize) -> CGPoint {
-        CGPoint(x: min(1, max(0, point.x / size.width)), y: min(1, max(0, point.y / size.height)))
-    }
-
-    private func region(from start: CGPoint, to end: CGPoint, in size: CGSize) -> CGRect {
-        let a = normalized(start, in: size), b = normalized(end, in: size)
-        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-    }
 }
 
 struct ScreenshotHueSlider: View {

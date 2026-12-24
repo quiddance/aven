@@ -155,9 +155,21 @@ constexpr std::array kSpaceGradients{
     GradientPreset{"Orchard", 0.18, 3}, GradientPreset{"Ember", 0.98, 3},
 };
 
-SpaceGradientStyle SpaceGradient(int colors = 2, double hue = 0.61) {
-  SpaceGradientStyle gradient{colors, hue, 1.0 / 3, 0.70, 0, 0};
-  UpdateSpaceGradientHues(gradient);
+constexpr SpaceGradientStyle kInitialGradient{2, 0.61, 1.0 / 3, 0.70, 0, 0};
+
+bool ResolveSpaceGradient(SpaceGradientStyle& gradient) {
+  return aven_core_space_gradient_resolve(
+      gradient.count, gradient.hue, gradient.spread, gradient.saturation, -1, 0,
+      0, &gradient.hue, &gradient.second_hue, &gradient.third_hue,
+      &gradient.spread, &gradient.saturation);
+}
+
+std::optional<SpaceGradientStyle> SpaceGradient(const GradientPreset& preset) {
+  auto gradient = kInitialGradient;
+  gradient.count = preset.colors;
+  gradient.hue = preset.hue;
+  if (!ResolveSpaceGradient(gradient))
+    return std::nullopt;
   return gradient;
 }
 
@@ -2141,7 +2153,7 @@ class AvenWindow : public CefWindowDelegate,
     std::optional<SpaceStyle> style;
     std::optional<SpaceStyle> preview;
     std::optional<bool> preset_dark;
-    SpaceGradientStyle last_gradient = SpaceGradient();
+    SpaceGradientStyle last_gradient = kInitialGradient;
     double inherited_opacity = appearance::kDefaultBackgroundOpacity;
     bool showing_theme = false;
     bool setting_fields = false;
@@ -4531,13 +4543,16 @@ class AvenWindow : public CefWindowDelegate,
                             {}},
                            nullptr);
         return true;
+      case CommandBarSubmissionKind::kNavigateNewTab:
       case CommandBarSubmissionKind::kNavigate: {
         const auto url = aven::ValidateHttpURL(submission.value);
         if (url.empty()) {
           RenderCommandRows();
           return true;
         }
-        const bool edit_current = store_.command_bar_edits_current_tab();
+        const bool edit_current =
+            submission.kind == CommandBarSubmissionKind::kNavigate &&
+            store_.command_bar_edits_current_tab();
         if (const auto* tab = CurrentTab();
             edit_current && tab &&
             !AllowWorkspaceNavigation(url, tab->profile_id,
@@ -5622,20 +5637,23 @@ class AvenWindow : public CefWindowDelegate,
     }
     for (size_t index = 0; index < editor.gradients.size(); ++index) {
       const auto& preset = kSpaceGradients[index];
-      const auto colors = SpaceGradient(preset.colors, preset.hue);
+      const auto colors = SpaceGradient(preset);
       auto button = editor.gradients[index];
+      button->SetEnabled(colors.has_value());
       if (refresh_icons || !button->GetImage(CEF_BUTTON_STATE_NORMAL)) {
+        const auto stops = colors ? SpaceGradientStops(*colors, dark)
+                                  : std::array{surface, surface, surface};
         button->SetImage(CEF_BUTTON_STATE_NORMAL,
-                         SpaceSwatch(SpaceGradientStops(colors, dark),
-                                     preset.colors == 3, 25, 18));
+                         SpaceSwatch(stops, preset.colors == 3, 25, 18));
       }
       choice(button,
              std::string(preset.name) + ", " + std::to_string(preset.colors) +
                  "-color gradient",
-             preview_gradient && preview_gradient->count == colors.count &&
-                 preview_gradient->hue == colors.hue &&
-                 preview_gradient->spread == colors.spread &&
-                 preview_gradient->saturation == colors.saturation);
+             colors && preview_gradient &&
+                 preview_gradient->count == colors->count &&
+                 preview_gradient->hue == colors->hue &&
+                 preview_gradient->spread == colors->spread &&
+                 preview_gradient->saturation == colors->saturation);
     }
   }
 
@@ -5725,8 +5743,8 @@ class AvenWindow : public CefWindowDelegate,
                              gradient->spread, 100))) {
         return "Enter hue 0–360°, saturation 0–100%, and spread 10–36%.";
       }
-      gradient->hue = WrapSpaceHue(gradient->hue);
-      UpdateSpaceGradientHues(*gradient);
+      if (!ResolveSpaceGradient(*gradient))
+        return "Could not preview this gradient.";
     } else {
       style.tint = editor.tint->GetText().ToString();
       if (!style.tint.empty() && !SolidSpaceColor(style.tint))
@@ -5797,14 +5815,15 @@ class AvenWindow : public CefWindowDelegate,
             const double sector = max == red     ? (green - blue) / delta
                                   : max == green ? 2 + (blue - red) / delta
                                                  : 4 + (red - green) / delta;
-            gradient.hue = WrapSpaceHue(sector / 6);
+            gradient.hue = sector / 6;
           }
         } else {
           gradient.saturation = 0;
         }
       }
       gradient.count = count;
-      UpdateSpaceGradientHues(gradient);
+      if (!ResolveSpaceGradient(gradient))
+        return false;
       editor.style->gradient = editor.last_gradient = gradient;
       editor.style->tint.clear();
       ClearGradientTint();
@@ -5841,8 +5860,10 @@ class AvenWindow : public CefWindowDelegate,
       SetEditorText(editor.tint, editor.style->tint);
     } else if (action >= kSpaceGradientPreset && action < kTab) {
       const auto& preset = kSpaceGradients[action - kSpaceGradientPreset];
-      editor.style->gradient = editor.last_gradient =
-          SpaceGradient(preset.colors, preset.hue);
+      const auto gradient = SpaceGradient(preset);
+      if (!gradient)
+        return;
+      editor.style->gradient = editor.last_gradient = *gradient;
       editor.style->tint.clear();
       ClearGradientTint();
       WriteEditorGradientFields();
@@ -5895,7 +5916,7 @@ class AvenWindow : public CefWindowDelegate,
       SetEditorText(workspace_editor_.symbol, style->symbol);
       SetEditorText(workspace_editor_.tint, style->tint);
       workspace_editor_.last_gradient =
-          style->gradient.value_or(SpaceGradient());
+          style->gradient.value_or(kInitialGradient);
       workspace_editor_.inherited_opacity = style->effective_opacity;
       if (style->opacity) {
         workspace_editor_.inherited_opacity =

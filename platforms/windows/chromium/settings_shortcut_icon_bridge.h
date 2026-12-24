@@ -53,6 +53,57 @@ struct BrowserShortcutLabel {
 using CanReloadSidebar = bool (*)(ShortcutRouteKey key, HWND input);
 inline constexpr char kCanReloadSidebarSymbol[] = "AvenCanReloadSidebar1";
 
+// The menu snapshots an exact document ticket when it opens. Passing a
+// zero ticket retires both commands without changing the shortcut API.
+using DeveloperMenuAction = void (*)(ShortcutRouteKey, uint64_t, bool source);
+using PublishDeveloperMode =
+    bool (*)(ShortcutRouteKey, uint64_t, bool, bool, DeveloperMenuAction);
+inline constexpr char kPublishDeveloperModeSymbol[] = "AvenSetDeveloperMode1";
+
+enum class CaptureAction : uint8_t {
+  kCancel,
+  kHover,
+  kElement,
+  kCrop,
+  kHue,
+  kWallpaper,
+  kCopy,
+  kSave,
+  kLibrary,
+  kRetake
+};
+struct CaptureRect {
+  double x, y, width, height;
+};
+enum class CaptureEvent : uint8_t {
+  kSelect,
+  kHighlight,
+  kPreview,
+  kError,
+  kDismiss,
+  kClose
+};
+// Pixels are borrowed for the synchronous display call only. All return
+// actions identify the capture, including replies from the element picker.
+struct CaptureDisplay {
+  CaptureEvent event;
+  uint64_t serial;
+  CaptureRect rect;
+  const uint8_t* pixels;
+  int width, height;
+  bool region;
+  const wchar_t* message;
+  void (*act)(ShortcutRouteKey, uint64_t, CaptureAction, CaptureRect);
+  CaptureRect anchor;
+  bool can_library;
+  bool uses_wallpaper = false;
+};
+
+using PublishDeveloperCapture = bool (*)(ShortcutRouteKey,
+                                         const CaptureDisplay&);
+inline constexpr char kPublishDeveloperCaptureSymbol[] =
+    "AvenDeveloperCapture1";
+
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;
   uint32_t size;
@@ -91,11 +142,11 @@ struct PinnedSettingsShortcutIconApi {
   bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
   bool (*bind_integrations)(HWND, void*, IntegrationQuery);
 };
-inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 2;
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 3;
 using GetPinnedSettingsShortcutIconApi =
     const PinnedSettingsShortcutIconApi* (*)();
 inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =
-    "AvenGetPinnedSettingsShortcutIconApi1";
+    "AvenGetPinnedSettingsShortcutIconApi3";
 
 }  // namespace aven
 #endif

@@ -92,27 +92,14 @@ public final class LiveFolders: ObservableObject {
 
     func discoverAvailable() {
         guard let store, !store.isPrivate else { return }
-        for space in store.workspace.spaces
-        where !store.isSpaceLocked(space.id)
-            && store.liveFolderPreferences(space.profileID).automaticConnections != false
-            && store.liveFolderPreferences(space.profileID).automaticRefresh
-        {
+        for space in store.workspace.spaces where !store.isSpaceLocked(space.id) {
             for tab in space.tabs where tab.liveItem == nil {
                 guard let page = store.engineOwner.pages[tab.id], !page.accessLocked, !page.loading,
                     store.profile(forTab: tab.id) == space.profileID, let address = page.committedURL,
-                    var source = LiveFolderWebsiteQuery.source(for: address),
-                    !space.folders.contains(where: { $0.live?.service == source.service })
+                    let discovery = LiveFolderDiscovery(in: store.workspace, space: space, tab: tab.id, url: address)
                 else { continue }
-                let existing = store.profilePreferences(space.profileID).liveFolderSources.filter {
-                    $0.service == source.service
-                }
-                if !existing.isEmpty {
-                    guard let same = existing.first(where: { $0.sessionURL == source.sessionURL }) else { continue }
-                    source = same
-                }
-                let key = space.profileID.uuidString + ":" + source.service.rawValue
+                let key = space.profileID.uuidString + ":" + discovery.source.service.rawValue
                 guard discoveries[key] == nil else { continue }
-                let configured = source
                 let ticket = UUID()
                 discoveries[key] = (
                     ticket, space.profileID, space.id, tab.id,
@@ -121,29 +108,19 @@ public final class LiveFolders: ObservableObject {
                         defer { if self.discoveries[key]?.id == ticket { self.discoveries[key] = nil } }
                         guard let page else { return }
                         @MainActor func canDiscover() -> Bool {
-                            let preferences = store.liveFolderPreferences(space.profileID)
-                            guard !Task.isCancelled, self.discoveries[key]?.id == ticket,
-                                preferences.automaticConnections != false, preferences.automaticRefresh,
-                                !store.isSpaceLocked(space.id), store.profile(forTab: tab.id) == space.profileID,
-                                store.engineOwner.pages[tab.id] === page, !page.accessLocked, !page.loading,
-                                page.committedURL == address,
-                                let current = store.workspace.spaces.first(where: { $0.id == space.id }),
-                                current.profileID == space.profileID
-                            else { return false }
-                            return !current.folders.contains(where: { $0.live?.service == configured.service })
+                            !Task.isCancelled && self.discoveries[key]?.id == ticket
+                                && !store.isSpaceLocked(space.id) && store.profile(forTab: tab.id) == space.profileID
+                                && store.engineOwner.pages[tab.id] === page && !page.accessLocked && !page.loading
+                                && page.committedURL == address && discovery.isCurrent(in: store.workspace)
                         }
                         // Both the queued start and the snapshot callback can outlive consent.
                         guard canDiscover(), let snapshot = try? await store.smartPages.snapshot(page),
-                            canDiscover(), snapshot.signedIn == true, !snapshot.signedOut,
-                            snapshot.url == address, snapshot.account?.isEmpty == false
+                            canDiscover(), discovery.accepts(snapshot, digest: Self.accountDigest)
                         else { return }
-                        if let saved = store.profilePreferences(space.profileID).liveFolderSources.first(where: {
-                            $0.service == configured.service
-                        }) {
-                            guard saved.sessionURL == configured.sessionURL else { return }
-                            store.showLiveFolder(saved, inSpace: space.id)
+                        if discovery.existing {
+                            store.showLiveFolder(discovery.source, inSpace: space.id)
                         } else {
-                            try? await self.configure(configured, spaceID: space.id, secret: "", user: "")
+                            try? await self.configure(discovery.source, spaceID: space.id, secret: "", user: "")
                         }
                     }
                 )
@@ -168,11 +145,8 @@ public final class LiveFolders: ObservableObject {
         guard let store, !store.isPrivate else { return nil }
         for space in store.workspace.spaces where !store.isSpaceLocked(space.id) {
             if let source = space.folders.first(where: { $0.id == folder })?.live,
-                source.profileID == space.profileID,
-                store.profilePreferences(space.profileID).liveFolderSources.contains(where: {
-                    $0.connectionID == source.connectionID && $0.profileID == space.profileID
-                        && $0.revision == source.revision
-                })
+                source.profileID == space.profileID, store.isProfileAccessible(space.profileID),
+                store.workspace.ownsLiveConnection(source, profile: space.profileID)
             {
                 return (store, space, source)
             }
@@ -249,14 +223,10 @@ public final class LiveFolders: ObservableObject {
             if case LiveFolderAPIError.rateLimited = error {
                 refreshPolicy.rateLimited(request, now: Date())
             }
-            let identityFailure =
-                error as? DynamicEssentials.Failure == .signedOut
-                || error as? DynamicEssentials.Failure == .accountChanged
+            let identityFailure = (error as? SmartPageFailure)?.invalidatesAccount == true
             if identityFailure, let store {
                 if store.applyWorkspace({
-                    $0.refreshProfileLiveFolders(
-                        profile: space.profileID, connection: source.connectionID, revision: source.revision, items: [],
-                        openTabs: Set(store.engineOwner.pages.keys))
+                    $0.clearLiveAccount(source, profile: space.profileID, open: Set(store.engineOwner.pages.keys))
                 }) {
                     store.persist()
                 }
@@ -277,8 +247,12 @@ public final class LiveFolders: ObservableObject {
     }
 
     public func configure(_ source: LiveFolderSource, spaceID: UUID, secret: String, user: String) async throws {
-        guard let store, !store.isPrivate, !store.isSpaceLocked(spaceID), source.isValid,
+        // The editor may predate a refresh or sign-out. Only a website read can establish an identity.
+        var source = source
+        source.sessionIdentity = nil
+        guard let store, !store.isPrivate, !store.isSpaceLocked(spaceID), source.canRefresh,
             let space = store.workspace.spaces.first(where: { $0.id == spaceID }),
+            store.isProfileAccessible(space.profileID),
             source.profileID == nil || source.profileID == space.profileID,
             !changingConnections.contains(source.connectionID),
             !store.workspace.profiles.contains(where: {
@@ -287,23 +261,15 @@ public final class LiveFolders: ObservableObject {
                         == true
             })
         else { throw LiveFolderAPIError.invalid }
-        var source = source
         source.profileID = space.profileID
         changingConnections.insert(source.connectionID)
         defer { changingConnections.remove(source.connectionID) }
-        if let saved = store.profilePreferences(space.profileID).liveFolderSources.first(where: {
+        let saved = store.profilePreferences(space.profileID).liveFolderSources.first {
             $0.connectionID == source.connectionID
-        }),
-            saved.revision != source.revision
-        {
-            throw LiveFolderAPIError.invalid
         }
+        if let saved, saved.revision != source.revision { throw LiveFolderAPIError.invalid }
         let secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let saved = store.profilePreferences(space.profileID).liveFolderSources.first(where: {
-            $0.connectionID == source.connectionID
-        }),
-            saved.site != source.site, source.service != .feeds, source.sessionURL == nil, secret.isEmpty
-        {
+        if let saved, saved.site != source.site, source.service != .feeds, source.sessionURL == nil, secret.isEmpty {
             throw LiveFolderAPIError.credentials
         }
         guard source.sessionURL == nil || secret.isEmpty else { throw LiveFolderAPIError.invalid }
@@ -320,9 +286,16 @@ public final class LiveFolders: ObservableObject {
                 try await credentials.write(credential, profile: space.profileID, source: source)
             }
         }
-        guard !Task.isCancelled, !store.isSpaceLocked(spaceID),
+        guard !Task.isCancelled, !store.isSpaceLocked(spaceID), store.isProfileAccessible(space.profileID),
             store.workspace.spaces.first(where: { $0.id == spaceID })?.profileID == space.profileID
         else { throw CancellationError() }
+        let current = store.profilePreferences(space.profileID).liveFolderSources.first {
+            $0.connectionID == source.connectionID
+        }
+        guard current?.revision == saved?.revision else { throw LiveFolderAPIError.invalid }
+        if let session = source.sessionURL, current?.sessionURL == session {
+            source.sessionIdentity = current?.sessionIdentity
+        }
         source.revision = UUID()
         guard let folder = store.applyWorkspace({ $0.configureLiveFolder(source, inSpace: spaceID) }) else {
             throw LiveFolderAPIError.invalid
@@ -380,27 +353,33 @@ public final class LiveFolders: ObservableObject {
         refreshPolicy.cancelConnection(profile: profile, connection: connection)
     }
 
+    private nonisolated static func accountDigest(_ account: String) -> String {
+        SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     func loadWebsite(_ source: LiveFolderSource, profile: UUID, valid: @escaping () -> Bool) async throws -> (
         [LiveFolderItem], Set<String>, String?
     ) {
         var read = try LiveWebsiteRead(source)
-        while let query = read.next {
-            try Task.checkCancellation()
-            guard valid(), let store else { throw CancellationError() }
-            let snapshot: EssentialPageSnapshot
-            if let sessionRead {
-                snapshot = try await sessionRead(query, profile)
-            } else {
-                snapshot = try await store.smartPages.read(
-                    url: query.url, profile: profile, accepts: query.acceptsPage,
-                    ready: { !query.items(in: $0).isEmpty }, valid: valid)
+        do {
+            while let query = read.next {
+                try Task.checkCancellation()
+                guard valid(), let store else { throw CancellationError() }
+                let snapshot: EssentialPageSnapshot
+                if let sessionRead {
+                    snapshot = try await sessionRead(query, profile)
+                } else {
+                    snapshot = try await store.smartPages.read(
+                        url: query.url, profile: profile, accepts: query.acceptsPage,
+                        ready: { !query.items(in: $0).isEmpty }, valid: valid)
+                }
+                guard valid() else { throw CancellationError() }
+                try read.accept(snapshot, digest: Self.accountDigest)
             }
-            guard valid() else { throw CancellationError() }
-            try read.accept(snapshot) { account in
-                SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
-            }
+            return try read.result()
+        } catch {
+            throw read.failure(error, for: source)
         }
-        return try read.result()
     }
 
 }
@@ -430,9 +409,7 @@ extension AvenStore {
     }
     public func showLiveFolder(_ source: LiveFolderSource, inSpace id: UUID) {
         guard !isPrivate, !isSpaceLocked(id),
-            availableLiveFolders(inSpace: id).contains(where: {
-                $0.connectionID == source.connectionID && $0.revision == source.revision
-            }),
+            availableLiveFolders(inSpace: id).contains(source),
             let folder = applyWorkspace({ $0.configureLiveFolder(source, inSpace: id) })
         else { return }
         persist()

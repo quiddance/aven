@@ -260,6 +260,10 @@ struct WindowsWindow : Desktop {
   HWND focus = 1;
   HWND GetFocus() const { return focus; }
   bool IsRendererFocusChild(HWND, HWND) { return false; }
+  bool SetRegularPageMuted(content::WebContents* page, bool muted) {
+    page->SetAudioMuted(muted);
+    return true;
+  }
   using Page = content::WebContents;
   struct WindowPresentationContext {};
   struct Pane {

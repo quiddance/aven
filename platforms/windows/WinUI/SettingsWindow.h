@@ -53,14 +53,26 @@ class SettingsWindow {
  public:
   bool open() const { return window_ != nullptr && !hidden_for_management_; }
   bool CanSelectCommandSection(HWND owner, void* context) const {
-    return open() && pinned_owner_ == owner && context_ == context &&
-           CanRoutePinnedInput(pinned_hwnd_) && !website_dialog_ &&
-           !search_remove_dialog_ &&
-           (!shortcuts_settings_ || !shortcuts_settings_->dialog_open());
+    return open() && sections_ && settings_header_ && pinned_owner_ == owner &&
+           context_ == context && CanRoutePinnedInput(pinned_hwnd_) &&
+           !website_dialog_ && !search_remove_dialog_ && !traffic_ &&
+           (!profile_settings_ || !profile_settings_->has_draft()) &&
+           (!site_styles_ || !site_styles_->dialog_open()) &&
+           (!integrations_ || !integrations_->dialog_open()) &&
+           (!shortcuts_settings_ || !shortcuts_settings_->dialog_open()) &&
+           (!profile_downloads_ || !profile_downloads_->pending()) &&
+           (!workspace_export_ || !workspace_export_->Picking()) &&
+           (!browser_import_ || !browser_import_->busy());
+  }
+  bool StartSetupImport() {
+    if (!browser_import_ || !SelectCommandSection("Advanced") ||
+        active_section_ != Section::kAdvanced || !browser_import_)
+      return false;
+    const auto editor = browser_import_;
+    return editor->Begin();
   }
   bool SelectCommandSection(std::string_view title) {
-    if (!open() || !sections_ || application_quit_key_ || website_dialog_ ||
-        search_remove_dialog_)
+    if (!CanSelectCommandSection(pinned_owner_, context_))
       return false;
     const auto items = sections_.Items();
     for (uint32_t index = 0; index < items.Size(); ++index) {
@@ -70,7 +82,7 @@ class SettingsWindow {
       const auto section =
           static_cast<SettingsSection>(unbox_value<int32_t>(item.Tag()));
       if (winrt::to_string(SettingsSectionTitle(section)) == title) {
-        sections_.SelectedIndex(static_cast<int32_t>(index));
+        settings_header_->Select(section);
         return true;
       }
     }
@@ -256,8 +268,7 @@ class SettingsWindow {
     if (owner != pinned_owner_ || context != context_ || !links_settings_)
       return false;
     links_settings_->Refresh();
-    if (website_dialog_)
-      RefreshWebsiteRules(ReadWebsiteProfiles());
+    RefreshOpenWebsiteProfiles();
     return true;
   }
   bool HideForGlance(HWND owner, void* context, HWND settings) {
@@ -313,9 +324,15 @@ class SettingsWindow {
                             std::string_view command) {
     if (!CanShortcutInput(settings, context, command))
       return false;
-    if (IsShortcutEditing(command))
+    if (IsShortcutEditing(command)) {
+      // ContentDialog lives in a separate popup tree. Check focus against
+      // that tree instead of letting the underlying page receive the edit.
+      if (profile_settings_ && profile_settings_->dialog_open())
+        return PerformShortcutEditing(profile_settings_->editing_root(),
+                                      command);
       return PerformShortcutEditing(window_.Content().as<FrameworkElement>(),
                                     command);
+    }
     if (DismissTraffic())
       return true;
     if (command == "dismissFeature" && settings_header_ &&
@@ -328,6 +345,10 @@ class SettingsWindow {
     if (profile_settings_ && profile_settings_->dialog_open()) {
       if (!profile_settings_->composing())
         profile_settings_->Dismiss();
+      return true;
+    }
+    if (site_styles_ && site_styles_->dialog_open()) {
+      site_styles_->Dismiss();
       return true;
     }
     if (integrations_ && integrations_->Dismiss())
@@ -785,8 +806,7 @@ class SettingsWindow {
     if (!WebsiteSettingsOwner(owner, context, pinned_hwnd_) ||
         !website_callbacks_.complete())
       return false;
-    if (website_dialog_)
-      RefreshWebsiteRules(ReadWebsiteProfiles());
+    RefreshOpenWebsiteProfiles();
     return true;
   }
 
@@ -922,6 +942,16 @@ class SettingsWindow {
          area != ProfileSettingsArea::kExport &&
          area != ProfileSettingsArea::kRecovery))
       return false;
+    // Foreground consent is required for the initial workspace save.
+    // An already admitted history job may finish after switching apps,
+    // only while this exact draft and its current destination are still live.
+    if (!editing && editing_draft && area == ProfileSettingsArea::kImport) {
+      return !application_quit_key_ && active_section_ == Section::kAdvanced &&
+             browser_import_ && browser_import_->SavingHistory(profile) &&
+             !search_remove_dialog_ && !website_dialog_ &&
+             (!site_styles_ || !site_styles_->dialog_open()) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (!editing)
       return true;
     if (area == ProfileSettingsArea::kRecovery) {
@@ -970,9 +1000,17 @@ class SettingsWindow {
     if (!window_ || owner != pinned_owner_ || context != context_ ||
         !CompleteProfileManagement(profiles_callbacks_))
       return false;
-    RefreshFullProfiles();
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    RefreshFullProfiles(/*from_peer=*/true);
+    if (life.expired())
+      return false;
+    RefreshOpenWebsiteProfiles();
+    if (life.expired())
+      return false;
     if (autofill_settings_ && IsWindowVisible(pinned_hwnd_))
       autofill_settings_->Refresh();
+    if (life.expired())
+      return false;
     if (active_section_ == Section::kAdvanced && chromium_settings_ &&
         IsWindowVisible(pinned_hwnd_))
       chromium_settings_->Refresh();
@@ -1279,13 +1317,16 @@ class SettingsWindow {
       Build();
       Update(values);
       window_.Content(root_);
-      if (general_settings_) {
+      {
         const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
         window_.Activated([this, life](auto&&, const auto& args) {
-          if (!life.expired() && general_settings_ &&
-              args.WindowActivationState() !=
-                  WindowActivationState::Deactivated)
+          if (life.expired() || args.WindowActivationState() ==
+                                    WindowActivationState::Deactivated)
+            return;
+          if (general_settings_)
             general_settings_->RefreshDefaultBrowser();
+          if (!life.expired())
+            RefreshOpenWebsiteProfiles();
         });
       }
       settings_header_->Attach(window_, root_);
@@ -1317,6 +1358,16 @@ class SettingsWindow {
             Reset();
             if (restore_focus)
               closed();
+            // WinUI may activate an unrelated app when this owned window
+            // is destroyed. Hand back only our own still-foreground HWND.
+            if (restore_focus && foreground == handle &&
+                GetForegroundWindow() == handle &&
+                GetWindow(handle, GW_OWNER) == owner &&
+                GetWindowThreadProcessId(owner, nullptr) ==
+                    GetCurrentThreadId() &&
+                IsWindowVisible(owner) && IsWindowEnabled(owner) &&
+                !IsIconic(owner))
+              SetForegroundWindow(owner);
           });
       RECT work{};
       MONITORINFO monitor{sizeof(monitor)};
@@ -1610,21 +1661,38 @@ class SettingsWindow {
     return found == rows.end() ? -1 : static_cast<int>(found - rows.begin());
   }
 
-  void SetProfileOptions(
-      const ComboBox& picker,
-      const std::vector<ProfileOption>* options = nullptr) const {
-    picker.Items().Clear();
-    for (const auto& option : options ? *options : profiles_)
-      picker.Items().Append(box_value(option.name));
+  std::vector<SettingsProfileRow> ProfileRows(
+      const std::vector<ProfileOption>& options) const {
+    std::vector<SettingsProfileRow> rows;
+    for (const auto& option : options) {
+      // Keep the caller's own order and visibility. Only decorate a matching
+      // public row from the richer, redacted profile snapshot.
+      auto& row = rows.emplace_back();
+      row.id = option.id;
+      row.name = option.name;
+      if (!profile_settings_ || !profile_settings_->readable())
+        continue;
+      const auto& profiles = profile_settings_->profiles();
+      const auto found =
+          std::ranges::find(profiles, option.id, &SettingsProfileRow::id);
+      if (found != profiles.end() && !found->accessible)
+        row.name = found->name;
+      if (found != profiles.end() && found->accessible &&
+          found->name == row.name) {
+        row.icon = found->icon;
+        row.accessible = true;
+      }
+    }
+    return rows;
   }
 
   ComboBox MakeProfilePicker(
       const hstring& name,
-      const std::vector<ProfileOption>* options = nullptr) const {
+      const std::vector<SettingsProfileRow>& rows) const {
     ComboBox picker;
     picker.Width(160);
     Name(picker, name);
-    SetProfileOptions(picker, options);
+    UpdateSettingsProfileOptions(picker, rows);
     return picker;
   }
 
@@ -1713,7 +1781,7 @@ class SettingsWindow {
     ToolTipService::SetToolTip(label, box_value(hstring(host)));
     row.root.Children().Append(label);
     row.profile = MakeProfilePicker(hstring(L"Profile for " + host),
-                                    &website_profile_options_);
+                                    website_profile_rows_);
     Grid::SetColumn(row.profile, 1);
     row.root.Children().Append(row.profile);
     row.profile.SelectionChanged([this, host](const auto& sender, auto&&) {
@@ -1760,6 +1828,30 @@ class SettingsWindow {
     return row;
   }
 
+  void RefreshOpenWebsiteProfiles() {
+    // The Links bridge accepts website reads only from foreground Settings.
+    // Retry on activation so a background notification cannot erase the form.
+    if (!website_dialog_)
+      return;
+    if (pinned_hwnd_ && (GetForegroundWindow() != pinned_hwnd_ ||
+                         !CanRoutePinnedInput(pinned_hwnd_))) {
+      // A protected profile can lock in another window. Drop the old
+      // labels immediately, even before this dialog can read rules again.
+      if (profile_settings_ && !website_profile_options_.empty() &&
+          (!profile_settings_->readable() ||
+           std::ranges::any_of(
+               website_profile_options_, [&](const auto& option) {
+                 const auto& current = profile_settings_->profiles();
+                 const auto row = std::ranges::find(current, option.id,
+                                                    &SettingsProfileRow::id);
+                 return row == current.end() || !row->accessible;
+               })))
+        RefreshWebsiteRules({});
+      return;
+    }
+    RefreshWebsiteRules(ReadWebsiteProfiles());
+  }
+
   void RefreshWebsiteRules(const ProfileSnapshot& snapshot) {
     const auto selection =
         SelectedProfile(website_profile_, &website_profile_options_);
@@ -1769,10 +1861,14 @@ class SettingsWindow {
                                      : website_selected_profile_;
     website_selected_profile_ = selected;
     updating_rules_ = true;
-    const bool profiles_changed = website_profile_options_ != snapshot.profiles;
+    // Icons come from the profile snapshot, outside the website ID/name
+    // list. The keyed updater preserves unchanged controls and focus.
+    auto rows = ProfileRows(snapshot.profiles);
+    const bool profiles_changed = website_profile_rows_ != rows;
+    website_profile_options_ = snapshot.profiles;
     if (profiles_changed) {
-      website_profile_options_ = snapshot.profiles;
-      SetProfileOptions(website_profile_, &website_profile_options_);
+      website_profile_rows_ = std::move(rows);
+      UpdateSettingsProfileOptions(website_profile_, website_profile_rows_);
     }
     const auto index_of_selected =
         ProfileIndex(selected, &website_profile_options_);
@@ -1798,7 +1894,8 @@ class SettingsWindow {
         found = website_rows_.emplace(host, MakeWebsiteRule(host)).first;
         children.InsertAt(index, found->second.root);
       } else if (profiles_changed) {
-        SetProfileOptions(found->second.profile, &website_profile_options_);
+        UpdateSettingsProfileOptions(found->second.profile,
+                                     website_profile_rows_);
       }
       found->second.profile_id = profile;
       found->second.profile.SelectedIndex(
@@ -1841,7 +1938,7 @@ class SettingsWindow {
     website_host_ = TextBox();
     website_host_.PlaceholderText(L"example.com");
     Name(website_host_, L"Website host");
-    website_profile_ = MakeProfilePicker(L"Profile", &website_profile_options_);
+    website_profile_ = MakeProfilePicker(L"Profile", website_profile_rows_);
     Grid::SetColumn(website_profile_, 1);
     website_add_ = Button();
     website_add_.Content(box_value(L"Add"));
@@ -1950,6 +2047,7 @@ class SettingsWindow {
   void ResetWebsiteProfiles() {
     website_rows_.clear();
     website_profile_options_.clear();
+    website_profile_rows_.clear();
     website_selected_profile_.clear();
     website_host_ = nullptr;
     website_profile_ = nullptr;
@@ -2070,8 +2168,9 @@ class SettingsWindow {
     return row;
   }
 
-  void RefreshFullProfiles() {
-    if (hidden_for_management_ || !profile_settings_ || search_profile_id_.empty())
+  void RefreshFullProfiles(bool from_peer = false) {
+    if (hidden_for_management_ || !profile_settings_ ||
+        profile_settings_->calling() || search_profile_id_.empty())
       return;
     const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
     profile_settings_->Refresh(search_profile_id_);
@@ -2079,27 +2178,42 @@ class SettingsWindow {
       return;
     const bool readable = profile_settings_->readable();
     const bool accessible = profile_settings_->accessible();
+    // Refresh native values and the list of authorized IDs when a peer
+    // changes the roster. Ordinary preference notifications should leave
+    // pending folder choices, focus and provider drafts alone.
+    if (from_peer && readable && !search_calling_ && !updating_search_ &&
+        !std::ranges::equal(
+            profiles_, profile_settings_->profiles(),
+            [](const ProfileOption& option, const SettingsProfileRow& row) {
+              return option.id == row.id &&
+                     std::wstring_view(option.name) == row.name;
+            })) {
+      RefreshSearchProviders(search_profile_id_.c_str());
+      return;
+    }
     profiles_controls_.Visibility(
         readable && accessible ? Visibility::Visible : Visibility::Collapsed);
     search_profile_.Visibility(readable ? Visibility::Visible
                                         : Visibility::Collapsed);
     profile_settings_->locked().Visibility(
         readable && !accessible ? Visibility::Visible : Visibility::Collapsed);
-    const auto& rows = profile_settings_->profiles();
-    if (readable && rows.size() == profiles_.size() &&
-        search_profile_.Items().Size() == rows.size()) {
-      updating_search_ = true;
-      for (size_t index = 0; index < rows.size(); ++index) {
-        if (rows[index].id != profiles_[index].id)
-          continue;
-        const hstring label(rows[index].label());
-        if (unbox_value<hstring>(
-                search_profile_.Items().GetAt(uint32_t(index))) != label)
-          search_profile_.Items().SetAt(uint32_t(index), box_value(label));
-      }
+    updating_search_ = true;
+    if (readable) {
+      UpdateSettingsProfileOptions(search_profile_, ProfileRows(profiles_));
       search_profile_.SelectedIndex(ProfileIndex(search_profile_id_));
-      updating_search_ = false;
+    } else {
+      search_profile_.Items().Clear();
     }
+    updating_search_ = false;
+  }
+
+  bool CanEditProfileControls(const std::string& profile) const {
+    return active_section_ == Section::kProfiles && !profile.empty() &&
+           search_profile_id_ == profile && !search_remove_dialog_ &&
+           !website_dialog_ && CanRoutePinnedInput(pinned_hwnd_) &&
+           (!profile_settings_ || (profile_settings_->accessible() &&
+                                   profile_settings_->selected() == profile &&
+                                   !profile_settings_->has_draft()));
   }
 
   bool RefreshSearchProviders(const char* requested,
@@ -2149,8 +2263,10 @@ class SettingsWindow {
           }
           data.received = true;
           data.selected = selected;
+          std::set<std::string> profile_ids;
           for (size_t i = 0; i < profile_count; ++i) {
-            if (!profiles[i].id || !profiles[i].name) {
+            if (!profiles[i].id || !*profiles[i].id || !profiles[i].name ||
+                !profile_ids.insert(profiles[i].id).second) {
               data.valid = false;
               return;
             }
@@ -2202,7 +2318,7 @@ class SettingsWindow {
     updating_search_ = true;
     if (profiles_ != snapshot.profiles) {
       profiles_ = std::move(snapshot.profiles);
-      SetProfileOptions(search_profile_);
+      UpdateSettingsProfileOptions(search_profile_, ProfileRows(profiles_));
     }
     search_profile_id_ = snapshot.selected;
     search_profile_.SelectedIndex(ProfileIndex(search_profile_id_));
@@ -2257,16 +2373,13 @@ class SettingsWindow {
   }
 
   void AddSearchProvider() {
-    if (search_calling_ || !CanRoutePinnedInput(pinned_hwnd_) ||
-        (profile_settings_ && profile_settings_->dialog_open()) ||
-        search_remove_dialog_ || composing_search_name_ ||
-        composing_search_url_)
+    if (search_calling_ || !CanEditProfileControls(search_profile_id_) ||
+        composing_search_name_ || composing_search_url_)
       return;
     const auto lifetime = std::weak_ptr<int>(pinned_apply_lifetime_);
     const std::string profile = search_profile_id_;
     ValidateSearchProvider();
-    if (lifetime.expired() || profile != search_profile_id_ ||
-        !CanRoutePinnedInput(pinned_hwnd_) || search_remove_dialog_ ||
+    if (lifetime.expired() || !CanEditProfileControls(profile) ||
         !search_add_.IsEnabled())
       return;
     const auto name = search_name_.Text();
@@ -2298,9 +2411,8 @@ class SettingsWindow {
   }
 
   void ConfirmSearchProviderRemoval(const SearchRow& row) {
-    if (search_calling_ || search_remove_dialog_ ||
-        (profile_settings_ && profile_settings_->dialog_open()) ||
-        !root_.XamlRoot() || !CanRoutePinnedInput(pinned_hwnd_))
+    if (search_calling_ || !CanEditProfileControls(search_profile_id_) ||
+        !root_.XamlRoot())
       return;
     const auto provider = row.provider;
     const auto profile = search_profile_id_;
@@ -2331,9 +2443,9 @@ class SettingsWindow {
             return;
           const auto current = search_rows_.find(provider.id);
           if (search_calling_ || generation != search_generation_ ||
-              profile != search_profile_id_ || current == search_rows_.end() ||
+              current == search_rows_.end() ||
               current->second.provider != provider ||
-              !CanRoutePinnedInput(pinned_hwnd_))
+              !CanEditProfileControls(profile))
             return;
           hstring error;
           search_calling_ = true;
@@ -2503,7 +2615,8 @@ class SettingsWindow {
     profile_header.Spacing(12);
     profile_header.Visibility(Visibility::Collapsed);
     if (search_providers) {
-      search_profile_ = MakeProfilePicker(L"Settings profile");
+      search_profile_ =
+          MakeProfilePicker(L"Settings profile", ProfileRows(profiles_));
       search_profile_.Header(box_value(L"Profile"));
       search_profile_.HorizontalAlignment(HorizontalAlignment::Left);
       profile_header.Children().Append(search_profile_);
@@ -2613,11 +2726,7 @@ class SettingsWindow {
         profile_search_ = std::make_unique<ProfileSearchSettings>(
             context_, native_search_, lifetime,
             [this, lifetime](const std::string& profile) {
-              return !lifetime.expired() && search_profile_id_ == profile &&
-                     !search_remove_dialog_ && !website_dialog_ &&
-                     (!profile_settings_ ||
-                      !profile_settings_->dialog_open()) &&
-                     CanRoutePinnedInput(pinned_hwnd_);
+              return !lifetime.expired() && CanEditProfileControls(profile);
             },
             [this, lifetime] {
               if (!lifetime.expired())
@@ -2630,17 +2739,12 @@ class SettingsWindow {
         profile_downloads_ = std::make_unique<ProfileDownloadSettings>(
             context_, pinned_hwnd_, native_downloads_, lifetime,
             [this, lifetime](const std::string& profile) {
-              return !lifetime.expired() && search_profile_id_ == profile &&
-                     !search_remove_dialog_ && !website_dialog_ &&
-                     (!profile_settings_ ||
-                      !profile_settings_->dialog_open()) &&
-                     CanRoutePinnedInput(pinned_hwnd_);
+              return !lifetime.expired() && CanEditProfileControls(profile);
             },
             [this, lifetime] {
               if (!lifetime.expired())
                 RefreshSearchProviders(search_profile_id_.c_str());
             });
-
       }
       search_controls.Children().Append(
           Label(L"Command bar search providers", 15, true));
@@ -2723,14 +2827,17 @@ class SettingsWindow {
             });
       }
       search_profile_.SelectionChanged([this, lifetime](const auto&, auto&&) {
-        if (lifetime.expired() || updating_search_ ||
-            !CanRoutePinnedInput(pinned_hwnd_))
+        if (lifetime.expired() || updating_search_)
           return;
         const char* selected = SelectedProfile(search_profile_);
         if (!selected || search_profile_id_ == selected)
           return;
         const std::string requested = selected;
-        const bool refreshed = RefreshSearchProviders(requested.c_str(), true);
+        const bool refreshed =
+            active_section_ == Section::kProfiles && !search_calling_ &&
+            !composing_search_name_ && !composing_search_url_ &&
+            CanSelectCommandSection(pinned_owner_, context_) &&
+            RefreshSearchProviders(requested.c_str(), true);
         if (lifetime.expired())
           return;
         if (refreshed) {
@@ -2900,7 +3007,7 @@ class SettingsWindow {
     Shortcut(Windows::System::VirtualKey::W,
              Windows::System::VirtualKeyModifiers::Control);
     sections.Loaded([weak = make_weak(general)](auto&&, auto&&) {
-      if (const auto first = weak.get())
+      if (const auto first = weak.get(); first && first.IsSelected())
         first.Focus(FocusState::Programmatic);
     });
   }
@@ -2995,6 +3102,10 @@ class SettingsWindow {
           if (args.KeyboardAccelerator().Key() == Windows::System::VirtualKey::Escape &&
               settings_header_ && settings_header_->DismissSearch())
             return;
+          if (search_profile_ && search_profile_.IsDropDownOpen()) {
+            search_profile_.IsDropDownOpen(false);
+            return;
+          }
           if (integrations_ && integrations_->Dismiss())
             return;
           if (browser_import_ && browser_import_->Dismiss())
@@ -3183,6 +3294,7 @@ class SettingsWindow {
   LinksSettingsCallbacks links_callbacks_{};
   std::unique_ptr<LinksSettings> links_settings_;
   std::vector<ProfileOption> website_profile_options_;
+  std::vector<SettingsProfileRow> website_profile_rows_;
   std::string website_selected_profile_;
   std::unique_ptr<ProfileSettings> profile_settings_;
   std::unique_ptr<AutofillSettings> autofill_settings_;

@@ -22,6 +22,9 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
+#if BUILDFLAG(IS_LINUX)
+#include "aven_desktop/aven_core_bridge.h"
+#endif
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/private_split_model.h"
 #include "aven_desktop/application_quit.h"
@@ -65,6 +68,7 @@ enum class PinnedCreateKind : uint32_t;
 #if BUILDFLAG(IS_LINUX)
 class LinuxVault;
 class LinuxVaultEvents;
+using SpaceGradientResolver = decltype(&aven_core_space_gradient_resolve);
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -87,6 +91,7 @@ class DesktopDownloadIndex;
 class DesktopParts;
 
 enum class SidebarTabPlacement { kPins, kEssentials, kFolder, kTabs };
+enum class SidebarDropMode { kPlace, kGroupWithPin, kFolderEdge };
 
 enum class Command {
   kNewTab,
@@ -105,6 +110,7 @@ enum class Command {
 struct Destination {
   GURL url;
   std::u16string label;
+  bool opens_new_tab = false;
 };
 
 struct DesktopPageActionPresentation {
@@ -302,6 +308,7 @@ struct SpaceBackdropStyle {
   std::string tint;
   double opacity;
   std::optional<Gradient> gradient;
+  double effective_grain = 0;
 };
 
 struct SpaceEditorDraft {
@@ -423,21 +430,26 @@ class Desktop : public content::WebContentsDelegate {
       base::WeakPtr<content::WebContents> page,
       base::WeakPtr<content::WebContents> anchor,
       bool after);
-  bool PlaceSidebarTabBeside(const std::string& space,
-                             const std::string& id,
-                             const std::string& profile,
-                             const std::string& anchor,
-                             const std::string& anchor_profile,
-                             bool after,
-                             bool folder_header,
-                             bool commit,
-                             std::u16string* error = nullptr);
+  bool PlaceSidebarTabBeside(
+      const std::string& space,
+      const std::string& id,
+      const std::string& profile,
+      const std::string& anchor,
+      const std::string& anchor_profile,
+      bool after,
+      bool folder_header,
+      bool commit,
+      std::u16string* error = nullptr,
+      SidebarDropMode mode = SidebarDropMode::kPlace,
+      base::RepeatingCallback<bool()> preview_current = {});
   bool SupportsTabPlacement() const;
   std::optional<std::vector<std::pair<std::string, std::u16string>>>
   SidebarPlacementFolders(const std::string& space,
                           const std::string& id) const;
-  std::optional<std::string> TabPlacementProfile(const std::string& space,
-                                                 const std::string& id) const;
+  std::optional<std::string> TabPlacementProfile(
+      const std::string& space,
+      const std::string& id,
+      base::RepeatingCallback<bool()> preview_current = {}) const;
   bool PlaceSidebarTab(const std::string& space,
                        const std::string& id,
                        const std::string& profile,
@@ -600,6 +612,7 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<std::string> ReadApplicationQuitStamp() const;
   std::optional<std::string> CommitApplicationQuitBatch(const std::string& json,
                                                         std::string* error);
+  int32_t DeveloperMode(const GURL& url, int32_t setting) const;
   bool SupportsBrowserShortcuts() const;
   std::optional<std::string> BrowserShortcutIntentJSON(
       const std::string& command,
@@ -723,6 +736,9 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<gfx::Size> GetPrimaryWindowSize() const;
   void SavePrimaryWindowSize(const gfx::Size& size);
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver GetSpaceGradientResolver() const;
+#endif
   std::optional<SpaceEditorDraft> GetActiveSpaceEdit() const;
   std::u16string SaveActiveSpaceEdit(const SpaceEditorDraft& draft);
   struct SpacesManagerSnapshot {
@@ -758,6 +774,7 @@ class Desktop : public content::WebContentsDelegate {
   };
   bool SupportsSpacesManager() const;
 #if BUILDFLAG(IS_WIN)
+  bool SetRegularPageMuted(content::WebContents* page, bool muted);
   bool SupportsSidebarSelection() const;
   std::optional<std::string> ResolveSidebarSelection(const char* space,
                                                      const char* active,
@@ -834,6 +851,10 @@ class Desktop : public content::WebContentsDelegate {
   bool CommitSpaceChange(SpaceChange plan,
                          bool authenticated,
                          base::OnceCallback<void(bool, std::u16string)> done);
+#if BUILDFLAG(IS_WIN)
+  bool CurrentSpacePinReset(uint64_t token) const;
+  void AnswerSpacePinReset(uint64_t token, bool accepted);
+#endif
   std::optional<SpaceAuthentication> BeginSpaceAuthentication(
       const std::string& space,
       int32_t purpose);
@@ -847,6 +868,9 @@ class Desktop : public content::WebContentsDelegate {
   bool PrivateSpaceBusy() const;
   base::WeakPtr<Desktop> PrivateSpaceOwner() { return weak_.GetWeakPtr(); }
   void CancelPrivateSpaceOpen();
+#if BUILDFLAG(IS_WIN)
+  void CancelManagerSpaceChange(std::optional<uint64_t> draft_token);
+#endif
 #if BUILDFLAG(IS_LINUX)
   void OpenPrivateSpace(std::string space,
                         std::u16string name,
@@ -1255,6 +1279,8 @@ class Desktop : public content::WebContentsDelegate {
   };
   std::optional<SidebarClearTarget> CaptureManagerClear(const std::string& space) const;
   bool ManagerPinCloseRemoves(const std::string& id) const;
+  bool CanUseManagerPage(const SpacesManagerSnapshot::Row& row) const;
+  bool CanReturnEssential(const SpacesManagerSnapshot::Row& row) const;
   bool SelectionPinCloseRemoves(const std::string& id) const;
   bool CloseManagerTab(const SpacesManagerSnapshot& expected,
       const std::string& space, const std::string& id,
@@ -1273,7 +1299,8 @@ class Desktop : public content::WebContentsDelegate {
       std::string space,
       std::string profile,
       base::RepeatingCallback<bool(bool)> may_finish,
-      base::OnceCallback<void(std::u16string)> done);
+      base::OnceCallback<void(std::u16string)> done,
+      std::string essential_home = {});
 
   struct PinnedPrivateSession {
     base::ScopedClosureRunner close;
@@ -1517,6 +1544,7 @@ class Desktop : public content::WebContentsDelegate {
   bool SupportsRegularWindowLayout() const;
   std::vector<base::WeakPtr<Desktop>> RegularWindowOwners() const;
 #if BUILDFLAG(IS_WIN)
+  std::set<base::Uuid> MountedWorkspaceTabIDs() const;
   base::RepeatingCallback<std::vector<base::WeakPtr<Desktop>>()>
   RegularWindowDispatcher() const;
 #endif
@@ -1668,7 +1696,8 @@ class Desktop : public content::WebContentsDelegate {
                                     bool reload);
   void ReloadPendingWebNavigation(base::WeakPtr<content::WebContents> page);
   bool MatchesBackgroundLink(const BackgroundLink& request) const;
-  bool OwnsBackgroundLinkTarget(const BackgroundLink& request);
+  bool OwnsBackgroundLinkTarget(const BackgroundLink& request,
+                                bool* muted = nullptr);
   content::WebContents* OpenBackgroundLink(
       content::WebContents* source,
       const content::OpenURLParams& params,
@@ -1881,6 +1910,8 @@ class Desktop : public content::WebContentsDelegate {
   void BeginChildTabClose(content::WebContents* page,
                           bool prior_consent = false);
   bool IsCurrentSelectedClose(content::WebContents* page) const;
+  const TabState* LiveTabState(content::WebContents* page,
+                               bool include_pending) const;
   bool HasLiveTabInAnyWindow(std::string_view id,
                              bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)
@@ -1909,6 +1940,15 @@ class Desktop : public content::WebContentsDelegate {
       SidebarSavedPinReturn expected,
       base::RepeatingCallback<bool()> can_activate,
       base::RepeatingCallback<bool()> can_present);
+  bool CommitPlaceholderReturn(const SidebarMetadataTarget& source,
+                               const std::string& destination,
+                               std::u16string& error);
+  bool CanReturnEssentialTarget(const SidebarMetadataTarget& source,
+                                const GURL& home) const;
+  bool SelectEssentialForReturn(const SidebarMetadataTarget& source,
+                                const std::string& destination,
+                                std::optional<SidebarPinReturn>& navigate,
+                                std::u16string& error);
   void FinishSavedSidebarPinReturn(SidebarSavedPinReturn expected,
                                    base::RepeatingCallback<bool()> can_activate,
                                    base::RepeatingCallback<bool()> can_present,
@@ -1924,6 +1964,8 @@ class Desktop : public content::WebContentsDelegate {
                   bool selected,
                   bool pending_web_navigation,
                   base::RepeatingCallback<bool()> can_restore = {});
+  bool NavigateToPinnedPage(base::WeakPtr<content::WebContents> page,
+                            const SidebarPinReturn& expected);
   bool CanNavigate(const GURL& url, content::WebContents* page) const;
   bool SupportsProfileReplacement() const;
   bool RouteProfileReplacement(content::NavigationHandle& navigation);

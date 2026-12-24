@@ -23,6 +23,192 @@ def library_filters():
 
 
 class LibraryFocusTests(unittest.TestCase):
+    def test_library_returns_to_inspected_renderer_and_rejects_stale_or_extra_children(self):
+        structs = ("struct PinnedRendererFocusTarget {", "struct PinnedLibrarySource {")
+        methods = (
+            "static bool IsRendererFocusChild(",
+            "static HWND PinnedRendererEndpoint(",
+            "bool MatchesPinnedRendererFocusTarget(",
+            "std::optional<PinnedRendererFocusTarget> CapturePinnedRendererFocusTarget(",
+            "HWND PinnedDockEndpoint(",
+            "HWND UniquePinnedRendererFocusChild(",
+            "std::optional<PinnedLibrarySource> CapturePinnedLibrarySource(",
+        )
+        actual = "\n".join([method(NATIVE, s) + ";" for s in structs] + [method(NATIVE, s) for s in methods])
+        source = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+using HWND = void*;
+int windows[10];
+HWND owner=&windows[1], viewport=&windows[2], page_hwnd=&windows[3],
+     dock_hwnd=&windows[4], unknown=&windows[5], focus=page_hwnd;
+std::vector<HWND> children;
+const int GW_CHILD=1, GW_HWNDNEXT=2;
+HWND GetWindow(HWND h,int direction){
+  if(direction==GW_CHILD){assert(h==viewport);return children.empty()?nullptr:children.front();}
+  auto it=std::find(children.begin(),children.end(),h);
+  assert(direction==GW_HWNDNEXT && it!=children.end());
+  return ++it==children.end()?nullptr:*it;
+}
+HWND GetFocus(){return focus;}
+bool GetCapture(){return false;}
+HWND GetParent(HWND h){return h==viewport?owner:viewport;}
+bool IsNativeOwner(HWND h,const wchar_t*){return h!=nullptr;}
+bool IsWindowVisible(HWND){return true;}
+bool IsWindowEnabled(HWND){return true;}
+namespace base {
+template<class T>struct WeakPtr {
+  T* ptr;
+  WeakPtr(T* p=nullptr):ptr(p){}
+  T* get()const{return ptr;}
+  T* operator->()const{return ptr;}
+  explicit operator bool()const{return ptr!=nullptr;}
+};
+}
+namespace content {
+struct RenderWidgetHostViewBase{
+  HWND endpoint=nullptr,native=viewport;
+  int routing=37;
+  HWND AccessibilityGetAcceleratedWidget(){return endpoint;}
+  HWND GetNativeView(){return native;}
+  bool IsShowing(){return true;}
+  auto* GetRenderWidgetHost(){return this;}
+  auto* GetProcess(){return this;}
+  auto& GetID(){return *this;}
+  int GetUnsafeValue(){return 42;}
+  int GetRoutingID(){return routing;}
+};
+struct WebContents;
+struct WeakDocumentPtr{
+  WebContents* frame=nullptr;
+  auto* AsRenderFrameHostIfValid()const{return frame;}
+};
+struct WebContents{
+  RenderWidgetHostViewBase view;
+  const void* delegate;
+  int profile=1;
+  WebContents(HWND h,const void* d):view{h},delegate(d){}
+  auto* GetPrimaryMainFrame(){return this;}
+  auto* GetView(){return &view;}
+  auto* GetRenderWidgetHostView(){return &view;}
+  WeakDocumentPtr GetWeakDocumentPtr(){return {this};}
+  base::WeakPtr<WebContents> GetWeakPtr(){return this;}
+  auto GetDelegate(){return delegate;}
+  int GetBrowserContext(){return profile;}
+  bool IsCrashed(){return false;}
+  bool IsBeingDestroyed(){return false;}
+};
+}
+using Page=content::WebContents;
+namespace views {
+struct Widget{
+  base::WeakPtr<Widget>GetWeakPtr(){return this;}
+  bool IsClosed(){return false;}
+};
+HWND HWNDForNativeView(HWND hwnd){return hwnd;}
+HWND HWNDForWidget(Widget*){return viewport;}
+struct WebView{
+  Page* page=nullptr;
+  bool shown=true;
+  Page* web_contents(){return page;}
+  bool IsDrawn(){return shown&&page;}
+};
+}
+struct DevToolsWindow{
+  Page *inspected=nullptr,*frontend=nullptr,*mounted=nullptr;
+  bool docked=true;
+  bool IsDocked(){return docked;}
+  Page* GetDevToolsWebContents(){return frontend;}
+  static DevToolsWindow* GetInstanceForInspectedWebContents(Page* page);
+  static Page* GetInTabWebContents(Page*,void*){return inspector().mounted;}
+  static DevToolsWindow& inspector(){static DevToolsWindow tool;return tool;}
+};
+DevToolsWindow* DevToolsWindow::GetInstanceForInspectedWebContents(Page* page){
+  return inspector().inspected==page?&inspector():nullptr;
+}
+struct Window {
+  HWND host_=owner;
+  std::unique_ptr<views::Widget> renderer_=std::make_unique<views::Widget>();
+  Page page{page_hwnd,this},frontend{dock_hwnd,nullptr},other{unknown,this};
+  struct Pane{
+    std::unique_ptr<views::WebView> web=std::make_unique<views::WebView>();
+    std::unique_ptr<views::WebView> tools=std::make_unique<views::WebView>();
+  };
+  std::array<Pane,3> panes_;
+  Window(){panes_[0].web->page=&page;}
+  bool split_layout_=false,selected=true,accessible=true,pinned_library_closing_=false;
+  bool CanUsePinnedLibrary()const{return true;}
+  bool SelectedSplitPaneMounted(Page*)const{return selected&&split_layout_;}
+  bool IsWorkspacePageAccessible(Page*)const{return accessible;}
+  Page* active()const{return panes_[0].web->page;}
+  std::string PinnedLibraryProfileID()const{return "profile";}
+  struct Info{std::string space_id="space";};
+  Info Sidebar()const{return {};}
+  struct Group{std::vector<Page*> pages;};
+  std::optional<Group> GetActiveSplit()const{
+    if(split_layout_)return Group{{active(),panes_[1].web->page}};
+    return {};
+  }
+  struct{bool bound=false;}native_media_;
+  struct{bool InputEnabled(views::Widget&)const{return true;}}library_page_fade_;
+ACTUAL
+};
+int main(){
+  Window w;
+  auto unique=[&]{return w.UniquePinnedRendererFocusChild(w.page,viewport);};
+  auto saved=[&]{
+    auto source=w.CapturePinnedLibrarySource();
+    assert(source);
+    return source->focus;
+  };
+  children={page_hwnd};
+  assert(unique()==page_hwnd&&saved()->hwnd==page_hwnd);
+  children={unknown};
+  assert(!unique()&&!saved());
+  children={page_hwnd,unknown};
+  assert(!unique()&&!saved());
+  auto& tools=DevToolsWindow::inspector();
+  tools={&w.page,&w.frontend,&w.frontend};
+  w.panes_[0].tools->page=&w.frontend;
+  focus=dock_hwnd;
+  children={dock_hwnd,page_hwnd};
+  assert(!w.CapturePinnedRendererFocusTarget(w.page,viewport,dock_hwnd));
+  assert(w.CapturePinnedRendererFocusTarget(w.frontend,viewport,dock_hwnd));
+  auto ticket=saved();
+  assert(unique()==page_hwnd&&ticket&&ticket->hwnd==page_hwnd);
+  auto matches=[&]{return w.MatchesPinnedRendererFocusTarget(*ticket,w.page,viewport);};
+  assert(matches());
+  ticket->hwnd=dock_hwnd;assert(!matches());ticket->hwnd=page_hwnd;
+  w.page.view.endpoint=unknown;assert(!matches()&&!unique());w.page.view.endpoint=page_hwnd;
+  w.page.view.routing++;assert(!matches());w.page.view.routing--;
+  children={page_hwnd,dock_hwnd};
+  assert(matches()&&unique()==page_hwnd);
+  for(auto* gate:{&tools.docked,&w.accessible,&w.panes_[0].tools->shown}){
+    *gate=false;assert(!unique()&&!saved());*gate=true;
+  }
+  tools.inspected=&w.other;assert(!unique());tools.inspected=&w.page;
+  tools.mounted=nullptr;assert(!unique());tools.mounted=&w.frontend;
+  tools.frontend=&w.other;assert(!unique());tools.frontend=&w.frontend;
+  w.frontend.profile=2;assert(!unique());w.frontend.profile=1;
+  w.frontend.view.endpoint=page_hwnd;assert(!unique());w.frontend.view.endpoint=dock_hwnd;
+  children={page_hwnd};assert(!unique());
+  w.panes_[0].tools->page=nullptr;assert(!unique());w.panes_[0].tools->page=&w.frontend;
+  children={dock_hwnd};assert(!unique());
+  children={page_hwnd,dock_hwnd,unknown};assert(!unique()&&!saved());
+  w.panes_[1].web->page=&w.other;
+  w.split_layout_=true;
+  assert(!unique()&&saved()->hwnd==page_hwnd);
+  focus=unknown;assert(!saved());
+  focus=dock_hwnd;w.selected=false;assert(!saved());
+}
+""".replace("ACTUAL", actual)
+        links_settings_test.LinksSettingsTests.compile_run(self, source)
+
     def test_media_refocus_allows_only_owned_idle_split_popups(self):
         source = r"""
 #include <algorithm>
@@ -608,7 +794,8 @@ struct AvenWindow {
   std::shared_ptr<int> primary_lifetime_=std::make_shared<int>(1);
   struct View {
     int closed=0;
-    bool revealing=true;
+    bool revealing=true, hover_pending=true;
+    void HoldSidebarReveal(){hover_pending=false;}
     void InterruptSelectedTabReveal(){revealing=false;}
     struct Library {
       LibrarySection section_=LibrarySection::kDownloads;
@@ -724,7 +911,7 @@ int main(){
     const auto* borrowed=state.media_rows.data();
     auto valid=[&]{return owner.PinnedLibraryCurrent() && state.reveal==8 && state.action_revision==7;};
     ui.Activate(WA_INACTIVE,popup);
-    assert(!ui.view.revealing && valid() && watch.window==popup);
+    assert(!ui.view.hover_pending && !ui.view.revealing && valid() && watch.window==popup);
     foreground=popup;
     drain();
     assert(valid() && !ui.view.closed && !owner.updates);

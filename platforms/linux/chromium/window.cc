@@ -8145,7 +8145,7 @@ void Surface::OpenManagerSpaceEditor(SpaceEditorDraft draft) {
 void Surface::ShowSpaceEditor(SpaceEditorDraft draft) {
   space_editor_draft_ = std::move(draft);
   space_editor_ = AddChildView(std::make_unique<SpaceEditor>(
-      *space_editor_draft_,
+      *space_editor_draft_, window_->GetSpaceGradientResolver(),
       base::BindRepeating(&Surface::SpaceEditorChanged, base::Unretained(this)),
       base::BindRepeating(
           [](Surface* surface) {
@@ -10394,8 +10394,9 @@ bool Surface::Submit(std::optional<size_t> row, bool provider_only) {
   if (!destination_.url.is_valid())
     return false;
   const GURL url = destination_.url;
+  const bool new_tab = new_tab_ || destination_.opens_new_tab;
   Dismiss();
-  window_->Submit(url, new_tab_);
+  window_->Submit(url, new_tab);
   return true;
 }
 

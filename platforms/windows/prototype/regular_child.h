@@ -362,6 +362,10 @@ class RegularChild final : public CefClient,
       Status(L"Open that tab from its current window.");
       return CommandResult::kNone;
     }
+    if (result.kind == ResultKind::kNavigateNewTab) {
+      Status(L"Open a new tab from the main window to keep this Essential.");
+      return CommandResult::kNone;
+    }
     if (result.kind != ResultKind::kNavigate)
       return CommandResult::kNone;
     return Navigate(ValidateHttpURL(result.value)) ? CommandResult::kDismiss

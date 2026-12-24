@@ -36,6 +36,169 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
     }
 
+    func testTabIconEditsOneBackgroundTabAndRejectsStaleOrInvalidChanges() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func save(_ text: String, at revision: UInt64? = nil) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision ?? owner.revision,
+                    rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .tabIcon, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let initial = owner.revision
+            try save("leaf.fill")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first?.icon, "leaf.fill")
+            XCTAssertThrowsError(try save("not.a.preset"))
+            try save("👩🏽‍💻")
+            var expected = tab
+            expected.icon = "👩🏽‍💻"
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            XCTAssertThrowsError(try save("A", at: initial))
+            XCTAssertThrowsError(try save("AB"))
+            XCTAssertThrowsError(try save(" "))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try save("")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, tab)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
+    func testUnloadedEssentialReturnsDirectlyFromAnotherSpace() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            var tile = space.tabs[0]
+            let home = try XCTUnwrap(URL(string: "https://home.example.test/saved?test=1#top"))
+            tile.pinned = true
+            tile.essential = true
+            tile.pinnedURL = home
+            tile.pinnedTitle = "Original"
+            try owner.mutate { workspace in workspace.spaces[1].tabs[0] = tile }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertNil(desktopPinnedReturnURL(in: before, spaceID: space.id, tabID: tile.id))
+
+            func reset(_ address: String, to destination: String, in target: UUID) throws {
+                try owner.returnUnloadedPin(
+                    in: nil, expectedSpace: target, tab: tile.id, expectedURL: address,
+                    expectedDestination: destination, profile: space.profileID)
+            }
+            let away = tile.url.absoluteString
+            XCTAssertThrowsError(try reset(away, to: home.absoluteString, in: original.spaces[0].id))
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+            XCTAssertThrowsError(try reset(away, to: away, in: space.id))
+            XCTAssertEqual(owner.rawSnapshot, before)
+
+            try reset(away, to: home.absoluteString, in: space.id)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.selectedSpaceID, space.id)
+            XCTAssertEqual(after.spaces[1].selectedTabID, tile.id)
+            tile.url = home
+            tile.title = "Original"
+            tile.lastVisitedAt = try XCTUnwrap(after.spaces[1].tabs.first?.lastVisitedAt)
+            XCTAssertEqual(after.spaces[1].tabs.first, tile)
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+        }
+    }
+
+    func testRowLinkRequiresACommittedWebPageWithoutCredentials() throws {
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/path?q=1#part")))
+        XCTAssertEqual(tab.desktopRowActionFlags, 1 << 15)
+        tab.pendingWebNavigation = true
+        XCTAssertEqual(tab.desktopRowActionFlags, 0)
+        tab.pendingWebNavigation = false
+        for text in ["https://name@example.test/", "file:///C:/file.txt", "chrome://settings/", "about:blank"] {
+            tab.url = try XCTUnwrap(URL(string: text))
+            XCTAssertEqual(tab.desktopRowActionFlags, 0)
+        }
+    }
+
+    func testPinnedAddressEligibility() throws {
+        let saved = try XCTUnwrap(URL(string: "https://pin.example.test/"))
+        var pin = AvenTab(url: saved)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+        pin = AvenTab(url: saved, pinned: true)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.essential = true
+        pin.url = try XCTUnwrap(URL(string: "https://pin.example.test/next#section"))
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, (1 << 9) | (1 << 10))
+        pin.pendingWebNavigation = true
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.pendingWebNavigation = false
+        pin.essential = false
+        pin.liveItem = LiveFolderItem(key: "managed", url: saved, title: "Managed")
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+    }
+
+    func testEditAndReplacePinnedAddressPreserveLivePageAndSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func apply(_ operation: DesktopSpacesManagerOperation, _ text: String = "") throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: operation, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let address = "https://pin.example.test/home?q=1#target"
+            XCTAssertThrowsError(try apply(.editPinnedURL, address))
+            try apply(.pinTab)
+            let pinned = try XCTUnwrap(owner.rawSnapshot?.spaces[1].tabs.first)
+            XCTAssertThrowsError(try apply(.editPinnedURL, "chrome://settings/"))
+            XCTAssertThrowsError(try apply(.editPinnedURL, "https://name@example.test/"))
+            XCTAssertThrowsError(try apply(.editPinnedURL, "not a URL"))
+            XCTAssertThrowsError(try apply(.replacePinnedURL))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            try apply(.editPinnedURL, "  \(address)  ")
+            var expected = pinned
+            expected.pinnedURL = URL(string: address)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try apply(.replacePinnedURL)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
+    func testMuteTargetsOneTabAndRejectsStaleMenuWithoutChangingSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0].id
+            let revision = owner.revision
+            let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+
+            func mutedIDs() -> [String] {
+                var ids = [String]()
+                withUnsafeMutablePointer(to: &ids) { result in
+                    owner.visit(
+                        { context, kind, id, _, _, _, _, _, flags in
+                            guard kind == 3, flags & (1 << 8) != 0, let context else { return }
+                            context.assumingMemoryBound(to: [String].self).pointee.append(String(cString: id))
+                        }, context: result)
+                }
+                return ids
+            }
+
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""), tab)
+            XCTAssertEqual(mutedIDs(), [tab.uuidString])
+            XCTAssertThrowsError(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, true)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .toggleMute, space: space.id, row: tab, target: nil, text: "")
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, false)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
     func testInactiveFolderEditAndSpaceReorderPreserveOwnerSelections() throws {
         try withWorkspace { owner, original in
             let inactive = original.spaces[1].id
@@ -68,6 +231,7 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try withWorkspace { owner, original in
             final class Capture {
                 var columns: [String] = []
+                var shareable: [String] = []
                 var profileTargets: [String] = []
                 var rows: [(kind: Int32, space: String, id: String, title: String)] = []
             }
@@ -76,8 +240,10 @@ final class DesktopSpacesManagerTests: XCTestCase {
             var rows: UInt64 = 0
             let result = visitDesktopSpacesManager(
                 Unmanaged.passUnretained(owner).toOpaque(), nil, Unmanaged.passUnretained(captured).toOpaque(),
-                { context, space, _, _, _, _, _, _, _ in
-                    Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().columns.append(String(cString: space))
+                { context, space, _, _, _, _, _, flags, _ in
+                    let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                    capture.columns.append(String(cString: space))
+                    if flags & (1 << 8) != 0 { capture.shareable.append(String(cString: space)) }
                 },
                 { context, kind, space, id, _, _, title, _, _, _, _, flags, _, _ in
                     let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
@@ -87,6 +253,7 @@ final class DesktopSpacesManagerTests: XCTestCase {
                 }, { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
             XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
             XCTAssertEqual(captured.columns, original.spaces.map { $0.id.uuidString })
+            XCTAssertEqual(captured.shareable, [original.spaces[1].id.uuidString])
             XCTAssertEqual(captured.profileTargets, [original.spaces[1].tabs[0].id.uuidString])
             XCTAssertTrue(
                 captured.rows.contains { $0.space == original.spaces[1].id.uuidString && $0.title == "Inactive tab" })
@@ -95,6 +262,249 @@ final class DesktopSpacesManagerTests: XCTestCase {
             XCTAssertEqual(owner.rawSnapshot, original)
             XCTAssertEqual(revision, 0)
             XCTAssertEqual(rows, 0)
+        }
+    }
+
+    func testWebLinksReadOnlyTheRequestedSpaceAtThePresentedRevisions() throws {
+        try withWorkspace { owner, original in
+            let active = original.spaces[0]
+            let source = original.spaces[1]
+            let revision = owner.revision
+            let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+            func read(
+                _ space: UUID, version: UInt64, rows: UInt64, row: String = "", target: String = "",
+                text: String = "", expected: WorkspaceStatus = .invalid
+            ) -> String? {
+                var status: Int32 = -1
+                let result = applyDesktopSpacesManager(
+                    Unmanaged.passUnretained(owner).toOpaque(), nil, version, rows, 23, space.uuidString,
+                    row, target, text, UInt64(text.utf8.count), &status, nil)
+                defer { disposeString(result) }
+                XCTAssertEqual(status, expected.rawValue)
+                return result.map { String(cString: $0) }
+            }
+            XCTAssertEqual(
+                read(source.id, version: revision, rows: rows, expected: .ok),
+                "Inactive\n\nInactive tab\nhttps://manager.example.test/inactive")
+            XCTAssertNil(read(active.id, version: revision, rows: rows))
+            XCTAssertNil(read(source.id, version: revision + 1, rows: rows))
+            XCTAssertNil(read(source.id, version: revision, rows: rows + 1))
+            XCTAssertNil(read(source.id, version: revision, rows: rows, row: source.tabs[0].id.uuidString))
+            XCTAssertNil(read(source.id, version: revision, rows: rows, target: active.id.uuidString))
+            XCTAssertNil(read(source.id, version: revision, rows: rows, text: "Other"))
+            XCTAssertEqual(owner.rawSnapshot, original)
+            XCTAssertEqual(owner.revision, revision)
+            XCTAssertEqual(owner.commandRevisions(in: nil)?.rows, rows)
+        }
+    }
+
+    func testPinResetWireIntentUsesTheWholeSpaceEvenWithHiddenPins() throws {
+        try withWorkspace { owner, original in
+            final class Capture {
+                var eligible: [String] = []
+                var retiring: [String] = []
+            }
+            let space = original.spaces[1]
+            var pin = AvenTab(url: space.tabs[0].url, pinned: true)
+            pin.folderID = space.folders[0].id
+            pin.pinnedURL = try XCTUnwrap(URL(string: "https://saved.example.test/"))
+            try owner.mutate { $0.spaces[1].tabs.append(pin) }
+            let capture = Capture()
+            let context = Unmanaged.passUnretained(capture).toOpaque()
+            let handle = Unmanaged.passUnretained(owner).toOpaque()
+            var revision: UInt64 = 0
+            var rows: UInt64 = 0
+            let result = visitDesktopSpacesManager(
+                handle, nil, context,
+                { context, space, _, _, _, _, _, flags, _ in
+                    guard flags & (1 << 9) != 0 else { return }
+                    let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                    capture.eligible.append(String(cString: space))
+                }, { _, _, _, _, _, _, _, _, _, _, _, _, _, _ in },
+                { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
+            XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(capture.eligible, [space.id.uuidString])
+
+            var ticket: UInt64 = 0
+            func reset(_ phase: Int32, row: String = "", name: String = "") -> Int32 {
+                changeDesktopSpace(
+                    handle, nil, phase, 14, space.id.uuidString, name, UInt64(name.utf8.count), 0,
+                    row, "", "", "", 0, &ticket, 0, context,
+                    { context, _, _, _, _, _, previous, _, _, _ in
+                        guard previous.pointee != 0 else { return }
+                        let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                        capture.retiring.append(String(cString: previous))
+                    }, nil)
+            }
+            XCTAssertEqual(reset(0, row: pin.id.uuidString), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(reset(0, name: "-" + pin.id.uuidString), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(reset(0), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(capture.retiring, [pin.id.uuidString])
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.last, pin)
+            XCTAssertEqual(reset(1), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.last?.url, pin.pinnedURL)
+        }
+    }
+
+    private final class Creation {
+        var ticket: UInt64 = 0
+        var space = ""
+        var profile = ""
+
+        func send(
+            _ owner: DesktopWorkspace, phase: Int32, json: String = "", target: String = "", row: String = ""
+        ) -> Int32 {
+            changeDesktopSpace(
+                Unmanaged.passUnretained(owner).toOpaque(), nil, phase, 12, space, json, UInt64(json.utf8.count),
+                0, row, target, nil, nil, 0, &ticket, 0, Unmanaged.passUnretained(self).toOpaque(),
+                { context, _, space, profile, _, _, _, _, _, _ in
+                    let result = Unmanaged<Creation>.fromOpaque(context!).takeUnretainedValue()
+                    result.space = String(cString: space)
+                    result.profile = String(cString: profile)
+                }, nil)
+        }
+    }
+
+    func testCreateDraftReservesThenCommitsTheNamedProfileAndSpaceTogether() throws {
+        try withWorkspace { owner, original in
+            let json = #"{"name":"  Café  ","symbol":"💻","profileName":"  Studio ","profileIcon":"hammer.fill"}"#
+            let cancelled = Creation()
+            XCTAssertEqual(cancelled.send(owner, phase: 0, json: json), WorkspaceStatus.ok.rawValue)
+            XCTAssertNotEqual(cancelled.ticket, 0)
+            XCTAssertEqual(owner.rawSnapshot, original)
+            XCTAssertEqual(cancelled.send(owner, phase: 2), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(cancelled.ticket, 0)
+            XCTAssertEqual(cancelled.send(owner, phase: 1), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(owner.rawSnapshot, original)
+
+            let draft = Creation()
+            XCTAssertEqual(draft.send(owner, phase: 0, json: json), WorkspaceStatus.ok.rawValue)
+            let space = try XCTUnwrap(UUID(uuidString: draft.space))
+            let profile = try XCTUnwrap(UUID(uuidString: draft.profile))
+            XCTAssertNotEqual(draft.space, cancelled.space)
+            XCTAssertEqual(draft.send(owner, phase: 1), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(draft.ticket, 0)
+            XCTAssertEqual(draft.send(owner, phase: 1), WorkspaceStatus.invalid.rawValue)
+            let saved = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(
+                saved.profiles, original.profiles + [AvenProfile(id: profile, name: "Studio", icon: "hammer.fill")])
+            XCTAssertEqual(saved.spaces.count, original.spaces.count + 1)
+            XCTAssertEqual(saved.spaces.last?.id, space)
+            XCTAssertEqual(saved.spaces.last?.profileID, profile)
+            XCTAssertEqual(saved.spaces.last?.name, "Café")
+            XCTAssertEqual(saved.spaces.last?.symbol, "💻")
+            XCTAssertEqual(saved.selectedSpaceID, space)
+        }
+    }
+
+    func testCreateDraftWithExistingProfileMovesTabOnlyOnCurrentCommit() throws {
+        try withWorkspace { owner, original in
+            let json = #"{"name":"Reading","symbol":"bookmark.fill"}"#
+            let target = original.profiles[0].id.uuidString
+            let tab = original.spaces[1].tabs[0]
+            let stale = Creation()
+            XCTAssertEqual(stale.send(owner, phase: 0, json: json, target: target), WorkspaceStatus.ok.rawValue)
+            try owner.mutate { $0.spaces[1].name = "Updated" }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(stale.send(owner, phase: 1), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(owner.rawSnapshot, before)
+
+            let draft = Creation()
+            XCTAssertEqual(
+                draft.send(owner, phase: 0, json: json, target: target, row: tab.id.uuidString),
+                WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(draft.profile, target)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            XCTAssertEqual(draft.send(owner, phase: 1), WorkspaceStatus.ok.rawValue)
+            let saved = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(saved.profiles, original.profiles)
+            XCTAssertTrue(saved.spaces[1].tabs.isEmpty)
+            XCTAssertEqual(saved.spaces.last?.tabs.map(\.id), [tab.id])
+            XCTAssertEqual(saved.spaces.last?.selectedTabID, tab.id)
+            XCTAssertEqual(saved.spaces.last?.symbol, "bookmark.fill")
+        }
+    }
+
+    func testRepeatedDropPreviewsPreserveThePendingSpaceDraft() throws {
+        try withWorkspace { owner, original in
+            let source = original.spaces[1]
+            let moving = source.tabs[0]
+            let destination = original.spaces[0]
+            let pin = AvenTab(url: try XCTUnwrap(URL(string: "https://manager.example.test/pin")), pinned: true)
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs = [pin]
+                workspace.spaces[0].selectedTabID = pin.id
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            let revision = owner.revision
+            // Exercise the wire values alongside Creation's operation 12.
+            let checkTransfer: Int32 = 9
+            let checkGroupTabs: Int32 = 13
+            func preview(_ operation: Int32, anchor: UUID, expected: WorkspaceStatus) {
+                let name = operation == checkGroupTabs ? "New Folder" : ""
+                var ticket: UInt64 = 0
+                let status = changeDesktopSpace(
+                    Unmanaged.passUnretained(owner).toOpaque(), nil, 0, operation, source.id.uuidString,
+                    name, UInt64(name.utf8.count), 0, moving.id.uuidString, destination.id.uuidString,
+                    nil, anchor.uuidString, 2, &ticket, 0, nil,
+                    { _, _, _, _, _, _, _, _, _, _ in XCTFail("A drop preview emitted a transaction") }, nil)
+                XCTAssertEqual(status, expected.rawValue)
+                XCTAssertEqual(ticket, 0)
+            }
+
+            let json = #"{"name":"Reading","symbol":"bookmark.fill"}"#
+            for phase: Int32 in [2, 1] {
+                let draft = Creation()
+                XCTAssertEqual(
+                    draft.send(
+                        owner, phase: 0, json: json, target: source.profileID.uuidString, row: moving.id.uuidString),
+                    WorkspaceStatus.ok.rawValue)
+                let token = draft.ticket
+                XCTAssertNotEqual(token, 0)
+                for _ in 0..<2 {
+                    for operation in [checkGroupTabs, checkTransfer] {
+                        preview(operation, anchor: pin.id, expected: .ok)
+                        preview(operation, anchor: moving.id, expected: .invalid)
+                        XCTAssertEqual(owner.nextSpaceProfileToken, token)
+                        XCTAssertEqual(owner.spaceProfilePlans[owner.primaryWindowID]?.token, token)
+                        XCTAssertEqual(owner.revision, revision)
+                        XCTAssertEqual(owner.rawSnapshot, before)
+                    }
+                }
+                XCTAssertEqual(draft.send(owner, phase: phase), WorkspaceStatus.ok.rawValue)
+                XCTAssertEqual(draft.ticket, 0)
+                XCTAssertTrue(owner.spaceProfilePlans.isEmpty)
+                if phase == 2 {
+                    XCTAssertEqual(owner.rawSnapshot, before)
+                } else {
+                    let saved = try XCTUnwrap(owner.rawSnapshot)
+                    XCTAssertEqual(saved.spaces.last?.id.uuidString, draft.space)
+                    XCTAssertEqual(saved.spaces.last?.tabs.map(\.id), [moving.id])
+                    XCTAssertEqual(saved.spaces[0].pinnedItems, [.tab(pin.id)])
+                }
+            }
+        }
+    }
+
+    func testCreateDraftRejectsAmbiguousOrMalformedInputsBeforeReserving() throws {
+        try withWorkspace { owner, original in
+            let target = original.profiles[0].id.uuidString
+            for (json, profile) in [
+                ("{", target),
+                (#"{"name":"New","symbol":"circle.fill"}"#, ""),
+                (#"{"name":"New","symbol":"circle.fill","profileName":"Other"}"#, target),
+                (#"{"name":"New","symbol":"circle.fill","profileIcon":"💻"}"#, target),
+                (#"{"name":"New","symbol":"circle.fill","profileName":"\u2003"}"#, ""),
+                (#"{"name":"Error\u0000Tail","symbol":"circle.fill"}"#, target),
+                (#"{"name":"New","symbol":"unknown-symbol","profileName":"Other"}"#, ""),
+            ] {
+                let draft = Creation()
+                XCTAssertEqual(
+                    draft.send(owner, phase: 0, json: json, target: profile), WorkspaceStatus.invalid.rawValue)
+                XCTAssertEqual(draft.ticket, 0)
+                XCTAssertTrue(owner.spaceProfilePlans.isEmpty)
+                XCTAssertEqual(owner.rawSnapshot, original)
+            }
         }
     }
 

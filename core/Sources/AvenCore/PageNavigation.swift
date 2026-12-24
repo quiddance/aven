@@ -241,7 +241,7 @@ extension Workspace {
         let address = url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
         var tab = AvenTab(id: id, url: address, title: title.isEmpty ? "New Tab" : title)
         tab.profileID = spaces[position.space].tabs[position.tab].profileID
-        spaces[position.space].tabs.append(tab)
+        spaces[position.space].insertConnectedTab(tab, after: position.tab)
         return .adopted(spaceID: spaces[position.space].id)
     }
 }

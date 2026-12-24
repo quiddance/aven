@@ -91,6 +91,34 @@ public func spaceEditorName(
     return copyString(SpaceEditorDraft(name: draft).nameForCommit(fallback: saved))
 }
 
+// A solid uses the primary handle alone. Keep its spread so restoring a gradient
+// uses the same spacing as the last preview, without mutating the workspace.
+@c(aven_core_space_gradient_resolve)
+public func resolveSpaceGradient(
+    _ count: Int32, _ hue: Double, _ spread: Double, _ saturation: Double, _ handle: Int32,
+    _ requestedHue: Double, _ requestedSaturation: Double,
+    _ primary: UnsafeMutablePointer<Double>?, _ second: UnsafeMutablePointer<Double>?,
+    _ third: UnsafeMutablePointer<Double>?, _ resolvedSpread: UnsafeMutablePointer<Double>?,
+    _ resolvedSaturation: UnsafeMutablePointer<Double>?
+) -> Int32 {
+    guard (1...3).contains(count), (-1..<count).contains(handle),
+        hue.isFinite, spread.isFinite, saturation.isFinite, requestedHue.isFinite, requestedSaturation.isFinite,
+        let primary, let second, let third, let resolvedSpread, let resolvedSaturation
+    else { return 0 }
+    var gradient = SpaceGradient(hue: hue, spread: spread).settingColorCount(Int(count))
+    gradient.moveColor(at: 0, saturation: saturation)
+    if handle >= 0, !gradient.moveColor(at: Int(handle), to: requestedHue, saturation: requestedSaturation) {
+        return 0
+    }
+    let hues = gradient.hues
+    primary.pointee = gradient.hue
+    second.pointee = count > 1 ? hues[1] : 0
+    third.pointee = count > 2 ? hues[2] : 0
+    resolvedSpread.pointee = gradient.spread
+    resolvedSaturation.pointee = gradient.saturation
+    return 1
+}
+
 public typealias SpaceStyleVisitor =
     @convention(c) (
         UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32,

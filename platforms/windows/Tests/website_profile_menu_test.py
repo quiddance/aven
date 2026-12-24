@@ -12,7 +12,7 @@ SPEC.loader.exec_module(PEER)
 class WebsiteProfileMenuTests(unittest.TestCase):
     def test_dismissal_accepts_the_idle_pane_strip_but_rejects_competing_input(self):
         view = (Path(__file__).resolve().parents[1] / "WinUI/AvenView.h").read_text()
-        methods = ("CanInvokeWebsiteProfile", "BrowsingFocusAvailable", "BrowsingSurfaceAvailable")
+        methods = ("CanInvokeSidebarTabAction", "BrowsingFocusAvailable", "BrowsingSurfaceAvailable")
         source = (
             r"""
 #include <cassert>
@@ -38,6 +38,8 @@ struct Control {
   bool OwnsPopup(Element e) const { return e.id == id; }
   bool OwnsReader(Element) const { return false; }
   bool OwnsMediaPreviewPopup(Element) const { return false; }
+  bool TabMenuOwnsPopup(Element) const { return false; }
+  bool OwnsSpaceEditorPopup(Element) const { return false; }
   bool FolderOwnsPopup(Element) const { return false; }
   bool Active() const { return busy; }
   bool GestureActive() const { return busy; }
@@ -56,40 +58,41 @@ struct Control {
 struct View {
   Control root_, spaces_, library_, page_actions_, recent_tabs_, command_bar_;
   Control split_board_{1}, split_resize_{2}, toast_, find_bar_, store_;
+  bool (*owns_form_popup_)(int, int, Element) = nullptr;
   int native_ = 42, foreground = 42;
   bool find_open_ = false, capture = false, enabled = true;
   bool GetCapture() const { return capture; }
   int GetForegroundWindow() const { return foreground; }
   bool IsWindowEnabled(int h) const { return h == native_ && enabled; }
-  bool HasCompetingCommandSurface(bool) const { return false; }
+  bool HasCompetingCommandSurface(bool, bool) const { return false; }
 """
             + "\n".join(PEER.method(view, f"  bool {name}(") for name in methods)
             + r"""
 };
 int main() {
   View v;
-  assert(v.CanInvokeWebsiteProfile());
+  assert(v.CanInvokeSidebarTabAction());
   for (auto* control : {&v.spaces_, &v.library_, &v.split_board_, &v.split_resize_,
                         &v.page_actions_, &v.command_bar_, &v.recent_tabs_, &v.store_}) {
     control->busy = true;
-    assert(!v.CanInvokeWebsiteProfile());
+    assert(!v.CanInvokeSidebarTabAction());
     control->busy = false;
   }
   for (int foreign : {0, 4}) {
     popups.push_back({foreign});
-    assert(!v.CanInvokeWebsiteProfile());
+    assert(!v.CanInvokeSidebarTabAction());
     popups.pop_back();
   }
   v.foreground = 43;
-  assert(!v.CanInvokeWebsiteProfile());
+  assert(!v.CanInvokeSidebarTabAction());
   v.foreground = v.native_;
   v.capture = true;
-  assert(!v.CanInvokeWebsiteProfile());
+  assert(!v.CanInvokeSidebarTabAction());
   v.capture = false;
   v.enabled = false;
-  assert(!v.CanInvokeWebsiteProfile());
+  assert(!v.CanInvokeSidebarTabAction());
   v.enabled = true;
-  assert(v.CanInvokeWebsiteProfile());
+  assert(v.CanInvokeSidebarTabAction());
 }
 """
         )

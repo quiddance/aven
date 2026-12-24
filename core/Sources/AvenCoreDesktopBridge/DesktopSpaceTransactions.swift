@@ -4,22 +4,66 @@ import Foundation
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
     case moveToSpace = 8, checkTransfer = 9
-    case closeSelection = 10, moveSelection = 11
+    case closeSelection = 10, moveSelection = 11, checkGroupTabs = 13, resetSpacePins = 14
+
+    var isPreview: Bool { self == .checkTransfer || self == .checkGroupTabs }
 
     var isSelection: Bool { self == .closeSelection || self == .moveSelection }
 }
 
+private struct DesktopSpaceDraft: Decodable {
+    let name: String
+    let symbol: String
+    let profileName: String?
+    let profileIcon: String?
+
+    var valid: Bool {
+        let fields = [name, symbol, profileName, profileIcon].compactMap { $0 }
+        return fields.allSatisfy { !$0.contains("\0") && !BrowserEditorInput.name($0).isEmpty }
+            && (profileIcon == nil || profileName != nil)
+    }
+}
+
 extension DesktopWorkspace {
+    // Stage the anchor in a copy. Both the sidebar and manager must complete
+    // the moving tab's transfer before publishing the new folder.
+    func stagePinGroup(
+        in workspace: Workspace, source: UUID, destination: UUID, moving: UUID, anchor: UUID, name: String
+    ) throws -> (workspace: Workspace, folder: UUID) {
+        guard let group = TabGrouping(moving: moving, beside: anchor, name: name, in: workspace),
+            group.sourceID == source, group.destinationID == destination,
+            let from = workspace.spaces.first(where: { $0.id == source }),
+            let to = workspace.spaces.first(where: { $0.id == destination }),
+            protectedAccess.isAccessible(from), protectedAccess.isAccessible(to),
+            from.split(containing: moving) == nil, to.split(containing: anchor) == nil,
+            let tab = from.tabs.first(where: { $0.id == moving }),
+            let pin = to.tabs.first(where: { $0.id == anchor }),
+            !tab.isEssential, tab.pendingWebNavigation != true, pin.pendingWebNavigation != true,
+            isDesktopPage(tab.url), canManageTab(moving, in: source, workspace: workspace),
+            canManageTab(anchor, in: destination, workspace: workspace)
+        else { throw WorkspaceStatus.invalid }
+        var staged = workspace
+        let folder = group.addFolder(to: &staged)
+        let transfer = TabTransfer(
+            tabID: anchor, destinationID: destination, placement: .folder(folder), before: nil, activate: false)
+        guard case .ready(let plan) = transfer.decide(in: staged, isPrivate: false, hasLivePage: false),
+            let result = plan.applying(to: staged, replacementID: anchor, hasLivePage: false)
+        else { throw WorkspaceStatus.invalid }
+        return (result, folder)
+    }
+
     func prepareSpaceChange(
         in window: UUID?, operation: DesktopSpaceChangeOperation, space requested: UUID?, name: String,
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
-        placement: TabPlacement? = nil, before: UUID? = nil
+        placement: TabPlacement? = nil, before: UUID? = nil, symbol: String = "circle.fill",
+        newProfile: AvenProfile? = nil
     ) throws -> SpaceProfilePlan {
-        let checking = operation == .checkTransfer
-        let operation: DesktopSpaceChangeOperation = checking ? .transfer : operation
+        let checking = operation.isPreview
+        let operation: DesktopSpaceChangeOperation =
+            operation == .checkTransfer ? .transfer : operation == .checkGroupTabs ? .groupTabs : operation
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            operation.isSelection
+            operation.isSelection || operation == .resetSpacePins
                 || [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
@@ -65,28 +109,17 @@ extension DesktopWorkspace {
                 }
             }
         } else if operation == .groupTabs {
-            guard method == nil, let requested, let moving, let before,
-                let grouping = TabGrouping(moving: moving, beside: before, name: name, in: original),
-                grouping.sourceID == requested,
-                let source = original.spaces.first(where: { $0.id == requested }),
-                let destination = original.spaces.first(where: { $0.id == grouping.destinationID }),
-                protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination),
-                canManageTab(before, in: destination.id, workspace: original)
+            guard method == nil, let requested, let moving, let before, let target,
+                placement == .pins, let destination = original.spaces.first(where: { $0.id == target })
             else { throw WorkspaceStatus.invalid }
-            let folder = grouping.addFolder(to: &updated)
-            guard
-                case .ready(let anchorPlan) = TabTransfer(
-                    tabID: before, destinationID: destination.id,
-                    placement: .folder(folder), before: nil, activate: false
-                ).decide(in: updated, isPrivate: false, hasLivePage: false),
-                let result = anchorPlan.applying(to: updated, replacementID: before, hasLivePage: false)
-            else { throw WorkspaceStatus.invalid }
-            updated = result
+            let group = try stagePinGroup(
+                in: original, source: requested, destination: target, moving: moving, anchor: before, name: name)
+            updated = group.workspace
             space = destination.id
             profile = destination.profileID
             protection = nil
             purpose = nil
-            transferPlacement = .folder(folder)
+            transferPlacement = .folder(group.folder)
             transferBefore = nil
         } else if operation == .transfer || operation == .moveToSpace {
             guard method == nil, let requested, let target, let moving,
@@ -126,17 +159,17 @@ extension DesktopWorkspace {
                 guard profileIsAccessible(target), original.protectedSpace(forProfile: target) == nil else {
                     throw WorkspaceStatus.unsupported
                 }
-                profile = target
-            } else {
-                guard original.profiles.allSatisfy({ original.protectedSpace(forProfile: $0.id) != nil }),
-                    let created = updated.addProfile(name: title, icon: nil, isPrivate: false)
-                else { throw WorkspaceStatus.invalid }
-                profile = created.id
+            } else if newProfile == nil {
+                guard original.profiles.allSatisfy({ original.protectedSpace(forProfile: $0.id) != nil }) else {
+                    throw WorkspaceStatus.invalid
+                }
             }
-            guard let created = updated.addSpace(name: title, profileID: profile, isPrivate: false) else {
-                throw WorkspaceStatus.invalid
-            }
-            space = created
+            guard
+                let created = updated.createSpace(
+                    name: title, symbol: symbol, profileID: target, newProfile: newProfile, isPrivate: false)
+            else { throw WorkspaceStatus.invalid }
+            profile = created.profile
+            space = created.space
             updated.selectedSpaceID = space
             protection = nil
             purpose = nil
@@ -172,6 +205,23 @@ extension DesktopWorkspace {
             let source = original.spaces[index]
             space = requested
             switch operation {
+            case .resetSpacePins:
+                guard name.isEmpty, method == nil, moving == nil, target == nil, placement == nil, before == nil
+                else { throw WorkspaceStatus.invalid }
+                let batch = try DesktopSidebarBatch(resettingPinsIn: source)
+                try batch.validate(in: original, destination: space, owner: self)
+                // Reset keeps every saved row, even sleeping and live-folder pins.
+                // A selection close could instead unpin and archive those rows.
+                for id in batch.ids {
+                    guard let pin = source.tabs.first(where: { $0.id == id }),
+                        updated.finishClosing(pin, selectNext: false) != nil
+                    else { throw WorkspaceStatus.invalid }
+                }
+                selection = batch
+                retiring = batch.ids
+                profile = source.profileID
+                protection = nil
+                purpose = nil
             case .deleteSpace:
                 guard original.canDeleteSpace, source.protection == nil, protectedAccess.isAccessible(source) else {
                     throw WorkspaceStatus.unsupported
@@ -221,8 +271,8 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .checkTransfer,
-                .closeSelection, .moveSelection:
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .checkGroupTabs, .moveToSpace,
+                .checkTransfer, .closeSelection, .moveSelection:
                 throw WorkspaceStatus.invalid
             }
         }
@@ -290,6 +340,9 @@ extension DesktopWorkspace {
         plan.protection = protection
         plan.retiring = retiring
         plan.selection = selection
+        if operation == .groupTabs, let requested, let moving, let before {
+            plan.grouping = (requested, moving, before)
+        }
         plan.transferReplacement = transferReplacement
         if checking { return plan }
         spaceProfilePlans[sourceWindow] = plan
@@ -323,6 +376,15 @@ extension DesktopWorkspace {
         guard let current = rawCommandSnapshot(in: window), current == plan.original else {
             throw WorkspaceStatus.invalid
         }
+        if plan.operation == .groupTabs {
+            guard let group = plan.grouping,
+                let source = current.spaces.first(where: { $0.id == group.source }),
+                let destination = current.spaces.first(where: { $0.id == plan.space }),
+                protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination),
+                canManageTab(group.moving, in: group.source, workspace: current),
+                canManageTab(group.anchor, in: plan.space, workspace: current)
+            else { throw WorkspaceStatus.invalid }
+        }
         try plan.selection?.validate(in: current, destination: plan.space, owner: self)
         if plan.protection != nil {
             guard authenticated, let request = spaceAuthentication, request.token == token, request.window == window,
@@ -340,7 +402,7 @@ extension DesktopWorkspace {
         // change rekeys tab selections throughout the session.
         let replacements = plan.operation == .moveSelection ? [] : plan.replacements
         let resetPins =
-            plan.operation == .closeSelection
+            plan.operation == .closeSelection || plan.operation == .resetSpacePins
             ? plan.retiring.filter { plan.updated.tabLocation($0) != nil } : []
         _ = try mutate(
             in: source, deselectOutside: resetPins,
@@ -384,7 +446,8 @@ public func changeDesktopSpace(
         guard let handle, let ticket, phase == 2 || visitor != nil,
             (0...2).contains(phase), (0...2).contains(method),
             authenticated == 0 || authenticated == 1,
-            let operation = DesktopSpaceChangeOperation(rawValue: operation), operation != .profile,
+            let change = operation == 12 ? .createSpace : DesktopSpaceChangeOperation(rawValue: operation),
+            change != .profile,
             let rawSpace = argumentText(space), rawSpace.isEmpty || UUID(uuidString: rawSpace) != nil,
             let name = desktopSpacesManagerText(name, count: nameCount),
             let rawRow = argumentText(row), rawRow.isEmpty || UUID(uuidString: rawRow) != nil,
@@ -396,13 +459,25 @@ public func changeDesktopSpace(
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
         let child = source.flatMap { owner.regularWindow(for: $0) }
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
+        // CREATE_DRAFT has the same commit and cancellation semantics as CREATE_SPACE.
+        let draft: DesktopSpaceDraft?
+        if operation == 12 && phase == 0 {
+            guard let decoded = try? JSONDecoder().decode(DesktopSpaceDraft.self, from: Data(name.utf8)),
+                decoded.valid, rawTarget.isEmpty == (decoded.profileName != nil),
+                rawFolder.isEmpty, rawAnchor.isEmpty, placement == 0
+            else { throw WorkspaceStatus.invalid }
+            draft = decoded
+        } else {
+            draft = nil
+        }
+        let operation = change
         let prepared: DesktopWorkspace.SpaceProfilePlan
         if phase == 0 {
             guard ticket.pointee == 0, authenticated == 0,
-                !operation.isSelection || placement == 3 || rawFolder.isEmpty
+                (!operation.isSelection && operation != .resetSpacePins) || placement == 3 || rawFolder.isEmpty
             else { throw WorkspaceStatus.invalid }
             prepared = try owner.prepareSpaceChange(
-                in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: name,
+                in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: draft?.name ?? name,
                 method: method == 0 ? nil : method == 1 ? .deviceOwner : .password,
                 target: UUID(uuidString: rawTarget), moving: UUID(uuidString: rawRow),
                 placement: placement == 0
@@ -412,8 +487,9 @@ public func changeDesktopSpace(
                         : placement == 2
                             ? .pins
                             : placement == 3 ? .folder(UUID(uuidString: rawFolder)!) : .tabs,
-                before: UUID(uuidString: rawAnchor))
-            if operation == .checkTransfer {
+                before: UUID(uuidString: rawAnchor), symbol: draft?.symbol ?? "circle.fill",
+                newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) })
+            if operation.isPreview {
                 outcome(.ok, status: nil, error: error)
                 return WorkspaceStatus.ok.rawValue
             }

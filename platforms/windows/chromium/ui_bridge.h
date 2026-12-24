@@ -25,7 +25,7 @@ enum class Action {
   kForward,
   kReload,
   kDevTools,
-  // A nonzero argument transfers focus to another native surface.
+  // Argument 1 transfers focus to another native surface.
   kDismiss,
   kCloseWindow,
   kToggleSidebar,
@@ -37,6 +37,9 @@ enum class Action {
 // Regular callbacks keep argument zero as the legacy Reload/Stop button.
 // Private callbacks have their own independently scoped argument protocol.
 inline constexpr size_t kRegularExplicitReloadArgument = 1;
+
+// A focused primary sidebar toggle returns input to the mounted renderer.
+inline constexpr size_t kRegularSidebarFocusArgument = 2;
 
 // Optional presentation hint for the existing regular/private page update.
 // A zero generation denotes the regular window identified by owner/context.
@@ -115,7 +118,48 @@ enum class CommandRowKind {
   kHistory
 };
 enum class CommandResult { kNone, kProvider, kDismiss, kBrowse };
-enum class DownloadAction { kPause, kResume, kCancel, kOpen };
+enum class DownloadAction {
+  kPause,
+  kResume,
+  kCancel,
+  kOpen,
+  kInspect,
+  kVerify
+};
+
+// Optional companion to DownloadDisplay. The UI owns a fresh ticket for each
+// visible file. Native borrows it synchronously before each asynchronous read.
+// Neither a filesystem path nor authority to open one crosses this boundary.
+struct RecentDownload {
+  uint64_t token;
+  double started;
+  AVEN_UI_BORROWED const char* host;
+  bool openable;
+  bool image;
+};
+struct RecentDownloads {
+  enum class Event {
+    kSnapshot,
+    kTicket,
+    kInspect,
+    kVerify,
+    kMissing,
+    kUnavailable
+  };
+  Event event = Event::kSnapshot;
+  AVEN_UI_BORROWED const RecentDownload* rows = nullptr;
+  size_t count = 0;
+  bool all_paused = false;
+  uint64_t token = 0;
+  uint64_t ticket = 0;
+  AVEN_UI_BORROWED const char* identity = nullptr;
+  AVEN_UI_BORROWED void* stream = nullptr;  // Borrowed IStream.
+};
+using UpdateRecentDownloads = uint64_t (*)(HWND,
+                                           uint64_t,
+                                           const RecentDownloads*);
+inline constexpr char kUpdateRecentDownloadsSymbol[] =
+    "AvenUpdateRecentDownloads1";
 
 struct DownloadDisplay {
   uint64_t transfer_id;
@@ -127,6 +171,14 @@ struct DownloadDisplay {
   bool can_resume;
   bool can_cancel;
 };
+// An optional, owner-local visual event. Only client coordinates cross the
+// boundary. Restoring or refreshing transfer rows never sends this event.
+using WindowDownloadStarted = void (*)(HWND owner,
+                                       uint64_t private_generation,
+                                       POINT origin);
+inline constexpr char kWindowDownloadStartedSymbol[] =
+    "AvenWindowDownloadStarted1";
+
 // Optional extension; the existing DownloadDisplay layout remains unchanged.
 using UpdateDownloadOpenability = void (*)(HWND,
                                            uint64_t,
@@ -165,6 +217,8 @@ struct SpaceStyleDisplay {
   double saturation;
   double second_hue;
   double third_hue;
+  double grain = -1;
+  double effective_grain = 0;
 };
 
 struct CommandRowDisplay {
@@ -255,7 +309,7 @@ struct UiApi {
 };
 
 using GetUiApi = const UiApi* (*)();
-inline constexpr char kGetUiApiSymbol[] = "AvenGetUiApi10";
+inline constexpr char kGetUiApiSymbol[] = "AvenGetUiApi11";
 
 using ConfirmUnloadWithPage = void (*)(HWND owner,
                                        bool is_reload,

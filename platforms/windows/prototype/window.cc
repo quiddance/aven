@@ -3950,7 +3950,8 @@ class BrowserShell : public CefClient,
          static_cast<aven::SpaceAppearance>(style->appearance),
          style->opacity.value_or(-1), style->effective_opacity, gradient.count,
          gradient.hue, gradient.spread, gradient.saturation,
-         gradient.second_hue, gradient.third_hue});
+         gradient.second_hue, gradient.third_hue, style->grain.value_or(-1),
+         style->effective_grain});
   }
 
   struct PinnedReturnTarget {
@@ -4430,6 +4431,8 @@ class BrowserShell : public CefClient,
         static_cast<aven::desktop::SpaceAppearance>(edited.appearance);
     style->opacity =
         edited.opacity == -1 ? std::nullopt : std::optional(edited.opacity);
+    style->grain =
+        edited.grain == -1 ? std::nullopt : std::optional(edited.grain);
     if (edited.gradient_count > 1) {
       style->gradient = aven::desktop::SpaceGradientStyle{
           edited.gradient_count, edited.hue,        edited.spread,
@@ -4741,12 +4744,14 @@ class BrowserShell : public CefClient,
           return CommandResult::kNone;
         RestoreSelection(false);
         return CommandResult::kDismiss;
+      case CommandBarSubmissionKind::kNavigateNewTab:
       case CommandBarSubmissionKind::kNavigate: {
         const auto url = aven::ValidateHttpURL(submission.value);
         if (url.empty())
           return CommandResult::kNone;
         const auto page = Current();
-        if (!store_.command_bar_edits_current_tab() || !page) {
+        if (submission.kind == CommandBarSubmissionKind::kNavigateNewTab ||
+            !store_.command_bar_edits_current_tab() || !page) {
           if (!AddWorkspaceTab(url))
             return CommandResult::kNone;
           RestoreSelection(false);

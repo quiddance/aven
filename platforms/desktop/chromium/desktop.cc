@@ -252,6 +252,16 @@ bool IsPageURL(const GURL& url) {
 }
 
 #if BUILDFLAG(IS_WIN)
+// Keep source URLs out of general web navigation and external link routing.
+// The full inner address includes the query and fragment.
+GURL InspectedPageURL(const GURL& url) {
+  constexpr std::string_view prefix = "view-source:";
+  if (!url.is_valid() || !url.spec().starts_with(prefix))
+    return {};
+  const GURL inner(url.spec().substr(prefix.size()));
+  return IsPageURL(inner) ? inner : GURL();
+}
+
 // Local documents are never web destinations. A picker-created tab also
 // has to match the exact URL, tab and profile in the workspace below.
 bool IsPickedFileURL(const GURL& url) {
@@ -1825,6 +1835,7 @@ struct Desktop::WorkspaceSpace {
     bool pending_web_navigation;
     bool pinned;
     std::string raw_url;
+    bool muted = false;
   };
   std::string space_id;
   std::string profile_id;
@@ -1893,6 +1904,7 @@ struct Desktop::SpaceProfileChange {
   size_t checked = 0;
   bool waiting = false, manager = false, authenticated = false;
 #if BUILDFLAG(IS_WIN)
+  bool confirming_pin_reset = false;
   bool startup_recovery = false;
   std::vector<content::WebContents::ScopedIgnoreInputEvents> selection_input;
 #endif
@@ -2277,6 +2289,42 @@ class Desktop::SwiftWorkspace {
     profile_settings_core_.draft_close =
         Symbol<&aven_core_profile_settings_draft_close>(
             library, "aven_core_profile_settings_draft_close");
+    profile_settings_core_.history_import_query =
+        Symbol<&aven_core_history_import_query>(
+            library, "aven_core_history_import_query");
+    profile_settings_core_.history_import_visit =
+        Symbol<&aven_core_history_import_visit>(
+            library, "aven_core_history_import_visit");
+    profile_settings_core_.read_browser_favicons =
+        Symbol<&aven_core_read_browser_favicons>(
+            library, "aven_core_read_browser_favicons");
+    profile_settings_core_.browser_import_source =
+        Symbol<&aven_core_browser_import_source>(
+            library, "aven_core_browser_import_source");
+    profile_settings_core_.browser_import_icon =
+        Symbol<&aven_core_browser_import_icon>(library,
+                                               "aven_core_browser_import_icon");
+    profile_settings_core_.gecko_bookmark_import =
+        Symbol<&aven_core_gecko_bookmark_import>(
+            library, "aven_core_gecko_bookmark_import");
+    profile_settings_core_.browser_import_history =
+        Symbol<&aven_core_browser_import_history>(
+            library, "aven_core_browser_import_history");
+    profile_settings_core_.browser_import_setup =
+        Symbol<&aven_core_browser_import_setup>(
+            library, "aven_core_browser_import_setup");
+    profile_settings_core_.browser_import_candidate =
+        Symbol<&aven_core_browser_import_candidate>(
+            library, "aven_core_browser_import_candidate");
+    profile_settings_core_.browser_import_add =
+        Symbol<&aven_core_browser_import_add>(library,
+                                              "aven_core_browser_import_add");
+    profile_settings_core_.browser_import_apply =
+        Symbol<&aven_core_browser_import_apply>(
+            library, "aven_core_browser_import_apply");
+    profile_settings_core_.browser_import_close =
+        Symbol<&aven_core_browser_import_close>(
+            library, "aven_core_browser_import_close");
     profile_settings_core_.bookmark_targets =
         Symbol<&aven_core_bookmark_targets>(library,
                                             "aven_core_bookmark_targets");
@@ -2404,6 +2452,8 @@ class Desktop::SwiftWorkspace {
     commit_application_quit_ =
         Symbol<&aven_core_workspace_commit_application_quit>(
             library, "aven_core_workspace_commit_application_quit");
+    developer_mode_ =
+        Symbol<&aven_core_developer_mode>(library, "aven_core_developer_mode");
     shortcut_intent_ = Symbol<&aven_core_workspace_shortcut_intent>(
         library, "aven_core_workspace_shortcut_intent");
     private_shortcut_intent_ =
@@ -2475,6 +2525,10 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_visit_splits");
     visit_space_style_ = Symbol<&aven_core_workspace_visit_space_style>(
         library, "aven_core_workspace_visit_space_style");
+#if BUILDFLAG(IS_LINUX)
+    resolve_gradient_ = Symbol<&aven_core_space_gradient_resolve>(
+        library, "aven_core_space_gradient_resolve");
+#endif
     edit_space_ = Symbol<&aven_core_workspace_edit_space>(
         library, "aven_core_workspace_edit_space");
     resolve_shortcut_ =
@@ -3793,7 +3847,9 @@ class Desktop::SwiftWorkspace {
         command_settings_allowed_(url.spec().c_str()))
       settings_page = true;
     const bool picked_file = IsPickedFileURL(url);
-    if ((settings_page || picked_file) && !tab_id.empty()) {
+    const GURL inspected = InspectedPageURL(url);
+    if ((settings_page || picked_file || inspected.is_valid()) &&
+        !tab_id.empty()) {
       struct Request {
         std::string_view tab;
         std::string_view profile;
@@ -3815,7 +3871,9 @@ class Desktop::SwiftWorkspace {
                 row.found = true;
               }
             });
-      return request.found;
+      return request.found &&
+             (!inspected.is_valid() ||
+              CanNavigate(inspected, profile_id, tab_id, window));
     }
 #endif
     if (!IsPageURL(url))
@@ -4011,8 +4069,8 @@ class Desktop::SwiftWorkspace {
           workspace_, id.c_str(), &style,
           [](void* context, const char* name, const char* symbol,
              const char* tint, int32_t appearance, double opacity, double grain,
-             double effective_opacity, double, int32_t count, double hue,
-             double spread, double saturation, double second_hue,
+             double effective_opacity, double effective_grain, int32_t count,
+             double hue, double spread, double saturation, double second_hue,
              double third_hue) {
             auto& draft = static_cast<std::optional<SpaceEditorDraft>*>(context)
                               ->emplace();
@@ -4027,6 +4085,7 @@ class Desktop::SwiftWorkspace {
               value.dark = appearance == AVEN_SPACE_DARK;
             value.tint = tint;
             value.opacity = effective_opacity;
+            value.effective_grain = effective_grain;
             if (count == 2 || count == 3) {
               draft.gradient_spread = spread;
               value.gradient = SpaceBackdropStyle::Gradient{
@@ -4042,6 +4101,12 @@ class Desktop::SwiftWorkspace {
   bool SupportsSpaceEditing() const {
     return visit_space_style_ && edit_space_;
   }
+
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver GetSpaceGradientResolver() const {
+    return resolve_gradient_;
+  }
+#endif
 
   std::u16string EditSpace(const SpaceEditorDraft& draft,
                            std::u16string_view current_name) const {
@@ -4101,6 +4166,7 @@ class Desktop::SwiftWorkspace {
                   !!(flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
                   !!(flags & AVEN_WORKSPACE_PINNED),
                   url,
+                  !!(flags & AVEN_WORKSPACE_MUTED),
               });
             }
           });
@@ -4539,15 +4605,24 @@ class Desktop::SwiftWorkspace {
                       const std::string& anchor,
                       bool after,
                       bool folder_header,
+                      SidebarDropMode mode,
                       const RegularWindow* window,
                       bool commit,
                       std::u16string* failure) const {
     if (!regular_sidebar_action_)
       return false;
-    const auto operation = folder_header
-                               ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
-                           : after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
-                                   : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
+    if ((mode == SidebarDropMode::kGroupWithPin && folder_header) ||
+        (mode == SidebarDropMode::kFolderEdge && !folder_header))
+      return false;
+    const auto operation =
+        mode == SidebarDropMode::kFolderEdge
+            ? (after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER
+                     : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER)
+        : mode == SidebarDropMode::kGroupWithPin
+            ? AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN
+        : folder_header ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
+        : after         ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
+                        : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
     char* message = nullptr;
     const auto status = regular_sidebar_action_(
         workspace_, window ? window->handle.get() : nullptr, space.c_str(),
@@ -4721,6 +4796,11 @@ class Desktop::SwiftWorkspace {
       *error = text ? text.get() : "Could not save prepared application state.";
     return committed && receipt ? std::optional<std::string>(receipt.get())
                                 : std::nullopt;
+  }
+  int32_t DeveloperMode(const GURL& url, int32_t setting) const {
+    return developer_mode_ && IsPageURL(url)
+               ? developer_mode_(url.spec().c_str(), setting)
+               : -1;
   }
   bool SupportsBrowserShortcuts() const {
     return shortcut_intent_ && normalize_shortcut_ && get_shortcut_catalog_ &&
@@ -5599,12 +5679,13 @@ class Desktop::SwiftWorkspace {
     int32_t kind = AVEN_COMMAND_NONE;
     const std::unique_ptr<char, decltype(dispose_)> value(
         submit_(command.get(), *selection.index, false, &kind), dispose_);
-    if (kind != AVEN_COMMAND_NAVIGATE || !value)
+    const bool opens_new_tab = kind == AVEN_COMMAND_NAVIGATE_NEW_TAB;
+    if ((kind != AVEN_COMMAND_NAVIGATE && !opens_new_tab) || !value)
       return {{}, u"Cannot Open Address"};
     GURL url(value.get());
     if (!IsPageURL(url))
       return {{}, u"Cannot Open Address"};
-    return {std::move(url), std::move(selection.label)};
+    return {std::move(url), std::move(selection.label), opens_new_tab};
   }
 
  private:
@@ -5888,6 +5969,7 @@ class Desktop::SwiftWorkspace {
       commit_application_quit_ = nullptr;
   decltype(&aven_core_private_preview_application_quit_stamp)
       private_preview_quit_stamp_ = nullptr;
+  decltype(&aven_core_developer_mode) developer_mode_ = nullptr;
   decltype(&aven_core_workspace_shortcut_intent) shortcut_intent_ = nullptr;
   decltype(&aven_core_private_window_shortcut_intent) private_shortcut_intent_ =
       nullptr;
@@ -5935,6 +6017,9 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
   decltype(&aven_core_workspace_visit_space_style) visit_space_style_ = nullptr;
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver resolve_gradient_ = nullptr;
+#endif
   decltype(&aven_core_workspace_edit_space) edit_space_ = nullptr;
   decltype(&aven_core_workspace_resolve_navigation_shortcut) resolve_shortcut_ =
       nullptr;
@@ -7841,7 +7926,8 @@ base::OnceClosure Desktop::PrepareRecentTabSelection(
     std::string space,
     std::string profile,
     base::RepeatingCallback<bool(bool)> may_finish,
-    base::OnceCallback<void(std::u16string)> done) {
+    base::OnceCallback<void(std::u16string)> done,
+    std::string essential_home) {
   if (!SupportsRecentTabs() || !CanSwitchSpace()) {
     return base::BindOnce(std::move(done),
                           u"The recent tab is no longer available.");
@@ -7864,7 +7950,7 @@ base::OnceClosure Desktop::PrepareRecentTabSelection(
   auto complete = base::BindOnce(
       [](base::WeakPtr<Desktop> owner, std::string id, std::string space,
          std::string profile, GURL address, std::string original_space,
-         std::string original_tab,
+         std::string original_tab, std::string essential_home,
          base::RepeatingCallback<bool(bool)> may_finish,
          base::OnceCallback<void(std::u16string)> done, std::string error) {
         if (!owner || !may_finish.Run(false))
@@ -7890,8 +7976,32 @@ base::OnceClosure Desktop::PrepareRecentTabSelection(
               u"Could not open this recent tab's browser profile.");
           return;
         }
-        if (!owner->swift_workspace_->Select(AVEN_WORKSPACE_SELECT_TAB, id,
-                                             owner->regular_window_.get())) {
+        // Never activate a restored entry at the away address first. An
+        // existing document, on the other hand, must retain its history.
+        std::optional<SidebarPinReturn> navigate;
+        if (!essential_home.empty()) {
+          SidebarMetadataTarget source;
+          source.essential = true;
+          source.space = space;
+          source.id = id;
+          source.profile = profile;
+          source.raw_url = tab->raw_url;
+          source.page = owner->SidebarPinPage(id);
+          source.had_page = !!source.page;
+          std::u16string failure;
+          if (!tab->pinned || tab->pending_web_navigation ||
+              !owner->SelectEssentialForReturn(source, essential_home, navigate,
+                                               failure)) {
+            std::move(done).Run(failure.empty()
+                                    ? u"Could not open the saved page."
+                                    : std::move(failure));
+            return;
+          }
+          if (!navigate)
+            address = GURL(essential_home);
+        } else if (!owner->swift_workspace_->Select(
+                       AVEN_WORKSPACE_SELECT_TAB, id,
+                       owner->regular_window_.get())) {
           std::move(done).Run(u"Could not save this recent-tab selection.");
           return;
         }
@@ -7917,11 +8027,18 @@ base::OnceClosure Desktop::PrepareRecentTabSelection(
         if (!still_selected())
           return;
         owner->NotifyOtherWindowOfWorkspaceChange();
-        if (still_selected())
-          std::move(done).Run({});
+        if (!still_selected())
+          return;
+        if (navigate && !owner->NavigateToPinnedPage(owner->SidebarPinPage(id),
+                                                     *navigate)) {
+          std::move(done).Run(u"Could not return to the saved page.");
+          return;
+        }
+        std::move(done).Run({});
       },
       weak_.GetWeakPtr(), std::move(id), std::move(space), std::move(profile),
-      address, origin.space_id, original_tab, may_finish, std::move(done));
+      address, origin.space_id, original_tab, std::move(essential_home),
+      may_finish, std::move(done));
   return base::BindOnce(
       [](base::WeakPtr<Desktop> owner, std::string expected_space,
          std::string expected_tab, std::vector<std::string> pending,
@@ -9350,6 +9467,45 @@ std::optional<Desktop::SidebarClearTarget> Desktop::CaptureManagerClear(
   }
   return target.tabs.empty() ? std::nullopt : std::optional(std::move(target));
 }
+bool Desktop::CanUseManagerPage(const SpacesManagerSnapshot::Row& row) const {
+  // A Core revision can still describe A while the renderer is loading B.
+  // Only export or adopt an address that still belongs to this exact row.
+  if (!(row.flags & AVEN_WORKSPACE_EXPORT_LINK) ||
+      !IsWorkspaceSpaceAccessible(row.space) ||
+      !IsWorkspaceProfileAccessible(row.profile))
+    return false;
+  const auto page = SidebarPinPage(row.id);
+  if (!page)
+    return SavedPinPageAbsent(row.id);
+  const auto* state = TabState::Get(page.get());
+  if (!state || state->space_id != row.space ||
+      state->saved_url != GURL(row.url) || state->pending_web_navigation ||
+      state->save_error || state->close_committed || page->IsBeingDestroyed() ||
+      page->IsCrashed() || page->GetController().GetPendingEntry())
+    return false;
+  if (state->unpresented_placeholder)
+    return state->IsClearPlaceholder();
+  return page->GetVisibleURL() == state->saved_url &&
+         page->GetLastCommittedURL() == state->saved_url;
+}
+
+bool Desktop::CanReturnEssential(const SpacesManagerSnapshot::Row& row) const {
+  // The menu snapshot can outlive the command bar. Check transient switch
+  // restrictions in PrepareRecentTabSelection at dispatch and completion.
+  if (!SupportsRecentTabs() || row.kind != AVEN_WORKSPACE_ESSENTIAL ||
+      !row.pin_away || row.pinned_url.empty() ||
+      (row.flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION))
+    return false;
+  SidebarMetadataTarget source;
+  source.essential = true;
+  source.id = row.id;
+  source.space = row.space;
+  source.profile = row.profile;
+  source.raw_url = base::UTF16ToUTF8(row.url);
+  source.page = SidebarPinPage(row.id);
+  return CanReturnEssentialTarget(source, GURL(row.pinned_url));
+}
+
 bool Desktop::ManagerPinCloseRemoves(const std::string& id) const {
   return !HasLiveTabInAnyWindow(id) && SavedPinPageAbsent(id);
 }
@@ -12785,8 +12941,9 @@ CommandSubmission Desktop::SubmitCommand(std::optional<size_t> row,
                            : CommandSubmission::kNone;
   }
   const GURL url(value);
-  const bool new_tab = command_->new_tab();
-  if (kind != AVEN_COMMAND_NAVIGATE)
+  const bool new_tab =
+      command_->new_tab() || kind == AVEN_COMMAND_NAVIGATE_NEW_TAB;
+  if (kind != AVEN_COMMAND_NAVIGATE && kind != AVEN_COMMAND_NAVIGATE_NEW_TAB)
     return CommandSubmission::kNone;
   if (!CanNavigate(url, new_tab ? nullptr : active_.get())) {
 #if BUILDFLAG(IS_WIN)
@@ -13527,6 +13684,10 @@ void Desktop::FinishPinnedArchiveRestore(
   CHECK(restored != space.tabs.end());
   CHECK_EQ(restored->profile_id, profile);
   CHECK_EQ(restored->url, address);
+#if BUILDFLAG(IS_WIN)
+  if (restored->muted)
+    page->SetAudioMuted(true);
+#endif
   auto* contents = page.get();
   if (regular_window_)
     regular_window_->tab_ids.insert(tab);
@@ -13762,21 +13923,46 @@ bool Desktop::StartSpaceChangeRenderers(
   for (const auto& owner : request->owners)
     owner->space_profile_change_ = request;
   if (request->change) {
+#if BUILDFLAG(IS_WIN)
+    // Capture documents and hold the entire selection before the Space-level
+    // decision. A same-URL reload while the sheet is up also voids consent.
+    if (request->change->operation == AVEN_SPACE_CHANGE_RESET_PINS) {
+      request->confirming_pin_reset = true;
+      return true;
+    }
+#endif
     AdvanceSpaceProfileChange({}, true);
     return true;
   }
   LoadWorkspaceProfiles(
       {request->target},
       base::BindOnce(
-          [](base::WeakPtr<Desktop> owner, std::string error) {
-            if (owner)
+          [](base::WeakPtr<Desktop> owner,
+             std::weak_ptr<SpaceProfileChange> expected, std::string error) {
+            const auto pending = expected.lock();
+            if (owner && pending && owner->space_profile_change_ == pending)
               owner->AdvanceSpaceProfileChange(std::move(error), true);
           },
-          weak_.GetWeakPtr()));
+          weak_.GetWeakPtr(), std::weak_ptr<SpaceProfileChange>(request)));
   return true;
 }
 
 #if BUILDFLAG(IS_WIN)
+bool Desktop::CurrentSpacePinReset(uint64_t token) const {
+  const auto request = space_profile_change_;
+  return request && request->initiator.get() == this &&
+         request->ticket == token && request->confirming_pin_reset &&
+         RecheckSpaceProfileChange();
+}
+
+void Desktop::AnswerSpacePinReset(uint64_t token, bool accepted) {
+  const auto request = space_profile_change_;
+  if (!request || request->initiator.get() != this || request->ticket != token ||
+      !std::exchange(request->confirming_pin_reset, false))
+    return;
+  AdvanceSpaceProfileChange({}, accepted);
+}
+
 const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange() const {
   const auto* request = space_profile_change_.get();
   return request && request->change && !request->change->selection.empty()
@@ -14016,8 +14202,13 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
           if (change->change_done)
             std::move(change->change_done).Run(true, base::UTF8ToUTF16(error));
         }, request);
+    // Grouping doesn't activate the destination. Finish against the just
+    // committed rows, before another window can change them during a profile
+    // load. RestoreTabs already loads each owner's selected profiles.
     if (request->change->operation == AVEN_SPACE_CHANGE_DELETE ||
         request->change->operation == AVEN_SPACE_CHANGE_CLOSE_SELECTION ||
+        request->change->operation == AVEN_SPACE_CHANGE_RESET_PINS ||
+        request->change->operation == AVEN_SPACE_CHANGE_GROUP_TABS ||
         request->change->operation == AVEN_SPACE_CHANGE_MOVE_SELECTION)
       std::move(finish).Run({});
     else {
@@ -14126,6 +14317,10 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     state->saved_title = tab->title;
     state->pending_web_navigation = tab->pending_web_navigation;
     state->load_saved_url = !tab->pending_web_navigation;
+#if BUILDFLAG(IS_WIN)
+    if (tab->muted)
+      replacement->SetAudioMuted(true);
+#endif
     InitializeRegularPageFavicon(replacement);
     if (!tab->pending_web_navigation) {
       auto entry = content::NavigationEntry::Create();
@@ -14167,6 +14362,13 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
   else if (request->initiator && request->initiator->CanFocusAfterSpaceSwitch())
     request->initiator->FocusRegularTabWhenActive(request->initiator->active());
 }
+
+#if BUILDFLAG(IS_LINUX)
+SpaceGradientResolver Desktop::GetSpaceGradientResolver() const {
+  return swift_workspace_ ? swift_workspace_->GetSpaceGradientResolver()
+                          : nullptr;
+}
+#endif
 
 std::optional<SpaceEditorDraft> Desktop::GetActiveSpaceEdit() const {
   if ((IsRegularChild() && !SupportsMultipleRegularWindows()) ||
@@ -14794,6 +14996,22 @@ bool Desktop::PrivateSpaceBusy() const {
            return entry.second.sealing;
          });
 }
+
+#if BUILDFLAG(IS_WIN)
+void Desktop::CancelManagerSpaceChange(std::optional<uint64_t> draft_token) {
+  // Profile loading can continue after the durable save. Only the initiator
+  // can withdraw an uncommitted plan, never another window's replacement.
+  const auto pending = space_profile_change_;
+  if (!pending || pending->initiator.get() != this || !pending->manager ||
+      pending->change.has_value() != draft_token.has_value())
+    return;
+  if (draft_token &&
+      (pending->change->operation != AVEN_SPACE_CHANGE_CREATE_DRAFT ||
+       pending->change->token != *draft_token))
+    return;
+  CancelSpaceProfileChange({});
+}
+#endif
 
 void Desktop::CancelPrivateSpaceOpen() {
   auto* root = primary_ ? primary_.get() : this;
@@ -16638,6 +16856,36 @@ std::optional<Desktop::SpacesManagerSnapshot> Desktop::ReadSpacesManager()
              : std::nullopt;
 }
 
+#if BUILDFLAG(IS_WIN)
+bool Desktop::SetRegularPageMuted(content::WebContents* page, bool muted) {
+  if (!page || page->IsBeingDestroyed() || page->GetDelegate() != this ||
+      !IsWorkspacePageAccessible(page) || page->IsAudioMuted() == muted)
+    return false;
+  const auto* state = TabState::Get(page);
+  if (!state)
+    return false;
+  const auto space = state->space_id;
+  const auto id = state->id;
+  const auto snapshot = ReadSpacesManager();
+  if (!snapshot)
+    return false;
+  const auto column = std::ranges::find(snapshot->columns, space,
+                                        &SpacesManagerSnapshot::Column::id);
+  if (column == snapshot->columns.end() || (column->flags & 16))
+    return false;
+  const auto row =
+      std::ranges::find(column->rows, id, &SpacesManagerSnapshot::Row::id);
+  if (row == column->rows.end() || row->muted == muted)
+    return false;
+  const auto weak = weak_.GetWeakPtr();
+  const auto result =
+      ApplySpacesManager(*snapshot, AVEN_SPACES_TOGGLE_MUTE, space, id, {}, {});
+  if (weak && result.second.empty())
+    Update();
+  return result.second.empty();
+}
+#endif
+
 std::pair<std::string, std::u16string> Desktop::ApplySpacesManager(
     const SpacesManagerSnapshot& expected,
     int32_t operation,
@@ -16649,8 +16897,36 @@ std::pair<std::string, std::u16string> Desktop::ApplySpacesManager(
     return {{}, u"This Space is not available for editing."};
   auto result = swift_workspace_->ApplySpacesManager(
       expected, regular_window_.get(), operation, space, row, target, text);
-  if (result.second.empty())
-    NotifyOtherWindowOfWorkspaceChange();
+  if (!result.second.empty() || operation == AVEN_SPACES_WEB_LINKS)
+    return result;
+  const auto weak = weak_.GetWeakPtr();
+  NotifyOtherWindowOfWorkspaceChange();
+  if (!weak)
+    return result;
+#if BUILDFLAG(IS_WIN)
+  // Sidebar and Spaces Manager share the same durable command. A live tab
+  // may belong to another regular window, or have no renderer yet.
+  if (operation == AVEN_SPACES_TOGGLE_MUTE && result.first == row) {
+    const auto saved = swift_workspace_->Space(space, regular_window_.get());
+    const auto tab =
+        std::ranges::find(saved.tabs, row, &WorkspaceSpace::Tab::id);
+    if (tab == saved.tabs.end())
+      return result;
+    for (const auto& owner : RegularWindowOwners()) {
+      if (!owner || owner->closing_ ||
+          owner->swift_workspace_ != swift_workspace_)
+        continue;
+      for (const auto& page : owner->tabs_) {
+        const auto* state = TabState::Get(page.get());
+        if (state && state->id == row && state->space_id == space &&
+            owner->IsWorkspacePageAccessible(page.get())) {
+          page->SetAudioMuted(tab->muted);
+          return result;
+        }
+      }
+    }
+  }
+#endif
   return result;
 }
 
@@ -16744,6 +17020,10 @@ bool Desktop::CollectApplicationQuitParticipants(
                         },
                         owner)});
   return true;
+}
+
+int32_t Desktop::DeveloperMode(const GURL& url, int32_t setting) const {
+  return swift_workspace_ ? swift_workspace_->DeveloperMode(url, setting) : -1;
 }
 
 bool Desktop::SupportsBrowserShortcuts() const {
@@ -17579,6 +17859,10 @@ Desktop* Desktop::ApplicationPrimaryOwner() const {
 }
 
 std::u16string Desktop::AddressLabel(const GURL& url) const {
+#if BUILDFLAG(IS_WIN)
+  if (InspectedPageURL(url).is_valid())
+    return base::UTF8ToUTF16(url.spec());
+#endif
   if (!url.is_valid())
     return u"Search or Enter URL…";
   const bool full = GetShowFullURL().value_or(false);
@@ -18238,6 +18522,9 @@ void Desktop::RestoreTab(const std::string& id,
   // normalize escapes, so its serialization cannot identify the saved row.
   const GURL url(raw_url);
   bool restored_blank = false;
+#if BUILDFLAG(IS_WIN)
+  bool restored_muted = false;
+#endif
   const auto current = [&] {
     if (!owner || closing_ || !swift_workspace_ || OwnsTab(id) ||
         TabInOtherWindow(id))
@@ -18260,6 +18547,7 @@ void Desktop::RestoreTab(const std::string& id,
         return false;
     }
 #if BUILDFLAG(IS_WIN)
+    restored_muted = saved->muted;
     restored_blank = SupportsRendererTabAdoption() &&
                      swift_workspace_->IsRendererBlankTab(space, *saved);
 #endif
@@ -18350,6 +18638,8 @@ void Desktop::RestoreTab(const std::string& id,
           id, space_id, profile_id, raw_url, regular_window_.get(),
           creation_profile.c_str()) != creation_profile)
     return;
+  if (restored_muted)
+    page->SetAudioMuted(true);
 #endif
   // A different profile must not inherit the prior profile's page title.
   const auto restored_title =
@@ -18374,10 +18664,22 @@ void Desktop::RestoreTab(const std::string& id,
   }
 
   // Preserve the row and its identity even if the saved address is unusable.
-  const bool can_load = CanNavigate(url, contents);
+  bool can_load = CanNavigate(url, contents);
+#if BUILDFLAG(IS_WIN)
+  const auto inspected = InspectedPageURL(url);
+  if (inspected.is_valid() &&
+      !DevToolsWindow::AllowDevToolsFor(profile, contents))
+    can_load = false;
+#endif
   const GURL address = can_load ? url : GURL("about:blank");
   auto entry = content::NavigationEntry::Create();
   entry->SetURL(address);
+#if BUILDFLAG(IS_WIN)
+  if (can_load && inspected.is_valid()) {
+    entry->SetURL(inspected);
+    entry->SetVirtualURL(address);
+  }
+#endif
   entry->SetTitle(restored_title);
   std::vector<std::unique_ptr<content::NavigationEntry>> entries;
   entries.push_back(std::move(entry));
@@ -18592,6 +18894,10 @@ void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
                                           old->space_id, true);
   state->saved_url = route->destination;
   state->pending_web_navigation = true;
+#if BUILDFLAG(IS_WIN)
+  if (page->IsAudioMuted())
+    replacement_page->SetAudioMuted(true);
+#endif
   replacement_page->SetUserData(&kNavigationCheckKey, std::move(state));
   InitializeRegularPageFavicon(replacement_page);
   replacement_page->SetDelegate(this);
@@ -19085,7 +19391,8 @@ bool Desktop::CanSelectSavedRegularTab(
     return false;
   const bool blank = SupportsRendererTabAdoption() &&
                      swift_workspace_->IsRendererBlankTab(space, *tab);
-  if ((!blank && !IsPageURL(tab->url) && !IsPickedFileURL(tab->url)) ||
+  if ((!blank && !IsPageURL(tab->url) && !IsPickedFileURL(tab->url) &&
+       !InspectedPageURL(tab->url).is_valid()) ||
       !swift_workspace_->ProfileIDs().contains(tab->profile_id) ||
       (!blank && !swift_workspace_->CanNavigate(tab->url, tab->profile_id, id,
                                                 regular_window_.get())))
@@ -19488,33 +19795,47 @@ std::u16string Desktop::ReorderOrdinarySidebarTab(
   return error;
 }
 
-bool Desktop::PlaceSidebarTabBeside(const std::string& space,
-                                    const std::string& id,
-                                    const std::string& profile,
-                                    const std::string& anchor,
-                                    const std::string& anchor_profile,
-                                    bool after,
-                                    bool folder_header,
-                                    bool commit,
-                                    std::u16string* error) {
-  const auto current = TabPlacementProfile(space, id);
+bool Desktop::PlaceSidebarTabBeside(
+    const std::string& space,
+    const std::string& id,
+    const std::string& profile,
+    const std::string& anchor,
+    const std::string& anchor_profile,
+    bool after,
+    bool folder_header,
+    bool commit,
+    std::u16string* error,
+    SidebarDropMode mode,
+    base::RepeatingCallback<bool()> preview_current) {
+  // A focused, owned folder popup may request a read-only placement check.
+  // A real move must pass the usual foreground gate after the popup closes.
+  if (commit && preview_current)
+    return false;
+  const auto current = TabPlacementProfile(space, id, preview_current);
   if (!current || *current != profile)
     return false;
   if (folder_header) {
-    const auto folders = SidebarPlacementFolders(space, id);
-    if (!anchor_profile.empty() || !folders ||
-        std::ranges::none_of(*folders, [&](const auto& folder) {
-          return folder.first == anchor;
-        }))
+    if (!anchor_profile.empty())
       return false;
+    // A managed folder can anchor a root edge without accepting members.
+    // Core validates that anchor against the current interleaved pin order.
+    if (mode != SidebarDropMode::kFolderEdge) {
+      const auto folders =
+          swift_workspace_->PlacementFolders(space, regular_window_.get());
+      if (!folders || std::ranges::none_of(*folders, [&](const auto& folder) {
+            return folder.first == anchor;
+          }))
+        return false;
+    }
   } else {
-    const auto target = TabPlacementProfile(space, anchor);
+    const auto target = TabPlacementProfile(space, anchor, preview_current);
     if (!target || *target != anchor_profile)
       return false;
   }
   const auto owner = weak_.GetWeakPtr();
   if (!swift_workspace_->PlaceTabBeside(space, id, anchor, after, folder_header,
-                                        regular_window_.get(), commit, error))
+                                        mode, regular_window_.get(), commit,
+                                        error))
     return false;
   if (commit && owner) {
     Update();
@@ -19540,10 +19861,12 @@ Desktop::SidebarPlacementFolders(const std::string& space,
 
 std::optional<std::string> Desktop::TabPlacementProfile(
     const std::string& space_id,
-    const std::string& id) const {
+    const std::string& id,
+    base::RepeatingCallback<bool()> preview_current) const {
   if (!SupportsTabPlacement() || space_id.empty() || id.empty() ||
       space_id != active_space_id_ || !CanTraversePageFocus() ||
-      !RegularWindowHasForeground())
+      (!RegularWindowHasForeground() &&
+       (!preview_current || !preview_current.Run())))
     return std::nullopt;
   const auto space = swift_workspace_->Space(space_id, regular_window_.get());
   const auto tab = std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);
@@ -20822,6 +21145,91 @@ void Desktop::PerformSavedSidebarPinReturn(
                      std::move(can_present)));
 }
 
+bool Desktop::CommitPlaceholderReturn(const SidebarMetadataTarget& source,
+                                      const std::string& destination,
+                                      std::u16string& error) {
+  const auto page = source.page;
+  auto* state = page ? TabState::Get(page.get()) : nullptr;
+  auto* entry = page ? page->GetController().GetLastCommittedEntry() : nullptr;
+  auto* profile = LoadedProfile(source.profile);
+  const GURL home(destination);
+  const auto home_state = blink::PageState::CreateFromURL(home);
+  auto restore_context = content::NavigationEntryRestoreContext::Create();
+  if (!page || !state || !entry || page->GetDelegate() != this ||
+      page->GetBrowserContext() != profile ||
+      state->saved_url != GURL(source.raw_url) ||
+      !state->IsClearPlaceholder() || !restore_context ||
+      !home_state.IsValid() || !CanNavigate(home, page.get()) ||
+      !SavedTabPageAbsent(source.id, false, page.get()))
+    return false;
+  if (!swift_workspace_->ReturnUnloadedPin(source, destination,
+                                           regular_window_.get(), error))
+    return false;
+  // The synchronous Core call publishes no native/UI callbacks. Rebind before
+  // any such callback can select this container and load its restored entry.
+  entry->SetURL(home);
+  entry->SetPageState(home_state, restore_context.get());
+  entry->SetVirtualURL(home);
+  entry->SetOriginalRequestURL(home);
+  state->saved_url = home;
+  state->load_saved_url = true;
+  const auto saved = swift_workspace_->Space({}, regular_window_.get());
+  const auto tab =
+      std::ranges::find(saved.tabs, source.id, &WorkspaceSpace::Tab::id);
+  if (saved.space_id != source.space || tab == saved.tabs.end() ||
+      !tab->selected || !tab->pinned || tab->pending_web_navigation ||
+      tab->raw_url != destination || tab->profile_id != source.profile)
+    return false;
+  entry->SetTitle(tab->title);
+  state->saved_title = tab->title;
+  return true;
+}
+
+bool Desktop::CanReturnEssentialTarget(const SidebarMetadataTarget& source,
+                                       const GURL& home) const {
+  if (!IsPageURL(home) || !IsWorkspaceSpaceAccessible(source.space) ||
+      !IsWorkspaceProfileAccessible(source.profile) ||
+      !swift_workspace_->CanNavigate(home, source.profile, source.id,
+                                     regular_window_.get()))
+    return false;
+  if (!source.page)
+    return SavedPinPageAbsent(source.id);
+  const auto page = source.page;
+  const auto* state = TabState::Get(page.get());
+  if (!state || page->GetDelegate() != this ||
+      state->space_id != source.space ||
+      page->GetBrowserContext() != LoadedProfile(source.profile) ||
+      state->saved_url != GURL(source.raw_url) ||
+      !CanNavigate(home, page.get()))
+    return false;
+  if (state->unpresented_placeholder)
+    return state->IsClearPlaceholder() &&
+           SavedTabPageAbsent(source.id, false, page.get());
+  return !state->pending_web_navigation && !state->save_error &&
+         !state->close_committed && !page->GetController().GetPendingEntry() &&
+         !page->IsBeingDestroyed() && !page->IsCrashed() &&
+         page->GetLastCommittedURL() == state->saved_url;
+}
+
+bool Desktop::SelectEssentialForReturn(
+    const SidebarMetadataTarget& source,
+    const std::string& destination,
+    std::optional<SidebarPinReturn>& navigate,
+    std::u16string& error) {
+  const GURL home(destination);
+  if (!CanReturnEssentialTarget(source, home))
+    return false;
+  if (!source.page)
+    return swift_workspace_->ReturnUnloadedPin(source, destination,
+                                               regular_window_.get(), error);
+  const auto* state = TabState::Get(source.page.get());
+  if (state->unpresented_placeholder)
+    return CommitPlaceholderReturn(source, destination, error);
+  navigate = SidebarPinReturn{home, state->navigation_id};
+  return swift_workspace_->Select(AVEN_WORKSPACE_SELECT_TAB, source.id,
+                                  regular_window_.get());
+}
+
 void Desktop::FinishSavedSidebarPinReturn(
     SidebarSavedPinReturn expected,
     base::RepeatingCallback<bool()> can_activate,
@@ -20854,48 +21262,26 @@ void Desktop::FinishSavedSidebarPinReturn(
   auto* profile = LoadedProfile(source.profile);
   if (source.had_page) {
     const auto page = source.page;
-    auto* state = page ? TabState::Get(page.get()) : nullptr;
     auto* frame = expected.placeholder_document.AsRenderFrameHostIfValid();
     auto* entry =
         page ? page->GetController().GetLastCommittedEntry() : nullptr;
-    const GURL home(destination);
-    const auto home_state = blink::PageState::CreateFromURL(home);
-    auto restore_context = content::NavigationEntryRestoreContext::Create();
-    if (!page || !state || !frame || !entry || !source.entry ||
-        source.page_owner.get() != this || page->GetDelegate() != this ||
-        page->GetBrowserContext() != profile ||
-        LoadedProfile(source.profile) != profile ||
-        state->saved_url != GURL(source.raw_url) ||
+    if (!page || !frame || !entry || !source.entry ||
+        source.page_owner.get() != this ||
         frame != page->GetPrimaryMainFrame() ||
-        entry->GetUniqueID() != *source.entry || !state->IsClearPlaceholder() ||
-        !restore_context || !home_state.IsValid() ||
-        !CanNavigate(home, page.get()) ||
-        !SavedTabPageAbsent(source.id, false, page.get()))
+        entry->GetUniqueID() != *source.entry)
       return;
     std::u16string error;
-    if (!swift_workspace_->ReturnUnloadedPin(source, destination,
-                                             regular_window_.get(), error)) {
-      if (owner && can_present.Run() && owner && RegularWindowHasForeground())
+    if (!CommitPlaceholderReturn(source, destination, error)) {
+      if (!error.empty() && owner && can_present.Run() && owner &&
+          RegularWindowHasForeground())
         ShowRegularWindowWarning(u"Return to Pinned URL", std::move(error));
       return;
     }
-    // The synchronous Core call publishes no native/UI callbacks. Rebind before
-    // any such callback can select this container and load its restored entry.
-    entry->SetURL(home);
-    entry->SetPageState(home_state, restore_context.get());
-    entry->SetVirtualURL(home);
-    entry->SetOriginalRequestURL(home);
-    state->saved_url = home;
-    state->load_saved_url = true;
     const auto saved = swift_workspace_->Space({}, regular_window_.get());
     const auto tab =
         std::ranges::find(saved.tabs, source.id, &WorkspaceSpace::Tab::id);
-    if (saved.space_id != source.space || tab == saved.tabs.end() ||
-        !tab->selected || !tab->pinned || tab->pending_web_navigation ||
-        tab->raw_url != destination || tab->profile_id != source.profile)
+    if (tab == saved.tabs.end())
       return;
-    entry->SetTitle(tab->title);
-    state->saved_title = tab->title;
     const auto may_present_home = [&] {
       if (!owner || !page || !can_present.Run() || !owner || !page ||
           page->IsBeingDestroyed() || page->IsCrashed() ||
@@ -21034,10 +21420,15 @@ void Desktop::ReturnToSidebarPin(const std::string& space_id,
     return;
   }
   FocusActive();
+  NavigateToPinnedPage(page, expected);
+}
+
+bool Desktop::NavigateToPinnedPage(base::WeakPtr<content::WebContents> page,
+                                   const SidebarPinReturn& expected) {
   if (!page || page.get() != active_ || !CanUseSidebarPage(page.get()) ||
       TabState::Get(page.get())->navigation_id != expected.navigation_id ||
       !CanNavigate(expected.destination, page.get())) {
-    return;
+    return false;
   }
   // Chromium drives the prompt and invalidates this handle if the navigation
   // is cancelled or replaced before DidStartNavigation.
@@ -21046,13 +21437,14 @@ void Desktop::ReturnToSidebarPin(const std::string& space_id,
       content::NavigationController::LoadURLParams(expected.destination));
   if (!page || !navigation ||
       document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame()) {
-    return;
+    return !!navigation;
   }
   auto* state = TabState::Get(page.get());
   if (state && state->navigation_id == expected.navigation_id) {
     state->pending_pin_return_prompt =
         TabState::PinReturnPrompt{std::move(document), std::move(navigation)};
   }
+  return true;
 }
 
 bool Desktop::SelectPage(content::WebContents* page) {
@@ -21598,15 +21990,22 @@ bool Desktop::IsCurrentSelectedClose(content::WebContents* page) const {
              AVEN_SELECTED_CLOSE_TAB;
 }
 
+const Desktop::TabState* Desktop::LiveTabState(content::WebContents* page,
+                                               bool include_pending) const {
+  const auto* state = page ? TabState::Get(page) : nullptr;
+  if (!state || page->GetDelegate() != this || state->close_committed ||
+      (state->unpresented_placeholder &&
+       !(include_pending && state->pending_web_navigation)))
+    return nullptr;
+  return state;
+}
+
 bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
                                     bool include_pending) const {
   const auto owns = [id, include_pending](const Desktop& owner) {
     return std::ranges::any_of(owner.tabs_, [&](const auto& page) {
-      const auto* state = TabState::Get(page.get());
-      return page->GetDelegate() == &owner && state && state->id == id &&
-             !state->close_committed &&
-             (!state->unpresented_placeholder ||
-              (include_pending && state->pending_web_navigation));
+      const auto* state = owner.LiveTabState(page.get(), include_pending);
+      return state && state->id == id;
     });
   };
   if (owns(*this))
@@ -21615,6 +22014,37 @@ bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
     return other && other.get() != this && owns(*other);
   });
 }
+
+#if BUILDFLAG(IS_WIN)
+std::set<base::Uuid> Desktop::MountedWorkspaceTabIDs() const {
+  // A background refresh must preserve a tab even while its profile loads
+  // or its Space is inactive. Never open a page to learn its identity.
+  std::set<base::Uuid> ids;
+  const auto add = [&](const std::string& value) {
+    auto id = base::Uuid::ParseCaseInsensitive(value);
+    if (id.is_valid())
+      ids.insert(std::move(id));
+  };
+  const auto collect = [&](const Desktop& owner) {
+    for (const auto& id : owner.restoring_tab_ids_)
+      add(id);
+    for (const auto& page : owner.tabs_) {
+      if (const auto* state =
+              owner.LiveTabState(page.get(), /*include_pending=*/true))
+        add(state->id);
+    }
+  };
+  collect(*this);
+  if (parts_) {
+    for (const auto& owner : parts_->ObservedRegularWindows()) {
+      if (owner && owner.get() != this &&
+          owner->swift_workspace_ == swift_workspace_)
+        collect(*owner);
+    }
+  }
+  return ids;
+}
+#endif
 
 bool Desktop::CanCloseSelectedTab() const {
   if (!SupportsSelectedClosePolicy() || !CanTraversePageFocus() || !active_)
@@ -23320,7 +23750,8 @@ content::WebContents* Desktop::OpenBackgroundLink(
   return nullptr;
 }
 
-bool Desktop::OwnsBackgroundLinkTarget(const BackgroundLink& request) {
+bool Desktop::OwnsBackgroundLinkTarget(const BackgroundLink& request,
+                                       bool* muted) {
   if (closing_ || !swift_workspace_ || !request.target ||
       !swift_workspace_->SupportsBackgroundLinks() ||
       (IsRegularChild() &&
@@ -23331,13 +23762,16 @@ bool Desktop::OwnsBackgroundLinkTarget(const BackgroundLink& request) {
       swift_workspace_->Space(request.space, regular_window_.get());
   const auto tab =
       std::ranges::find(space.tabs, request.tab, &WorkspaceSpace::Tab::id);
-  return owner && !closing_ && space.space_id == request.space &&
-         tab != space.tabs.end() && tab->pinned == request.target->pinned &&
-         tab->url == request.params.url &&
-         tab->profile_id == request.target->profile_id &&
-         tab->pending_web_navigation ==
-             request.target->pending_web_navigation &&
-         !OwnsTab(request.tab) && !TabInOtherWindow(request.tab);
+  if (!owner || closing_ || space.space_id != request.space ||
+      tab == space.tabs.end() || tab->pinned != request.target->pinned ||
+      tab->url != request.params.url ||
+      tab->profile_id != request.target->profile_id ||
+      tab->pending_web_navigation != request.target->pending_web_navigation ||
+      OwnsTab(request.tab) || TabInOtherWindow(request.tab))
+    return false;
+  if (muted)
+    *muted = tab->muted;
+  return true;
 }
 
 content::WebContents* Desktop::FinishBackgroundLink(
@@ -23443,6 +23877,13 @@ content::WebContents* Desktop::FinishBackgroundLink(
   if (selected_owner_acquired() || !load_owner ||
       load_owner->LoadedProfile(tab.profile_id) != context)
     return nullptr;
+  // Audio may have changed while loading the assigned profile, creating
+  // WebContents or transferring the split to another regular window.
+  bool muted = false;
+  if (!load_owner->OwnsBackgroundLinkTarget(*request, &muted))
+    return nullptr;
+  if (muted)
+    page->SetAudioMuted(true);
   const auto retained = page->GetWeakPtr();
   load_owner->Add(std::move(page), split_pane_selected.value_or(false), tab.id,
                   request->space, true);
@@ -24132,7 +24573,8 @@ void Desktop::SaveTab(content::WebContents* page) {
     address.clear();
 #endif
 #if BUILDFLAG(IS_WIN)
-  if (url.SchemeIs("chrome") || IsPickedFileURL(url)) {
+  if (url.SchemeIs("chrome") || IsPickedFileURL(url) ||
+      InspectedPageURL(url).is_valid()) {
     // CanNavigate authenticated this saved tab/profile. Only save its title;
     // the generic navigation mutation deliberately refuses internal URLs.
     if (state->saved_url != url)
@@ -24313,6 +24755,45 @@ content::WebContents* Desktop::AddNewContents(
   if (swift_workspace_ && SupportsRendererTabAdoption() && user_gesture &&
       (disposition == WindowOpenDisposition::kNewForegroundTab ||
        disposition == WindowOpenDisposition::kNewBackgroundTab)) {
+    // Chromium's ViewSource creates a restored navigation entry in a
+    // browser-owned WebContents. It has no renderer popup to resume.
+    if (target_url.SchemeIs("view-source")) {
+      if (was_blocked)
+        *was_blocked = true;
+      const auto inspected = InspectedPageURL(target_url);
+      if (closing_ || !source || source != active() || !page ||
+          disposition != WindowOpenDisposition::kNewForegroundTab ||
+          !inspected.is_valid() || inspected != source->GetLastCommittedURL() ||
+          source->GetController().GetPendingEntry() ||
+          source->GetVisibleURL() != inspected ||
+          !IsWorkspacePageAccessible(source) ||
+          !CanNavigate(inspected, source) ||
+          source->GetBrowserContext()->IsOffTheRecord() ||
+          page->GetBrowserContext() != source->GetBrowserContext() ||
+          page->GetUserData(&kRendererCreatedSourceKey) ||
+          !source->GetController().CanViewSource() ||
+          !DevToolsWindow::AllowDevToolsFor(
+              Profile::FromBrowserContext(source->GetBrowserContext()), source))
+        return nullptr;
+      auto& controller = page->GetController();
+      auto* entry = controller.GetLastCommittedEntry();
+      if (!controller.NeedsReload() || controller.GetEntryCount() != 1 ||
+          !entry || !entry->IsRestored() || !entry->IsViewSourceMode() ||
+          entry->GetURL() != inspected || entry->GetVirtualURL() != target_url)
+        return nullptr;
+      const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+      page->SetUserData(&kRendererCreatedSourceKey,
+                        std::make_unique<RendererCreatedSource>(
+                            source->GetWeakPtr(), document, std::nullopt));
+      auto* adopted = AdoptRendererTab(source, std::move(page), true, false);
+      if (!adopted)
+        return nullptr;
+      if (was_blocked)
+        *was_blocked = false;
+      auto retained = adopted->GetWeakPtr();
+      adopted->GetController().LoadIfNecessary();
+      return retained.get();
+    }
     auto* adopted = AdoptRendererTab(
         source, std::move(page),
         disposition == WindowOpenDisposition::kNewForegroundTab, true);
