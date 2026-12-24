@@ -449,6 +449,10 @@ class LibraryView {
   std::vector<std::string> ProtectedSpaces() const {
     return spaces_manager_.ProtectedSpaces();
   }
+  void BindIntegrations(integrations::Query query) {
+    spaces_manager_.BindIntegrations(std::move(query));
+  }
+
   void BindSpacesManager(HWND owner,
                          void* context,
                          SpacesManagerCallback action,

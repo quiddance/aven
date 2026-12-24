@@ -36,7 +36,6 @@ extension DesktopIntegrations {
                 else { throw LiveFolderAPIError.invalid }
                 source.sessionURL = account
                 if service == .jira || service == .gitlab { source.site = account }
-                guard !LiveFolderWebsiteQuery.queries(for: source).isEmpty else { throw LiveFolderAPIError.invalid }
                 changeSecret = existing != nil && existing?.sessionURL == nil
             } else {
                 if !raw.isEmpty {
@@ -62,6 +61,7 @@ extension DesktopIntegrations {
             source.includeReviews = input.flag("reviews")
             source.includeIssues = input.flag("issues")
             source.includePullRequests = input.flag("pulls")
+            guard source.canRefresh else { throw LiveFolderAPIError.invalid }
             source.paused = false
             source.revision = UUID()
             force = true
@@ -109,7 +109,7 @@ extension DesktopIntegrations {
             if changeSecret { try DesktopLiveSecrets(existing ?? source).store(previous) }
             throw error
         }
-        reads.retire(source)
+        if op != "addExisting" { reads.retire(source) }
         if force { reads.schedule(source) }
         if op == "disconnect" { reads.status[source.connectionID] = "Disconnected. Existing pins are still available." }
     }

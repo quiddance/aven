@@ -1544,6 +1544,7 @@ class Desktop : public content::WebContentsDelegate {
   bool SupportsRegularWindowLayout() const;
   std::vector<base::WeakPtr<Desktop>> RegularWindowOwners() const;
 #if BUILDFLAG(IS_WIN)
+  std::set<base::Uuid> MountedWorkspaceTabIDs() const;
   base::RepeatingCallback<std::vector<base::WeakPtr<Desktop>>()>
   RegularWindowDispatcher() const;
 #endif
@@ -1909,6 +1910,8 @@ class Desktop : public content::WebContentsDelegate {
   void BeginChildTabClose(content::WebContents* page,
                           bool prior_consent = false);
   bool IsCurrentSelectedClose(content::WebContents* page) const;
+  const TabState* LiveTabState(content::WebContents* page,
+                               bool include_pending) const;
   bool HasLiveTabInAnyWindow(std::string_view id,
                              bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)

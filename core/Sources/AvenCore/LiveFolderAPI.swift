@@ -29,7 +29,7 @@ public enum LiveFolderAPI {
     public static func load(_ source: LiveFolderSource, credential: LiveFolderCredential?, fetch: Fetch) async throws
         -> [LiveFolderItem]
     {
-        guard source.isValid, source.sessionURL == nil else { throw LiveFolderAPIError.invalid }
+        guard source.sessionURL == nil, source.canRefresh else { throw LiveFolderAPIError.invalid }
         if source.service != .feeds {
             guard let secret = credential?.secret, !secret.isEmpty, secret.utf8.count <= 8192,
                 !secret.contains("\r"), !secret.contains("\n")

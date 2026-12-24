@@ -21990,15 +21990,22 @@ bool Desktop::IsCurrentSelectedClose(content::WebContents* page) const {
              AVEN_SELECTED_CLOSE_TAB;
 }
 
+const Desktop::TabState* Desktop::LiveTabState(content::WebContents* page,
+                                               bool include_pending) const {
+  const auto* state = page ? TabState::Get(page) : nullptr;
+  if (!state || page->GetDelegate() != this || state->close_committed ||
+      (state->unpresented_placeholder &&
+       !(include_pending && state->pending_web_navigation)))
+    return nullptr;
+  return state;
+}
+
 bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
                                     bool include_pending) const {
   const auto owns = [id, include_pending](const Desktop& owner) {
     return std::ranges::any_of(owner.tabs_, [&](const auto& page) {
-      const auto* state = TabState::Get(page.get());
-      return page->GetDelegate() == &owner && state && state->id == id &&
-             !state->close_committed &&
-             (!state->unpresented_placeholder ||
-              (include_pending && state->pending_web_navigation));
+      const auto* state = owner.LiveTabState(page.get(), include_pending);
+      return state && state->id == id;
     });
   };
   if (owns(*this))
@@ -22007,6 +22014,37 @@ bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
     return other && other.get() != this && owns(*other);
   });
 }
+
+#if BUILDFLAG(IS_WIN)
+std::set<base::Uuid> Desktop::MountedWorkspaceTabIDs() const {
+  // A background refresh must preserve a tab even while its profile loads
+  // or its Space is inactive. Never open a page to learn its identity.
+  std::set<base::Uuid> ids;
+  const auto add = [&](const std::string& value) {
+    auto id = base::Uuid::ParseCaseInsensitive(value);
+    if (id.is_valid())
+      ids.insert(std::move(id));
+  };
+  const auto collect = [&](const Desktop& owner) {
+    for (const auto& id : owner.restoring_tab_ids_)
+      add(id);
+    for (const auto& page : owner.tabs_) {
+      if (const auto* state =
+              owner.LiveTabState(page.get(), /*include_pending=*/true))
+        add(state->id);
+    }
+  };
+  collect(*this);
+  if (parts_) {
+    for (const auto& owner : parts_->ObservedRegularWindows()) {
+      if (owner && owner.get() != this &&
+          owner->swift_workspace_ == swift_workspace_)
+        collect(*owner);
+    }
+  }
+  return ids;
+}
+#endif
 
 bool Desktop::CanCloseSelectedTab() const {
   if (!SupportsSelectedClosePolicy() || !CanTraversePageFocus() || !active_)

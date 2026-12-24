@@ -59,7 +59,7 @@ final class DesktopIntegrationReads {
     }
     private enum Read {
         case preview(UUID, Preview)
-        case discovery(UUID, UUID, UUID, URL, LiveFolderSource)
+        case discovery(LiveFolderDiscovery)
         case website(UUID)
     }
     private var pending: (id: UUID, read: Read, started: Date)?
@@ -70,7 +70,12 @@ final class DesktopIntegrationReads {
     private var forced: Set<UUID> = []
     private var discovery: [UUID: Date] = [:]
     private var refresh = LiveFolderRefreshPolicy()
+    private let fetch: LiveFolderAPI.Fetch
     var status: [UUID: String] = [:]
+
+    init(fetch: LiveFolderAPI.Fetch? = nil) {
+        self.fetch = fetch ?? { try await LiveFetch().fetch($0) }
+    }
 
     deinit { for job in folders.values { job.task?.cancel() } }
 
@@ -81,9 +86,16 @@ final class DesktopIntegrationReads {
     }
 
     func prune(_ owner: DesktopWorkspace) {
+        let workspace = owner.snapshot
         let spaces =
-            owner.snapshot?.spaces.filter { owner.spaceIsAccessible($0.id) && owner.profileIsAccessible($0.profileID) }
+            workspace?.spaces.filter { owner.spaceIsAccessible($0.id) && owner.profileIsAccessible($0.profileID) }
             ?? []
+        if case .discovery(let candidate) = pending?.read,
+            !spaces.contains(where: { $0.id == candidate.space }) || workspace.map(candidate.isCurrent) != true
+        {
+            discovery[candidate.tab] = nil
+            pending = nil
+        }
         for (id, entry) in previews
         where !spaces.contains(where: { space in
             guard space.profileID == entry.profile else { return false }
@@ -95,14 +107,17 @@ final class DesktopIntegrationReads {
         for job in folders.values
         where !spaces.contains(where: { space in
             space.profileID == job.source.profileID
+                && workspace?.ownsLiveConnection(job.source, profile: space.profileID) == true
                 && space.folders.contains {
-                    $0.id == job.request.folder && $0.live?.revision == job.source.revision
-                        && $0.live?.connectionID == job.source.connectionID
+                    // Keep the profile read while any compatible attachment can receive it.
+                    $0.live?.revision == job.source.revision && $0.live?.connectionID == job.source.connectionID
+                        && $0.live?.paused == false
                 }
         }) { retire(job.source) }
     }
 
     func schedule(_ source: LiveFolderSource) {
+        guard folders[source.connectionID] == nil else { return }
         forced.insert(source.connectionID)
         status[source.connectionID] = "Refresh queued"
     }
@@ -182,30 +197,49 @@ final class DesktopIntegrationReads {
     }
 
     private var open = Set<UUID>()
+    private func updateOpenTabs(_ input: IntegrationData) throws {
+        // Older clients send active-Space pages only on poll. A result from a newer
+        // client carries fresh mounted IDs across all Spaces and regular windows.
+        if let inventory = input["open"] {
+            guard let ids = inventory as? [String] else { throw WorkspaceStatus.invalid }
+            open = try Set(
+                ids.map {
+                    guard let id = UUID(uuidString: $0) else { throw WorkspaceStatus.invalid }
+                    return id
+                })
+        } else if input.string("op") == "poll" {
+            open = Set((input["pages"] as? [IntegrationData] ?? []).compactMap { $0.id("id") })
+        }
+    }
+
     func tick(_ input: IntegrationData, owner: DesktopWorkspace, spaces: [AvenSpace]) throws -> IntegrationData {
         prune(owner)
         if input.string("op") == "result" {
             guard let work = pending, work.id == input.id("ticket") else { return [:] }
+            try updateOpenTabs(input)
             pending = nil
             let snapshot = (input["snapshot"] as? IntegrationData).flatMap { raw -> EssentialPageSnapshot? in
                 guard let bytes = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
                 return try? JSONDecoder().decode(EssentialPageSnapshot.self, from: bytes)
             }
-            return try publish(work.read, snapshot: snapshot, owner: owner, spaces: spaces)
+            return try publish(work.read, snapshot: snapshot, owner: owner)
         }
+        try updateOpenTabs(input)
         if let work = pending {
             if Date().timeIntervalSince(work.started) < 30 { return [:] }
             pending = nil
-            return try publish(work.read, snapshot: nil, owner: owner, spaces: spaces)
+            return try publish(work.read, snapshot: nil, owner: owner)
         }
         let pages = input["pages"] as? [IntegrationData] ?? []
-        open = Set(pages.compactMap { $0.id("id") })
+        guard let workspace = owner.snapshot else { return [:] }
         discovery = discovery.filter { open.contains($0.key) }
         for space in spaces {
             let preferences =
-                owner.snapshot?.profiles.first { $0.id == space.profileID }?.preferences?.liveFolders ?? .init()
+                workspace.profiles.first { $0.id == space.profileID }?.preferences?.liveFolders ?? .init()
             for folder in space.folders {
-                guard let source = folder.live, !source.paused, source.isValid else { continue }
+                guard let source = folder.live, !source.paused, source.isValid,
+                    workspace.ownsLiveConnection(source, profile: space.profileID)
+                else { continue }
                 let id = source.connectionID
                 if let job = folders[id] {
                     if let result = job.mailbox?.read() {
@@ -231,13 +265,10 @@ final class DesktopIntegrationReads {
                         if space.protection != nil && source.service != .feeds { throw LiveFolderAPIError.credentials }
                         let mailbox = LiveMailbox()
                         job.mailbox = mailbox
-                        job.task = Task.detached(priority: .utility) {
+                        job.task = Task.detached(priority: .utility) { [fetch] in
                             do {
                                 let credential = try source.service == .feeds ? nil : DesktopLiveSecrets(source).load()
-                                let client = LiveFetch()
-                                let items = try await LiveFolderAPI.load(source, credential: credential) { request in
-                                    try await client.fetch(request)
-                                }
+                                let items = try await LiveFolderAPI.load(source, credential: credential, fetch: fetch)
                                 mailbox.send(.success(items))
                             } catch { mailbox.send(.failure(error)) }
                         }
@@ -256,19 +287,15 @@ final class DesktopIntegrationReads {
         }
         if let next = selectPreview(owner, spaces, pages: pages, only: nil) { return next }
         for page in pages {
-            guard let id = page.id("id"), let url = URL(string: page.string("url")),
-                let space = spaces.first(where: { $0.tabs.contains(where: { $0.id == id && $0.url == url }) }),
-                page.id("profile") == space.profileID, let source = LiveFolderWebsiteQuery.source(for: url),
-                let profile = owner.snapshot?.profiles.first(where: { $0.id == space.profileID }),
-                !space.folders.contains(where: { $0.live?.service == source.service }),
-                (discovery[id] ?? .distantPast).timeIntervalSinceNow < -300
+            guard let id = page.id("id"), open.contains(id),
+                (discovery[id] ?? .distantPast).timeIntervalSinceNow < -300,
+                let url = URL(string: page.string("url")),
+                let space = spaces.first(where: { $0.tabs.contains(where: { $0.id == id }) }),
+                page.id("profile") == space.profileID,
+                let candidate = LiveFolderDiscovery(in: workspace, space: space, tab: id, url: url)
             else { continue }
-            let prefs = profile.preferences?.liveFolders ?? .init()
-            guard prefs.automaticConnections != false, prefs.automaticRefresh else { continue }
             discovery[id] = Date()
-            return begin(
-                .discovery(space.id, space.profileID, id, url, source), profile: space.profileID, url: url, existing: id
-            )
+            return begin(.discovery(candidate), profile: space.profileID, url: url, existing: id)
         }
         return [:]
     }
@@ -315,7 +342,7 @@ final class DesktopIntegrationReads {
         return nil
     }
 
-    private func publish(_ read: Read, snapshot: EssentialPageSnapshot?, owner: DesktopWorkspace, spaces: [AvenSpace])
+    private func publish(_ read: Read, snapshot: EssentialPageSnapshot?, owner: DesktopWorkspace)
         throws -> IntegrationData
     {
         switch read {
@@ -359,19 +386,27 @@ final class DesktopIntegrationReads {
                     let (items, removed, identity) = try website.result()
                     return try finish(job, items: items, removed: removed, identity: identity, owner: owner)
                 }
-            } catch { fail(job, error) }
-        case .discovery(let space, let profile, let tab, let url, let source):
-            guard let snapshot, !snapshot.signedOut, snapshot.signedIn == true, snapshot.account?.isEmpty == false,
-                snapshot.url == url, let current = spaces.first(where: { $0.id == space && $0.profileID == profile }),
-                current.tabs.contains(where: { $0.id == tab && $0.url == url }),
-                !current.folders.contains(where: { $0.live?.service == source.service }),
-                let value = owner.snapshot?.profiles.first(where: { $0.id == profile })
+            } catch {
+                let error = website.failure(error, for: job.source)
+                let clear =
+                    (error as? SmartPageFailure)?.invalidatesAccount == true
+                    && refresh.accepts(job.request, profile: job.request.connection.profile, source: job.source)
+                fail(job, error)
+                if clear {
+                    let changed = try owner.mutate {
+                        $0.clearLiveAccount(job.source, profile: job.request.connection.profile, open: open)
+                    }
+                    return ["changed": changed]
+                }
+            }
+        case .discovery(let candidate):
+            guard open.contains(candidate.tab), let snapshot, candidate.accepts(snapshot, digest: { $0 })
             else { return [:] }
-            let prefs = value.preferences?.liveFolders ?? .init()
-            guard prefs.automaticConnections != false, prefs.automaticRefresh else { return [:] }
-            let saved = value.preferences?.liveFolderSources.first { $0.service == source.service }
-            guard saved == nil || (saved?.sessionURL == source.sessionURL && saved?.paused == false) else { return [:] }
-            let changed = try owner.mutate { $0.configureLiveFolder(saved ?? source, inSpace: space) != nil }
+            let changed = try owner.mutate { workspace in
+                candidate.isCurrent(in: workspace)
+                    && workspace.configureLiveFolder(candidate.source, inSpace: candidate.space) != nil
+            }
+            if changed { schedule(candidate.source) }
             return ["changed": changed]
         }
         return [:]

@@ -123,8 +123,11 @@ struct Desktop {
   std::vector<std::shared_ptr<TabState>> tabs_;
   std::vector<std::shared_ptr<Desktop>> others;
   const auto& RegularWindowOwners() const { return others; }
+  const TabState* LiveTabState(TabState*, bool) const;
   bool HasLiveTabInAnyWindow(std::string_view, bool = false) const;
 };
+namespace content {using WebContents = Desktop::TabState;}
+TAB_STATE
 LIVE
 int main() {
   Desktop window;
@@ -162,7 +165,126 @@ int main() {
 }
 """
         source = source.replace("COMPARE", PEER.method(manager, "static bool SameNativeSpacesRows("))
+        source = source.replace("TAB_STATE", PEER.method(desktop, "const Desktop::TabState* Desktop::LiveTabState("))
         source = source.replace("LIVE", PEER.method(desktop, "bool Desktop::HasLiveTabInAnyWindow("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_live_folder_refresh_resamples_open_tabs_without_expanding_discovery(self):
+        desktop = (WINDOWS.parent / "desktop/chromium/desktop.cc").read_text()
+        native = (WINDOWS / "chromium/integrations_native.h").read_text()
+        poll = PEER.method(native, "void PollIntegrations()")
+        finish = PEER.method(native, "void FinishSmartRead(")
+        source = r"""
+#include <algorithm>
+#include <cassert>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+namespace base {
+struct Uuid {
+  std::string value;
+  static Uuid ParseCaseInsensitive(std::string value) {
+    std::ranges::replace(value, 'A', 'a');
+    return {value};
+  }
+  bool is_valid() const { return value.size() == 36; }
+  const auto& AsLowercaseString() const { return value; }
+  auto operator<=>(const Uuid&) const = default;
+};
+struct ListValue : std::vector<std::string> {
+  void Append(const std::string& id) { push_back(id); }
+};
+struct DictValue : std::map<std::string, ListValue> {
+  void Set(std::string key, ListValue value) { emplace(key, std::move(value)); }
+  void Set(std::string key, std::string value) { assert(key == "op" && value == "poll"); }
+};
+}
+struct Desktop;
+namespace content {
+struct WebContents {
+  const Desktop* owner;
+  std::string id;
+  bool close_committed = false, unpresented_placeholder = false, pending_web_navigation = false;
+  const Desktop* GetDelegate() const { return owner; }
+  static const auto* Get(WebContents* page) { return page; }
+};
+}
+struct Desktop {
+  using TabState = content::WebContents;
+  std::vector<std::unique_ptr<TabState>> tabs_;
+  std::set<std::string> restoring_tab_ids_;
+  int swift_workspace_ = 1;
+  struct Parts {
+    std::vector<std::shared_ptr<Desktop>> owners;
+    const auto& ObservedRegularWindows() const { return owners; }
+  };
+  Parts* parts_ = nullptr;
+  const TabState* LiveTabState(TabState*, bool) const;
+  std::set<base::Uuid> MountedWorkspaceTabIDs() const;
+};
+TAB_STATE
+INVENTORY
+struct Window : Desktop {
+  OPEN_TABS
+  base::DictValue Poll() {
+    base::DictValue request;
+    base::ListValue pages;
+    pages.Append("only the discoverable page");
+    POLL
+    return request;
+  }
+  base::DictValue Finish() {
+    base::DictValue request;
+    RESULT
+    return request;
+  }
+};
+int main() {
+  const std::string inactive = "11111111-1111-4111-8111-111111111111";
+  const std::string pending = "22222222-2222-4222-8222-222222222222";
+  const std::string saved = "33333333-3333-4333-8333-333333333333";
+  const std::string other = "44444444-4444-4444-8444-444444444444";
+  const std::string restoring = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  Window window;
+  auto peer = std::make_shared<Desktop>();
+  auto unrelated = std::make_shared<Desktop>();
+  unrelated->swift_workspace_ = 2;
+  unrelated->restoring_tab_ids_.insert(other);
+  Desktop::Parts parts{{nullptr, peer, unrelated}};
+  window.parts_ = &parts;
+  window.tabs_.push_back(std::make_unique<Desktop::TabState>(&window, inactive));
+  window.tabs_.push_back(std::make_unique<Desktop::TabState>(&window, saved, false, true));
+  window.tabs_.push_back(std::make_unique<Desktop::TabState>(peer.get(), other));
+  peer->tabs_.push_back(std::make_unique<Desktop::TabState>(peer.get(), pending, false, true, true));
+  peer->restoring_tab_ids_ = {"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "invalid"};
+  window.restoring_tab_ids_.insert(restoring);
+  const auto poll = window.Poll();
+  assert(poll.at("pages") == std::vector<std::string>{"only the discoverable page"});
+  assert((poll.at("open") == std::vector<std::string>{inactive, pending, restoring}));
+  // The result arrives after a close, an opening in another window and a cancelled restore.
+  window.tabs_.front()->close_committed = true;
+  window.restoring_tab_ids_.clear();
+  peer->restoring_tab_ids_.clear();
+  peer->tabs_.push_back(std::make_unique<Desktop::TabState>(peer.get(), other));
+  const auto result = window.Finish();
+  assert(result.size() == 1 && !result.contains("pages"));
+  assert((result.at("open") == std::vector<std::string>{pending, other}));
+  parts.owners.clear();
+  assert(window.Finish().at("open").empty());
+}
+"""
+        source = source.replace("TAB_STATE", PEER.method(desktop, "const Desktop::TabState* Desktop::LiveTabState("))
+        source = source.replace(
+            "INVENTORY", PEER.method(desktop, "std::set<base::Uuid> Desktop::MountedWorkspaceTabIDs(")
+        )
+        source = source.replace("OPEN_TABS", PEER.method(native, "base::ListValue OpenIntegrationTabs("))
+        source = source.replace("POLL", poll[poll.index('request.Set("op"') : poll.index("const auto encoded")])
+        source = source.replace(
+            "RESULT",
+            finish[finish.index("StopSmartRead();") + len("StopSmartRead();") : finish.index("if (const auto json")],
+        )
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
     def test_expanded_neighbor_keeps_pending_close_and_only_current_picker_owns_popup(self):

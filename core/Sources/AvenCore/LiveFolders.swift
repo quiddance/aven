@@ -25,6 +25,7 @@ public struct LiveFolderPreferences: Codable, Equatable, Sendable {
 
 public enum LiveFolderActivityPeriod: String, Codable, CaseIterable, Identifiable, Sendable {
     case week, month, threeMonths, sixMonths, year, allTime
+    public static let defaultPeriod: Self = .month
     public var id: Self { self }
     public var title: String {
         switch self {
@@ -84,8 +85,22 @@ public struct LiveFolderSource: Codable, Equatable, Sendable {
         self.site = site
     }
 
+    public var effectiveActivityPeriod: LiveFolderActivityPeriod { activityPeriod ?? .defaultPeriod }
+
     public func githubActivityQualifier(now: Date = Date()) -> String {
-        (activityPeriod ?? .month).cutoff(before: now).map { " updated:>=\($0)" } ?? ""
+        effectiveActivityPeriod.cutoff(before: now).map { " updated:>=\($0)" } ?? ""
+    }
+
+    // Keep older configurations readable so the user can repair an empty filter set.
+    package var canRefresh: Bool {
+        guard isValid else { return false }
+        if sessionURL != nil { return !LiveFolderWebsiteQuery.queries(for: self).isEmpty }
+        switch service {
+        case .github, .gitlab:
+            return includeAssigned || includeAuthored || includeMentions || (includeReviews && includePullRequests)
+        case .linear, .jira: return includeAssigned || includeAuthored
+        case .feeds: return true
+        }
     }
 
     public var isValid: Bool {
