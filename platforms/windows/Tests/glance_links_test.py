@@ -27,6 +27,9 @@ def braces(text, start):
                 continue
             if char == quote:
                 quote = None
+        elif text.startswith("//", cursor):
+            cursor = text.index("\n", cursor)
+            continue
         elif char in "\"'":
             quote = char
         elif char == "{":
