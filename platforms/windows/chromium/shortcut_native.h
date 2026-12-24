@@ -628,6 +628,58 @@ std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(HWND input) {
   return ShortcutRouteKey{host_, input, PinnedSettingsContext(), 0, 0};
 }
 
+// Only restore a renderer that owned the shortcut. A focused sidebar or
+// Manager control keeps WinUI's normal dialog focus return.
+base::OnceClosure CaptureSpacePinResetFocus() {
+  const auto route = RegularApplicationQuitSource();
+  const auto page = ShortcutPage(route);
+  if (!page || !can_use_page_history_ || !ShortcutPageHasFocus(route, *page))
+    return base::DoNothing();
+  const HWND viewport = views::HWNDForWidget(renderer_.get());
+  const auto target =
+      CapturePinnedRendererFocusTarget(*page, viewport, GetFocus());
+  if (!target)
+    return base::DoNothing();
+  return base::BindOnce(
+      [](base::WeakPtr<WindowsWindow> window, ShortcutRouteKey route,
+         base::WeakPtr<content::WebContents> page, HWND viewport,
+         PinnedRendererFocusTarget target) {
+        if (!window || !page)
+          return;
+        // An unload decision can retire the page or change the selection.
+        // Recheck before the handoff and after any native focus callbacks.
+        auto current = base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> owner, ShortcutRouteKey route,
+               base::WeakPtr<content::WebContents> page, HWND viewport,
+               const PinnedRendererFocusTarget& target, uint64_t input,
+               HWND origin) {
+              const HWND focus = GetFocus();
+              return owner && !GetCapture() &&
+                     owner->CurrentShortcutRoute() == route && owner &&
+                     owner->pinned_split_input_ == input &&
+                     (focus == origin || focus == viewport ||
+                      focus == target.hwnd) &&
+                     owner->can_use_page_history_ && page &&
+                     owner->ShortcutPage(route).get() == page.get() && owner &&
+                     page && !page->GetController().GetPendingEntry() &&
+                     owner->MatchesPinnedRendererFocusTarget(target, *page,
+                                                             viewport);
+            },
+            window, route, page, viewport, target, window->pinned_split_input_,
+            GetFocus());
+        if (!current.Run())
+          return;
+        if (window->split_layout_) {
+          window->FocusPinnedSplitAfterCommand();
+          return;
+        }
+        window->QueuePinnedPageFocus(
+            *page, std::move(target), std::nullopt, std::nullopt, false,
+            window->IsRegularChild(), std::move(current));
+      },
+      weak_factory_.GetWeakPtr(), route, page, viewport, *target);
+}
+
 bool ReplaceSelectedPin(const std::string& selected, const GURL& address) {
   const auto weak = weak_factory_.GetWeakPtr();
   const auto space = Sidebar().space_id;
@@ -659,7 +711,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
                         uint64_t share_token = 0,
                         const MSG* native_input = nullptr) {
-  if (ApplicationQuitPending() || archive_confirmation_)
+  if (ApplicationQuitPending() || archive_confirmation_ ||
+      (key.scope == 0 && native_spaces_.pin_reset))
     return false;
   const bool editor_popup = key.scope == 0 && key.parent;
   if (editor_popup &&
@@ -959,6 +1012,12 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
   }
   if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
     return ConfirmClearArchive(key);
+  if (*kind == "resetPins" && command == "resetSpacePins" && key.scope == 0) {
+    const auto space = Sidebar().space_id;
+    return weak && !space.empty() &&
+           base::EqualsCaseInsensitiveASCII(*id, space) &&
+           ConfirmResetSpacePins(space);
+  }
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {
     RunPinnedSidebarAction(PinnedSidebarAction::kClear,
                            pinned_sidebar_.clear_ticket);

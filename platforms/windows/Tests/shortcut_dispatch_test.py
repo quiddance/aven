@@ -11,12 +11,210 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from platforms.windows.Tests.glance_links_test import method
 from platforms.windows.Tests.shortcut_keys_test import WINDOWS_PEER
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 class ShortcutDispatchTest(unittest.TestCase):
+    def test_pin_reset_keeps_browser_shortcuts_out_of_the_sheet(self):
+        native = ROOT / "platforms/windows/chromium"
+        window = (native / "window.cc").read_text()
+        shortcuts = (native / "shortcut_native.h").read_text()
+        pre = window.index("  bool PreTranslate(const MSG& message) {")
+        translate = window[window.index("    if (message.message == WM_KEYDOWN && host_", pre) :]
+        translate = translate[: translate.index("    if (message.message == WM_KEYDOWN ||")]
+        run = shortcuts[shortcuts.index("bool RunBrowserShortcut(") :]
+        guard = run[run.index("  if (ApplicationQuitPending()") : run.index("  const bool editor_popup")]
+        keyboard = window[window.index("\n  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(") :]
+        keyboard = keyboard[keyboard.index("    if (") : keyboard.index("    if (page && page == active()")]
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <memory>
+enum { WM_KEYDOWN=256, WM_KEYFIRST=256, WM_KEYLAST=265,
+       WM_MOUSEFIRST=512, WM_MOUSELAST=526, VK_ESCAPE=27, VK_F11=122, GA_ROOTOWNER=3 };
+using HWND=int;
+struct MSG { HWND hwnd; int message, wParam; bool ctrl=false; };
+HWND GetForegroundWindow(){return 1;}
+HWND GetAncestor(HWND,int){return 1;}
+bool IsChild(HWND parent,HWND child){return parent==1 ? child>1 : parent==2 && child==3;}
+bool IsWindowEnabled(HWND){return true;}
+namespace views { HWND HWNDForWidget(int* widget){return *widget;} }
+struct LocalFormSession { static bool IsPresenting(auto&){return false;} };
+enum class Result { HANDLED, NOT_HANDLED };
+struct Window {
+  struct { int pin_prompt=1,pin_reset=1; } native_spaces_;
+  struct { bool id(){return false;} } web_prompt_;
+  struct { bool drawsNothing(){return false;} } output;
+  Window* capture_=nullptr;
+  Window* reader_=this;
+  bool showing=true,command_open_=false,pinned_page_action_target_=false,archive_confirmation_=false;
+  HWND host_=1;
+  std::shared_ptr<int> renderer_=std::make_shared<int>(2);
+  enum class CaptureEvent { kDismiss };
+  bool ApplicationQuitPending(){return false;}
+  bool OwnsPinnedLibraryForeground(){return true;}
+  void EndDeveloperCapture(void*,bool){assert(false);}
+  void PresentCapture(CaptureEvent){assert(false);}
+  void ExitReader(){assert(false);}
+  bool CancelTabWindowDragForEscape(MSG){return false;}
+  Window* PresentationContext(){return this;}
+  bool (*prompt_key_)(HWND,int)=[](HWND hwnd,int key){return hwnd==1 && key==VK_ESCAPE;};
+  int sheet=0,browser=0;
+  bool (*pinned_pretranslate_)(Window*,HWND,HWND,const MSG*)=
+    [](Window* window, HWND, HWND, const MSG* message){
+      ++window->sheet;
+      return message->wParam==13 || message->wParam==9;
+    };
+  bool PreTranslate(MSG message){
+    TRANSLATE
+    ++browser;
+    return true;
+  }
+  struct Key { int scope; };
+  bool Admit(Key key) {
+    GUARD
+    return true;
+  }
+  Result Renderer(){
+    KEYBOARD
+    return Result::NOT_HANDLED;
+  }
+};
+int main(){
+  Window w;
+  for(auto event : {MSG{4,WM_KEYDOWN,VK_F11},MSG{4,WM_KEYDOWN,'W',true},MSG{4,WM_KEYDOWN,'T',true}}){
+    assert(!w.PreTranslate(event)); // XAML declined. The browser never sees it.
+    event.hwnd=3;
+    assert(w.PreTranslate(event));  // Renderer child input is consumed.
+  }
+  assert(w.sheet==3 && !w.browser && w.Renderer()==Result::HANDLED);
+  assert(w.PreTranslate({4,WM_KEYDOWN,9}) && w.PreTranslate({4,WM_KEYDOWN,13}));
+  assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}));
+  assert(w.sheet==5 && !w.browser && !w.Admit({0}) && w.Admit({1}));
+  w.native_spaces_.pin_prompt=0;
+  assert(!w.Admit({0})); // Page consent is still outstanding.
+  w.native_spaces_.pin_reset=0;
+  assert(w.Admit({0}) && w.Renderer()==Result::NOT_HANDLED);
+  assert(w.PreTranslate({4,WM_KEYDOWN,VK_F11}) && w.browser==1);
+}
+""".replace("TRANSLATE", translate)
+            .replace("GUARD", guard)
+            .replace("KEYBOARD", keyboard)
+        )
+
+    def test_space_pin_reset_rechecks_space_and_returns_only_the_original_renderer(self):
+        source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        dispatch = method(source, '  if (*kind == "resetPins"')
+        restore = method(source, "base::OnceClosure CaptureSpacePinResetFocus(")
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+using HWND = int;
+HWND focus = 3;
+bool capture = false;
+HWND GetFocus() { return focus; }
+bool GetCapture() { return capture; }
+namespace base {
+template<class T> using WeakPtr = std::shared_ptr<T>;
+using OnceClosure = std::function<void()>;
+auto DoNothing(){return []{};}
+template<class F, class... Args>
+auto BindOnce(F f, Args... args) { return std::bind(f,args...); }
+struct Check { std::function<bool()> run; bool Run(){return run();} };
+template<class F, class... Args>
+Check BindRepeating(F f, Args... args) { return {std::bind(f,args...)}; }
+bool EqualsCaseInsensitiveASCII(std::string a,std::string b){return a==b;}
+}
+namespace content {
+struct WebContents {
+  int document = 1;
+  bool pending = false;
+  auto& GetController(){return *this;}
+  bool GetPendingEntry(){return pending;}
+};
+}
+namespace views { HWND HWNDForWidget(int* widget){return *widget;} }
+struct ShortcutRouteKey { int scope; bool operator==(const ShortcutRouteKey&)const=default; };
+struct PinnedRendererFocusTarget { HWND hwnd; int document; };
+struct WindowsWindow : std::enable_shared_from_this<WindowsWindow> {
+  auto GetWeakPtr(){return shared_from_this();}
+  WindowsWindow& weak_factory_ = *this;
+  bool can_use_page_history_=true, split_layout_=false, accessible=true;
+  int pinned_split_input_=0, prompts=0, splits=0;
+  std::string space_id="work";
+  auto& Sidebar(){return *this;}
+  bool ConfirmResetSpacePins(const std::string& space){
+    assert(space=="work");++prompts;return true;
+  }
+  bool Run(ShortcutRouteKey key,const std::string& command,const std::string& expected){
+    std::string plan="resetPins";
+    const auto* kind=&plan;
+    const auto* id=&expected;
+    bool weak=true;
+    DISPATCH
+    return false;
+  }
+  ShortcutRouteKey route{0};
+  auto RegularApplicationQuitSource(){return ShortcutRouteKey{0};}
+  auto CurrentShortcutRoute(){return std::optional(route);}
+  std::shared_ptr<int> renderer_=std::make_shared<int>(2);
+  std::shared_ptr<content::WebContents> active=std::make_shared<content::WebContents>();
+  auto ShortcutPage(ShortcutRouteKey){return accessible?active:nullptr;}
+  bool ShortcutPageHasFocus(ShortcutRouteKey,auto&){return focus==3;}
+  auto CapturePinnedRendererFocusTarget(auto& page, HWND viewport, HWND hwnd){
+    assert(viewport==2 && hwnd==3);
+    return std::optional(PinnedRendererFocusTarget{hwnd,page.document});
+  }
+  bool MatchesPinnedRendererFocusTarget(const auto& target,auto& page,HWND viewport){
+    return target.document==page.document && *renderer_==viewport;
+  }
+  bool IsRegularChild(){return false;}
+  void FocusPinnedSplitAfterCommand(){++splits;}
+  base::Check queued;
+  void QueuePinnedPageFocus(auto&,auto,auto,auto,bool,bool,base::Check check){
+    queued=std::move(check);
+  }
+  RESTORE
+};
+int main(){
+  auto owner=std::make_shared<WindowsWindow>();
+  assert(!owner->Run({1},"resetSpacePins","work"));
+  assert(!owner->Run({0},"resetPin","work"));
+  assert(!owner->Run({0},"resetSpacePins","other") && !owner->prompts);
+  assert(owner->Run({0},"resetSpacePins","work") && owner->prompts==1);
+  auto dismiss=[&]{
+    auto reply=owner->CaptureSpacePinResetFocus();
+    focus=1;
+    reply();
+  };
+  focus=1;dismiss();assert(!owner->queued.run);
+  focus=3;auto stale=owner->CaptureSpacePinResetFocus();
+  owner->active->document++;stale();assert(!owner->queued.run);
+  focus=3;dismiss();assert(owner->queued.Run());
+  for (bool* blocked : {&capture,&owner->active->pending}) {
+    *blocked=true;assert(!owner->queued.Run());*blocked=false;
+  }
+  owner->route.scope=1;assert(!owner->queued.Run());owner->route.scope=0;
+  owner->accessible=false;assert(!owner->queued.Run());owner->accessible=true;
+  focus=3;assert(owner->queued.Run());
+  owner->pinned_split_input_++;assert(!owner->queued.Run());
+  owner->queued={};
+  owner->split_layout_=true;dismiss();assert(owner->splits==1);
+  focus=3;auto replaced=owner->CaptureSpacePinResetFocus();
+  owner->active=std::make_shared<content::WebContents>();
+  replaced();assert(owner->splits==1);
+}
+""".replace("DISPATCH", dispatch).replace("RESTORE", restore)
+        )
+
     def test_replace_pin_rechecks_selection_destination_and_eligibility(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)
@@ -372,6 +570,9 @@ int main(){
   assert(owner.PreTranslateBrowserShortcut(key('R'))&&owner.effects.size()==1);
   assert(!owner.PreTranslateBrowserShortcut(key('Q'))&&owner.effects.size()==1);
   assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.size()==1);
+  owner.effective={{"resetSpacePins","k",aven::windows::kShortcutControl}};
+  assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects.back()=="resetSpacePins");
+  assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.size()==2);
   owner.effective={{"copy","c",aven::windows::kShortcutControl}};
   assert(owner.PreTranslateBrowserShortcut(key('C',WM_KEYDOWN,1L<<30))&&owner.effects.back()=="copy");
   owner.effective={{"zoomIn","k",aven::windows::kShortcutControl}};

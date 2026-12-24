@@ -306,7 +306,8 @@ int32_t aven_core_workspace_lock_spaces(AvenCoreWorkspaceHandle,
                                         const char* space_id,
                                         uint64_t preserving_request);
 // Optional complete read-only manager projection, including inactive Spaces.
-// Column flags: selected1,left2,right4,protected8,locked16,delete32,export64.
+// Column flags: selected1,left2,right4,protected8,locked16,delete32,export64,
+// encrypted128,shareableLinks256,resettablePins512.
 // Row kinds/flags use the existing Workspace enums; kind TAB rows belonging
 // to split members carry metadata only. Profile space_id is empty for the
 // ordinary New Space choices, otherwise it identifies a column's choices.
@@ -418,6 +419,7 @@ enum AvenCoreSpaceChangeOperation {
   // optional profileName/profileIcon when no target profile was selected.
   AVEN_SPACE_CHANGE_CREATE_DRAFT = 12,
   AVEN_SPACE_CHANGE_CHECK_GROUP_TABS = 13,
+  AVEN_SPACE_CHANGE_RESET_PINS = 14,
 };
 // Pure window-local selection. Supply non-null UTF-8 strings and
 // comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve
@@ -450,6 +452,7 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
 // tab UUIDs. Close has no destination or placement. Prefix verified unloaded
 // pins with '-' to remove them. All close members need retirement. Move uses
 // an unmarked list, destination and placement. Only rekeyed tabs retire.
+// RESET_PINS takes only a Space. Every pin retires and keeps its saved row.
 // Commit and cancel use the Space in the header returned at prepare.
 int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,
                                          AvenCoreRegularWindowHandle,

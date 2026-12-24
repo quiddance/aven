@@ -4400,8 +4400,9 @@ class WindowsWindow final : public Desktop,
         (message.hwnd == host_ || IsChild(host_, message.hwnd)) &&
         prompt_key_ && prompt_key_(host_, message.wParam))
       return true;
-    const bool prompt_visible =
-        web_prompt_.id() || LocalFormSession::IsPresenting(*this);
+    const bool prompt_visible = web_prompt_.id() ||
+                                LocalFormSession::IsPresenting(*this) ||
+                                native_spaces_.pin_prompt;
     if (!prompt_visible && capture_ && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
         OwnsPinnedLibraryForeground() &&
@@ -21885,7 +21886,7 @@ class WindowsWindow final : public Desktop,
       const input::NativeWebKeyboardEvent& event) override {
     using Result = content::KeyboardEventProcessingResult;
     using Key = blink::WebInputEvent;
-    if (LocalFormSession::IsPresenting(*this))
+    if (native_spaces_.pin_prompt || LocalFormSession::IsPresenting(*this))
       return Result::HANDLED;
     if (page && page == active() && page->GetDelegate() == this &&
         !(event.GetModifiers() & Key::kIsComposing) && event.os_event &&

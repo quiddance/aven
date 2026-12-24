@@ -298,6 +298,54 @@ final class DesktopSpacesManagerTests: XCTestCase {
         }
     }
 
+    func testPinResetWireIntentUsesTheWholeSpaceEvenWithHiddenPins() throws {
+        try withWorkspace { owner, original in
+            final class Capture {
+                var eligible: [String] = []
+                var retiring: [String] = []
+            }
+            let space = original.spaces[1]
+            var pin = AvenTab(url: space.tabs[0].url, pinned: true)
+            pin.folderID = space.folders[0].id
+            pin.pinnedURL = try XCTUnwrap(URL(string: "https://saved.example.test/"))
+            try owner.mutate { $0.spaces[1].tabs.append(pin) }
+            let capture = Capture()
+            let context = Unmanaged.passUnretained(capture).toOpaque()
+            let handle = Unmanaged.passUnretained(owner).toOpaque()
+            var revision: UInt64 = 0
+            var rows: UInt64 = 0
+            let result = visitDesktopSpacesManager(
+                handle, nil, context,
+                { context, space, _, _, _, _, _, flags, _ in
+                    guard flags & (1 << 9) != 0 else { return }
+                    let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                    capture.eligible.append(String(cString: space))
+                }, { _, _, _, _, _, _, _, _, _, _, _, _, _, _ in },
+                { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
+            XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(capture.eligible, [space.id.uuidString])
+
+            var ticket: UInt64 = 0
+            func reset(_ phase: Int32, row: String = "", name: String = "") -> Int32 {
+                changeDesktopSpace(
+                    handle, nil, phase, 14, space.id.uuidString, name, UInt64(name.utf8.count), 0,
+                    row, "", "", "", 0, &ticket, 0, context,
+                    { context, _, _, _, _, _, previous, _, _, _ in
+                        guard previous.pointee != 0 else { return }
+                        let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                        capture.retiring.append(String(cString: previous))
+                    }, nil)
+            }
+            XCTAssertEqual(reset(0, row: pin.id.uuidString), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(reset(0, name: "-" + pin.id.uuidString), WorkspaceStatus.invalid.rawValue)
+            XCTAssertEqual(reset(0), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(capture.retiring, [pin.id.uuidString])
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.last, pin)
+            XCTAssertEqual(reset(1), WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.last?.url, pin.pinnedURL)
+        }
+    }
+
     private final class Creation {
         var ticket: UInt64 = 0
         var space = ""

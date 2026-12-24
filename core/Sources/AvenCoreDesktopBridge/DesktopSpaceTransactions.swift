@@ -4,7 +4,7 @@ import Foundation
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
     case moveToSpace = 8, checkTransfer = 9
-    case closeSelection = 10, moveSelection = 11, checkGroupTabs = 13
+    case closeSelection = 10, moveSelection = 11, checkGroupTabs = 13, resetSpacePins = 14
 
     var isPreview: Bool { self == .checkTransfer || self == .checkGroupTabs }
 
@@ -63,7 +63,7 @@ extension DesktopWorkspace {
             operation == .checkTransfer ? .transfer : operation == .checkGroupTabs ? .groupTabs : operation
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            operation.isSelection
+            operation.isSelection || operation == .resetSpacePins
                 || [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
@@ -205,6 +205,23 @@ extension DesktopWorkspace {
             let source = original.spaces[index]
             space = requested
             switch operation {
+            case .resetSpacePins:
+                guard name.isEmpty, method == nil, moving == nil, target == nil, placement == nil, before == nil
+                else { throw WorkspaceStatus.invalid }
+                let batch = try DesktopSidebarBatch(resettingPinsIn: source)
+                try batch.validate(in: original, destination: space, owner: self)
+                // Reset keeps every saved row, even sleeping and live-folder pins.
+                // A selection close could instead unpin and archive those rows.
+                for id in batch.ids {
+                    guard let pin = source.tabs.first(where: { $0.id == id }),
+                        updated.finishClosing(pin, selectNext: false) != nil
+                    else { throw WorkspaceStatus.invalid }
+                }
+                selection = batch
+                retiring = batch.ids
+                profile = source.profileID
+                protection = nil
+                purpose = nil
             case .deleteSpace:
                 guard original.canDeleteSpace, source.protection == nil, protectedAccess.isAccessible(source) else {
                     throw WorkspaceStatus.unsupported
@@ -385,7 +402,7 @@ extension DesktopWorkspace {
         // change rekeys tab selections throughout the session.
         let replacements = plan.operation == .moveSelection ? [] : plan.replacements
         let resetPins =
-            plan.operation == .closeSelection
+            plan.operation == .closeSelection || plan.operation == .resetSpacePins
             ? plan.retiring.filter { plan.updated.tabLocation($0) != nil } : []
         _ = try mutate(
             in: source, deselectOutside: resetPins,
@@ -457,7 +474,7 @@ public func changeDesktopSpace(
         let prepared: DesktopWorkspace.SpaceProfilePlan
         if phase == 0 {
             guard ticket.pointee == 0, authenticated == 0,
-                !operation.isSelection || placement == 3 || rawFolder.isEmpty
+                (!operation.isSelection && operation != .resetSpacePins) || placement == 3 || rawFolder.isEmpty
             else { throw WorkspaceStatus.invalid }
             prepared = try owner.prepareSpaceChange(
                 in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: draft?.name ?? name,

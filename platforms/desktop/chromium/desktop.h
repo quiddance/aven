@@ -851,6 +851,10 @@ class Desktop : public content::WebContentsDelegate {
   bool CommitSpaceChange(SpaceChange plan,
                          bool authenticated,
                          base::OnceCallback<void(bool, std::u16string)> done);
+#if BUILDFLAG(IS_WIN)
+  bool CurrentSpacePinReset(uint64_t token) const;
+  void AnswerSpacePinReset(uint64_t token, bool accepted);
+#endif
   std::optional<SpaceAuthentication> BeginSpaceAuthentication(
       const std::string& space,
       int32_t purpose);

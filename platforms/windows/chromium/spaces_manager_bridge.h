@@ -63,6 +63,7 @@ enum class SpacesManagerAction : uint32_t {
   kCopySpaceLinks,
   kShareSpaceLinks,
   kCreateSpaceDraft,
+  kResetSpacePins = 48,
   kCheckGroupTabs = 49,
   kCheckSelection = 50,
   kMoveSelection,

@@ -1904,6 +1904,7 @@ struct Desktop::SpaceProfileChange {
   size_t checked = 0;
   bool waiting = false, manager = false, authenticated = false;
 #if BUILDFLAG(IS_WIN)
+  bool confirming_pin_reset = false;
   bool startup_recovery = false;
   std::vector<content::WebContents::ScopedIgnoreInputEvents> selection_input;
 #endif
@@ -13922,6 +13923,14 @@ bool Desktop::StartSpaceChangeRenderers(
   for (const auto& owner : request->owners)
     owner->space_profile_change_ = request;
   if (request->change) {
+#if BUILDFLAG(IS_WIN)
+    // Capture documents and hold the entire selection before the Space-level
+    // decision. A same-URL reload while the sheet is up also voids consent.
+    if (request->change->operation == AVEN_SPACE_CHANGE_RESET_PINS) {
+      request->confirming_pin_reset = true;
+      return true;
+    }
+#endif
     AdvanceSpaceProfileChange({}, true);
     return true;
   }
@@ -13939,6 +13948,21 @@ bool Desktop::StartSpaceChangeRenderers(
 }
 
 #if BUILDFLAG(IS_WIN)
+bool Desktop::CurrentSpacePinReset(uint64_t token) const {
+  const auto request = space_profile_change_;
+  return request && request->initiator.get() == this &&
+         request->ticket == token && request->confirming_pin_reset &&
+         RecheckSpaceProfileChange();
+}
+
+void Desktop::AnswerSpacePinReset(uint64_t token, bool accepted) {
+  const auto request = space_profile_change_;
+  if (!request || request->initiator.get() != this || request->ticket != token ||
+      !std::exchange(request->confirming_pin_reset, false))
+    return;
+  AdvanceSpaceProfileChange({}, accepted);
+}
+
 const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange() const {
   const auto* request = space_profile_change_.get();
   return request && request->change && !request->change->selection.empty()
@@ -14183,6 +14207,7 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     // load. RestoreTabs already loads each owner's selected profiles.
     if (request->change->operation == AVEN_SPACE_CHANGE_DELETE ||
         request->change->operation == AVEN_SPACE_CHANGE_CLOSE_SELECTION ||
+        request->change->operation == AVEN_SPACE_CHANGE_RESET_PINS ||
         request->change->operation == AVEN_SPACE_CHANGE_GROUP_TABS ||
         request->change->operation == AVEN_SPACE_CHANGE_MOVE_SELECTION)
       std::move(finish).Run({});
