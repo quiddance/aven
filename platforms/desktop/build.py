@@ -234,7 +234,13 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         copy_if_changed(
             DESKTOP / "prototype/profile_settings_core_bridge.h", overlay / "profile_settings_core_bridge.h"
         )
-        copy_if_changed(DESKTOP / "prototype/settings_links_core_bridge.h", overlay / "settings_links_core_bridge.h")
+        for name in (
+            "history_import_core_bridge.h",
+            "favicon_import_core_bridge.h",
+            "gecko_bookmark_core_bridge.h",
+            "settings_links_core_bridge.h",
+        ):
+            copy_if_changed(DESKTOP / "prototype" / name, overlay / name)
         for name in ("BUILD.gn", "site_style.mojom"):
             copy_if_changed(client / "chromium" / name, overlay / name)
         styles = PLATFORMS / "macos/Sources/AvenKit/Resources"

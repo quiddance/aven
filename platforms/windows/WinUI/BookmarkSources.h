@@ -18,18 +18,7 @@ struct BookmarkSource {
   AvenBookmarkSource format = AVEN_BOOKMARK_HTML;
 };
 
-struct ImportBrowser {
-  const wchar_t* name;
-  const wchar_t* directory;
-};
-inline constexpr ImportBrowser kImportBrowsers[] = {
-    {L"Microsoft Edge", L"Microsoft\\Edge\\User Data"},
-    {L"Google Chrome", L"Google\\Chrome\\User Data"},
-    {L"Brave", L"BraveSoftware\\Brave-Browser\\User Data"},
-    {L"Vivaldi", L"Vivaldi\\User Data"},
-};
-
-inline bool LocalBookmarkPath(const std::wstring& path) {
+inline bool LocalBookmarkPath(const std::wstring& path, bool folder = false) {
   if (path.size() < 4 || path[1] != L':' || path[2] != L'\\' ||
       path.find(L':', 2) != std::wstring::npos)
     return false;
@@ -38,49 +27,24 @@ inline bool LocalBookmarkPath(const std::wstring& path) {
     return false;
   for (size_t offset = 3;;) {
     const auto end = path.find(L'\\', offset);
+    const auto component = path.substr(offset, end - offset);
+    if (component.empty() || component.back() == L'.' ||
+        component.back() == L' ' || component.find(L'/') != std::wstring::npos)
+      return false;
     const auto attributes = GetFileAttributesW(path.substr(0, end).c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES ||
         (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)))
       return false;
     if (end == std::wstring::npos)
-      return !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+      return static_cast<bool>(attributes & FILE_ATTRIBUTE_DIRECTORY) == folder;
     offset = end + 1;
   }
 }
 
-// Enumerate only the browser the user selected. Opening the chooser does
-// not read any profile contents. No browsing data is copied on disk.
-inline std::vector<BookmarkSource> BrowserBookmarkFiles(
-    const ImportBrowser& browser) {
-  std::vector<BookmarkSource> choices;
-  std::array<wchar_t, MAX_PATH> local{};
-  const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local.data(),
-                                              static_cast<DWORD>(local.size()));
-  if (!length || length >= local.size())
-    return {};
-  const std::wstring base =
-      std::wstring(local.data()) + L"\\" + browser.directory + L"\\";
-  WIN32_FIND_DATAW file{};
-  HANDLE listing = FindFirstFileW((base + L"*").c_str(), &file);
-  if (listing == INVALID_HANDLE_VALUE)
-    return {};
-  do {
-    const std::wstring name(file.cFileName);
-    if (!(file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        (file.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-        (name != L"Default" &&
-         !(name.starts_with(L"Profile ") && name.size() > 8 &&
-           name.find_first_not_of(L"0123456789", 8) == std::wstring::npos)))
-      continue;
-    const auto path = base + name + L"\\Bookmarks";
-    if (LocalBookmarkPath(path))
-      choices.push_back({name, path, AVEN_BOOKMARK_CHROMIUM});
-  } while (FindNextFileW(listing, &file));
-  FindClose(listing);
-  return choices;
-}
-
-inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
+inline HRESULT PickImportPath(HWND owner,
+                              std::wstring& selected,
+                              bool folder,
+                              bool organization) {
   winrt::com_ptr<IFileOpenDialog> dialog;
   HRESULT result =
       CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
@@ -88,11 +52,17 @@ inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
   if (FAILED(result))
     return result;
   const COMDLG_FILTERSPEC filters[] = {
-      {L"Bookmark files", L"*.html;*.htm;*.md;*.markdown;*.json"},
+      {organization ? L"Arc, Zen or Dia export" : L"Bookmark files",
+       organization ? L"*.json;*.jsonlz4;*.md;*.markdown"
+                    : L"*.html;*.htm;*.md;*.markdown;*.json"},
       {L"All files", L"*.*"}};
-  dialog->SetTitle(L"Choose a bookmark export");
-  dialog->SetFileTypes(2, filters);
-  result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST |
+  dialog->SetTitle(folder         ? L"Choose a browser data or profile folder"
+                   : organization ? L"Choose a browser organization export"
+                                  : L"Choose a bookmark export");
+  if (!folder)
+    dialog->SetFileTypes(2, filters);
+  result = dialog->SetOptions(FOS_FORCEFILESYSTEM |
+                              (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST) |
                               FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT |
                               FOS_NOCHANGEDIR | FOS_NODEREFERENCELINKS);
   if (FAILED(result) || FAILED(result = dialog->Show(owner)))
@@ -103,8 +73,16 @@ inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
   wchar_t* path = nullptr;
   if (FAILED(result = file->GetDisplayName(SIGDN_FILESYSPATH, &path)))
     return result;
-  std::wstring selected(path);
+  selected.assign(path);
   CoTaskMemFree(path);
+  return S_OK;
+}
+
+inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
+  std::wstring selected;
+  const HRESULT result = PickImportPath(owner, selected, false, false);
+  if (FAILED(result))
+    return result;
   const auto name = selected.substr(selected.find_last_of(L'\\') + 1);
   const auto dot = name.find_last_of(L'.');
   const auto ext = dot == std::wstring::npos ? L"" : name.c_str() + dot;
@@ -124,33 +102,54 @@ struct BookmarkRead {
   std::wstring error;
 };
 
-inline BookmarkRead ReadBookmarks(const BookmarkSource& source,
-                                  BookmarkImportCallbacks callbacks) {
-  constexpr int32_t maximum = 16 * 1024 * 1024;
-  constexpr auto unreadable =
-      L"Choose a readable local file. If the browser is writing bookmarks, "
-      L"close it and try again.";
-  if (!LocalBookmarkPath(source.path))
-    return {{}, unreadable};
+inline std::vector<uint8_t> ReadLocalImport(const std::wstring& path,
+                                            DWORD maximum,
+                                            bool& oversized) {
+  if (!LocalBookmarkPath(path))
+    return {};
   winrt::handle file(CreateFileW(
-      source.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-      nullptr, OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+      path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
+      nullptr));
   BY_HANDLE_FILE_INFORMATION info{};
   if (!file || GetFileType(file.get()) != FILE_TYPE_DISK ||
       !GetFileInformationByHandle(file.get(), &info) ||
       (info.dwFileAttributes &
        (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
-    return {{}, unreadable};
-  if (info.nFileSizeHigh || info.nFileSizeLow > maximum)
-    return {{}, L"Choose a bookmark file of 16 MB or less."};
+    return {};
+  // Validate the open handle too. A directory could have changed between
+  // discovery and opening, even if the last component is an ordinary file.
+  std::wstring resolved(path.size() + 5, L'\0');
+  const auto length = GetFinalPathNameByHandleW(
+      file.get(), resolved.data(), static_cast<DWORD>(resolved.size()),
+      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (length != path.size() + 4 ||
+      CompareStringOrdinal(resolved.c_str(), -1, (L"\\\\?\\" + path).c_str(),
+                           -1, TRUE) != CSTR_EQUAL)
+    return {};
+  if (info.nFileSizeHigh || info.nFileSizeLow > maximum) {
+    oversized = true;
+    return {};
+  }
   std::vector<uint8_t> bytes(info.nFileSizeLow);
   DWORD read = 0;
   if (!ReadFile(file.get(), bytes.data(), info.nFileSizeLow, &read, nullptr) ||
       read != info.nFileSizeLow)
-    return {{}, unreadable};
-  auto* value =
-      callbacks.parse(source.format, bytes.data(), static_cast<int32_t>(read));
+    return {};
+  return bytes;
+}
+
+inline BookmarkRead ReadBookmarks(const BookmarkSource& source,
+                                  BookmarkImportCallbacks callbacks) {
+  bool oversized = false;
+  auto bytes = ReadLocalImport(source.path, 16 * 1024 * 1024, oversized);
+  if (bytes.empty())
+    return {{},
+            oversized ? L"Choose a bookmark file of 16 MB or less."
+                      : L"Choose a readable local file. Close the source "
+                        L"browser and try again."};
+  auto* value = callbacks.parse(source.format, bytes.data(),
+                                static_cast<int32_t>(bytes.size()));
   if (!value)
     return {{},
             L"No readable bookmarks found. Check the format or try a smaller "

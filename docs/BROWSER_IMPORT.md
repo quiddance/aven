@@ -101,3 +101,34 @@ Custom locations, 23 December 2026. Nick requested recovery when a suggested pat
 - Safari uses a directory containing Bookmarks.plist. No additional Safari categories are enabled.
 
 The shared rules in `BrowserImportDiscovery.swift` use filesystem evidence supplied by `BrowserImportFolder.swift` and `BrowserImportScan.swift`. Readers stay inside the selection and do not search the home directory or walk up to discover siblings. Regression coverage uses Aven’s synthetic fixtures in BrowserImportDiscoveryTests, ChromiumSourceImportTests, ArcBrowserImportTests, DiaBrowserImportTests and ProfileDataImportTests. The macOS 27 system dialog, VoiceOver and access on the reporting Mac remain unverified.
+
+## Windows profile review
+
+24 December 2026. QUI-144 requests an opt-in setup and Advanced review of
+profiles and portable organization. Behavioral references are Aven’s macOS
+`BrowserImportReview`, `BrowserImportPreview`, `ZenBrowserImport`, `ArcBrowserImport`,
+the format references above and the Windows standalone bookmark flow at
+`c49ff83f`. The Aven recovery snapshot `a9e9d19f` contains a narrower Windows
+file and history picker. Selected browser profiles have a separate opt-in
+history stage. The standalone file-category picker remains QUI-146. The empty primary view exposes an optional handoff while full
+first-run orchestration is tracked by QUI-140.
+
+Implementation reuses AvenCore’s discovery and layout parsers. Shared
+`BrowserImportBatch` prepares independent additions and `DesktopBrowserImport`
+seals them to the reviewing workspace. `BrowserProfileSources.h` handles
+Win32 folder enumeration and bounded local file reads. `BrowserImport.h`
+renders the review. Stable Opera and Zen Windows locations are candidates
+validated by the expected filenames, unverified against live installations.
+Verification used authored synthetic data and Aven's existing Arc fixture.
+No new external dependency, proprietary research, browser assets, personal
+profiles or credential stores were used.
+
+For closed browser databases, the behavioral basis is Aven’s macOS
+ProfileDataImport, LocalBrowserImport, BrowserFaviconImport and
+ImportHistoryTask at 19f77be1. The implementation reuses the Windows
+history reader in a9e9d19f^3, the Windows SDK SQLite and imaging adapters,
+shared AvenCore readers and the shared Chromium import_history.h writer.
+The new desktop integer bridge keeps exact Unix microseconds. Existing
+seconds-based clients preserve their original timestamp conversion so an
+earlier import still matches on repeat. Exact URL and time define
+duplicates. Windows tests use authored local fixtures only.

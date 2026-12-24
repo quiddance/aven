@@ -58,6 +58,13 @@ class SettingsWindow {
            !search_remove_dialog_ &&
            (!shortcuts_settings_ || !shortcuts_settings_->dialog_open());
   }
+  bool StartSetupImport() {
+    if (!browser_import_ || !SelectCommandSection("Advanced") ||
+        active_section_ != Section::kAdvanced || !browser_import_)
+      return false;
+    const auto editor = browser_import_;
+    return editor->Begin();
+  }
   bool SelectCommandSection(std::string_view title) {
     if (!open() || !sections_ || application_quit_key_ || website_dialog_ ||
         search_remove_dialog_)
@@ -922,6 +929,16 @@ class SettingsWindow {
          area != ProfileSettingsArea::kExport &&
          area != ProfileSettingsArea::kRecovery))
       return false;
+    // Foreground consent is required for the initial workspace save.
+    // An already admitted history job may finish after switching apps,
+    // only while this exact draft and its current destination are still live.
+    if (!editing && editing_draft && area == ProfileSettingsArea::kImport) {
+      return !application_quit_key_ && active_section_ == Section::kAdvanced &&
+             browser_import_ && browser_import_->SavingHistory(profile) &&
+             !search_remove_dialog_ && !website_dialog_ &&
+             (!site_styles_ || !site_styles_->dialog_open()) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (!editing)
       return true;
     if (area == ProfileSettingsArea::kRecovery) {
@@ -2900,7 +2917,7 @@ class SettingsWindow {
     Shortcut(Windows::System::VirtualKey::W,
              Windows::System::VirtualKeyModifiers::Control);
     sections.Loaded([weak = make_weak(general)](auto&&, auto&&) {
-      if (const auto first = weak.get())
+      if (const auto first = weak.get(); first && first.IsSelected())
         first.Focus(FocusState::Programmatic);
     });
   }

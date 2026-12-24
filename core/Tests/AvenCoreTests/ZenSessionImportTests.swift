@@ -38,6 +38,27 @@ final class ZenSessionImportTests: XCTestCase {
         ]
     }
 
+    func testBatchKeepsZenContainerNamesAndSeparatesEssentials() throws {
+        var batch = BrowserImportBatch()
+        let prefs = Data(#"user_pref("zen.workspaces.separate-essentials", true);"#.utf8)
+        let names = Data(#"{"identities":[{"public":true,"userContextId":4,"name":"Office"}]}"#.utf8)
+        let json = try JSONSerialization.data(withJSONObject: fixture())
+        for name in ["Zen — Alpha", "Zen — Beta"] {
+            try batch.add(format: .zen, name: name, data: json, preferences: prefs, containers: names)
+        }
+        XCTAssertEqual(batch.profiles.count, 4)
+        XCTAssertEqual(batch.spaces.map(\.name), ["Personal", "Work", "Personal", "Work"])
+        XCTAssertEqual(batch.profiles[1].name, "Zen — Alpha · Office")
+        XCTAssertEqual(batch.spaces.map(\.profileID), batch.profiles.map(\.id))
+        XCTAssertEqual(batch.spaces[1].tabs.map(\.title), ["Pin", "Personal account"])
+        XCTAssertEqual(batch.spaces[1].tabs.first?.pinnedURL?.absoluteString, "https://example.test/base")
+        XCTAssertEqual(batch.spaces[1].tabs.last?.profileID, batch.profiles[0].id)
+        XCTAssertEqual(batch.spaces[3].tabs.last?.profileID, batch.profiles[2].id)
+        XCTAssertEqual(BrowserSpaceCounts(batch.spaces[0]).essentials, 1)
+        XCTAssertEqual(BrowserSpaceCounts(batch.spaces[1]).pins, 1)
+        XCTAssertEqual(BrowserSpaceCounts(batch.spaces[1]).tabs, 1)
+    }
+
     func testOrganizationProfileMappingFoldersAndPinsSurviveRepeatedAdditiveImports() throws {
         let session = try ZenSessionImport(data: JSONSerialization.data(withJSONObject: fixture()))
         XCTAssertEqual(session.contexts, [0, 4])

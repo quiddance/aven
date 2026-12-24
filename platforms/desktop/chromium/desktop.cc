@@ -2277,6 +2277,42 @@ class Desktop::SwiftWorkspace {
     profile_settings_core_.draft_close =
         Symbol<&aven_core_profile_settings_draft_close>(
             library, "aven_core_profile_settings_draft_close");
+    profile_settings_core_.history_import_query =
+        Symbol<&aven_core_history_import_query>(
+            library, "aven_core_history_import_query");
+    profile_settings_core_.history_import_visit =
+        Symbol<&aven_core_history_import_visit>(
+            library, "aven_core_history_import_visit");
+    profile_settings_core_.read_browser_favicons =
+        Symbol<&aven_core_read_browser_favicons>(
+            library, "aven_core_read_browser_favicons");
+    profile_settings_core_.browser_import_source =
+        Symbol<&aven_core_browser_import_source>(
+            library, "aven_core_browser_import_source");
+    profile_settings_core_.browser_import_icon =
+        Symbol<&aven_core_browser_import_icon>(library,
+                                               "aven_core_browser_import_icon");
+    profile_settings_core_.gecko_bookmark_import =
+        Symbol<&aven_core_gecko_bookmark_import>(
+            library, "aven_core_gecko_bookmark_import");
+    profile_settings_core_.browser_import_history =
+        Symbol<&aven_core_browser_import_history>(
+            library, "aven_core_browser_import_history");
+    profile_settings_core_.browser_import_setup =
+        Symbol<&aven_core_browser_import_setup>(
+            library, "aven_core_browser_import_setup");
+    profile_settings_core_.browser_import_candidate =
+        Symbol<&aven_core_browser_import_candidate>(
+            library, "aven_core_browser_import_candidate");
+    profile_settings_core_.browser_import_add =
+        Symbol<&aven_core_browser_import_add>(library,
+                                              "aven_core_browser_import_add");
+    profile_settings_core_.browser_import_apply =
+        Symbol<&aven_core_browser_import_apply>(
+            library, "aven_core_browser_import_apply");
+    profile_settings_core_.browser_import_close =
+        Symbol<&aven_core_browser_import_close>(
+            library, "aven_core_browser_import_close");
     profile_settings_core_.bookmark_targets =
         Symbol<&aven_core_bookmark_targets>(library,
                                             "aven_core_bookmark_targets");

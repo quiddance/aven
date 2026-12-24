@@ -1057,6 +1057,30 @@ class AvenView {
     return focus && spaces_.IsFocusedTab(focus.try_as<Button>());
   }
 
+  void OfferSetupImport(void* context, void (*open)(void*)) {
+    if (setup_import_)
+      return;
+    setup_import_ = Button();
+    setup_import_.Content(box_value(L"Import Browser Data…"));
+    Name(setup_import_, L"Import Browser Data during setup");
+    setup_import_.HorizontalAlignment(HorizontalAlignment::Center);
+    setup_import_.Click(
+        [this, context, open,
+         life = std::weak_ptr<int>(sidebar_motion_lifetime_)](auto&&, auto&&) {
+          if (!life.expired() && !has_page_ &&
+              empty_.Visibility() == Visibility::Visible &&
+              browsing_.IsHitTestVisible() && BrowsingFocusAvailable(true)) {
+            open(context);
+          }
+        });
+    empty_.Children().Append(setup_import_);
+  }
+
+  void SetupImportOpened() {
+    if (setup_import_)
+      setup_import_.Visibility(Visibility::Collapsed);
+  }
+
   bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
            has_page_ &&
@@ -4215,6 +4239,8 @@ class AvenView {
   void SetBrowsingInputBlocked(bool blocked) {
     const bool entering = blocked && browsing_.IsHitTestVisible();
     browsing_.IsHitTestVisible(!blocked);
+    if (setup_import_)
+      setup_import_.IsEnabled(!blocked);
     if (regular_child_)
       empty_search_.IsEnabled(!blocked);
     using Microsoft::UI::Xaml::Input::KeyboardNavigationMode;
@@ -4552,6 +4578,7 @@ class AvenView {
   Button sidebar_toggle_{nullptr}, back_{nullptr}, forward_{nullptr},
       reload_{nullptr};
   ScaleTransform sidebar_icon_scale_;
+  Button setup_import_{nullptr};
   StackPanel empty_;
   Button empty_search_{nullptr}, add_{nullptr};
   std::chrono::steady_clock::time_point pending_reveal_{};

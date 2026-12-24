@@ -75,7 +75,8 @@ public struct BookmarkImport: Sendable {
         func collect(_ address: String, title: String, path: [String]) throws {
             guard entries.count + skipped < 20_000 else { throw WorkspaceMigrationError.oversizedFile }
             let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard address.utf8.count <= 8192, let url = URL(string: address),
+            guard !title.utf8.contains(0), !path.contains(where: { $0.utf8.contains(0) }),
+                !address.utf8.contains(0), address.utf8.count <= 8192, let url = URL(string: address),
                 let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                 ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
                 parts.host?.isEmpty == false, parts.user == nil, parts.password == nil

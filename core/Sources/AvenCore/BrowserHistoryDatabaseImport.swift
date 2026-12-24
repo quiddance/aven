@@ -1,3 +1,23 @@
+extension BrowserHistoryImport {
+    // Keep the eligible visit types, hidden-page filter and overflow sentinel identical on all clients.
+    package static func databaseQuery(gecko: Bool, newestFirst: Bool) -> String {
+        let query =
+            gecko
+            ? """
+            SELECT p.url, p.title, v.visit_date FROM moz_historyvisits v
+            JOIN moz_places p ON p.id = v.place_id
+            WHERE v.visit_date > 0 AND v.visit_type IN (1, 2, 3, 5, 6, 9)
+            """
+            : """
+            SELECT u.url, u.title, v.visit_time FROM visits v
+            JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
+            """
+        // The mobile preview keeps the newest visit itself and can consume wide rows without sorting them.
+        let order = newestFirst ? " ORDER BY \(gecko ? "v.visit_date" : "v.visit_time") DESC" : ""
+        return query + order + " LIMIT \(maximumRows + 1)"
+    }
+}
+
 #if canImport(SQLite3) && canImport(ObjectiveC)
     import Foundation
     import SQLite3
@@ -15,21 +35,8 @@
         ) throws {
             let source = try ImportDatabase(file, live: live)
             let firefox = try source.hasTable("moz_historyvisits")
-            let query =
-                firefox
-                ? """
-                SELECT p.url, p.title, v.visit_date FROM moz_historyvisits v
-                JOIN moz_places p ON p.id = v.place_id
-                WHERE v.visit_date > 0 AND v.visit_type IN (1, 2, 3, 5, 6, 9)
-                """
-                : """
-                SELECT u.url, u.title, v.visit_time FROM visits v
-                JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
-                """
-            // The mobile preview keeps the newest visit itself and can consume wide rows without sorting them.
-            let order = newestFirst ? " ORDER BY \(firefox ? "v.visit_date" : "v.visit_time") DESC" : ""
             var count = 0
-            try source.read(query + order + " LIMIT \(Self.maximumRows + 1)") { row in
+            try source.read(databaseQuery(gecko: firefox, newestFirst: newestFirst)) { row in
                 guard count < Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
                 count += 1
                 try autoreleasepool {

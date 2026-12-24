@@ -2,6 +2,9 @@
 #define AVEN_DESKTOP_PROFILE_SETTINGS_CORE_BRIDGE_H_
 
 #include <stdint.h>
+#include "history_import_core_bridge.h"
+#include "gecko_bookmark_core_bridge.h"
+#include "favicon_import_core_bridge.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -104,6 +107,65 @@ int32_t aven_core_bookmark_apply(void* workspace,
                                  int32_t commit,
                                  void*,
                                  AvenBookmarkSummary);
+
+// Detached profile plans own all accepted source bytes. Add/close may run
+// off-thread. Review seals the plan to one regular workspace before commit.
+enum AvenBrowserFormat {
+  AVEN_BROWSER_CHROMIUM,
+  AVEN_BROWSER_OPERA,
+  AVEN_BROWSER_ZEN,
+  AVEN_BROWSER_ARC,
+  AVEN_BROWSER_DIA,
+  AVEN_BROWSER_DATABASE,
+  AVEN_BROWSER_DATABASE_WITH_VISITS,
+};
+typedef void (*AvenBrowserSpace)(void*,
+                                 const char* space,
+                                 const char* profile,
+                                 int32_t essentials,
+                                 int32_t pins,
+                                 int32_t tabs,
+                                 int32_t folders,
+                                 int32_t total_profiles,
+                                 int32_t duplicates,
+                                 int32_t skipped);
+int32_t aven_core_browser_import_setup(void* workspace);
+int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
+enum AvenBrowserAddResult {
+  AVEN_BROWSER_LIMIT = -1,
+  AVEN_BROWSER_INVALID = 0,
+  AVEN_BROWSER_ADDED = 1,
+  AVEN_BROWSER_UNREADABLE_SESSION = 2,
+};
+int32_t aven_core_browser_import_add(void** draft,
+                                     int32_t format,
+                                     const char* name,
+                                     const uint8_t*,
+                                     int32_t size,
+                                     const uint8_t* prefs,
+                                     int32_t prefs_size,
+                                     const uint8_t* containers,
+                                     int32_t containers_size,
+                                     void* gecko_bookmarks);
+int32_t aven_core_browser_import_apply(void* workspace,
+                                       void* draft,
+                                       int32_t commit,
+                                       void*,
+                                       AvenBrowserSpace);
+typedef void (*AvenBrowserSource)(void*,
+                                  const char* history_profile,
+                                  const char* icon_url);
+int32_t aven_core_browser_import_source(void* draft,
+                                        void* sink,
+                                        AvenBrowserSource visit);
+int32_t aven_core_browser_import_icon(void* draft,
+                                      const char* url,
+                                      const uint8_t* png,
+                                      int32_t count);
+int32_t aven_core_browser_import_history(void* workspace,
+                                         void* draft,
+                                         const char* profile);
+void aven_core_browser_import_close(void* draft);
 
 // Capture on the workspace thread. The byte span is valid only during the
 // synchronous sink callback, which can run on a detached file worker.

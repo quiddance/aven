@@ -1,0 +1,180 @@
+import Foundation
+
+/// Snapshot rendered by both clients. Essentials never inflate the pin count.
+package struct BrowserSpaceCounts {
+    package let essentials: Int
+    package let pins: Int
+    package let tabs: Int
+    package let folders: Int
+
+    package init(_ space: AvenSpace) {
+        essentials = space.tabs.filter(\.isEssential).count
+        pins = space.tabs.filter { $0.pinned && !$0.isEssential }.count
+        tabs = space.tabs.filter { !$0.pinned }.count
+        folders = space.folders.count
+    }
+}
+
+/// Detached additions. Each source file gets its own profile namespace, even when
+/// two Zen sessions use the same container IDs. No destination exists until consent.
+package struct BrowserImportBatch {
+    package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits }
+    package private(set) var profiles = [AvenProfile]()
+    package private(set) var spaces = [AvenSpace]()
+    package private(set) var duplicates = 0
+    package private(set) var skipped = 0
+
+    // One selected source at a time. Site icons must never match by URL
+    // across different source profiles. A Zen database belongs to context 0.
+    package private(set) var historyDestination: UUID?
+    package private(set) var historyProfiles = Set<UUID>()
+    package private(set) var iconTargets = [String: [(Int, Int)]]()
+    private var iconBytes = 0
+
+    package init() {}
+
+    package mutating func attachIcon(_ png: Data, to address: String) -> Bool {
+        guard let matches = iconTargets[address], png.count <= 65_536,
+            png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
+            iconBytes + png.count * matches.count <= 8 * 1024 * 1024
+        else { return false }
+        iconTargets[address] = nil
+        iconBytes += png.count * matches.count
+        for (space, tab) in matches { spaces[space].tabs[tab].faviconData = png }
+        return true
+    }
+
+    /// Number repeated imports before review. Keep organization titles separate
+    /// from Space names synthesized directly from the source profile label.
+    package mutating func prepareNames(in workspace: Workspace) {
+        var names = Set(workspace.profiles.map { $0.name.lowercased() })
+        for index in profiles.indices {
+            let original = profiles[index]
+            let label = Self.reserve(original.name, in: &names)
+            guard original.name != label else { continue }
+            profiles[index].name = label
+            for i in spaces.indices where spaces[i].profileID == original.id && spaces[i].name == original.name {
+                spaces[i].name = label
+            }
+        }
+    }
+
+    private static func reserve(_ source: String, in names: inout Set<String>) -> String {
+        var label = source
+        var index = 1
+        while !names.insert(label.lowercased()).inserted {
+            index += 1
+            label = "\(source) (\(index))"
+        }
+        return label
+    }
+
+    package func canAppend(to workspace: Workspace) -> Bool {
+        let names = Set(workspace.profiles.map { $0.name.lowercased() })
+        return profiles.allSatisfy { !names.contains($0.name.lowercased()) }
+    }
+
+    package mutating func add(
+        format: Format, name: String, data: Data, preferences: Data? = nil, containers: Data? = nil,
+        gecko: BookmarkImport? = nil
+    ) throws {
+        guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }
+        guard name.utf8.count <= 4096, !name.isEmpty else {
+            throw WorkspaceMigrationError.invalidBookmarks
+        }
+        let layout: BrowserOrganizationImport?
+        let sources: [(id: String, name: String)]
+        var bookmarks: BookmarkImport?
+        switch format {
+        case .database, .databaseWithVisits:
+            // The desktop reader confirmed detached bookmarks or selected
+            // history before requesting a database-only destination.
+            layout = nil
+            sources = [(name, name)]
+            bookmarks = gecko
+        case .chromium, .opera:
+            layout = nil
+            sources = [(name, name)]
+            bookmarks = try .chromium(data, opera: format == .opera)
+        case .zen:
+            let session: ZenSessionImport
+            do {
+                session = try ZenSessionImport(
+                    data: data, containerSpecificEssentials: ZenSessionImport.separateEssentials(preferences))
+            } catch WorkspaceMigrationError.oversizedFile {
+                throw WorkspaceMigrationError.oversizedFile
+            } catch {
+                // Only a missing or unreadable current session can use a clean backup.
+                throw WorkspaceMigrationError.unreadableFile
+            }
+            layout = session.organization
+            let names = ZenSessionImport.containerNames(containers)
+            bookmarks = gecko
+            sources = session.contexts.union([0]).sorted().map { context in
+                let label = names[context] ?? (context == 0 ? "Default" : "Container \(context)")
+                return (String(context), "\(name) · \(label)")
+            }
+        case .arc:
+            let sidebar = try ArcSidebarImport(data: data)
+            layout = sidebar.layout
+            sources = sidebar.profileIDs.map { id in
+                let label = id.hasPrefix("Unassigned ") ? sidebar.profileName(id) ?? "Separate profile" : id
+                return (id, "Arc — \(label)")
+            }
+        case .dia:
+            let dia = try DiaMarkdownImport(data: data)
+            layout = dia.layout
+            sources = dia.layout.spaces.map { ($0.profile, "Dia — \($0.space.name)") }
+        }
+        guard profiles.count + sources.count <= 256 else { throw WorkspaceMigrationError.oversizedFile }
+        guard !sources.isEmpty, Set(sources.map(\.id)).count == sources.count else {
+            throw WorkspaceMigrationError.invalidBookmarks
+        }
+        // Display names can coincide, even for distinct container/profile IDs.
+        // Disambiguate the actual additions so review and saved names always agree.
+        var names = Set(profiles.map { $0.name.lowercased() })
+        let distinct = sources.map { source in
+            (id: source.id, name: Self.reserve(source.name, in: &names))
+        }
+        var additions = BrowserOrganizationImport.additions(
+            organization: layout, profiles: distinct, includingSpaces: true)
+        var summary: BookmarkImport.Summary?
+        if let bookmarks {
+            guard let profile = format == .zen ? additions.destinations["0"] : additions.profiles.first?.id,
+                let index = additions.spaces.firstIndex(where: { $0.profileID == profile })
+            else { throw WorkspaceMigrationError.invalidBookmarks }
+            summary = bookmarks.addPins(to: &additions.spaces[index])
+        }
+        guard spaces.count + additions.spaces.count <= 256,
+            (spaces + additions.spaces).reduce(0, { $0 + $1.tabs.count }) <= 20_000,
+            (spaces + additions.spaces).reduce(0, { $0 + $1.folders.count }) <= 20_000
+        else { throw WorkspaceMigrationError.oversizedFile }
+        guard layout != nil || format == .databaseWithVisits || (summary?.pins ?? 0) > 0,
+            additions.profiles.allSatisfy({ !$0.name.contains("\0") }),
+            additions.spaces.allSatisfy({ space in
+                !space.name.utf8.contains(0) && space.folders.allSatisfy { !$0.name.utf8.contains(0) }
+                    && space.tabs.allSatisfy { tab in
+                        ![tab.title, tab.pinnedTitle, tab.customTitle].contains { $0?.utf8.contains(0) == true }
+                    }
+            })
+        else { throw WorkspaceMigrationError.invalidBookmarks }
+        switch format {
+        case .chromium, .opera, .database, .databaseWithVisits: historyDestination = additions.profiles.first?.id
+        case .zen: historyDestination = additions.destinations["0"]
+        case .dia, .arc: historyDestination = nil
+        }
+        if let historyDestination { historyProfiles.insert(historyDestination) }
+        iconTargets.removeAll()
+        for (index, space) in additions.spaces.enumerated() {
+            for (tabIndex, tab) in space.tabs.enumerated() {
+                let address = tab.pinnedURL ?? tab.url
+                guard ["https", "http"].contains(address.scheme?.lowercased() ?? "") else { continue }
+                iconTargets[address.absoluteString, default: []].append((spaces.count + index, tabIndex))
+            }
+        }
+        profiles += additions.profiles
+        spaces += additions.spaces
+        duplicates += summary?.duplicates ?? 0
+        skipped += (layout?.skipped ?? 0) + (summary?.skipped ?? 0)
+    }
+}

@@ -1,5 +1,6 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/automatic_downloads.h"
+#include "aven_embedder/import_history.h"
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
@@ -3622,63 +3623,20 @@ class ImportHistoryTask final : public history::HistoryDBTask {
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
-    if (!db) {
-      failed_ = true;
-      return true;
-    }
-
-    std::vector<base::Time> times;
-    for (const auto& row : rows_)
-      times.push_back(row.last_visit());
-    std::ranges::sort(times);
-    times.erase(std::unique(times.begin(), times.end()), times.end());
-    history::VisitVector visits;
-    if (!db->GetVisitsForTimes(times, &visits)) {
-      failed_ = true;
-      return true;
-    }
-    std::set<std::pair<history::URLID, base::Time>> existing;
-    for (const auto& visit : visits)
-      existing.emplace(visit.url_id, visit.visit_time);
-
-    history::URLRows additions;
-    for (const auto& row : rows_) {
-      if (backend->IsExpiredVisitTime(row.last_visit()))
-        continue;
-      const auto id = db->GetRowForURL(row.url(), nullptr);
-      if (!existing.contains({id, row.last_visit()}))
-        additions.push_back(row);
-    }
-    if (additions.empty())
-      return true;
-    backend->AddPagesWithDetails(additions,
-                                 history::SOURCE_OS_MIGRATION_IMPORTED);
-
-    if (!db->GetVisitsForTimes(times, &visits)) {
-      failed_ = true;
-      return true;
-    }
-    existing.clear();
-    for (const auto& visit : visits)
-      existing.emplace(visit.url_id, visit.visit_time);
-    for (const auto& row : additions) {
-      const auto id = db->GetRowForURL(row.url(), nullptr);
-      if (existing.contains({id, row.last_visit()}))
-        ++imported_;
-    }
+    result_ = aven::ImportHistory(backend, db, rows_, /*save=*/true,
+                                  aven::HistoryImportOrder::kSource);
     return true;
   }
 
   void DoneRunOnMainThread() override {
-    completion_(imported_,
-                failed_ ? @"Could not verify the history import." : nil);
+    completion_(result_.saved,
+                result_.error ? @"Could not verify the history import." : nil);
   }
 
  private:
   history::URLRows rows_;
   MigrationCount completion_;
-  NSInteger imported_ = 0;
-  bool failed_ = false;
+  aven::HistoryImportResult result_;
 };
 
 class ImportPasswordsJob final {
