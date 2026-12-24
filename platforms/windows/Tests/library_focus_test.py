@@ -608,7 +608,8 @@ struct AvenWindow {
   std::shared_ptr<int> primary_lifetime_=std::make_shared<int>(1);
   struct View {
     int closed=0;
-    bool revealing=true;
+    bool revealing=true, hover_pending=true;
+    void HoldSidebarReveal(){hover_pending=false;}
     void InterruptSelectedTabReveal(){revealing=false;}
     struct Library {
       LibrarySection section_=LibrarySection::kDownloads;
@@ -724,7 +725,7 @@ int main(){
     const auto* borrowed=state.media_rows.data();
     auto valid=[&]{return owner.PinnedLibraryCurrent() && state.reveal==8 && state.action_revision==7;};
     ui.Activate(WA_INACTIVE,popup);
-    assert(!ui.view.revealing && valid() && watch.window==popup);
+    assert(!ui.view.hover_pending && !ui.view.revealing && valid() && watch.window==popup);
     foreground=popup;
     drain();
     assert(valid() && !ui.view.closed && !owner.updates);

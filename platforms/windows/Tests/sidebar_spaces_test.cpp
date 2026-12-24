@@ -11588,8 +11588,14 @@ struct SidebarSpacesTest {
         const auto private_width = appearance::kSidebarWidth;
         Check(privacy.PresentedSidebarWidth(private_width) == 0,
               "Hidden private sidebar retained a page rail");
-        privacy.sidebar_closing_width_ = private_width;
-        Check(privacy.PresentedSidebarWidth(private_width) == private_width &&
+        privacy.sidebar_motion_.emplace(SidebarFrame{private_width, 0},
+                                        SidebarFrame{});
+        const auto private_start = SidebarSlide::Clock::now();
+        privacy.sidebar_motion_->Advance(private_start);
+        privacy.sidebar_motion_->Advance(private_start +
+                                         std::chrono::microseconds(63700));
+        Check(privacy.PresentedSidebarWidth(private_width) ==
+                      std::round(private_width * 0.23) &&
                   !privacy.sidebar_visible_ &&
                   !privacy.sidebar_host_.IsHitTestVisible() &&
                   !privacy.sidebar_host_.IsEnabled(),
