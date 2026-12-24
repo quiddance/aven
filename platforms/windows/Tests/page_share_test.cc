@@ -178,6 +178,13 @@ void CheckData(PageShareData* data,
 }
 
 void Checks() {
+  const std::u16string limit(32768, u'a');
+  assert(CanSharePageText(limit, limit));
+  assert(!CanSharePageText(limit + u"a", limit));
+  assert(!CanSharePageText(limit, limit + u"a"));
+  assert(!CanSharePageText(std::string("https://example.test/"),
+                           std::u16string(1, u'\0')));
+  assert(!CanSharePageText(std::wstring(1, L'\0'), std::wstring()));
   manager = Make<Manager>();
   WindowsPageShare share(FixtureOwner(), FixturePlatform());
   assert(!IsSystemPageShareOwner(nullptr));

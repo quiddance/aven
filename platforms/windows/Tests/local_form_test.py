@@ -231,6 +231,7 @@ struct Peer{
  bool OwnsPopup(UIElement)const{return false;}
  bool OwnsReader(UIElement)const{return false;}
  bool FolderOwnsPopup(UIElement child)const{return child.id==5;}
+ bool TabMenuOwnsPopup(UIElement child)const{return child.id==6;}
  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
  bool covers_page()const{return false;}
  bool presented()const{return false;}
@@ -262,6 +263,10 @@ struct View{
 int main(){
  View view;
  assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ popups.push_back({{6}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ popups.push_back({{7}});assert(!view.CanPresentRegularPages());
+ popups.clear();
  Overlay overlay{2,{3}};
  active_prompts[42]={&overlay,{1,2},true,false};
  auto& session=active_prompts.at(42);

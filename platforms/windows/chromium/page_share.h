@@ -66,6 +66,15 @@ inline PageSharePlatform SystemPageSharePlatform() {
           IsSystemPageShareOwner};
 }
 
+// Check the same bounded strings before advertising Share and before WinRT
+// constructs a package. Page Actions passes an ASCII GURL and UTF-16 title.
+template <typename Address, typename Title>
+bool CanSharePageText(const Address& url, const Title& title) {
+  return !url.empty() && url.size() <= 32768 && title.size() <= 32768 &&
+         url.find(typename Address::value_type{}) == Address::npos &&
+         title.find(typename Title::value_type{}) == Title::npos;
+}
+
 inline HRESULT MakePageShareData(const std::wstring& url,
                                  const std::wstring& title,
                                  PageShareData** output) {
@@ -75,10 +84,7 @@ inline HRESULT MakePageShareData(const std::wstring& url,
   if (!output)
     return E_POINTER;
   *output = nullptr;
-  // Match the manager's bounded text boundary before constructing WinRT values.
-  if (url.empty() || url.size() > 32768 || title.size() > 32768 ||
-      url.find(L'\0') != std::wstring::npos ||
-      title.find(L'\0') != std::wstring::npos)
+  if (!CanSharePageText(url, title))
     return E_INVALIDARG;
   ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory> factory;
   HRESULT result = RoGetActivationFactory(

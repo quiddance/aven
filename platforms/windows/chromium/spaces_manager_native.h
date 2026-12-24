@@ -640,13 +640,9 @@ void PublishNativeSpaces() {
         uint64_t capabilities = 0;
         for (auto action : {SpacesManagerAction::kSelectTab,
                             SpacesManagerAction::kCloseTab,
-                            SpacesManagerAction::kCopyLink,
-                            SpacesManagerAction::kShare,
                             SpacesManagerAction::kChangeTabIcon,
                             SpacesManagerAction::kRenameTab,
                             SpacesManagerAction::kToggleMute,
-                            SpacesManagerAction::kReplacePinnedURL,
-                            SpacesManagerAction::kEditPinnedURL,
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
@@ -658,7 +654,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kRenameFolder,
                             SpacesManagerAction::kChangeFolderIcon,
                             SpacesManagerAction::kRemoveFolder,
-                            SpacesManagerAction::kReturnPinnedURL,
                             SpacesManagerAction::kDissolveSplit,
                             SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
@@ -671,6 +666,26 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kRemoveFolder})
             capabilities &= ~SpacesManagerCapability(edit);
         }
+        const bool current_page = CanUseManagerPage(row);
+        if (current_page) {
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kCopyLink);
+          if (native_spaces_.share &&
+              windows::CanSharePageText(row.url, row.title))
+            capabilities |=
+                SpacesManagerCapability(SpacesManagerAction::kShare);
+        }
+        if (row.flags & AVEN_WORKSPACE_EDIT_PINNED_URL)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kEditPinnedURL);
+        if (current_page && (row.flags & AVEN_WORKSPACE_REPLACE_PINNED_URL))
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kReplacePinnedURL);
+        if (row.pin_away && !row.pinned_url.empty() &&
+            !(row.flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+            (row.kind != AVEN_WORKSPACE_ESSENTIAL || CanReturnEssential(row)))
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kReturnPinnedURL);
         if (row.flags & AVEN_WORKSPACE_MOVE_TO_SPACE)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kMoveTab);
@@ -1315,8 +1330,10 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       return false;
     return RunNativeSelection(request, *column, split->panes);
   }
-  if (request.action == SpacesManagerAction::kCopyLink &&
-      record != column->rows.end()) {
+  if (request.action == SpacesManagerAction::kCopyLink) {
+    if (record == column->rows.end() || (column->flags & 16) ||
+        !CanUseManagerPage(*record))
+      return false;
     ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
         .WriteText(record->url);
     return true;
@@ -1396,33 +1413,57 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
             },
             weak, serial));
   }
-  if (request.action == SpacesManagerAction::kReturnPinnedURL &&
-      record != column->rows.end() && !record->pinned_url.empty()) {
+  if (request.action == SpacesManagerAction::kReturnPinnedURL) {
+    if (record == column->rows.end() || (column->flags & 16) ||
+        !record->pin_away || record->pinned_url.empty() ||
+        (record->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION))
+      return false;
+    const bool essential = record->kind == AVEN_WORKSPACE_ESSENTIAL;
+    const bool manager = native_spaces_.open;
+    if (essential ? !CanReturnEssential(*record) : !manager)
+      return false;
     const auto weak = weak_factory_.GetWeakPtr();
-    const GURL url(base::UTF16ToUTF8(record->pinned_url));
+    const auto home = base::UTF16ToUTF8(record->pinned_url);
     auto prepare = PrepareRecentTabSelection(
         row, space, record->profile,
         base::BindRepeating(
-            [](base::WeakPtr<WindowsWindow> owner, bool) {
-              return owner && owner->NativeSpacesCurrent();
+            [](base::WeakPtr<WindowsWindow> owner, bool manager,
+               uint64_t revision, uint64_t rows, bool selected) {
+              if (!owner || !owner->NativeSpacesOwner() ||
+                  owner->native_spaces_.open != manager ||
+                  !owner->CanTraversePageFocus() ||
+                  !owner->OwnsPinnedLibraryForeground())
+                return false;
+              if (selected)
+                return true;
+              const auto current = owner->ReadSpacesManager();
+              return current && current->revision == revision &&
+                     current->rows_revision == rows;
             },
-            weak),
+            weak, manager, snapshot.revision, snapshot.rows_revision),
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, GURL url,
-               std::u16string error) {
+            [](base::WeakPtr<WindowsWindow> owner, bool manager, bool essential,
+               GURL url, std::u16string error) {
+              if (!owner || owner->native_spaces_.open != manager)
+                return;
+              if (error.empty() && !essential && !owner->Submit(url, false))
+                error = u"The pinned page could not be opened. Try again.";
               if (!owner)
                 return;
-              if (error.empty() && owner->NativeSpacesCurrent()) {
-                if (owner->Submit(url, false))
+              if (manager) {
+                if (error.empty())
                   owner->CloseNativeSpaces(true);
                 else
-                  owner->native_spaces_.error =
-                      L"The pinned page could not be opened. Try again.";
-              } else
-                owner->native_spaces_.error = base::UTF16ToWide(error);
-              owner->Update();
+                  owner->native_spaces_.error = base::UTF16ToWide(error);
+              } else if (!error.empty()) {
+                owner->ShowRegularWindowWarning(u"Reset to Original URL",
+                                                std::move(error));
+              }
+              if (owner)
+                owner->Update();
             },
-            weak, url));
+            weak, manager, essential, GURL(home)),
+        essential ? home : std::string());
     if (!prepare)
       return false;
     std::move(prepare).Run();
@@ -1430,7 +1471,8 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (request.action == SpacesManagerAction::kShare) {
     if (record == column->rows.end() || (column->flags & 16) ||
-        !native_spaces_.share)
+        !CanUseManagerPage(*record) || !native_spaces_.share ||
+        !windows::CanSharePageText(record->url, record->title))
       return false;
     // This exact immutable pair is the user's explicit export. OS share UI
     // may relock the Space; the helper reads no page/model after this point.
@@ -1438,9 +1480,10 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     const auto title = base::UTF16ToWide(record->title);
     const auto weak = weak_factory_.GetWeakPtr();
     const bool shown = native_spaces_.share->Share(url, title);
-    if (weak && !shown) {
-      native_spaces_.error = L"Windows sharing is unavailable. Try again.";
-      PublishNativeSpaces();
+    if (weak && !shown && show_pinned_toast_) {
+      show_pinned_toast_(host_, PresentationContext(),
+                         L"Windows sharing is unavailable. Try again.",
+                         PinnedToastSymbol::kLink);
     }
     return shown;
   }
@@ -1657,9 +1700,14 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       operation = 8;
       break;
     case SpacesManagerAction::kEditPinnedURL:
+      if (!record || !(record->flags & AVEN_WORKSPACE_EDIT_PINNED_URL))
+        return false;
       operation = 9;
       break;
     case SpacesManagerAction::kReplacePinnedURL:
+      if (!record || !(record->flags & AVEN_WORKSPACE_REPLACE_PINNED_URL) ||
+          !CanUseManagerPage(*record))
+        return false;
       operation = 10;
       break;
     case SpacesManagerAction::kToggleMute:

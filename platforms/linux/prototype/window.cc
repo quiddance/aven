@@ -4531,13 +4531,16 @@ class AvenWindow : public CefWindowDelegate,
                             {}},
                            nullptr);
         return true;
+      case CommandBarSubmissionKind::kNavigateNewTab:
       case CommandBarSubmissionKind::kNavigate: {
         const auto url = aven::ValidateHttpURL(submission.value);
         if (url.empty()) {
           RenderCommandRows();
           return true;
         }
-        const bool edit_current = store_.command_bar_edits_current_tab();
+        const bool edit_current =
+            submission.kind == CommandBarSubmissionKind::kNavigate &&
+            store_.command_bar_edits_current_tab();
         if (const auto* tab = CurrentTab();
             edit_current && tab &&
             !AllowWorkspaceNavigation(url, tab->profile_id,

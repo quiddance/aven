@@ -631,6 +631,26 @@ class SidebarSpaces {
   bool FolderCanInvoke(uint64_t session) const {
     return folder_preview_->CanInvoke(session);
   }
+  bool TabMenuOwnsPopup(const UIElement& child) const {
+    const auto menu = open_tab_menu_.get();
+    if (!child || !menu || !menu.IsOpen())
+      return false;
+    const auto contains = [&](auto&& self, const auto& items) -> bool {
+      for (const auto& item : items) {
+        for (DependencyObject node = item; node;
+             node =
+                 Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(node))
+          if (node == child)
+            return true;
+        const auto submenu = item.template try_as<MenuFlyoutSubItem>();
+        if (submenu && self(self, submenu.Items()))
+          return true;
+      }
+      return false;
+    };
+    return contains(contains, menu.Items());
+  }
+
   bool FolderOwnsPopup(const UIElement& child) const {
     return folder_preview_->OwnsPopup(child);
   }
@@ -690,12 +710,12 @@ class SidebarSpaces {
     return source && HasDragPointerCapture(source, drag_->pointer);
   }
 
-  using WebsiteProfileMenu = std::function<void(const MenuFlyout&,
-                                                const Button&,
-                                                const std::string&,
-                                                std::optional<size_t>)>;
-  void BindWebsiteProfileMenu(WebsiteProfileMenu menu) {
-    website_profile_menu_ = std::move(menu);
+  using TabActionsMenu = std::function<void(const MenuFlyout&,
+                                            const Button&,
+                                            const std::string&,
+                                            std::optional<size_t>)>;
+  void BindTabActionsMenu(TabActionsMenu menu) {
+    tab_actions_menu_ = std::move(menu);
   }
 
   void BindSpaceSettings(SpaceSettings menu) {
@@ -8297,8 +8317,9 @@ class SidebarSpaces {
             AddPinnedDuplicateItem(menu, pane.id, button);
           if (split_actions_.query)
             AddPinnedSplitItems(menu, pane.id, button, true);
-          if (website_profile_menu_ && !private_mode_ && !tabs_only_)
-            website_profile_menu_(menu, button, row.id, index);
+          TrackTabMenu(menu);
+          if (tab_actions_menu_ && !private_mode_ && !tabs_only_)
+            tab_actions_menu_(menu, button, row.id, index);
           if (resolve_selection_)
             AppendSelectionToggle(menu, pane.id, false);
           button.ContextFlyout(menu.Items().Size() ? menu : nullptr);
@@ -10034,6 +10055,14 @@ class SidebarSpaces {
         });
   }
 
+  void TrackTabMenu(const MenuFlyout& menu) {
+    menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
+                  current = make_weak(menu)](auto&&, auto&&) {
+      if (!life.expired())
+        open_tab_menu_ = current;
+    });
+  }
+
   void UpdatePinnedTabMenu(const Row& row,
                            RowControls& control,
                            uint64_t return_ticket) {
@@ -10113,8 +10142,9 @@ class SidebarSpaces {
       AddPinnedWindowItem(menu, row.id, control.button);
     if (split)
       AddPinnedSplitItems(menu, row.id, control.button, false);
-    if (website_profile_menu_ && !tabs_only_)
-      website_profile_menu_(menu, control.button, row.id, std::nullopt);
+    TrackTabMenu(menu);
+    if (tab_actions_menu_ && !tabs_only_)
+      tab_actions_menu_(menu, control.button, row.id, std::nullopt);
     if (pin)
       AddPinnedPinItem(menu, row, control.button);
     if (rename)
@@ -10276,7 +10306,8 @@ class SidebarSpaces {
   std::function<bool(const std::string&)> can_edit_pinned_space_;
   std::string manager_space_;
   ManagerMenu manager_menu_;
-  WebsiteProfileMenu website_profile_menu_;
+  weak_ref<MenuFlyout> open_tab_menu_;
+  TabActionsMenu tab_actions_menu_;
   std::function<bool(std::string_view)> manager_blocked_;
   std::function<bool(const std::string&, uint64_t, const wchar_t*)> manager_rename_;
   std::function<void(PinnedSidebarAction, std::string_view, uint64_t)> manager_action_;

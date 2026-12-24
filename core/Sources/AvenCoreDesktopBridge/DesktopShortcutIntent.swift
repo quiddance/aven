@@ -79,7 +79,15 @@ func desktopShortcutIntent(
         result.id = id.uuidString
     case .tabAction(let command, let id):
         result.kind = "tabAction"
-        if command == .copyMarkdown || command == .copyQuote {
+        if command == .muteTab || command == .replacePin {
+            guard hasLivePage, !commandBarOpen, library == -1,
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == id })
+            else { return nil }
+            if command == .replacePin {
+                guard !isPrivate, tab.canReplaceDesktopPinnedAddress else { return nil }
+                result.address = tab.url.absoluteString
+            }
+        } else if command == .copyMarkdown || command == .copyQuote {
             guard hasLivePage, !commandBarOpen, library == -1,
                 let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }),
                 isDesktopPage(tab.url), let link = command.pageLink(tab.url, title: tab.displayTitle)

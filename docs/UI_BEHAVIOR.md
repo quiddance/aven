@@ -198,6 +198,86 @@ On 23 December 2026, Save Page in a Windows 11 ARM64 guest hit Chromium 159’s 
 
 Implementation and verification, 23 December 2026. The owner requested recovery of Aven’s commits `3c305025`, `668dde66`, `097fe2b4` and the local Open File work on `0cf922cf`. The [shared formatter](../core/Sources/AvenCore/BrowserCommands.swift) preserves [macOS link formatting](../platforms/macos/Sources/AvenKit/AvenStore.swift). The [Windows shortcut scopes](../core/Sources/AvenCoreDesktopBridge/DesktopShortcuts.swift), [intents](../core/Sources/AvenCoreDesktopBridge/DesktopShortcutIntent.swift), [menu](../platforms/windows/WinUI/TitleBar.h) and [native dispatch](../platforms/windows/chromium/shortcut_native.h) reuse the current Windows Page Actions and clipboard ownership rules. [Swift shortcut tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopShortcutSettingsTests.swift), [picked-file tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopPickedFileTests.swift) and host fixtures for [owner changes and cancellation](../platforms/windows/Tests/page_commands_test.py), [clipboard results](../platforms/windows/Tests/shortcut_dispatch_test.py), [deferred page actions](../platforms/windows/Tests/page_certificate_test.py) and [history](../platforms/windows/Tests/desktop_history_test.py) passed. On Windows 11 ARM64 build 26300, the Chromium 159 candidate opened and cancelled Save As, then wrote a complete HTML page to a disposable folder. The saved page contained the expected article. Cancelling Open File kept the original tab. Ctrl+O opened a local filename with a Unicode character, spaces and a literal #. The selected file and document identity survived clean shutdown. Physical keyboard input, Narrator, live private output, the print dialog and share destinations remain unverified.
 
+### Windows tab and pin menus — 24 December 2026
+
+Right-click a row or use the context-menu key while the row has focus. The
+regular sidebar and Spaces Manager address that tab, pin, Essential or split
+pane without switching to it. The menu keeps the selected row's fill steady
+and leaves the page visible behind it. Dismiss with Escape. Changing the Space,
+locking it or changing the addressed row invalidates outstanding commands.
+Existing placement, transfer, Website Profile, duplicate and split actions
+keep their own destination and profile checks.
+
+**Copy Link** and **Share…** use the row's current HTTP(S) address, excluding
+pending navigation, local files, internal pages and credentials. Share passes
+that address and title to Windows when its share sheet is available. The same
+32,768 UTF-16 unit limit per field applies as in Page Actions. A failed launch
+shows a toast from either the sidebar or Spaces Manager. Canceling does not change the
+tab. If the live address changes or starts navigating before dispatch, Windows
+rejects the stale copy, share or replacement. **Change Icon…** uses the existing preset and emoji
+picker. Save applies the draft, Cancel discards it and **Use Website Icon**
+clears the override on Save. A folder name, saved URL or tab icon draft
+survives unrelated workspace updates. Changing the edited value elsewhere,
+removing the target or losing edit access closes the stale form.
+When a row dialog closes, Windows reapplies the current page layout after
+the popup leaves. Editing an inactive pin keeps the selected tab's live
+document and unsaved text. A newer dialog retains control of input.
+A sleeping split pane or one owned by another
+window still shows its custom icon. Named icons from a shared workspace also
+render in the Mac tab row. Inline Rename accepts Enter, restores on Escape and
+returns focus to the row. In either location, text editing stays available and
+the inline field gets Escape before browser or Library dismissal. Browser
+close-tab shortcuts wait until renaming ends. The separate playback, preview and pin-return
+controls retain their spoken labels. Compact close controls fade over 140 ms
+and switch immediately when Windows animations are disabled.
+
+**Mute** and **Unmute** apply even to silent or sleeping regular tabs. Muting
+does not load a page. Live media, page actions and optional keyboard shortcuts
+share the saved state. Reopening an archived tab or replacing a split pane
+after a profile change applies the latest saved mute state before playback.
+Private audio stays with its live page. The regular workspace menu and saved
+pin edits are unavailable in private windows.
+
+**Edit Pinned Page → Edit…** changes the saved web address and leaves the
+current page in place. Invalid input stays in the dialog. Locking the Space
+or withdrawing the edited row closes the URL or icon editor and discards
+its draft, including for inactive Manager columns. **Replace Pinned URL
+with Current** takes the current address and page title, preserving a custom
+name, and is disabled for an unchanged or pending destination. Managed live
+items have no address editor. An away pin keeps its separate return control.
+**Reset to Original URL** on an Essential selects it and returns directly to
+the saved address. The command is disabled at home, for an unavailable
+destination or when another window owns the tab. A live page can decline
+navigation through its unsaved-work prompt. Closing a loaded pin unloads its
+page. Closing an unloaded pin removes and archives the pin.
+
+Ctrl+L still selects the current Essential address. Enter on a web destination
+or search opens an ordinary tab. Website routing uses the Space profile
+for that new tab even if the Essential runs in another profile. A child
+window still refuses unsupported redirects. Choosing an open-tab result still switches tabs. Escape, provider completion,
+and explicit split submission keep their existing behavior. Once the bar
+closes, the first selection of the original Essential returns to its live
+document and draft even when the new page finished loading during dismissal.
+The single-page CEF prototype child directs users to the main window for
+a new tab and keeps the original Essential open.
+
+Behavioral sources are [QUI-23](https://linear.app/quiddance/issue/QUI-23),
+Aven's [Mac tab menus](../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and [navigation policy](../core/Sources/AvenCore/CommandBarSession.swift).
+Implementation uses Aven revisions `b1bce1c8`, `dee6414b`, `63ac4b56`,
+`7722c76c`, `f2765a07`, `418a5fb8` and `1e285540` reconciled with
+`16980b1c` in [SidebarSpaces](../platforms/windows/WinUI/SidebarSpaces.h),
+[SpacesManager](../platforms/windows/WinUI/SpacesManager.h),
+[Windows commands](../platforms/windows/chromium/spaces_manager_native.h)
+and the [shared bridge](../core/Sources/AvenCoreDesktopBridge/DesktopSpacesManager.swift).
+Verification uses synthetic workspaces in `SpacesManagerTests`,
+`DesktopCommandRankingTests`, `DesktopShortcutSettingsTests` and
+`UIWorkflowTests`, plus host peers in `shortcut_dispatch_test.py`,
+`local_form_test.py`, `tab_row_actions_test.py`, `archive_mute_test.py`,
+`profile_split_owner_test.py` and `playback_native_test.py`. These checks do not
+exercise physical input, Narrator, the Windows share sheet or a live
+unsaved-work prompt.
+
 ### Windows Reload from a sidebar tab — 23 December 2026
 
 With keyboard focus on a sidebar tab or split-pane button, press **Ctrl+R** to reload the selected page in that window. Moving focus to a different row leaves the selection and the reload target unchanged. A secondary regular window uses its own selected pane. Private windows use their own private page. **Settings → Shortcuts** can replace or disable Reload. Holding the shortcut down triggers it once. The shortcut keeps focus in place and uses the existing page loading indicator, accessible status and reduced-motion behavior. The toolbar still offers Stop while loading. There is no new toast, sidebar movement or animation.
@@ -666,7 +746,8 @@ layout, accessibility, motion and reduced-motion behavior is unchanged.
 The shared decisions live in `CommandBarSession.navigationTab` and
 `BrowserPreferences.linkPresentation`; macOS supplies Essential identity through
 AvenStore/SettingsStore and uses the existing GlanceCoordinator adoption path.
-Other clients retain their current behavior until they supply that identity.
+Desktop command bars also supply Essential identity for ordinary navigation.
+The Essential-specific Quick View link rule above remains Mac-only.
 Provenance: the explicit user request and Aven's own navigation, command bar and
 Quick View sources, reviewed 7 December 2026; no external application research
 or assets. `EssentialNavigationTests`, `EssentialAddressTests` and

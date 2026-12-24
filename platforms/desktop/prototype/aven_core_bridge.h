@@ -174,11 +174,15 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
+  AVEN_WORKSPACE_MUTED = 1u << 8,
+  AVEN_WORKSPACE_EDIT_PINNED_URL = 1u << 9,
+  AVEN_WORKSPACE_REPLACE_PINNED_URL = 1u << 10,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
   AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
   // Only folder detail and Spaces Manager header rows.
   AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
+  AVEN_WORKSPACE_EXPORT_LINK = 1u << 15,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -2080,6 +2084,7 @@ enum AvenCoreCommandBarSubmission {
   // Value 4 is reserved by AVEN_PROFILE_COMMAND_NEW_DOCUMENT.
   AVEN_COMMAND_RUN_ACTION = 5,
   AVEN_COMMAND_BROWSE_ACTIONS,
+  AVEN_COMMAND_NAVIGATE_NEW_TAB,
 };
 
 // Optional on Windows. Legacy and dedicated split sessions retain the old

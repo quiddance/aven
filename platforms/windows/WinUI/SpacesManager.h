@@ -172,12 +172,38 @@ class SpacesManager {
   void NewSpace(const std::string& space) {
     CreateForm(SpacesManagerAction::kCreateSpace, space);
   }
-  void AppendWebsiteProfile(const MenuFlyout& menu,
-                            const FrameworkElement& source,
-                            const std::string& id,
-                            std::optional<size_t> pane,
-                            const std::string& column = {},
-                            std::function<bool()> sidebar_current = {}) {
+  void AppendTabActions(const MenuFlyout& menu,
+                        const FrameworkElement& source,
+                        const std::string& id,
+                        std::optional<size_t> pane,
+                        const std::string& column = {},
+                        std::function<bool()> sidebar_current = {}) {
+    // Keep the action controls stable while the menu is attached to a
+    // reusable sidebar button. Each opening supplies a new ticketed handler.
+    using Action = SpacesManagerAction;
+    auto invoke = std::make_shared<std::function<void(Action)>>();
+    const auto command = [&](const wchar_t* label, Action action) {
+      return MenuItem(label, true, [invoke, action] {
+        const auto callback = *invoke;
+        if (callback)
+          callback(action);
+      });
+    };
+    const auto copy = command(L"Copy Link", Action::kCopyLink);
+    const auto share = command(L"Share…", Action::kShare);
+    const auto icon = command(L"Change Icon…", Action::kChangeTabIcon);
+    const auto mute = command(L"Mute", Action::kToggleMute);
+    const auto reset =
+        command(L"Reset to Original URL", Action::kReturnPinnedURL);
+    MenuFlyoutSubItem pinned;
+    pinned.Text(L"Edit Pinned Page");
+    const auto replace =
+        command(L"Replace Pinned URL with Current", Action::kReplacePinnedURL);
+    pinned.Items().Append(replace);
+    pinned.Items().Append(command(L"Edit…", Action::kEditPinnedURL));
+    for (const auto& item : {copy, share, icon, mute, reset})
+      menu.Items().Append(item);
+    menu.Items().Append(pinned);
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Website Profile");
     profiles.Visibility(Visibility::Collapsed);
@@ -207,9 +233,14 @@ class SpacesManager {
     // pane's real tab ID on opening, then require its exact revision on click.
     menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
                   anchor = make_weak(source), flyout = make_weak(menu),
-                  profiles, move, id, pane, column, choice,
+                  profiles, move, id, pane, column, choice, invoke, copy, share,
+                  icon, mute, reset, pinned, replace,
                   sidebar_current](auto&&, auto&&) {
       ++choice->opening;
+      *invoke = {};
+      for (const auto& item : {copy, share, icon, mute, reset})
+        item.Visibility(Visibility::Collapsed);
+      pinned.Visibility(Visibility::Collapsed);
       choice->commit = {};
       profiles.Visibility(Visibility::Collapsed);
       profiles.Items().Clear();
@@ -248,7 +279,24 @@ class SpacesManager {
             dialog_ || !menu || !source || source.ContextFlyout() != menu ||
             opening != choice->opening)
           return;
-        const auto send = [this, space, target, action, destination, ticket] {
+        const auto send = [this, space, target, action, destination, ticket,
+                           sidebar] {
+          if (action == Action::kEditPinnedURL ||
+              action == Action::kChangeTabIcon) {
+            const auto column = entries_.find(space);
+            if (column == entries_.end() || column->second->locked)
+              return;
+            const auto& rows = column->second->rows;
+            const auto row = std::ranges::find(rows, target, &Row::id);
+            if (row == rows.end() || row->ticket != ticket ||
+                !Allowed(*row, action))
+              return;
+            if (action == Action::kChangeTabIcon)
+              IconForm(space, target, false, sidebar);
+            else
+              TextForm(space, target, action, L"Edit Pinned Page", sidebar);
+            return;
+          }
           if (action == SpacesManagerAction::kMoveTab && destination.empty()) {
             CreateForm(SpacesManagerAction::kCreateSpace, space, target,
                        ticket);
@@ -280,6 +328,29 @@ class SpacesManager {
         // Retire this verified menu so Closed can dispatch the choice once.
         menu.Hide();
       };
+      // Manager sends the actual pane ID (including the anchor pane).
+      // Only a bare sidebar split wrapper lacks an individual target.
+      if (pane || !column.empty() || row->kind != SidebarRowKind::kSplit) {
+        *invoke = [choose](Action action) { choose(action, {}); };
+        if (Allowed(*row, Action::kCopyLink))
+          copy.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kShare))
+          share.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kChangeTabIcon))
+          icon.Visibility(Visibility::Visible);
+        if (Allowed(*row, Action::kToggleMute)) {
+          mute.Text(row->muted ? L"Unmute" : L"Mute");
+          mute.Visibility(Visibility::Visible);
+        }
+        if (row->kind == SidebarRowKind::kEssential) {
+          reset.IsEnabled(Allowed(*row, Action::kReturnPinnedURL));
+          reset.Visibility(Visibility::Visible);
+        }
+        if (Allowed(*row, Action::kEditPinnedURL)) {
+          replace.IsEnabled(Allowed(*row, Action::kReplacePinnedURL));
+          pinned.Visibility(Visibility::Visible);
+        }
+      }
       if (Allowed(*row, SpacesManagerAction::kMoveTab)) {
         const auto source_id = row->id;
         const auto ticket = row->ticket;
@@ -348,6 +419,13 @@ class SpacesManager {
           return editor;
     }
     return nullptr;
+  }
+
+  bool InlineTabRenameActive() const {
+    for (const auto& [id, column] : entries_)
+      if (!column->locked && column->sidebar->InlineTabRenameActive())
+        return true;
+    return false;
   }
 
   bool EditorComposing() const {
@@ -568,6 +646,27 @@ class SpacesManager {
               const wchar_t* status) {
     if (!lifetime_ || !bound())
       return false;
+    if (dialog_ && row_form_ && !RowFormCurrent(*row_form_, columns)) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto generation = form_generation_;
+      const auto dialog = dialog_;
+      const auto body = form_body_.get();
+      // Row edits are synchronous. There is no authentication request to
+      // cancel. Invalidate the callbacks before hiding or clearing controls.
+      active_request_ = 0;
+      ResetFormState();
+      if (body) {
+        body.Visibility(Visibility::Collapsed);
+        if (const auto input = body.try_as<TextBox>())
+          input.Text(L"");
+      }
+      if (life.expired() || !bound() || generation != form_generation_)
+        return false;
+      if (dialog_ == dialog)
+        dialog.Hide();
+      if (life.expired() || !bound() || generation != form_generation_)
+        return false;
+    }
     // A ticket change invalidates the entire drag, including folders that
     // were under the pointer before another window changed the destination.
     if (drag_ && (protection.busy || !DragSnapshotCurrent(columns))) {
@@ -1548,7 +1647,7 @@ class SpacesManager {
       append(L"Unsplit Tabs", SpacesManagerAction::kDissolveSplit);
       append(L"Close Split View", SpacesManagerAction::kCloseSplit);
       if (source && source.try_as<Button>())
-        AppendWebsiteProfile(menu, source, id, std::nullopt, space);
+        AppendTabActions(menu, source, id, std::nullopt, space);
       return menu;
     }
     if (row.kind == SidebarRowKind::kFolder) {
@@ -1562,11 +1661,6 @@ class SpacesManager {
       append(L"Remove Folder, Keep Pins", SpacesManagerAction::kRemoveFolder);
       return menu;
     }
-    append(L"Copy Link", SpacesManagerAction::kCopyLink);
-    append(L"Share…", SpacesManagerAction::kShare);
-    menu.Items().Append(MenuFlyoutSeparator());
-    append(L"Change Icon…", SpacesManagerAction::kChangeTabIcon,
-           [this, space, id] { IconForm(space, id, false); });
     const auto rename_chosen = std::make_shared<bool>(false);
     append(L"Rename…", SpacesManagerAction::kRenameTab,
            [rename_chosen] { *rename_chosen = true; });
@@ -1588,30 +1682,12 @@ class SpacesManager {
               id, sidebar.controls_[current - sidebar.last_.begin()].button);
       });
     });
-    append(row.muted ? L"Unmute" : L"Mute", SpacesManagerAction::kToggleMute);
-    if (row.pinned) {
-      MenuFlyoutSubItem pinned;
-      pinned.Text(L"Edit Pinned Page");
-      pinned.Items().Append(
-          make_item(L"Replace Pinned URL with Current",
-                    Allowed(row, SpacesManagerAction::kReplacePinnedURL),
-                    [this, space, id] {
-                      Send(space, SpacesManagerAction::kReplacePinnedURL, id);
-                    }));
-      pinned.Items().Append(
-          make_item(L"Edit…", Allowed(row, SpacesManagerAction::kEditPinnedURL),
-                    [this, space, id] {
-                      TextForm(space, id, SpacesManagerAction::kEditPinnedURL,
-                               L"Edit Pinned Page");
-                    }));
-      menu.Items().Append(pinned);
-    }
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"Open in Split View", SpacesManagerAction::kOpenSplit);
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
-    AppendWebsiteProfile(menu, source, id, std::nullopt, space);
+    AppendTabActions(menu, source, id, std::nullopt, space);
     menu.Items().Append(MenuFlyoutSeparator());
     append(row.pinned ? L"Remove Pin" : L"Pin",
            row.pinned ? SpacesManagerAction::kUnpinTab
@@ -1635,29 +1711,115 @@ class SpacesManager {
     editor_->Open(anchor ? anchor : column.edit);
   }
 
+  // A dialog is hosted independently of its sidebar or Manager column.
+  // Retire its contents when the addressed row is no longer published.
+  struct RowFormTarget {
+    std::string space, id, profile;
+    SpacesManagerAction action;
+    bool sidebar;
+    SidebarRowKind kind;
+    std::wstring original;
+    uint64_t ticket;
+  };
+
+  static bool RowFormCurrent(RowFormTarget& target,
+                             std::span<const SpacesManagerColumn> columns) {
+    for (const auto& column : columns) {
+      if (!column.id || target.space != column.id)
+        continue;
+      if (column.locked || (target.sidebar && !column.selected) || !column.rows)
+        return false;
+      for (size_t index = 0; index < column.row_count; ++index) {
+        const auto& row = column.rows[index];
+        if (!row.display.id || target.id != row.display.id)
+          continue;
+        if (!row.ticket || !row.display.profile_id ||
+            target.profile != row.display.profile_id ||
+            target.kind != row.display.kind ||
+            !(row.capabilities & SpacesManagerCapability(target.action)))
+          return false;
+        const wchar_t* value = row.display.title;
+        if (target.action == SpacesManagerAction::kEditPinnedURL)
+          value = row.pinned_url && *row.pinned_url ? row.pinned_url : row.url;
+        else if (target.action == SpacesManagerAction::kChangeTabIcon)
+          value = row.display.icon;
+        if (target.original != (value ? value : L""))
+          return false;
+        // Unrelated workspace changes also rotate all row tickets. Advance
+        // only while the authorized field still has its original value.
+        target.ticket = row.ticket;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool SubmitRowForm(std::wstring_view value) {
+    if (!row_form_ || !row_form_->ticket)
+      return false;
+    const auto target = *row_form_;
+    return Send(target.space, target.action, target.id, {}, value, {},
+                SpacesManagerProtectionMethod::kNone, target.ticket);
+  }
+
   void TextForm(const std::string& space,
                 const std::string& id,
                 SpacesManagerAction action,
-                const wchar_t* title) {
-    form_space_ = space;
+                const wchar_t* title,
+                bool sidebar = false) {
     const auto column = entries_.find(space);
     if (dialog_ || column == entries_.end())
       return;
     const auto row = std::ranges::find(column->second->rows, id, &Row::id);
     if (row == column->second->rows.end())
       return;
+    form_space_ = space;
     TextBox input;
-    Name(input, action == SpacesManagerAction::kEditPinnedURL ? L"Name or URL"
-                                                              : L"Name");
-    input.Text(action == SpacesManagerAction::kEditPinnedURL ? row->pinned_url
-                                                             : row->title);
-    ShowForm(title, input, L"Save", [this, space, id, action, input] {
-      const auto text = input.Text();
-      return Send(space, action, id, {}, {text.c_str(), text.size()});
-    });
+    const bool pin = action == SpacesManagerAction::kEditPinnedURL;
+    const auto& original =
+        pin ? (row->pinned_url.empty() ? row->url : row->pinned_url)
+            : row->title;
+    RowFormTarget target{space,   id,        row->profile_id, action,
+                         sidebar, row->kind, original,        row->ticket};
+    Name(input, pin ? L"Saved URL" : L"Name");
+    input.Text(original);
+    if (pin)
+      input.Header(box_value(L"Saved URL"));
+    ShowForm(
+        title, input, L"Save",
+        [this, input] {
+          const auto text = input.Text();
+          return SubmitRowForm({text.c_str(), text.size()});
+        },
+        std::move(target));
   }
 
-  void IconForm(const std::string& space, const std::string& id, bool folder) {
+  void IconForm(const std::string& space,
+                const std::string& id,
+                bool folder,
+                bool sidebar = false) {
+    if (!folder) {
+      const auto column = entries_.find(space);
+      if (dialog_ || column == entries_.end())
+        return;
+      const auto& rows = column->second->rows;
+      const auto row = std::ranges::find(rows, id, &Row::id);
+      if (row == rows.end())
+        return;
+      form_space_ = space;
+      auto picker = IconPicker::Create(row->icon, L"Use Website Icon");
+      ShowForm(
+          L"Change Icon", picker->view, L"Save",
+          [this, picker] {
+            const auto text = picker->Value();
+            return SubmitRowForm({text.c_str(), text.size()});
+          },
+          RowFormTarget{space, id, row->profile_id,
+                        SpacesManagerAction::kChangeTabIcon, sidebar, row->kind,
+                        row->icon, row->ticket});
+      return;
+    }
     static constexpr const wchar_t* icons[] = {
         L"📁", L"💻", L"🛠️",  L"📚", L"🌿", L"🏠", L"💼", L"🎨", L"🎮",
         L"🎵", L"⭐️", L"🔖", L"🧪", L"💬", L"📰", L"✈️",  L"🍿", L"🛒"};
@@ -1689,18 +1851,10 @@ class SpacesManager {
     }
     form.Children().Append(grid);
     form.Children().Append(input);
-    if (!folder) {
-      auto reset = style_.MakeButton(L"Use Website Icon");
-      reset.Content(box_value(L"Use Website Icon"));
-      reset.Click([input](auto&&, auto&&) { input.Text(L""); });
-      form.Children().Append(reset);
-    }
-    ShowForm(L"Change Icon", form, L"Save", [this, space, id, folder, input] {
+    ShowForm(L"Change Icon", form, L"Save", [this, space, id, input] {
       const auto text = input.Text();
-      return Send(space,
-                  folder ? SpacesManagerAction::kChangeFolderIcon
-                         : SpacesManagerAction::kChangeTabIcon,
-                  id, {}, {text.c_str(), text.size()});
+      return Send(space, SpacesManagerAction::kChangeFolderIcon, id, {},
+                  {text.c_str(), text.size()});
     });
   }
 
@@ -1728,14 +1882,33 @@ class SpacesManager {
     resize(resize, dialog_);
   }
 
+  // A workspace update can hide the native viewport while the modal still
+  // owns input. Reapply normal presentation checks after its popup leaves.
+  void QueueFormLayout(uint64_t generation) {
+    if (!editor_layout_ || !bound())
+      return;
+    root_.DispatcherQueue().TryEnqueue(
+        Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+        [this, generation, life = std::weak_ptr<int>(lifetime_),
+         binding = std::weak_ptr<int>(menu_binding_)] {
+          if (life.expired() || binding.expired() || !bound() || dialog_ ||
+              generation != form_generation_)
+            return;
+          if (const auto layout = editor_layout_)
+            layout();
+        });
+  }
+
   void ShowForm(const wchar_t* title,
                 const FrameworkElement& body,
                 const wchar_t* primary,
-                std::function<bool()> submit) {
+                std::function<bool()> submit,
+                std::optional<RowFormTarget> target = std::nullopt) {
     const auto xaml =
         root_.XamlRoot() ? root_.XamlRoot() : locked_root_.XamlRoot();
     if (dialog_ || !xaml)
       return;
+    row_form_ = std::move(target);
     dialog_ = ContentDialog();
     dialog_.XamlRoot(xaml);
     SetFormWidth(350);
@@ -1830,14 +2003,17 @@ class SpacesManager {
           }
         });
     dialog_.Closed(
-        [this, life, request, dialog = make_weak(dialog_)](auto&&, auto&&) {
-          if (life.expired() || request != form_generation_ ||
-              dialog.get() != dialog_)
+        [this, life, request, dialog = make_weak(dialog_),
+         binding = std::weak_ptr<int>(menu_binding_)](auto&&, auto&&) {
+          if (life.expired() || binding.expired() ||
+              request != form_generation_ || dialog.get() != dialog_)
             return;
           ResetFormState();
-          if (!life.expired() && request == form_generation_ &&
-              dialog.get() == dialog_)
-            dialog_ = nullptr;
+          if (life.expired() || binding.expired() ||
+              request != form_generation_ || dialog.get() != dialog_)
+            return;
+          dialog_ = nullptr;
+          QueueFormLayout(request);
         });
     dialog_.ShowAsync();
   }
@@ -3323,6 +3499,7 @@ class SpacesManager {
   }
 
   void ResetFormState() {
+    row_form_.reset();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto request = std::exchange(active_request_, 0);
     const auto space = std::exchange(form_space_, {});
@@ -3675,6 +3852,7 @@ class SpacesManager {
        form_inputs_blocked_ = false;
   bool lock_storage_sealing_ = false;
   std::string form_space_;
+  std::optional<RowFormTarget> row_form_;
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;

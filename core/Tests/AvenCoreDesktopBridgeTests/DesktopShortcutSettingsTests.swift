@@ -201,6 +201,66 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testTabActionsSupportCustomBindingsOnlyInEligibleWindows() throws {
+        try withWorkspace { owner, _ in
+            for (command, key) in [(BrowserCommand.muteTab, "k"), (.replacePin, "y")] {
+                let binding = ShortcutBinding(key, modifiers: control | (1 << 19))
+                XCTAssertEqual(
+                    edit(
+                        owner, token: try catalog(owner).token, command: command,
+                        key: key, modifiers: binding.modifiers), 0)
+                for scope in DesktopShortcutScope.allCases {
+                    let allowed = scope == .regular || (scope == .privateWindow && command == .muteTab)
+                    XCTAssertEqual(scope.accepts(command), allowed)
+                    XCTAssertEqual(desktopWindowsShortcuts(nil, scope: scope)[command], [])
+                    let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                    XCTAssertEqual(desktopWindowsShortcuts(overrides, scope: scope)[command], allowed ? [binding] : [])
+                }
+                XCTAssertEqual(edit(owner, token: try catalog(owner).token, action: 1, command: command), 0)
+                let disabled = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                XCTAssertEqual(desktopWindowsShortcuts(disabled, scope: .regular)[command], [])
+            }
+        }
+    }
+
+    func testTabActionsRequireAnEligibleLiveSelection() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/current?q=1#part"))
+        var tab = AvenTab(url: url, title: "Current")
+        var workspace = Workspace()
+        workspace.spaces[0].selectedTabID = tab.id
+        func intent(
+            _ command: BrowserCommand, flags: Int32 = 16, library: Int32 = -1,
+            isPrivate: Bool = false, selected: UUID? = nil
+        ) throws -> [String: Any]? {
+            workspace.spaces[0].tabs = [tab]
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: command.rawValue, selected: (selected ?? tab.id).uuidString,
+                    flags: flags, library: library, isPrivate: isPrivate)
+            else { return nil }
+            defer { text.deallocate() }
+            return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+        }
+        XCTAssertNil(try intent(.replacePin))
+        XCTAssertEqual(try intent(.muteTab, isPrivate: true)?["kind"] as? String, "tabAction")
+        tab.pinned = true
+        tab.pinnedURL = url
+        XCTAssertNil(try intent(.replacePin))
+        tab.pinnedURL = URL(string: "https://example.test/home")
+        XCTAssertNil(try intent(.replacePin, isPrivate: true))
+        for command in [BrowserCommand.muteTab, .replacePin] {
+            XCTAssertEqual(try intent(command)?["id"] as? String, tab.id.uuidString)
+            XCTAssertNil(try intent(command, flags: 0))
+            XCTAssertNil(try intent(command, flags: 17))
+            XCTAssertNil(try intent(command, library: 0))
+            XCTAssertNil(try intent(command, selected: UUID()))
+        }
+        tab.essential = true
+        XCTAssertEqual(try intent(.replacePin)?["address"] as? String, url.absoluteString)
+        tab.pendingWebNavigation = true
+        XCTAssertNil(try intent(.replacePin))
+    }
+
     func testSharePageUsesTheSelectedLiveTabAndAssignedBinding() throws {
         let binding = ShortcutBinding("k", modifiers: control)
         try withWorkspace { owner, _ in

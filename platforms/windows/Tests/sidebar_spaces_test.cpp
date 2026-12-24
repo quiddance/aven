@@ -10435,7 +10435,7 @@ struct SidebarSpacesTest {
       MenuFlyoutItem sibling;
       sibling.Text(L"Duplicate");
       menu.Items().Append(sibling);
-      manager.AppendWebsiteProfile(menu, button, first.id, pane);
+      manager.AppendTabActions(menu, button, first.id, pane);
       button.ContextFlyout(menu);
     };
     const auto verify = [&](std::optional<bool> assigned,
@@ -10443,8 +10443,17 @@ struct SidebarSpacesTest {
       const auto menu = button.ContextFlyout().as<MenuFlyout>();
       menu.ShowAt(button);
       PumpUntil([&] { return menu.IsOpen(); });
-      const auto profiles = menu.Items().GetAt(1).as<MenuFlyoutSubItem>();
-      const auto move = menu.Items().GetAt(2).as<MenuFlyoutSubItem>();
+      const auto submenu = [&](const wchar_t* title) {
+        for (const auto& entry : menu.Items()) {
+          const auto item = entry.try_as<MenuFlyoutSubItem>();
+          if (item && item.Text() == title)
+            return item;
+        }
+        return MenuFlyoutSubItem{nullptr};
+      };
+      const auto profiles = submenu(L"Website Profile");
+      const auto move = submenu(L"Move to");
+      Check(profiles && move, "Missing profile or move submenu");
       const bool movable = !first.panes.empty();
       Check(move.Text() == L"Move to" &&
                 move.Visibility() ==

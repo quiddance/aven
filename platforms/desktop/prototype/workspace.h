@@ -228,6 +228,7 @@ enum class CommandBarSubmissionKind {
   kNone = AVEN_COMMAND_NONE,
   kProvider = AVEN_COMMAND_USE_PROVIDER,
   kNavigate = AVEN_COMMAND_NAVIGATE,
+  kNavigateNewTab = AVEN_COMMAND_NAVIGATE_NEW_TAB,
   kSelectTab = AVEN_COMMAND_SELECT_TAB,
 };
 

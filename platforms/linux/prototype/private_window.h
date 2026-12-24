@@ -657,6 +657,7 @@ class PrivateBrowserWindow final : public CefWindowDelegate,
         if (!provider_only && result.value == tab_id_)
           DismissCommand();
         return !provider_only;
+      case desktop::CommandBarSubmissionKind::kNavigateNewTab:
       case desktop::CommandBarSubmissionKind::kNavigate: {
         if (provider_only)
           return false;

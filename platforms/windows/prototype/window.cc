@@ -4741,12 +4741,14 @@ class BrowserShell : public CefClient,
           return CommandResult::kNone;
         RestoreSelection(false);
         return CommandResult::kDismiss;
+      case CommandBarSubmissionKind::kNavigateNewTab:
       case CommandBarSubmissionKind::kNavigate: {
         const auto url = aven::ValidateHttpURL(submission.value);
         if (url.empty())
           return CommandResult::kNone;
         const auto page = Current();
-        if (!store_.command_bar_edits_current_tab() || !page) {
+        if (submission.kind == CommandBarSubmissionKind::kNavigateNewTab ||
+            !store_.command_bar_edits_current_tab() || !page) {
           if (!AddWorkspaceTab(url))
             return CommandResult::kNone;
           RestoreSelection(false);

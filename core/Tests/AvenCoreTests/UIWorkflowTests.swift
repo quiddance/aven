@@ -3,6 +3,42 @@ import Foundation
 import XCTest
 
 final class UIWorkflowTests: XCTestCase {
+    func testReplacingPinnedAddressSavesTheCurrentPageTitle() throws {
+        var workspace = Workspace()
+        let home = try XCTUnwrap(URL(string: "https://example.test/original"))
+        let current = try XCTUnwrap(URL(string: "https://example.test/next?q=1#part"))
+        var pin = AvenTab(url: home, title: "Original page", pinned: true)
+        pin.url = current
+        pin.title = "Current page"
+        workspace.spaces[0].tabs = [pin]
+        XCTAssertEqual(pin.displayTitle, "Current page")
+        XCTAssertTrue(workspace.editPinnedURL(pin.id, address: current.absoluteString))
+        let restored = try WorkspaceSnapshot.decode(
+            WorkspaceSnapshot.encode(workspace, includeSessionHistory: true)
+        ).workspace
+        var expected = pin
+        expected.pinnedURL = current
+        expected.pinnedTitle = "Current page"
+        XCTAssertEqual(restored.spaces[0].tabs, [expected])
+        XCTAssertEqual(restored.spaces[0].tabs.first?.displayTitle, "Current page")
+    }
+
+    func testReplacingEssentialKeepsCustomNameSeparateFromPageTitle() throws {
+        var workspace = Workspace()
+        let home = try XCTUnwrap(URL(string: "https://example.test/first"))
+        var pin = AvenTab(url: home, title: "Original page", pinned: true)
+        pin.essential = true
+        pin.customTitle = "My shortcut"
+        pin.url = try XCTUnwrap(URL(string: "https://example.test/second"))
+        pin.title = "New page"
+        workspace.spaces[0].tabs = [pin]
+        XCTAssertTrue(workspace.editPinnedURL(pin.id, address: pin.url.absoluteString))
+        let result = try XCTUnwrap(workspace.spaces[0].tabs.first)
+        XCTAssertEqual(result.pinnedTitle, "New page")
+        XCTAssertEqual(result.displayTitle, "My shortcut")
+        XCTAssertEqual(result.customTitle, pin.customTitle)
+    }
+
     func testEssentialRenamePreservesPlacementProfileNavigationAndSelection() throws {
         var workspace = Workspace()
         let profile = try XCTUnwrap(workspace.profiles.first?.id)

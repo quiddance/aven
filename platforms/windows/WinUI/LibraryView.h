@@ -98,7 +98,7 @@ class LibraryView {
     KeyboardAccelerator escape;
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
-      if (!open() || composing() || FolderEditor())
+      if (!open() || composing() || FolderEditor() || InlineTabRenameActive())
         return;
       args.Handled(true);
       Dismiss();
@@ -283,12 +283,12 @@ class LibraryView {
             CancelReturn();
         })),
         true);
-    root_.PreviewKeyDown(
-        [this, life](auto&&, const Input::KeyRoutedEventArgs& args) {
-          if (!life.expired() && !FolderEditor() && CancelReturn() &&
-              args.Key() == Windows::System::VirtualKey::Escape)
-            args.Handled(true);
-        });
+    root_.PreviewKeyDown([this, life](auto&&,
+                                      const Input::KeyRoutedEventArgs& args) {
+      if (!life.expired() && !FolderEditor() && !InlineTabRenameActive() &&
+          CancelReturn() && args.Key() == Windows::System::VirtualKey::Escape)
+        args.Handled(true);
+    });
   }
 
   bool CancelReturn(bool animate = false, bool interrupted = true) {
@@ -373,16 +373,20 @@ class LibraryView {
                ? spaces_manager_.FolderEditor()
                : nullptr;
   }
+  bool InlineTabRenameActive() const {
+    return open() && section_ == LibrarySection::kSpaces &&
+           spaces_manager_.InlineTabRenameActive();
+  }
   bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
-  void AppendWebsiteProfile(const MenuFlyout& menu,
-                            const Button& anchor,
-                            const std::string& id,
-                            std::optional<size_t> pane,
-                            std::function<bool()> current) {
-    spaces_manager_.AppendWebsiteProfile(menu, anchor, id, pane, {},
-                                         std::move(current));
+  void AppendTabActions(const MenuFlyout& menu,
+                        const Button& anchor,
+                        const std::string& id,
+                        std::optional<size_t> pane,
+                        std::function<bool()> current) {
+    spaces_manager_.AppendTabActions(menu, anchor, id, pane, {},
+                                     std::move(current));
   }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,

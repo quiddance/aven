@@ -36,6 +36,169 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
     }
 
+    func testTabIconEditsOneBackgroundTabAndRejectsStaleOrInvalidChanges() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func save(_ text: String, at revision: UInt64? = nil) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision ?? owner.revision,
+                    rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .tabIcon, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let initial = owner.revision
+            try save("leaf.fill")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first?.icon, "leaf.fill")
+            XCTAssertThrowsError(try save("not.a.preset"))
+            try save("👩🏽‍💻")
+            var expected = tab
+            expected.icon = "👩🏽‍💻"
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            XCTAssertThrowsError(try save("A", at: initial))
+            XCTAssertThrowsError(try save("AB"))
+            XCTAssertThrowsError(try save(" "))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try save("")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, tab)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
+    func testUnloadedEssentialReturnsDirectlyFromAnotherSpace() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            var tile = space.tabs[0]
+            let home = try XCTUnwrap(URL(string: "https://home.example.test/saved?test=1#top"))
+            tile.pinned = true
+            tile.essential = true
+            tile.pinnedURL = home
+            tile.pinnedTitle = "Original"
+            try owner.mutate { workspace in workspace.spaces[1].tabs[0] = tile }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertNil(desktopPinnedReturnURL(in: before, spaceID: space.id, tabID: tile.id))
+
+            func reset(_ address: String, to destination: String, in target: UUID) throws {
+                try owner.returnUnloadedPin(
+                    in: nil, expectedSpace: target, tab: tile.id, expectedURL: address,
+                    expectedDestination: destination, profile: space.profileID)
+            }
+            let away = tile.url.absoluteString
+            XCTAssertThrowsError(try reset(away, to: home.absoluteString, in: original.spaces[0].id))
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+            XCTAssertThrowsError(try reset(away, to: away, in: space.id))
+            XCTAssertEqual(owner.rawSnapshot, before)
+
+            try reset(away, to: home.absoluteString, in: space.id)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.selectedSpaceID, space.id)
+            XCTAssertEqual(after.spaces[1].selectedTabID, tile.id)
+            tile.url = home
+            tile.title = "Original"
+            tile.lastVisitedAt = try XCTUnwrap(after.spaces[1].tabs.first?.lastVisitedAt)
+            XCTAssertEqual(after.spaces[1].tabs.first, tile)
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+        }
+    }
+
+    func testRowLinkRequiresACommittedWebPageWithoutCredentials() throws {
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/path?q=1#part")))
+        XCTAssertEqual(tab.desktopRowActionFlags, 1 << 15)
+        tab.pendingWebNavigation = true
+        XCTAssertEqual(tab.desktopRowActionFlags, 0)
+        tab.pendingWebNavigation = false
+        for text in ["https://name@example.test/", "file:///C:/file.txt", "chrome://settings/", "about:blank"] {
+            tab.url = try XCTUnwrap(URL(string: text))
+            XCTAssertEqual(tab.desktopRowActionFlags, 0)
+        }
+    }
+
+    func testPinnedAddressEligibility() throws {
+        let saved = try XCTUnwrap(URL(string: "https://pin.example.test/"))
+        var pin = AvenTab(url: saved)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+        pin = AvenTab(url: saved, pinned: true)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.essential = true
+        pin.url = try XCTUnwrap(URL(string: "https://pin.example.test/next#section"))
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, (1 << 9) | (1 << 10))
+        pin.pendingWebNavigation = true
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.pendingWebNavigation = false
+        pin.essential = false
+        pin.liveItem = LiveFolderItem(key: "managed", url: saved, title: "Managed")
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+    }
+
+    func testEditAndReplacePinnedAddressPreserveLivePageAndSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func apply(_ operation: DesktopSpacesManagerOperation, _ text: String = "") throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: operation, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let address = "https://pin.example.test/home?q=1#target"
+            XCTAssertThrowsError(try apply(.editPinnedURL, address))
+            try apply(.pinTab)
+            let pinned = try XCTUnwrap(owner.rawSnapshot?.spaces[1].tabs.first)
+            XCTAssertThrowsError(try apply(.editPinnedURL, "chrome://settings/"))
+            XCTAssertThrowsError(try apply(.editPinnedURL, "https://name@example.test/"))
+            XCTAssertThrowsError(try apply(.editPinnedURL, "not a URL"))
+            XCTAssertThrowsError(try apply(.replacePinnedURL))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            try apply(.editPinnedURL, "  \(address)  ")
+            var expected = pinned
+            expected.pinnedURL = URL(string: address)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try apply(.replacePinnedURL)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
+    func testMuteTargetsOneTabAndRejectsStaleMenuWithoutChangingSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0].id
+            let revision = owner.revision
+            let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+
+            func mutedIDs() -> [String] {
+                var ids = [String]()
+                withUnsafeMutablePointer(to: &ids) { result in
+                    owner.visit(
+                        { context, kind, id, _, _, _, _, _, flags in
+                            guard kind == 3, flags & (1 << 8) != 0, let context else { return }
+                            context.assumingMemoryBound(to: [String].self).pointee.append(String(cString: id))
+                        }, context: result)
+                }
+                return ids
+            }
+
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""), tab)
+            XCTAssertEqual(mutedIDs(), [tab.uuidString])
+            XCTAssertThrowsError(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, true)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .toggleMute, space: space.id, row: tab, target: nil, text: "")
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, false)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
     func testInactiveFolderEditAndSpaceReorderPreserveOwnerSelections() throws {
         try withWorkspace { owner, original in
             let inactive = original.spaces[1].id

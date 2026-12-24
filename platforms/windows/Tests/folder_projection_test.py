@@ -662,7 +662,8 @@ struct Surface {
   bool presented() const { return opened; }
   bool composing() const { return ime; }
   bool FolderComposing() const { return ime; }
-  bool InlineTabRenameActive() const { return false; }
+  bool renaming = false;
+  bool InlineTabRenameActive() const { return renaming; }
   const FolderPreview* FolderEditor() const { return editor; }
 };
 struct Args {
@@ -677,10 +678,13 @@ struct Library : Surface {
     Surface* editor_ = nullptr;
     struct Column { bool locked, folder_bound; Surface* sidebar; };
     struct Entry { int id; Column* column; };
-    Column column{false, true, this};
+    Surface sidebar;
+    Column column{false, true, &sidebar};
     Entry entries_[1]{{0, &column}};
+    MANAGER_RENAME
     MANAGER_COMPOSING
   } spaces_manager_;
+  LIBRARY_RENAME
   LIBRARY_COMPOSING
   LIBRARY_EDITOR
   void Dismiss() { opened = false; }
@@ -742,6 +746,10 @@ int main() {
     assert(!view.CanBrowserShortcut("dismissFeature"));
     field->ime = false;
   }
+  view.spaces_.renaming = true;
+  assert(!view.CanBrowserShortcut("dismissFeature") && !view.CanBrowserShortcut("closeTab"));
+  assert(view.CanBrowserShortcut("selectAll"));
+  view.spaces_.renaming = false;
   view.spaces_.editor = &rename;
   assert(!view.CanBrowserShortcut("dismissFeature") && !view.CanBrowserShortcut("newTab"));
   assert(view.PerformBrowserShortcut("selectAll") && view.selected == 11);
@@ -749,8 +757,14 @@ int main() {
   view.library_.opened = true;
   auto& manager = view.library_.spaces_manager_;
   Surface editor;
+  manager.sidebar.renaming = true;
+  Args row;
+  view.library_.Escape(row);
+  assert(!row.handled && view.library_.open() && !view.CanBrowserShortcut("dismissFeature"));
+  assert(view.CanBrowserShortcut("selectAll"));
+  manager.sidebar.renaming = false;
   manager.editor_ = &editor;
-  for (auto* field : {&editor, static_cast<Surface*>(&manager)}) {
+  for (auto* field : {&editor, &manager.sidebar}) {
     field->ime = true;
     Args composing;
     view.library_.Escape(composing);
@@ -781,6 +795,8 @@ int main() {
 }
 """
         for marker, text, signature in (
+            ("MANAGER_RENAME", manager, "bool InlineTabRenameActive()"),
+            ("LIBRARY_RENAME", library, "bool InlineTabRenameActive()"),
             ("MANAGER_COMPOSING", manager, "bool EditorComposing()"),
             ("LIBRARY_COMPOSING", library, "bool composing()"),
             ("LIBRARY_EDITOR", library, "const FolderPreview* FolderEditor()"),

@@ -8,15 +8,18 @@ final class DesktopCommandRankingTests: XCTestCase {
     private final class Rows {
         var kinds: [Int32] = []
         var selected: [Int] = []
+        var enabled: [Bool] = []
     }
 
     private func rows(_ bar: UnsafeMutableRawPointer, _ text: String? = nil) -> Rows {
         if let text { text.withCString { setCommandBarQuery(bar, $0) } }
         let rows = Rows()
-        visitCommandBar(bar, Unmanaged.passUnretained(rows).toOpaque()) { pointer, kind, _, _, _, _, selected, _ in
+        visitCommandBar(bar, Unmanaged.passUnretained(rows).toOpaque()) {
+            pointer, kind, _, _, _, _, selected, enabled in
             guard let pointer else { return }
             let result = Unmanaged<Rows>.fromOpaque(pointer).takeUnretainedValue()
             if selected != 0 { result.selected.append(result.kinds.count) }
+            result.enabled.append(enabled != 0)
             result.kinds.append(kind)
         }
         return rows
@@ -49,6 +52,59 @@ final class DesktopCommandRankingTests: XCTestCase {
         let handle = try XCTUnwrap(file.path.withCString { openWorkspace($0, nil, nil) })
         defer { closeWorkspace(handle) }
         try body(handle, mail, file)
+    }
+
+    func testChildEditingWorkEssentialChecksThePersonalSpaceDestination() throws {
+        try withWorkspace { handle, _, _ in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            defer { withExtendedLifetime(child) {} }
+            let work = AvenProfile(name: "Work")
+            try owner.mutate(in: child.id) { workspace in
+                workspace.profiles.append(work)
+                let personal = workspace.spaces[0].profileID
+                workspace.websiteProfiles = ["personal.test": personal, "work.test": work.id]
+                var tile = AvenTab(url: try XCTUnwrap(URL(string: "https://work.test/home")), pinned: true)
+                tile.essential = true
+                tile.profileID = work.id
+                workspace.spaces[0].tabs.append(tile)
+                workspace.spaces[0].selectedTabID = tile.id
+            }
+            let before = try XCTUnwrap(owner.commandSnapshot(in: child.id))
+            let pointer = OpaquePointer(Unmanaged.passUnretained(child).toOpaque())
+            let bar = try XCTUnwrap(openRegularWindowCommandBar(pointer, 1))
+            defer { closeCommandBar(bar) }
+            let personal = "https://personal.test/new"
+            XCTAssertEqual(rows(bar, personal).enabled.first, true)
+            XCTAssertEqual(submit(bar, kind: 7), personal)
+            XCTAssertEqual(rows(bar, "https://work.test/new").enabled.first, false)
+            XCTAssertNil(submit(bar, kind: 0))
+            XCTAssertEqual(owner.commandSnapshot(in: child.id), before)
+        }
+    }
+
+    func testEditingEssentialOpensOrdinaryTabOnlyForNavigation() throws {
+        try withWorkspace { handle, mail, _ in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            try owner.mutate { workspace in
+                var tab = workspace.spaces[0].tabs[0]
+                tab.pinned = true
+                tab.essential = true
+                tab.pinnedURL = tab.url
+                workspace.spaces[0].tabs[0] = tab
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            let bar = try XCTUnwrap(openCommandBar(handle, 1))
+            defer { closeCommandBar(bar) }
+            let address = "https://new.example.test/path?q=1#section"
+            XCTAssertEqual(rows(bar, address).kinds.first, 1)
+            XCTAssertEqual(submit(bar, kind: 7), address)
+            XCTAssertEqual(rows(bar, "new phrase").kinds.first, 1)
+            XCTAssertNotNil(submit(bar, kind: 7))
+            XCTAssertEqual(rows(bar, "fastmail").kinds.first, 2)
+            XCTAssertEqual(submit(bar, kind: 3), mail.id.uuidString)
+            XCTAssertEqual(owner.rawSnapshot, before)
+        }
     }
 
     func testTypedDestinationAndPhraseBeatTabsWhileNamesSwitchTabs() throws {
