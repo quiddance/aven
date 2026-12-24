@@ -151,6 +151,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     });
   }
 
+  bool busy() const {
+    return picker_pending_ || step_ == Step::kReading || applying_;
+  }
+
   bool Dismiss(bool focus = true) {
     if (step_ == Step::kClosed)
       return false;
@@ -169,6 +173,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       cancelled_->store(true);
     if (motion_)
       motion_.Stop();
+    applying_ = false;
     ResetReview();
     step_ = Step::kClosed;
     ClearSources();

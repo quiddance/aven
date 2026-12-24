@@ -195,6 +195,83 @@ final class DesktopProfileSettingsTests: XCTestCase {
         defer { disposeString(result) }; return result.map { String(cString: $0) }
     }
 
+    func testProfilePresetSurvivesCreationEditAndReload() throws {
+        try withWorkspace { owner, path in
+            let create = try draft(owner, 0)
+            defer { closeDesktopProfileSettingsDraft(create) }
+            edit(create, name: "Work", icon: "briefcase.fill")
+            let id = try XCTUnwrap(save(create).0.flatMap(UUID.init(uuidString:)))
+            XCTAssertEqual(read(owner, id).rows.last?.2, "briefcase.fill")
+            let change = try draft(owner, 1, id)
+            defer { closeDesktopProfileSettingsDraft(change) }
+            edit(change, name: "Work", icon: "leaf.fill")
+            XCTAssertEqual(save(change).1, 0)
+            let restored = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: path))
+            try restored.validate()
+            XCTAssertEqual(restored.profiles.first { $0.id == id }?.icon, "leaf.fill")
+        }
+    }
+
+    func testFooterPresetAndEditingTargetSurviveAnActiveSpaceChange() throws {
+        let seed = Workspace()
+        let original = seed.spaces[0]
+        try withWorkspace(seed) { owner, path in
+            var status: Int32 = -1
+            let space = try XCTUnwrap(
+                original.id.uuidString.withCString {
+                    createWorkspaceProfileSpaceWithIcon(handle(owner), $0, "Work", "leaf.fill", &status, nil)
+                })
+            defer { disposeString(space) }
+            XCTAssertEqual(status, 0)
+            let created = try XCTUnwrap(owner.snapshot?.spaces.first { $0.id.uuidString == String(cString: space) })
+            let profile = created.profileID
+            XCTAssertNotEqual(profile, original.profileID)
+            XCTAssertEqual(read(owner, profile).rows.last?.2, "leaf.fill")
+            try owner.mutate { $0.selectedSpaceID = created.id }
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, created.id)
+            let editor = try draft(owner, 1, profile)
+            defer { closeDesktopProfileSettingsDraft(editor) }
+            edit(editor, name: "Studio", icon: "briefcase.fill")
+            try owner.mutate { $0.selectedSpaceID = original.id }
+            XCTAssertEqual(save(editor).0, profile.uuidString)
+            let restored = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: path))
+            XCTAssertEqual(restored.selectedSpaceID, original.id)
+            XCTAssertEqual(restored.profiles.first, seed.profiles.first)
+            XCTAssertEqual(restored.profiles.first { $0.id == profile }?.name, "Studio")
+            XCTAssertEqual(restored.profiles.first { $0.id == profile }?.icon, "briefcase.fill")
+            XCTAssertEqual(restored.spaces.first { $0.id == created.id }?.profileID, profile)
+        }
+    }
+
+    func testCancelledInvalidAndStaleIconDraftsPreserveTheSelectedProfile() throws {
+        var seed = Workspace()
+        let work = try XCTUnwrap(seed.addProfile(name: "Work", icon: "leaf.fill", isPrivate: false))
+        try withWorkspace(seed) { owner, path in
+            let original = try Data(contentsOf: path)
+            let cancelled = try draft(owner, 1, work.id)
+            edit(cancelled, name: "Discard", icon: "briefcase.fill")
+            closeDesktopProfileSettingsDraft(cancelled)
+            XCTAssertEqual(try Data(contentsOf: path), original)
+
+            let editSession = try draft(owner, 1, work.id)
+            defer { closeDesktopProfileSettingsDraft(editSession) }
+            edit(editSession, name: "Work", icon: "unknown.fill")
+            XCTAssertNotEqual(save(editSession).1, 0)
+            XCTAssertEqual(try Data(contentsOf: path), original)
+
+            let peer = try draft(owner, 1, work.id)
+            defer { closeDesktopProfileSettingsDraft(peer) }
+            edit(peer, name: "Work", icon: "💼")
+            XCTAssertEqual(save(peer).0, work.id.uuidString)
+            let updated = try Data(contentsOf: path)
+            edit(editSession, name: "Stale", icon: "leaf.fill")
+            XCTAssertNotEqual(save(editSession).1, 0)
+            XCTAssertEqual(try Data(contentsOf: path), updated)
+            XCTAssertEqual(read(owner, work.id).rows.last?.2, "💼")
+            XCTAssertEqual(owner.rawSnapshot?.profiles.first, seed.profiles.first)
+        }
+    }
+
     func testDefaultsRowsEmojiSpaceCountsAndMissingProfileRefusal() throws {
         var seed = Workspace(); seed.profiles[0].icon = "👩🏽‍💻"
         try withWorkspace(seed) { owner, _ in

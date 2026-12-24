@@ -19,6 +19,8 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
       dialog_.Hide();
   }
 
+  bool dialog_open() const { return !!dialog_; }
+
   bool Dismiss() {
     if (!dialog_)
       return false;

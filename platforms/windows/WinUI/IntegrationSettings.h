@@ -37,6 +37,7 @@ class Panel {
     }
   }
   StackPanel root() const { return root_; }
+  bool dialog_open() const { return vpn_ && vpn_->dialog_open(); }
   bool Dismiss() { return vpn_ && vpn_->Dismiss(); }
 
   void Show(SettingsSection section) {

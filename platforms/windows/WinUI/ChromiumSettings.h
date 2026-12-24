@@ -94,11 +94,7 @@ class ChromiumSettings : public std::enable_shared_from_this<ChromiumSettings> {
     }
     if (!next.selected.empty())
       requested_ = next.selected;
-    if (next.profiles != snapshot_.profiles) {
-      picker_.Items().Clear();
-      for (const auto& profile : next.profiles)
-        picker_.Items().Append(box_value(hstring(profile.label())));
-    }
+    UpdateSettingsProfileOptions(picker_, next.profiles);
     snapshot_ = std::move(next);
     const auto selected = std::ranges::find(
         snapshot_.profiles, snapshot_.selected, &SettingsProfileRow::id);
