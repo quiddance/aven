@@ -53,6 +53,13 @@ struct BrowserShortcutLabel {
 using CanReloadSidebar = bool (*)(ShortcutRouteKey key, HWND input);
 inline constexpr char kCanReloadSidebarSymbol[] = "AvenCanReloadSidebar1";
 
+// The menu snapshots an exact document ticket when it opens. Passing a
+// zero ticket retires both commands without changing the shortcut API.
+using DeveloperMenuAction = void (*)(ShortcutRouteKey, uint64_t, bool source);
+using PublishDeveloperMode =
+    bool (*)(ShortcutRouteKey, uint64_t, bool, bool, DeveloperMenuAction);
+inline constexpr char kPublishDeveloperModeSymbol[] = "AvenSetDeveloperMode1";
+
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;
   uint32_t size;

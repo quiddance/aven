@@ -202,8 +202,11 @@ int main(){
         helper = source[start : source.index("\n}", start) + 2]
         start = source.index("std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(")
         popup = source[start : source.index("\n}", start) + 2]
-        dispatch = source[source.index("bool PreTranslateBrowserShortcut(const CHROME_MSG& message)") :]
-        method = "\n".join((helper, popup, dispatch))
+        dispatch = source[source.index("std::optional<bool> DispatchDockShortcut(") :]
+        native = (ROOT / "platforms/windows/chromium/devtools_native.h").read_text()
+        start = native.index("std::optional<DevToolsWindow*> FocusedDockedTools(")
+        focused = native[start : native.index("\n}", start) + 2]
+        method = "\n".join((helper, popup, focused, dispatch))
         peer = (
             WINDOWS_PEER
             + r"""
@@ -237,8 +240,51 @@ HWND focus = reinterpret_cast<HWND>(5), root_owner = reinterpret_cast<HWND>(1);
 HWND GetFocus(){return focus;}
 HWND GetAncestor(HWND, int mode){assert(mode==GA_ROOTOWNER);return root_owner;}
 struct Binding {std::string command,key;uint64_t modifiers;};
+namespace content {
+struct RenderWidgetHostViewBase {
+  HWND endpoint=reinterpret_cast<HWND>(5);
+  HWND AccessibilityGetAcceleratedWidget(){return endpoint;}
+};
+}
+struct DevToolsWindow;
+struct Page : std::vector<std::string> {
+  int profile=1;
+  DevToolsWindow* inspector=nullptr;
+  content::RenderWidgetHostViewBase view;
+  auto* GetRenderWidgetHostView(){return &view;}
+  int GetBrowserContext(){return profile;}
+};
+struct DevToolsWindow {
+  Page* frontend;
+  static DevToolsWindow* GetInstanceForInspectedWebContents(Page* page){return page->inspector;}
+  bool IsDocked(){return true;}
+  Page* GetDevToolsWebContents(){return frontend;}
+};
+struct WebView {
+  Page* page;
+  Page* web_contents(){return page;}
+  bool IsDrawn(){return true;}
+};
+namespace views { HWND HWNDForWidget(int*){return reinterpret_cast<HWND>(1);} }
+namespace aven::windows {
+inline bool PerformShortcutPageAction(Page& frontend, const std::string& command) {
+  frontend.push_back(command); return true;
+}
+}
 class WindowsWindow {
  public:
+  Page frontend,page,other;
+  DevToolsWindow inspector{&frontend};
+  WebView dock{nullptr},web{&page};
+  struct Pane {WebView* tools;WebView* web;} panes_[1]{{&dock,&web}};
+  std::unique_ptr<int> renderer_=std::make_unique<int>();
+  bool available=true,accessible=true,inspectable=true,selected=true;
+  bool DeveloperActionsAvailable()const{return available;}
+  bool IsWorkspacePageAccessible(Page*)const{return accessible;}
+  bool CanInspectPinnedPage(Page*)const{return inspectable;}
+  bool IsRendererFocusChild(HWND child,HWND owner)const{return child==focus&&owner==host_;}
+  const Page* active()const{return selected ? &page : &other;}
+  void CloseDockedTools(DevToolsWindow* tools){assert(tools==&inspector);dock.page=nullptr;}
   std::shared_ptr<int> life=std::make_shared<int>(0);
   struct Weak {std::weak_ptr<int> life;explicit operator bool()const{return !life.expired();}};
   struct Factory {WindowsWindow* owner;Weak GetWeakPtr(){return {owner->life};}} weak_factory_{this};
@@ -250,6 +296,7 @@ class WindowsWindow {
   bool IsPinnedRegularOwner()const{return true;}
   void* PinnedSettingsContext(){return this;}
   bool can_route(Route input,std::string_view command)const{
+    if (!input.parent && dock.page) return admitted;
     return input.window==host_ && input.parent==focus && input.context==this &&
            command=="nextSpace" && admitted;
   }
@@ -271,7 +318,7 @@ class WindowsWindow {
     return aven::windows::ShortcutVirtualKey(key,modifiers)==message.wParam&&
         aven::windows::ShortcutModifiers()==modifiers;
   }
-  static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy";}
+  static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy" || command=="paste";}
   bool RunBrowserShortcut(Route,const std::string& command,uint64_t token,const MSG* input){
     assert(token==0);native=input!=nullptr;
     if(!admitted)return false;effects.push_back(command);return true;
@@ -281,6 +328,38 @@ ACTUAL_METHOD
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
+  WindowsWindow inspector;
+  inspector.dock.page=&inspector.frontend;
+  inspector.page.inspector=&inspector.inspector;
+  inspector.effective={{"paste","k",aven::windows::kShortcutControl},{"closeTab","w",aven::windows::kShortcutControl}};
+  const auto blocked = [&] {
+    assert(inspector.PreTranslateBrowserShortcut(key('K')));
+    assert(inspector.PreTranslateBrowserShortcut(key('W')));
+    assert(inspector.dock.page && inspector.frontend.empty() && inspector.effects.empty());
+  };
+  for (bool* gate : {&inspector.available,&inspector.selected,&inspector.accessible,&inspector.inspectable}) {
+    *gate=false;blocked();*gate=true;
+  }
+  inspector.frontend.profile=2;blocked();inspector.frontend.profile=1;
+  inspector.page.inspector=nullptr;blocked();inspector.page.inspector=&inspector.inspector;
+  inspector.inspector.frontend=&inspector.other;blocked();inspector.inspector.frontend=&inspector.frontend;
+  inspector.effective={{"paste","k",aven::windows::kShortcutControl}};
+  inspector.defaults={{"paste","v",aven::windows::kShortcutControl}};
+  assert(inspector.PreTranslateBrowserShortcut(key('V')) && inspector.frontend.empty());
+  assert(inspector.PreTranslateBrowserShortcut(key('K')));
+  assert(inspector.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30)));
+  inspector.admitted=false;
+  assert(inspector.PreTranslateBrowserShortcut(key('K')));
+  assert(inspector.frontend==std::vector<std::string>{"paste"} && inspector.effects.empty());
+  inspector.admitted=true;
+  inspector.effective={{"find","f",aven::windows::kShortcutControl}};
+  assert(!inspector.PreTranslateBrowserShortcut(key('F')));
+  inspector.effective={{"closeTab","w",aven::windows::kShortcutControl}};
+  assert(inspector.PreTranslateBrowserShortcut(key('W',WM_KEYDOWN,1L<<30)) && inspector.dock.page);
+  assert(inspector.PreTranslateBrowserShortcut(key('W')) && !inspector.dock.page && inspector.effects.empty());
+  inspector.effective={{"paste","k",aven::windows::kShortcutControl}};
+  assert(inspector.PreTranslateBrowserShortcut(key('K')));
+  assert(inspector.frontend.size()==1 && inspector.effects==std::vector<std::string>{"paste"});
   WindowsWindow renderer;
   assert(renderer.PreTranslateBrowserShortcut(CHROME_MSG{key('K')}) && !renderer.native);
   assert(renderer.effects==std::vector<std::string>{"reload"});

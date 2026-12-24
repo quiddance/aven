@@ -315,6 +315,8 @@ class BrowserTitleBar {
   std::function<void()> new_tab, private_window, glance, settings, close_window, quit;
   std::function<void()> new_window, reopen_archive, archived_tabs, menu_opening;
   std::function<void()> open_file, share_page;
+  std::function<void()> developer_mode, view_source;
+  bool developer_enabled = false;
   std::function<bool(bool)> clear_archive;
   std::function<bool()> can_share;
   std::function<bool()> archive_available, private_available;
@@ -386,6 +388,20 @@ class BrowserTitleBar {
       item.IsEnabled(clear_archive(false));
       SetMenuHint(item, "clearArchive");
       items.Append(item);
+    }
+    if (developer_mode) {
+      auto item = Item(L"Developer Mode", developer_mode, true);
+      SetMenuHint(item, "developerMode", L"Ctrl+Alt+D");
+      if (developer_enabled) {
+        item.Icon(Glyph(L"\uE73E", 12));
+        Automation::AutomationProperties::SetItemStatus(item, L"On");
+      }
+      items.Append(item);
+      if (view_source) {
+        auto source = Item(L"View Page Source", view_source, true);
+        SetMenuHint(source, "viewSource", L"Ctrl+U");
+        items.Append(source);
+      }
     }
     if (duplicate_tab) {
       const auto action = duplicate_tab();

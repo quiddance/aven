@@ -196,6 +196,10 @@ void RefreshShortcutRouting() {
       return;
     shortcut_regular_bound_ = bound;
     if (bound)
+      RefreshDeveloperMenu({host_, nullptr, PinnedSettingsContext(), 0, 0});
+    if (!weak)
+      return;
+    if (bound)
       RefreshShortcutLabels({host_, nullptr, PinnedSettingsContext(), 0, 0}, 0);
     if (!weak)
       return;
@@ -936,6 +940,23 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "developerMode" && command == "developerMode" &&
+      key.scope == 0) {
+    if (!page || !frame || !DeveloperActionsAvailable() ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        ShortcutPage(key).get() != page.get() || !weak || !page ||
+        !DeveloperPageReady(*page) ||
+        (split_layout_ && !SelectedSplitPaneMounted(page.get())))
+      return false;
+    const int mode = EffectiveDeveloperMode(*page);
+    if (mode < 0)
+      return false;
+    page->SetUserData(&kDeveloperOverrideKey,
+                      std::make_unique<DeveloperOverride>(mode == 0));
+    Update();
+    return true;
+  }
   if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
     return ConfirmClearArchive(key);
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {
@@ -966,8 +987,24 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
     if (command == "reload" && key.scope == 0)
       return ReloadPinnedSelectedPage(
           page.get(), sidebar_reload ? &*sidebar_reload : nullptr);
-    if (command == "developerTools" && key.scope == 0)
-      return HandlePinnedInspectorShortcut(page.get(), true);
+    if (key.scope == 0 &&
+        (command == "viewSource" || command == "developerTools" ||
+         command == "console" || command == "inspectElements")) {
+      if (!DeveloperActionsAvailable() ||
+          (split_layout_ && !SelectedSplitPaneMounted(page.get())) ||
+          !CanInspectPinnedPage(page.get()))
+        return false;
+      if (command == "developerTools") {
+        auto* tools =
+            DevToolsWindow::GetInstanceForInspectedWebContents(page.get());
+        if (tools && tools->IsDocked()) {
+          CloseDockedTools(tools);
+          return true;
+        }
+        if (!split_layout_)
+          return HandlePinnedInspectorShortcut(page.get(), true);
+      }
+    }
     return windows::PerformShortcutPageAction(*page, command);
   }
   return ui->perform_ui(key, command.c_str());
@@ -976,6 +1013,37 @@ static bool IsBrowserShortcutEditing(const std::string& command) {
   return command == "undo" || command == "redo" || command == "cut" ||
          command == "copy" || command == "paste" ||
          command == "pasteMatchingStyle" || command == "selectAll";
+}
+// A dock shares its browser HWND. Consume editing shortcuts after one
+// Chromium action, including remapped Paste. Never read the clipboard here.
+std::optional<bool> DispatchDockShortcut(ShortcutRouteKey key,
+                                         const std::string& command,
+                                         bool repeat) {
+  if (key.scope != 0 || key.parent)
+    return std::nullopt;
+  const auto dock = FocusedDockedTools();
+  if (!dock)
+    return std::nullopt;
+  if (command == "find" || command == "dismissFeature")
+    return false;
+  const bool close = command == "closeTab" || command == "developerTools";
+  if (!close && !IsBrowserShortcutEditing(command))
+    return std::nullopt;
+  const auto weak = weak_factory_.GetWeakPtr();
+  auto* tools = *dock;
+  if (!tools || !pinned_settings_shortcut_icon_ ||
+      !pinned_settings_shortcut_icon_->can_route(key, command.c_str()) ||
+      !weak || FocusedDockedTools() != dock)
+    return true;
+  if (close) {
+    if (!repeat)
+      CloseDockedTools(tools);
+  } else if (!repeat ||
+             (command != "paste" && command != "pasteMatchingStyle")) {
+    windows::PerformShortcutPageAction(*tools->GetDevToolsWebContents(),
+                                       command);
+  }
+  return true;
 }
 bool PreTranslateBrowserShortcut(const CHROME_MSG& message) {
   auto native = message;
@@ -1032,6 +1100,9 @@ bool PreTranslateBrowserShortcut(const MSG& message,
                              *route, binding.command.c_str()) ||
                          !weak))
       return false;
+    if (const auto dock = DispatchDockShortcut(*route, binding.command,
+                                               message.lParam & (1L << 30)))
+      return *dock;
     if (!(message.lParam & (1L << 30)) ||
         IsBrowserShortcutEditing(binding.command) ||
         binding.command == "zoomIn" || binding.command == "zoomOut")

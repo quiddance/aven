@@ -16,7 +16,12 @@ public enum ShortcutPlatform: String, Codable, CaseIterable, Sendable {
 
 extension BrowserCommand {
     public func defaultBindings(on platform: ShortcutPlatform) -> [ShortcutBinding] {
-        platform == .macOS ? macOSShortcutDefaults(self) : desktopShortcutDefaults(self)
+        if platform == .windows && self == .viewSource {
+            // Match Chromium's Windows page menu and retain Aven's original chord.
+            let control: UInt = 1 << 18
+            return [.init("u", modifiers: control), .init("u", modifiers: control | (1 << 19))]
+        }
+        return platform == .macOS ? macOSShortcutDefaults(self) : desktopShortcutDefaults(self)
     }
 }
 

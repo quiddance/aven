@@ -96,9 +96,15 @@ inline bool PerformShortcutPageAction(content::WebContents& page,
     page.PasteAndMatchStyle();
   else if (command == "selectAll")
     page.SelectAll();
-  else if (command == "viewSource")
+  else if (command == "viewSource") {
+    if (!IsCurrentOutputDocument(page) || !navigation.CanViewSource() ||
+        !page.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+        page.GetBrowserContext()->IsOffTheRecord() ||
+        !DevToolsWindow::AllowDevToolsFor(
+            Profile::FromBrowserContext(page.GetBrowserContext()), &page))
+      return false;
     page.GetPrimaryMainFrame()->ViewSource();
-  else if (command == "savePage") {
+  } else if (command == "savePage") {
     return PinnedSavePage::Start(page, [](content::WebContents& current) {
       return CanExportPage(current, false);
     });

@@ -62,10 +62,13 @@ struct Page {
   const char* id;
   bool RunSplitShortcut(int) { assert(false); return false; }
 };
+namespace gfx { struct Insets { static int TLBR(int top,int,int,int){return top;} }; }
 struct Bounds {
-  int left;
+
+  void Inset(int value){top=value;}
+  int left, top = 0;
   int x() const { return left; }
-  int y() const { return 0; }
+  int y() const { return top; }
   int right() const { return left + 100; }
   int bottom() const { return 100; }
 };
@@ -116,7 +119,8 @@ struct Window {
   struct PinnedSplitClose {};
   struct QuickView { bool access_parked; };
   struct Weak { Window* value; Window* GetWeakPtr() const { return value; } };
-  struct Pane { Frame* frame; Web* web; };
+  struct Header { int height()const{return 34;} } header;
+  struct Pane { Frame* frame; Web* web; struct { bool enabled=false; Header* root=nullptr; } developer{}; };
 
   Group group{{std::make_shared<Page>("first"), std::make_shared<Page>("second")}};
   Frame frames[2]{{{0}}, {{100}}};
@@ -219,6 +223,14 @@ int main() {
   window.owner = true;
   window.ObservePinnedSplitPointer(move);
   assert(window.api.hovered == "second" && window.api.ids.size() == 2);
+  window.panes_[1].developer={true, &window.header};
+  window.PublishPinnedSplitControls();
+  window.ObservePinnedSplitPointer(move);
+  assert(window.api.hovered.empty());
+  window.ObservePinnedSplitPointer(MSG{2, WM_MOUSEMOVE, {120, 40}});
+  assert(window.api.hovered=="second");
+  window.panes_[1].developer.enabled=false;
+  window.PublishPinnedSplitControls();
   const auto updates = window.api.updates;
   window.ObservePinnedSplitPointer(move);
   assert(window.api.updates == updates && window.selection == 1);

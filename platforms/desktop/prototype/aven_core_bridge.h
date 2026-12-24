@@ -1265,6 +1265,10 @@ int32_t aven_core_workspace_visit_spaces_manager_with_pages(
     void* pages,
     AvenCoreTabLoaded loaded);
 
+// One live tab's override (-1 automatic, 0 off, 1 on). Returns -1 for
+// unavailable addresses and 0 or 1 for the effective visibility.
+int32_t aven_core_developer_mode(const char* address, int32_t setting);
+
 // Optional paired projections. Both borrow the same type of live-page
 // predicate synchronously, without retaining the host or changing disclosure.
 // The sidebar visitor emits ordinary workspace rows with open folder pins.
