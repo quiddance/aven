@@ -209,6 +209,22 @@ void Checks() {
   assert(SUCCEEDED(first->Invoke(manager.Get(), stale_args.Get())));
   assert(!stale_args->request->writes);
 
+  const std::wstring space =
+      L"Work\n\nOne\nhttps://one.test/\n\nTwo\nhttps://two.test/";
+  assert(share.Share(space, L"Work", true));
+  args = Make<Args>();
+  assert(SUCCEEDED(manager->Fire(args.Get())));
+  ComPtr<IDataPackageView> text;
+  assert(SUCCEEDED(args->request->data->GetView(&text)));
+  boolean contains = false;
+  using Microsoft::WRL::Wrappers::HStringReference;
+  assert(
+      SUCCEEDED(text->Contains(HStringReference(L"Text").Get(), &contains)) &&
+      contains);
+  assert(SUCCEEDED(
+             text->Contains(HStringReference(L"WebLink").Get(), &contains)) &&
+         !contains);
+
   assert(share.Share(L"https://example.test/old", L"Old fixture"));
   const auto old = manager->handler;
   assert(share.Share(L"https://example.test/new", L""));

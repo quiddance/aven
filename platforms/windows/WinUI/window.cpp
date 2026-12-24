@@ -1170,6 +1170,15 @@ class AvenWindow {
     return true;
   }
 
+  bool IsPrimaryWinUIPopup(HWND popup) const {
+    wchar_t name[96]{};
+    return popup && popup != hwnd_ && PrimaryOwnsActivation(popup) &&
+           IsWindowVisible(popup) &&
+           GetClassNameW(popup, name, std::size(name)) &&
+           std::wstring_view(name) ==
+               L"Microsoft.UI.Content.PopupWindowSiteBridge";
+  }
+
   bool PreTranslatePinnedMessage(void* context,
                                  HWND owner,
                                  HWND viewport,
@@ -1231,13 +1240,7 @@ class AvenWindow {
         return false;
       }
       if (target != site && !IsChild(site, target)) {
-        const HWND popup = GetAncestor(target, GA_ROOT);
-        wchar_t name[96]{};
-        if (!popup || popup == owner || !PrimaryOwnsActivation(popup) ||
-            !IsWindowVisible(popup) ||
-            !GetClassNameW(popup, name, std::size(name)) ||
-            std::wstring_view(name) !=
-                L"Microsoft.UI.Content.PopupWindowSiteBridge") {
+        if (!IsPrimaryWinUIPopup(GetAncestor(target, GA_ROOT))) {
           return false;
         }
         const auto root = view_->Root().XamlRoot();
@@ -2520,11 +2523,22 @@ class AvenWindow {
     if (key.scope == 4)
       return key.parent == hwnd_ &&
              settings_.CanShortcutInput(key.window, key.context, command);
-    return key.scope == 0 && !key.generation && !key.parent &&
-           OwnsPinnedTabFocus(key.context, key.window) && view_ &&
-           (std::string_view(command).starts_with("settings/")
-                ? settings_.CanSelectCommandSection(key.window, key.context)
-                : view_->CanBrowserShortcut(command));
+    if (key.scope != 0 || key.generation ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_)
+      return false;
+    // For an editor popup, the regular route also carries the exact input
+    // HWND. Require both native ownership and focus within the XAML panel.
+    if (key.parent) {
+      const auto popup = GetAncestor(key.parent, GA_ROOT);
+      const auto front = GetForegroundWindow();
+      return key.parent == GetFocus() && (front == hwnd_ || front == popup) &&
+             IsPrimaryWinUIPopup(popup) && IsWindowEnabled(popup) &&
+             view_->CanBrowserShortcut(command, /*editor_popup=*/true) &&
+             key.parent == GetFocus();
+    }
+    return std::string_view(command).starts_with("settings/")
+               ? settings_.CanSelectCommandSection(key.window, key.context)
+               : view_->CanBrowserShortcut(command);
   }
   bool CanReloadSidebar(ShortcutRouteKey key, HWND input) const {
     if (key.scope != 0 || !input || GetFocus() != input || !island_ || !site_ ||

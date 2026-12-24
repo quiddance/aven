@@ -569,3 +569,149 @@ int main() {
 }
 """.replace("ACTUAL", source[start:end])
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_manager_reauthorizes_only_unchanged_edit(self):
+        windows = Path(__file__).resolve().parents[1]
+        native = (windows / "chromium/spaces_manager_native.h").read_text()
+        ui = (windows / "WinUI/SpacesManager.h").read_text()
+        desktop = (windows.parent / "desktop/chromium/desktop.h").read_text()
+        fixture = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+BACKDROP;
+DRAFT;
+struct SpacesManagerSnapshot {
+  struct Row { std::string id, folder; int kind = 0; };
+  struct Column {
+    std::string id, profile;
+    int flags = 0, protection = 0;
+    std::optional<SpaceEditorDraft> style;
+    std::vector<Row> rows;
+  };
+  uint64_t revision = 1, rows_revision = 1;
+  std::vector<Column> columns;
+};
+struct Native {
+  struct {
+    std::string editor_space = "work", editor_profile = "profile";
+    bool editor_commit = false;
+    std::optional<SpaceEditorDraft> editor;
+    std::optional<SpacesManagerSnapshot> snapshot;
+    uint64_t serial = 10, editor_ticket = 10;
+    std::map<std::pair<std::string, std::string>, uint64_t> tickets;
+  } native_spaces_;
+  bool sealing = false;
+  std::string PrivateSpaceStatus(const std::string&) const { return sealing ? "busy" : ""; }
+  NATIVE
+};
+enum class SpacesManagerAction { kEditSpace };
+constexpr uint64_t kSpacesEditorCurrent = uint64_t{1} << 61;
+constexpr uint64_t SpacesManagerCapability(SpacesManagerAction) { return 1; }
+struct Column {
+  std::string id = "work", profile_id = "profile";
+  uint64_t ticket = 10;
+  bool locked = false, protected_space = false, has_style = true;
+  int method = 0;
+};
+struct SpacesManagerColumn {
+  const char* id = "work";
+  const char* profile_id = "profile";
+  struct {const char* id = "work";} style;
+  uint64_t ticket = 11, capabilities = kSpacesEditorCurrent | 1;
+  bool locked = false, protected_space = false;
+  int method = 0;
+};
+struct UI {
+  UI_METHODS
+};
+int main() {
+  Native owner;
+  auto& state = owner.native_spaces_;
+  auto& old = state.snapshot.emplace();
+  auto& work = old.columns.emplace_back();
+  work.id = "work";
+  work.profile = "profile";
+  auto& saved = work.style.emplace();
+  saved.id = work.id;
+  saved.name = u"Work";
+  saved.backdrop.gradient = SpaceBackdropStyle::Gradient{{.25, .75, 0}, .7, false};
+  state.editor = saved;
+  state.tickets[{"work", ""}] = 10;
+  state.tickets[{"work", "tab"}] = 7;
+  auto next = old;
+  ++next.revision;
+  owner.RefreshNativeSpacesTickets(next);
+  assert(state.editor && state.editor_ticket == 11 && state.tickets.size() == 1);
+  assert(owner.NativeSpacesTicket("work") == 11 && owner.NativeSpacesTicket("work", "tab") != 7);
+  ++next.rows_revision;
+  owner.RefreshNativeSpacesTickets(next);
+  assert(state.editor && state.editor_ticket == 13);
+  next.columns[0].rows.emplace_back();
+  owner.RefreshNativeSpacesTickets(next);
+  assert(state.editor && state.editor_ticket == 14);
+  auto& target = next.columns[0];
+  target.style->backdrop.opacity = .32;
+  assert(owner.NativeSpaceEditorCurrent(next));
+  target.style->grain = .51;
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  target.style = saved;
+  target.style->backdrop.gradient->saturation = .5;
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  target.style = saved;
+  target.style->name = u"Renamed";
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  state.editor_commit = true;
+  assert(owner.NativeSpaceEditorCurrent(next));
+  target.profile = "other";
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  target.profile = work.profile;
+  for (int changed : {8, 16, 128}) {
+    target.flags = changed;
+    assert(!owner.NativeSpaceEditorCurrent(next));
+  }
+  target.flags = 0;
+  target.protection = 1;
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  target.protection = 0;
+  owner.sealing = true;
+  assert(!owner.NativeSpaceEditorCurrent(next));
+  owner.sealing = false;
+  state.editor_commit = false;
+  owner.RefreshNativeSpacesTickets(next);
+  assert(!state.editor && !state.editor_ticket && owner.NativeSpacesTicket("work") != 14);
+  Column before;
+  SpacesManagerColumn after;
+  assert(UI::EditorCurrent(before, after));
+  after.capabilities = 1;
+  assert(!UI::EditorCurrent(before, after));
+  after.capabilities = kSpacesEditorCurrent;
+  assert(!UI::EditorCurrent(before, after));
+  after.capabilities |= 1;
+  after.locked = true;
+  assert(!UI::EditorCurrent(before, after));
+  after.locked = false;
+  after.profile_id = "other";
+  assert(!UI::EditorCurrent(before, after));
+
+}
+"""
+        ticket_start = native.index("uint64_t NativeSpacesTicket(")
+        ticket = native[ticket_start : native.index("\n}", ticket_start) + 2]
+        methods = (
+            "static bool SameNativeSpacesRows(",
+            "static bool SameNativeSpaceStyle(",
+            "bool NativeSpaceEditorCurrent(",
+            "void RefreshNativeSpacesTickets(",
+        )
+        fixture = (
+            fixture.replace("BACKDROP", method(desktop, "struct SpaceBackdropStyle {"))
+            .replace("DRAFT", method(desktop, "struct SpaceEditorDraft {"))
+            .replace("NATIVE", ticket + "\n" + "\n".join(method(native, sig) for sig in methods))
+            .replace("UI_METHODS", method(ui, "static bool EditorCurrent("))
+        )
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture)

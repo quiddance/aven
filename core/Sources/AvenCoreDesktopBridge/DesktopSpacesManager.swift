@@ -24,7 +24,7 @@ enum DesktopSpacesManagerOperation: Int32 {
     case moveLeft, moveRight, createFolder, toggleFolder, renameFolder, folderIcon, removeFolder
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
-    case replaceWebsiteProfile, clearArchive
+    case replaceWebsiteProfile, clearArchive, spaceLinks
 }
 
 extension AvenTab {
@@ -78,7 +78,7 @@ extension DesktopWorkspace {
                 let index = workspace.spaceIndex(id)
             else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
-            if operation != .moveLeft && operation != .moveRight && operation != .createSpace {
+            if operation != .createSpace {
                 guard self.protectedAccess.isAccessible(space) else { throw WorkspaceStatus.unsupported }
             }
             func tab() throws -> UUID {
@@ -157,7 +157,7 @@ extension DesktopWorkspace {
                     workspace.selectTab(copied, visitedAt: Date())
                 else { throw WorkspaceStatus.invalid }
                 return copied
-            case .replaceWebsiteProfile:
+            case .replaceWebsiteProfile, .spaceLinks:
                 throw WorkspaceStatus.invalid
             case .websiteProfile:
                 let tab = try tab()
@@ -255,6 +255,17 @@ public func applyDesktopSpacesManager(
             error?.pointee = copyString("Enter a full address, such as https://example.com.")
             return nil
         }
+        // Read-only command. Never publish a workspace mutation to obtain sharing text.
+        if operation == .spaceLinks {
+            guard rawRow.isEmpty, rawTarget.isEmpty, text.isEmpty, !owner.visiting,
+                owner.revision == revision, owner.commandRevisions(in: child?.id)?.rows == rows,
+                owner.spaceIsAccessible(space), let snapshot = owner.commandSnapshot(in: child?.id),
+                let links = snapshot.spaces.first(where: { $0.id == space })?.webLinksText,
+                !links.contains("\0")
+            else { throw WorkspaceStatus.invalid }
+            outcome(.ok, status: status, error: error)
+            return copyString(links)
+        }
         let result = try owner.applySpacesManager(
             in: child?.id, revision: revision, rows: rows, operation: operation, space: space,
             row: UUID(uuidString: rawRow), target: UUID(uuidString: rawTarget), text: text)
@@ -325,10 +336,12 @@ extension Workspace {
             let space = entry.space
             let unavailable = locked.contains(space.id)
             var flags: UInt32 =
-                (entry.selected ? 1 : 0) | (entry.canMoveLeft ? 2 : 0) | (entry.canMoveRight ? 4 : 0)
+                (entry.selected ? 1 : 0)
+                | (!unavailable && entry.canMoveLeft ? 2 : 0) | (!unavailable && entry.canMoveRight ? 4 : 0)
                 | (space.protection != nil ? 8 : 0) | (unavailable ? 16 : 0)
                 | (canDeleteSpace && space.protection == nil ? 32 : 0)
                 | (canExportSpace(space) && !unavailable ? 64 : 0)
+            if !unavailable && space.canShareWebLinks { flags |= 1 << 8 }
             #if os(Windows)
                 if space.protection?.storageVersion == 2 { flags |= 128 }
             #endif

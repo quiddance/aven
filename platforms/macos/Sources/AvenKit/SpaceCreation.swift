@@ -7,21 +7,18 @@ extension AvenStore {
         name: String, symbol: String, profileID: UUID?, newProfile: AvenProfile? = nil, vpn: SpaceVPNSettings
     ) -> Bool {
         var updated = workspace
-        var createdProfile: AvenProfile?
-        if profileID == nil {
-            createdProfile = updated.addProfile(
-                name: newProfile?.name ?? name, icon: newProfile?.icon, isPrivate: isPrivate)
-        }
-        guard let profileID = profileID ?? createdProfile?.id,
-            let id = updated.addSpace(name: name, profileID: profileID, isPrivate: isPrivate, symbol: symbol)
+        guard
+            let created = updated.createSpace(
+                name: name, symbol: symbol, profileID: profileID, newProfile: newProfile, isPrivate: isPrivate)
         else { return false }
+        let id = created.space
         do { try spaceVPN.prepareSpace(id, settings: vpn) } catch {
             self.error = "Could not set up the Space’s VPN: \(error.localizedDescription)"
             return false
         }
         workspace = updated
-        if let profile = createdProfile {
-            engineOwner.observeProfileIfNeeded(profile.id)
+        if profileID == nil {
+            engineOwner.observeProfileIfNeeded(created.profile)
         }
         selectSpace(id)
         return true

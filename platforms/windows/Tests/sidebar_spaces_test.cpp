@@ -5695,7 +5695,9 @@ struct SidebarSpacesTest {
       column.profile_count = 1;
       column.selected = rows[index].selected;
       column.ticket = 101 + index;
+      column.can_move_left = index > 0;
       column.capabilities =
+          SpacesManagerCapability(SpacesManagerAction::kMoveSpaceLeft) |
           SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
     }
     const auto publish = [&] {
@@ -5849,7 +5851,14 @@ struct SidebarSpacesTest {
                 picker.controls_[0].button == first &&
                 picker.controls_[1].button == second,
             "An unrelated publication retired the footer menu or buttons");
-      invoke(menu, L"Delete Space");
+      invoke(menu, L"Move Space Left");
+      Check(!target.actions && !target.selections,
+            "A retained footer menu dispatched with a replacement ticket");
+      Check(picker.OpenSpaceSettings("second", second),
+            "Fresh menu could not address the inactive Space");
+      invoke(picker.settings_menu_, L"Move Space Left");
+      PumpUntil([&] { return target.actions == 1; },
+                "Inactive footer move did not dispatch after dismissal");
       Check(target.actions == 1 && target.action_space == "second" &&
                 target.ticket == columns[1].ticket && target.selections == 0 &&
                 menu_current(),
@@ -5942,19 +5951,29 @@ struct SidebarSpacesTest {
             "Retained footer menu accepted changed Space protection");
       Check(picker.OpenSpaceSettings("second", current_button),
             "Locked footer target could not open its existing menu");
-      bool unlock = false, disabled_edit = false, disabled_profile = false;
+      bool unlock = false, extra_action = false, disabled_profile = false;
+      int disabled_shortcuts = 0;
       for (const auto& item : picker.settings_menu_.Items()) {
         if (const auto action = item.try_as<MenuFlyoutItem>()) {
           if (action.Text() == L"Unlock Private Space…")
             unlock = action.IsEnabled();
-          if (action.Text() == L"Edit Space…")
-            disabled_edit = !action.IsEnabled();
+          if ((action.Text() == L"Move Space Left" ||
+               action.Text() == L"Move Space Right" ||
+               action.Text() == L"Delete Space") &&
+              action.IsEnabled())
+            extra_action = true;
+          if ((action.Text() == L"Rename Space…" ||
+               action.Text() == L"Change Space Icon…" ||
+               action.Text() == L"Edit Theme Color…") &&
+              !action.IsEnabled())
+            ++disabled_shortcuts;
         } else if (const auto submenu = item.try_as<MenuFlyoutSubItem>();
                    submenu && submenu.Text() == L"Set Profile") {
           disabled_profile = !submenu.IsEnabled();
         }
       }
-      Check(unlock && disabled_edit && disabled_profile,
+      Check(unlock && !extra_action && disabled_profile &&
+                disabled_shortcuts == 3,
             "Footer menu changed locked/protected manager capabilities");
       columns[1].protected_space = columns[1].locked = false;
       columns[1].capabilities =
@@ -5974,6 +5993,8 @@ struct SidebarSpacesTest {
                 });
           },
           "Footer menu did not close before editor layout check");
+      const Windows::UI::Color dark_surface{255, 35, 39, 46};
+      manager.ApplyTheme(dark_surface, ElementTheme::Dark);
       manager.Bind(
           hwnd, &target, action,
           [](void*, uint64_t, const SpaceStyleDisplay&) { return true; },
@@ -5988,21 +6009,48 @@ struct SidebarSpacesTest {
                         popup.Child().template try_as<ToolTip>());
                   });
           });
+      const auto editor_panel =
+          manager.editor_->Root().Children().GetAt(1).as<Border>();
+      const auto check_editor_surface = [&](Windows::UI::Color surface,
+                                            ElementTheme theme) {
+        const auto background =
+            editor_panel.Background().try_as<SolidColorBrush>();
+        const bool contrast =
+            Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+        Check(background && background.Color() == surface &&
+                  editor_panel.RequestedTheme() ==
+                      (contrast ? ElementTheme::Default : theme),
+              "Space editor lost its opaque window surface or theme");
+      };
+      check_editor_surface(dark_surface, ElementTheme::Dark);
       columns[1].capabilities |=
           SpacesManagerCapability(SpacesManagerAction::kEditSpace);
       publish();
       manager.Layout(host.ActualWidth(), host.ActualHeight());
       manager.EditSpace("second", current_button);
-      Check(manager.editor_ && manager.editor_->presented() &&
-                editor_notifications->empty(),
-            "Footer target editor did not open without changing page layout");
+      Check(manager.SidebarEditorPresented() &&
+                *editor_notifications == std::vector<bool>({true}),
+            "Footer editor did not notify its sidebar on open");
+      const Windows::UI::Color light_surface{255, 248, 249, 252};
+      manager.ApplyTheme(light_surface, ElementTheme::Light);
+      check_editor_surface(light_surface, ElementTheme::Light);
       Check(manager.DismissModal(), "Footer target editor did not dismiss");
-      Check(*editor_notifications == std::vector<bool>({false}) &&
-                editor_popup_closed && !manager.editor_->presented(),
+      Check(*editor_notifications == std::vector<bool>({true, false}) &&
+                editor_popup_closed && !manager.SidebarEditorPresented() &&
+                !manager.editor_->presented(),
             "Manager editor did not refresh layout after its popup closed");
       manager.EditSpace("second", current_button);
+      Check(manager.Update(std::span(columns, 1), {}, {}, {}, L"") &&
+                !manager.editor_->presented() &&
+                !manager.editor_->SavedSpaceMatches("second") &&
+                !manager.SidebarEditorPresented(),
+            "Removed Space retained its editor or pending draft");
+      publish();
+      manager.EditSpace("second", current_button);
       manager.DismissForms();
-      Check(*editor_notifications == std::vector<bool>({false}) &&
+      Check(*editor_notifications ==
+                    std::vector<bool>({true, false, true, false, true}) &&
+                !manager.SidebarEditorPresented() &&
                 !manager.editor_->presented(),
             "Manager editor teardown notified a partially retiring owner");
 
@@ -11276,11 +11324,17 @@ struct SidebarSpacesTest {
           menu_current = std::move(current);
           return MenuFlyout();
         };
+        const auto prepare = [&] {
+          return sidebar.PrepareSpaceSettingsMenu(
+              sidebar.space_settings_scope_->heading);
+        };
         sidebar.BindSpaceSettings(bind_menu);
+        Check(menu_builds == 0 && !sidebar.pinned_heading_.ContextFlyout(),
+              "The heading cached a menu before the manager could bind");
+        const auto current_menu = prepare();
         Check(menu_space == "space-a" && sidebar.space_settings_.IsEnabled() &&
-                  sidebar.pinned_heading_.ContextFlyout(),
-              "Space settings did not bind the heading's current Space");
-        const auto current_menu = sidebar.pinned_heading_.ContextFlyout();
+                  current_menu,
+              "Space settings did not resolve the heading's current Space");
         const auto current_source = menu_current;
         Check(menu_builds == 1 && current_source(),
               "The first Space menu source is not current");
@@ -11291,21 +11345,29 @@ struct SidebarSpacesTest {
         };
         publish(collapsed, 28);
         Check(menu_builds == 1 && current_source() &&
-                  sidebar.pinned_heading_.ContextFlyout() == current_menu,
+                  sidebar.space_settings_scope_->popup == current_menu,
               "A harmless same-Space publication rebuilt the settings menu");
+        const auto refreshed = prepare();
+        Check(refreshed && refreshed != current_menu && menu_builds == 2 &&
+                  !current_source() && menu_current(),
+              "A second request reused the first menu or its authority");
+        const auto refreshed_source = menu_current;
         sidebar.BindSpaceSettings(bind_menu);
-        Check(menu_builds == 2 && !current_source() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() != current_menu,
+        Check(!refreshed_source() && prepare() && menu_builds == 3 &&
+                  menu_current() &&
+                  sidebar.space_settings_scope_->popup != refreshed,
               "Replacing the factory retained an old Space menu admission");
         const auto rebound_source = menu_current;
         HWND menu_owner = nullptr;
         check_hresult(
             owner.value.as<::IWindowNative>()->get_WindowHandle(&menu_owner));
         publish(collapsed, 28, menu_owner);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!rebound_source() && menu_current(),
               "Changing owner retained the previous menu admission");
         const auto owner_source = menu_current;
         publish(collapsed, 28);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!owner_source() && !rebound_source() && menu_current(),
               "Restoring an owner revived its previous menu admission");
         const auto restored_source = menu_current;
@@ -11323,11 +11385,13 @@ struct SidebarSpacesTest {
              false},
         };
         publish(other_space, 29);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!restored_source() && menu_current(),
               "Switching Space retained the previous menu admission");
         const auto other_source = menu_current;
         check_pinned_heading(L"Work", L"\uE70D");
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!other_source() && !rebound_source() && menu_current(),
               "Returning to a Space revived an already retired menu");
         check_pinned_heading(L"Home", L"\uE76C");
@@ -11335,10 +11399,12 @@ struct SidebarSpacesTest {
         check_pinned_heading(L"Home", L"\uE76C");
         const auto pinned_source = menu_current;
         sidebar.Update(collapsed);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!pinned_source() && menu_current(),
               "Changing browser mode retained its previous menu admission");
         const auto legacy_source = menu_current;
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!legacy_source() && !pinned_source() && menu_current(),
               "Restoring browser mode revived its previous menu admission");
         std::function<bool()> retired_during_factory;
@@ -11347,11 +11413,12 @@ struct SidebarSpacesTest {
                                       std::function<bool()> current) {
           retired_during_factory = std::move(current);
           sidebar.BindSpaceSettings(bind_menu);
-          reentrant_menu = sidebar.pinned_heading_.ContextFlyout();
+          reentrant_menu = prepare();
           return MenuFlyout();
         });
-        Check(!retired_during_factory() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() == reentrant_menu,
+        Check(!prepare() && retired_during_factory &&
+                  !retired_during_factory() && menu_current() &&
+                  sidebar.space_settings_scope_->popup == reentrant_menu,
               "An old factory completion replaced the reentrant binding menu");
         const auto generation = sidebar.space_motion_generation_;
         sidebar.CancelMotion();
@@ -11496,6 +11563,8 @@ struct SidebarSpacesTest {
     struct Provider {
       SpacesManager* manager = nullptr;
       uint64_t request = 0, precheck_request = 0;
+      uint64_t draft_ticket = 0;
+      std::string draft_profile;
       unsigned validations = 0, submissions = 0, cancellations = 0;
       unsigned installations = 0;
       unsigned authentication_reads = 0;
@@ -11522,6 +11591,11 @@ struct SidebarSpacesTest {
           }
           if (request.action == SpacesManagerAction::kValidateName)
             return request.text_count != 0;
+          if (request.action == SpacesManagerAction::kCreateSpaceDraft) {
+            state.draft_ticket = request.ticket;
+            state.draft_profile = request.destination_space;
+            return true;
+          }
           if (request.action == SpacesManagerAction::kReadAuthentication) {
             ++state.authentication_reads;
             return true;
@@ -11792,6 +11866,11 @@ struct SidebarSpacesTest {
               "Manager autosave editor did not mount");
     const auto name = editor_name();
     name.Text(L"Owned newer draft");
+    ++column.ticket;
+    column.capabilities |= kSpacesEditorCurrent;
+    publish();
+    Check(manager.editor_->presented() && name.Text() == L"Owned newer draft",
+          "Unrelated ticket rotation retired a dirty manager draft");
     column.name = L"Owned acknowledged earlier";
     column.style.name = column.name;
     publish();
@@ -11811,8 +11890,9 @@ struct SidebarSpacesTest {
       column.style.name = column.name;
       column.style.symbol = column.symbol;
       column.style.tint = column.tint;
+      ++column.ticket;
       publish();
-      Check(name.Text() == L"Owned newer draft",
+      Check(manager.editor_->presented() && name.Text() == L"Owned newer draft",
             "Synchronous saved publication replaced the live manager draft");
       return true;
     };
@@ -11822,12 +11902,104 @@ struct SidebarSpacesTest {
               preview_tint == L"#547596",
           "Manager dismissal did not flush once or restore the acknowledged "
           "saved appearance");
+    column.capabilities &= ~kSpacesEditorCurrent;
+    {
+      SpacesManagerColumn pair[] = {column, column};
+      auto& inactive = pair[1];
+      inactive.id = "space-b";
+      inactive.name = L"Inactive";
+      inactive.ticket = column.ticket + 1;
+      inactive.selected = false;
+      inactive.style.id = inactive.id;
+      inactive.style.name = inactive.name;
+      Check(manager.Update(pair, std::span(&profile, 1), access, result, L""),
+            "Inactive manager card refused");
+      const auto pencil = manager.entries_.at(inactive.id)->edit;
+      Check(pencil.Focus(FocusState::Keyboard),
+            "Inactive Space pencil refused focus");
+      manager.EditSpace(inactive.id);
+      PumpUntil(
+          [&] {
+            const auto field = editor_name();
+            return manager.editor_->presented() && field &&
+                   field.Text() == inactive.name &&
+                   Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                       field;
+          },
+          "Inactive Space did not focus its Name field");
+      manager.editor_->Close();
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                   pencil;
+          },
+          "Inactive Space editor did not restore its pencil");
+      publish();
+    }
+    provider.save = [](uint64_t, const SpaceStyleDisplay&) { return false; };
+    for (const bool hidden : {false, true}) {
+      manager.EditSpace(column.id);
+      PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
+                "Could not open stale editor fixture");
+      editor_name().Text(L"Unsaved local name");
+      if (hidden)
+        manager.editor_->Deactivate();
+      ++column.ticket;
+      column.name = hidden ? L"External hidden" : L"External visible";
+      column.style.name = column.name;
+      publish();
+      const PreparedCloseKey key{1, 1};
+      bool cleared = false;
+      Check(!manager.editor_->presented() &&
+                !manager.editor_->SavedSpaceMatches(column.id) &&
+                manager.SetApplicationQuit(key, true) &&
+                manager.SnapshotApplicationQuit(
+                    key, &cleared,
+                    [](void* context, const SpaceStyleDisplay* base,
+                       const SpaceStyleDisplay* draft) {
+                      *static_cast<bool*>(context) = !base && !draft;
+                    }) &&
+                cleared && manager.SetApplicationQuit(key, false),
+            "External style change retained a stale draft for quit");
+    }
     provider.save = {};
     manager.SetPreview({});
     column.name = L"Owned Space";
     column.tint = L"";
     column.style = {column.id, column.name, column.symbol, column.tint};
     publish();
+    {
+      const auto more = manager.entries_.at(column.id)->more;
+      const auto menu = more.ContextFlyout().as<MenuFlyout>();
+      Check(more.Focus(FocusState::Keyboard),
+            "Manager settings button refused focus");
+      menu.ShowAt(more);
+      MenuFlyoutItem rename{nullptr};
+      for (const auto& item : menu.Items())
+        if (const auto command = item.try_as<MenuFlyoutItem>();
+            command && command.Text() == L"Rename Space…")
+          rename = command;
+      PumpUntil([&] { return rename && menu.IsOpen() && rename.IsLoaded(); },
+                "Manager Rename command did not mount");
+      Check(rename.Focus(FocusState::Keyboard),
+            "Manager Rename command refused focus");
+      Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(
+          rename)
+          .GetPattern(Automation::Peers::PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
+                "Manager settings did not open Rename");
+      Check(!manager.SidebarEditorPresented(),
+            "Manager settings editor acquired the sidebar reveal");
+      manager.editor_->Close();
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
+                   more;
+          },
+          "Manager editor did not return focus to its settings button");
+    }
     manager.create_.Focus(FocusState::Programmatic);
     PumpUntil([&] { return manager.FocusWithin(manager.Root()); },
               "Manager autosave dismissal did not restore current focus");
@@ -11863,6 +12035,87 @@ struct SidebarSpacesTest {
               "Genuine unreleased manager gesture was not canceled");
     Check(!manager.drop_ && !manager.finishing_drag_,
           "Manager queued cancellation retained drop or cleanup state");
+    manager.NewSpace(column.id);
+    PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
+              "Inline profile dialog did not mount");
+    {
+      const auto dialog = manager.dialog_;
+      const auto body = manager.form_body_.get();
+      const auto name = named(named, body, L"Name").as<TextBox>();
+      const auto choices = named(named, body, L"Profile").as<ComboBox>();
+      choices.SelectedIndex(1);
+      const auto extra = named(named, body, L"Profile name").as<TextBox>();
+      name.Text(L"New studio");
+      extra.Text(L"Studio profile");
+      ++column.ticket;
+      publish();
+      Check(manager.dialog_ == dialog && name.Text() == L"New studio" &&
+                choices.SelectedIndex() == 1 &&
+                extra.Text() == L"Studio profile" &&
+                dialog.IsPrimaryButtonEnabled(),
+            "Unrelated refresh discarded an inline profile or its Space");
+      named(named, body, L"Private Space")
+          .as<CheckBox>()
+          .IsChecked(
+              box_value(true).as<Windows::Foundation::IReference<bool>>());
+      ++column.ticket;
+      publish();
+      PumpUntil([&] { return !manager.dialog_; },
+                "Private creation followed a replaced ticket");
+    }
+    // A veto can arrive together with a profile replacement, or before it.
+    // The replacement retains its predecessor's name and combo box index.
+    for (const bool concurrent : {false, true}) {
+      result = {};
+      publish();
+      manager.NewSpace(column.id);
+      PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
+                "New Space retry dialog did not mount");
+      const auto dialog = manager.dialog_;
+      const auto name =
+          named(named, manager.form_body_.get(), L"Name").as<TextBox>();
+      name.Text(L"Retry draft");
+      ++column.ticket;
+      publish();
+      Check(manager.dialog_ == dialog && name.Text() == L"Retry draft",
+            "Background tab update retired a regular Space draft");
+      const auto primary = named(named, dialog, L"PrimaryButton").as<Button>();
+      PumpUntil([&] { return primary.IsEnabled(); },
+                "New Space name did not enable Create");
+      Automation::Peers::ButtonAutomationPeer(primary)
+          .GetPattern(Automation::Peers::PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+      const auto request = manager.active_request_;
+      Check(provider.draft_ticket == column.ticket &&
+                provider.draft_profile == profile.id,
+            "Creation submitted an obsolete ticket or another profile");
+      const auto cancelled = provider.cancellations;
+      result = {request, true, false, L"Pending"};
+      publish();
+      Check(request && manager.active_request_ == request &&
+                manager.form_result_busy_ && !name.IsEnabled(),
+            "Pending creation lost the active request");
+      result = {request, false, false, L"Try again"};
+      if (!concurrent) {
+        publish();
+        Check(manager.dialog_ == dialog && !manager.active_request_ &&
+                  !manager.form_result_busy_ && name.IsEnabled() &&
+                  name.Text() == L"Retry draft" &&
+                  dialog.IsPrimaryButtonEnabled(),
+              "A refusal on the current ticket did not preserve the draft");
+        result = {};
+      }
+      ++column.ticket;
+      profile.id = "profile-replacement";
+      publish();
+      PumpUntil([&] { return !manager.dialog_; },
+                "A stale retry dialog survived a replacement publication");
+      profile.id = "profile-a";
+      Check(!manager.active_request_ && provider.cancellations == cancelled,
+            "A terminal refusal sent a second cancellation");
+    }
+    result = {};
     // Retain the closed popup tree while testing fresh form ownership.
     ContentDialog retired_dialog{nullptr};
     FrameworkElement retired_body{nullptr};

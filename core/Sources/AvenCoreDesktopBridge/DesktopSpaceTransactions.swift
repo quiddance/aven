@@ -9,11 +9,25 @@ enum DesktopSpaceChangeOperation: Int32 {
     var isSelection: Bool { self == .closeSelection || self == .moveSelection }
 }
 
+private struct DesktopSpaceDraft: Decodable {
+    let name: String
+    let symbol: String
+    let profileName: String?
+    let profileIcon: String?
+
+    var valid: Bool {
+        let fields = [name, symbol, profileName, profileIcon].compactMap { $0 }
+        return fields.allSatisfy { !$0.contains("\0") && !BrowserEditorInput.name($0).isEmpty }
+            && (profileIcon == nil || profileName != nil)
+    }
+}
+
 extension DesktopWorkspace {
     func prepareSpaceChange(
         in window: UUID?, operation: DesktopSpaceChangeOperation, space requested: UUID?, name: String,
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
-        placement: TabPlacement? = nil, before: UUID? = nil
+        placement: TabPlacement? = nil, before: UUID? = nil, symbol: String = "circle.fill",
+        newProfile: AvenProfile? = nil
     ) throws -> SpaceProfilePlan {
         let checking = operation == .checkTransfer
         let operation: DesktopSpaceChangeOperation = checking ? .transfer : operation
@@ -126,17 +140,17 @@ extension DesktopWorkspace {
                 guard profileIsAccessible(target), original.protectedSpace(forProfile: target) == nil else {
                     throw WorkspaceStatus.unsupported
                 }
-                profile = target
-            } else {
-                guard original.profiles.allSatisfy({ original.protectedSpace(forProfile: $0.id) != nil }),
-                    let created = updated.addProfile(name: title, icon: nil, isPrivate: false)
-                else { throw WorkspaceStatus.invalid }
-                profile = created.id
+            } else if newProfile == nil {
+                guard original.profiles.allSatisfy({ original.protectedSpace(forProfile: $0.id) != nil }) else {
+                    throw WorkspaceStatus.invalid
+                }
             }
-            guard let created = updated.addSpace(name: title, profileID: profile, isPrivate: false) else {
-                throw WorkspaceStatus.invalid
-            }
-            space = created
+            guard
+                let created = updated.createSpace(
+                    name: title, symbol: symbol, profileID: target, newProfile: newProfile, isPrivate: false)
+            else { throw WorkspaceStatus.invalid }
+            profile = created.profile
+            space = created.space
             updated.selectedSpaceID = space
             protection = nil
             purpose = nil
@@ -384,7 +398,8 @@ public func changeDesktopSpace(
         guard let handle, let ticket, phase == 2 || visitor != nil,
             (0...2).contains(phase), (0...2).contains(method),
             authenticated == 0 || authenticated == 1,
-            let operation = DesktopSpaceChangeOperation(rawValue: operation), operation != .profile,
+            let change = operation == 12 ? .createSpace : DesktopSpaceChangeOperation(rawValue: operation),
+            change != .profile,
             let rawSpace = argumentText(space), rawSpace.isEmpty || UUID(uuidString: rawSpace) != nil,
             let name = desktopSpacesManagerText(name, count: nameCount),
             let rawRow = argumentText(row), rawRow.isEmpty || UUID(uuidString: rawRow) != nil,
@@ -396,13 +411,25 @@ public func changeDesktopSpace(
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
         let child = source.flatMap { owner.regularWindow(for: $0) }
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
+        // CREATE_DRAFT has the same commit and cancellation semantics as CREATE_SPACE.
+        let draft: DesktopSpaceDraft?
+        if operation == 12 && phase == 0 {
+            guard let decoded = try? JSONDecoder().decode(DesktopSpaceDraft.self, from: Data(name.utf8)),
+                decoded.valid, rawTarget.isEmpty == (decoded.profileName != nil),
+                rawFolder.isEmpty, rawAnchor.isEmpty, placement == 0
+            else { throw WorkspaceStatus.invalid }
+            draft = decoded
+        } else {
+            draft = nil
+        }
+        let operation = change
         let prepared: DesktopWorkspace.SpaceProfilePlan
         if phase == 0 {
             guard ticket.pointee == 0, authenticated == 0,
                 !operation.isSelection || placement == 3 || rawFolder.isEmpty
             else { throw WorkspaceStatus.invalid }
             prepared = try owner.prepareSpaceChange(
-                in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: name,
+                in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: draft?.name ?? name,
                 method: method == 0 ? nil : method == 1 ? .deviceOwner : .password,
                 target: UUID(uuidString: rawTarget), moving: UUID(uuidString: rawRow),
                 placement: placement == 0
@@ -412,7 +439,8 @@ public func changeDesktopSpace(
                         : placement == 2
                             ? .pins
                             : placement == 3 ? .folder(UUID(uuidString: rawFolder)!) : .tabs,
-                before: UUID(uuidString: rawAnchor))
+                before: UUID(uuidString: rawAnchor), symbol: draft?.symbol ?? "circle.fill",
+                newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) })
             if operation == .checkTransfer {
                 outcome(.ok, status: nil, error: error)
                 return WorkspaceStatus.ok.rawValue

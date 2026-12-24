@@ -60,6 +60,9 @@ enum class SpacesManagerAction : uint32_t {
   kValidateName,
   kInstallStorageSupport,
   kReadAuthentication,
+  kCopySpaceLinks,
+  kShareSpaceLinks,
+  kCreateSpaceDraft,
   kCheckSelection = 50,
   kMoveSelection,
   kCloseSelection,
@@ -80,6 +83,12 @@ inline constexpr uint64_t kSpacesStorageReady = uint64_t{1} << 57;
 inline constexpr uint64_t kSpacesStorageEncrypted = uint64_t{1} << 58;
 inline constexpr uint64_t kSpacesStorageLegacy = uint64_t{1} << 59;
 inline constexpr uint64_t kSpacesStorageSealing = uint64_t{1} << 60;
+// Only the current style draft may follow this publication to a new ticket.
+// This is a presentation fact, never an action or an accepted old ticket.
+inline constexpr uint64_t kSpacesEditorCurrent = uint64_t{1} << 61;
+static_assert(kSpacesEditorCurrent > kSpacesStorageSealing &&
+              kSpacesEditorCurrent > SpacesManagerCapability(
+                                         SpacesManagerAction::kCloseSelection));
 
 enum class SpacesManagerPlacement : uint32_t {
   kUnchanged,

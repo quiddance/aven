@@ -369,6 +369,8 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_WEBSITE_PROFILE,
   AVEN_SPACES_REPLACE_WEBSITE_PROFILE,
   AVEN_SPACES_CLEAR_ARCHIVE,
+  // Read only. Returns UTF-8 text instead of an ID, disposed identically.
+  AVEN_SPACES_WEB_LINKS,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);
@@ -402,6 +404,9 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CHECK_TRANSFER = 9,
   AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10,
   AVEN_SPACE_CHANGE_MOVE_SELECTION = 11,
+  // As CREATE_SPACE, with a JSON name field containing name, symbol and
+  // optional profileName/profileIcon when no target profile was selected.
+  AVEN_SPACE_CHANGE_CREATE_DRAFT = 12,
 };
 // Pure window-local selection. Supply non-null UTF-8 strings and
 // comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve

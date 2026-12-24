@@ -288,6 +288,7 @@ struct View {
   bool FolderEditing()const{return false;}
   bool OwnsPopup(UIElement)const{return false;}
   bool OwnsMediaPreviewPopup(UIElement)const{return false;}
+  bool OwnsSpaceEditorPopup(UIElement)const{return false;}
   bool OwnsReader(UIElement)const{return false;}
   bool TabMenuOwnsPopup(UIElement)const{return false;}
   bool FolderOwnsPopup(UIElement)const{return false;}
@@ -297,7 +298,7 @@ struct View {
  bool (*owns_form_popup_)(int,int,UIElement)=[](int owner,int root,UIElement child){
   return owner==7 && root==1 && child.id==12;
  };
- bool HasCompetingCommandSurface(bool)const{return blocked;}
+ bool HasCompetingCommandSurface(bool, bool)const{return blocked;}
  Find find_bar_;
 """
             + PEER.method(view, "bool BrowsingSurfaceAvailable(")

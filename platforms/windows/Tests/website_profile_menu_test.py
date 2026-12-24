@@ -39,6 +39,7 @@ struct Control {
   bool OwnsReader(Element) const { return false; }
   bool OwnsMediaPreviewPopup(Element) const { return false; }
   bool TabMenuOwnsPopup(Element) const { return false; }
+  bool OwnsSpaceEditorPopup(Element) const { return false; }
   bool FolderOwnsPopup(Element) const { return false; }
   bool Active() const { return busy; }
   bool GestureActive() const { return busy; }
@@ -63,7 +64,7 @@ struct View {
   bool GetCapture() const { return capture; }
   int GetForegroundWindow() const { return foreground; }
   bool IsWindowEnabled(int h) const { return h == native_ && enabled; }
-  bool HasCompetingCommandSurface(bool) const { return false; }
+  bool HasCompetingCommandSurface(bool, bool) const { return false; }
 """
             + "\n".join(PEER.method(view, f"  bool {name}(") for name in methods)
             + r"""
