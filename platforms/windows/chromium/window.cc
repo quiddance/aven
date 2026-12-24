@@ -3429,6 +3429,13 @@ class WindowsWindow final : public Desktop,
             folders->can_present && folders->can_invoke && folders->retire &&
             folders->refresh)
           pinned_folders_ = folders;
+        const auto get_drop = reinterpret_cast<GetPinnedFolderDropApi>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kGetPinnedFolderDropApiSymbol));
+        const auto* drop = get_drop ? get_drop() : nullptr;
+        if (drop && drop->version == kPinnedFolderDropVersion &&
+            drop->size == sizeof(PinnedFolderDropApi) && drop->bind)
+          pinned_folder_drop_ = drop;
         can_invoke_pinned_return_ = reinterpret_cast<CanInvokePinnedReturn>(
             base::GetFunctionPointerFromNativeLibrary(
                 library, kCanInvokePinnedReturnSymbol));
@@ -5225,6 +5232,12 @@ class WindowsWindow final : public Desktop,
     std::string previous_profile;
     std::shared_ptr<const std::vector<PinnedFolderPayload>> display;
   };
+  struct FolderDrop {
+    std::string row;
+    PinnedDragTarget visible;
+    bool incoming, after;
+    uint64_t generation;
+  };
   struct PinnedFolderIntent {
     PinnedFolderSession source;
     SidebarFolderSelection target;
@@ -5232,6 +5245,7 @@ class WindowsWindow final : public Desktop,
     uint64_t input = 0;
     bool started = false;
     bool committed = false;
+    std::optional<FolderDrop> drop = std::nullopt;
   };
 
   std::optional<PinnedProjection> ProjectPinnedSidebar(
@@ -5725,8 +5739,22 @@ class WindowsWindow final : public Desktop,
         }};
     const auto window = weak_factory_.GetWeakPtr();
     const bool bound = pinned_folders_->bind(host_, callbacks);
-    if (window)
-      pinned_folder_bound_ = bound;
+    if (!window)
+      return;
+    pinned_folder_bound_ = bound;
+    if (bound && pinned_folder_drop_ && SupportsTabPlacement()) {
+      pinned_folder_drop_->bind(
+          host_, callbacks.context,
+          [](void* context, HWND owner, uint64_t session, const char* member,
+             const char* row, uint64_t ticket, bool incoming, bool after,
+             bool prepare) -> uint64_t {
+            auto* target = CallbackWindow<Context>(context);
+            return target ? target->PrepareFolderDrop(owner, session, member,
+                                                      row, ticket, incoming,
+                                                      after, prepare)
+                          : 0;
+          });
+    }
   }
 
   bool PinnedFolderOwnerCurrent(HWND owner, void* presentation) const {
@@ -6096,6 +6124,106 @@ class WindowsWindow final : public Desktop,
     return session.token;
   }
 
+  // Exactly one end is a member of the authenticated, collapsed folder.
+  // Its sleeping members do not have (and must not acquire) sidebar tickets.
+  bool PlaceFolderDrop(const SidebarFolderSelection& target,
+                       const FolderDrop& drop,
+                       bool commit,
+                       std::u16string* error = nullptr,
+                       base::RepeatingCallback<bool()> preview_current = {}) {
+    const auto& folder = target.folder;
+    const auto& member = target.member;
+    const auto& visible = drop.visible;
+    const auto found = pinned_sidebar_.targets.find(drop.row);
+    if (!folder.collapsed || folder.managed || folder.manager ||
+        folder.space != pinned_sidebar_.space || member.id == drop.row ||
+        found == pinned_sidebar_.targets.end() ||
+        found->second.ticket != visible.target.ticket ||
+        !found->second.Matches(visible.target) ||
+        !CurrentPinnedDragTarget(visible) ||
+        (drop.incoming &&
+         (drop.generation != pinned_drag_generation_ ||
+          pinned_drag_revision_ != pinned_reorder_generation_)))
+      return false;
+    const bool header = visible.target.kind == SidebarRowKind::kFolder;
+    if (drop.incoming) {
+      return !header && PlaceSidebarTabBeside(
+                            folder.space, drop.row, visible.profile, member.id,
+                            member.profile, drop.after, false, commit, error,
+                            SidebarDropMode::kPlace, preview_current);
+    }
+    return PlaceSidebarTabBeside(folder.space, member.id, member.profile,
+                                 drop.row, visible.profile, drop.after, header,
+                                 commit, error, SidebarDropMode::kPlace,
+                                 preview_current);
+  }
+
+  uint64_t PrepareFolderDrop(HWND owner,
+                             uint64_t token,
+                             const char* member,
+                             const char* row,
+                             uint64_t ticket,
+                             bool incoming,
+                             bool after,
+                             bool prepare) {
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto input = pinned_folder_input_;
+    const auto generation = pinned_drag_generation_;
+    if (!member || !row || !ticket ||
+        pinned_folder_ticket_ == std::numeric_limits<uint64_t>::max() ||
+        !ValidatePinnedFolder(owner, token) || !window)
+      return 0;
+    const auto session = *pinned_folder_session_;
+    if (prepare &&
+        (GetCapture() || !CanPresentPinnedFolder(session, true) || !window))
+      return 0;
+    const auto target = CaptureSidebarFolderSelection(session.snapshot, member);
+    if (!target || !window)
+      return 0;
+    const auto found = pinned_sidebar_.targets.find(row);
+    if (found == pinned_sidebar_.targets.end() ||
+        found->second.ticket != ticket)
+      return 0;
+    const auto visible = found->second;
+    const auto preview_current = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> window, HWND owner, uint64_t token) {
+          return window && window->ValidatePinnedFolder(owner, token) && window;
+        },
+        window, owner, token);
+    std::optional<PinnedDragTarget> edge;
+    if (incoming) {
+      const auto held = pinned_drag_targets_.find(row);
+      if (held != pinned_drag_targets_.end())
+        edge = held->second;
+    } else if (visible.kind == SidebarRowKind::kFolder) {
+      if (!after)
+        edge = PinnedDragTarget{visible, {}, {}, 0};
+    } else if (CanPresentPinnedDrag(visible)) {
+      const auto profile =
+          TabPlacementProfile(session.snapshot.space, row, preview_current);
+      if (!window)
+        return 0;
+      if (profile)
+        edge = CapturePinnedDragTarget(visible, *profile);
+    }
+    if (!edge)
+      return 0;
+    FolderDrop drop{row, *edge, incoming, after, generation};
+    if (!PlaceFolderDrop(*target, drop, false, nullptr, preview_current) ||
+        !window || !pinned_folder_session_ || pinned_folder_intent_ ||
+        pinned_folder_session_->token != token ||
+        pinned_folder_input_ != input ||
+        pinned_drag_generation_ != generation || (prepare && GetCapture()))
+      return 0;
+    if (!prepare)
+      return 1;
+    const auto intent = ++pinned_folder_ticket_;
+    pinned_folder_intent_ = PinnedFolderIntent{
+        session, *target, intent, input, false, false, std::move(drop)};
+    pinned_folder_session_.reset();
+    return intent;
+  }
+
   uint64_t PreparePinnedFolderSelection(HWND owner,
                                         uint64_t token,
                                         const char* member) {
@@ -6160,6 +6288,37 @@ class WindowsWindow final : public Desktop,
           pinned_folder_intent_->token == token)
         RetirePinnedFolder();
       return false;
+    }
+    if (intent.drop) {
+      pinned_folder_intent_.reset();
+      if (GetCapture() || !CanRunPinnedSidebarAction() ||
+          !PlaceFolderDrop(intent.target, *intent.drop, false) || !window)
+        return false;
+      std::u16string error;
+      bool complete = false;
+      const auto groups = GetSplitGroups(&complete);
+      const auto current = ProjectPinnedSidebar(groups, complete);
+      if (!window || !current || current->space != intent.target.folder.space)
+        return false;
+      const auto row = current->targets.find(intent.drop->row);
+      if (row == current->targets.end() ||
+          !row->second.Matches(intent.drop->visible.target) ||
+          (row->second.kind != SidebarRowKind::kFolder &&
+           !CanPresentPinnedDrag(row->second)) ||
+          !MatchesSidebarFolderSelection(intent.target) || !window ||
+          intent.input != pinned_folder_input_ || pinned_folder_intent_ ||
+          pinned_folder_session_ || GetCapture() ||
+          !CanRunPinnedSidebarAction())
+        return false;
+      if (intent.drop->incoming) {
+        pinned_drag_targets_.clear();
+        pinned_placement_targets_.clear();
+      }
+      const bool saved =
+          PlaceFolderDrop(intent.target, *intent.drop, true, &error);
+      if (!saved && window && !error.empty())
+        ShowRegularWindowWarning(u"Move Tab", std::move(error));
+      return saved;
     }
     pinned_folder_intent_->started = true;
     auto can_activate = base::BindRepeating(
@@ -25756,6 +25915,7 @@ class WindowsWindow final : public Desktop,
   UpdatePinnedReturn update_pinned_return_ = nullptr;
   CanInvokePinnedReturn can_invoke_pinned_return_ = nullptr;
   raw_ptr<const PinnedFolderApi> pinned_folders_ = nullptr;
+  raw_ptr<const PinnedFolderDropApi> pinned_folder_drop_ = nullptr;
   bool pinned_folder_bound_ = false;
   bool pinned_folder_visiting_ = false;
   uint64_t pinned_folder_ticket_ = 0, pinned_folder_input_ = 0;

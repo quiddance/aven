@@ -5073,6 +5073,7 @@ struct SidebarSpacesTest {
     second.id = "55555555-5555-5555-5555-555555555555";
     second.title = L"Avenue Two";
     second.url = L"https://second.test/";
+    header.flags |= kPinnedFolderCollapsed;
     auto nonempty = std::make_shared<FolderPreview::Snapshot>();
     nonempty->Append(header);
     nonempty->Append(row);
@@ -5088,13 +5089,32 @@ struct SidebarSpacesTest {
                   std::vector<UIElement>{first_button, second_button}) ==
                   first_button,
           "A retained filtered member loses its focus target");
+    const FolderPreview::Drop candidate_drop{member, second.id, 17, true,
+                                             false};
+    Check(!preview.CheckDrop(candidate_drop, false),
+          "Missing preview placement binding accepted a drop");
+    preview.prepare_drop_ = [](void*, HWND, uint64_t token, const char*,
+                               const char*, uint64_t ticket, bool incoming,
+                               bool after, bool prepare) -> uint64_t {
+      return (token == 12 || token == 13) && ticket == 17 && incoming &&
+             !after && !prepare;
+    };
+    Check(preview.CheckDrop(candidate_drop, false),
+          "Current visible insertion edge rejected");
+    nonempty->rows.front().flags |= kPinnedFolderManaged;
+    Check(!preview.CheckDrop(candidate_drop, false),
+          "Managed preview accepted a manual drop");
+    nonempty->rows.front().flags &= ~kPinnedFolderManaged;
+    preview.shown_drop_ = candidate_drop;
     const auto old_offset = preview.list_.VerticalOffset();
     auto hidden = row;
     hidden.title = L"Other";
     hidden.return_url = L"https://home.test/";
     hidden.flags &= ~kPinnedFolderSelectAvailable;
     const PinnedFolderRow filtered[] = {header, hidden, second};
-    Check(preview.Refresh(12, 13, filtered) && preview.matches_.size() == 1 &&
+    Check(preview.Refresh(12, 13, filtered) && !preview.shown_drop_ &&
+              !preview.CheckDrop(candidate_drop, false) &&
+              preview.matches_.size() == 1 &&
               preview.matches_[0] == second.id &&
               preview.rows_.Children().Size() == 1 &&
               preview.rows_.Children().GetAt(0) == second_button &&

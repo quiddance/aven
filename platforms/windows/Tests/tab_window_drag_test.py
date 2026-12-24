@@ -483,7 +483,7 @@ struct PointerRoutedEventArgs{
  PointerRoutedEventArgs Properties()const{return *this;}
  bool IsLeftButtonPressed()const{return down;}
 };}
-enum class SidebarRowKind{kRegular,kPin};
+enum class SidebarRowKind{kRegular,kPin,kFolderTab,kEssential};
 struct Sidebar{
  struct Drag{uint64_t serial=7;bool finishing=false,released=false,committing=false;
   bool started=true,split_source=false;uint64_t batch_epoch=0;uint32_t pointer=9;
@@ -504,8 +504,13 @@ struct Sidebar{
             + r"""
 };
 int main(){
- Sidebar held;held.OnDragCaptureLost({true});
- assert(!held.drag_&&held.canceled==1&&held.ended==1&&!held.viewport_.pending);
+ for (auto kind:{SidebarRowKind::kRegular, SidebarRowKind::kPin, SidebarRowKind::kFolderTab,
+                  SidebarRowKind::kEssential}) {
+  Sidebar held;held.drag_->source_kind=kind;held.OnDragCaptureLost({true});
+  assert(!held.drag_&&held.canceled==1&&held.ended==1&&!held.viewport_.pending);
+  Sidebar normal;normal.drag_->source_kind=kind;normal.OnDragCaptureLost({false});
+  normal.drag_->released=true;normal.viewport_.pending();assert(normal.drag_&&!normal.canceled);
+ }
  Sidebar release;release.OnDragCaptureLost({false});release.drag_->released=true;
  release.viewport_.pending();assert(release.drag_&&!release.canceled);
  Sidebar early;early.OnDragCaptureLost({false});early.viewport_.pending();

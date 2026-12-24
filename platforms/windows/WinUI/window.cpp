@@ -1206,6 +1206,9 @@ class AvenWindow {
          GetAncestor(target, GA_ROOTOWNER) == owner)) {
       const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
       try {
+        if (OwnsPinnedRegularRegistration(owner, context) &&
+            view_->EscapeMemberDrag(owner, *message))
+          return true;
         view_->FolderObserveOutside(*message);
       } catch (const hresult_error&) {
       }
@@ -3702,6 +3705,12 @@ class AvenWindow {
           (IsRegularSecondary() && !full_regular_window_))))
       return false;
     return view_->BindFolder(owner, callbacks);
+  }
+  bool BindFolderDrop(HWND owner,
+                      void* context,
+                      PreparePinnedFolderDrop prepare) {
+    return OwnsPinnedRegularRegistration(owner, context) && view_ &&
+           view_->BindFolderDrop(owner, context, prepare);
   }
   bool FolderCanPresent(HWND owner,
                         void* context,
@@ -8881,6 +8890,21 @@ extern "C" __declspec(dllexport) void AvenBindInlineTabRename1(
     aven::InlineTabRenameCallbacks callbacks) {
   if (aven::window && aven::launch)
     aven::window->BindInlineTabRename(owner, callbacks);
+}
+
+extern "C" __declspec(dllexport) const aven::PinnedFolderDropApi*
+AvenGetPinnedFolderDropApi1() {
+  static const aven::PinnedFolderDropApi api{
+      aven::kPinnedFolderDropVersion, sizeof(aven::PinnedFolderDropApi),
+      [](HWND owner, void* context, aven::PreparePinnedFolderDrop prepare) {
+        try {
+          const auto target = aven::FindPinnedRegularOwner(owner, context);
+          return target && target->BindFolderDrop(owner, context, prepare);
+        } catch (...) {
+          return false;
+        }
+      }};
+  return &api;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedFolderApi*

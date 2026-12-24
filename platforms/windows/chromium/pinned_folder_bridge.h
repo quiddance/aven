@@ -147,6 +147,31 @@ static_assert(std::is_standard_layout_v<PinnedFolderCallbacks> &&
 static_assert(std::is_standard_layout_v<PinnedFolderApi> &&
               std::is_trivially_copyable_v<PinnedFolderApi>);
 
+// Optional regular-window capability. Neither existing folder table nor
+// SpacesManagerColumn changes size. IDs are borrowed only for this call.
+// A check returns 1 on success. Preparing consumes the folder session into
+// a one-use intent committed through the existing Closed/cancel protocol.
+using PreparePinnedFolderDrop = uint64_t (*)(void*,
+                                             HWND,
+                                             uint64_t session,
+                                             const char* member,
+                                             const char* visible_row,
+                                             uint64_t row_ticket,
+                                             bool incoming,
+                                             bool after,
+                                             bool prepare);
+inline constexpr uint32_t kPinnedFolderDropVersion = 1;
+struct PinnedFolderDropApi {
+  uint32_t version;
+  size_t size;
+  bool (*bind)(HWND, void* context, PreparePinnedFolderDrop);
+};
+static_assert(std::is_standard_layout_v<PinnedFolderDropApi> &&
+              std::is_trivially_copyable_v<PinnedFolderDropApi>);
+using GetPinnedFolderDropApi = const PinnedFolderDropApi* (*)();
+inline constexpr char kGetPinnedFolderDropApiSymbol[] =
+    "AvenGetPinnedFolderDropApi1";
+
 using GetPinnedFolderApi = const PinnedFolderApi* (*)();
 inline constexpr char kGetPinnedFolderApiSymbol[] = "AvenGetPinnedFolderApi1";
 
