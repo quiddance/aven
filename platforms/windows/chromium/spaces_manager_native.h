@@ -766,6 +766,7 @@ void PublishNativeSpaces() {
       style.name = text.name.c_str();
       style.symbol = text.symbol.c_str();
       style.opacity = source.style->opacity.value_or(-1);
+      style.grain = source.style->grain.value_or(-1);
       style.spread = source.style->gradient_spread;
     }
     columns.push_back(
@@ -1239,6 +1240,7 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
           : std::optional(edit.appearance == SpaceAppearance::kDark);
   draft.opacity =
       edit.opacity == -1 ? std::nullopt : std::optional(edit.opacity);
+  draft.grain = edit.grain == -1 ? std::nullopt : std::optional(edit.grain);
   draft.gradient_spread = edit.spread;
   draft.backdrop.gradient.reset();
   if (edit.gradient_count > 1)

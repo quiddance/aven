@@ -103,19 +103,22 @@ inline constexpr double kDefaultSpread = 1.0 / 3;
 inline constexpr double kMinSpread = 0.10;
 inline constexpr double kMaxSpread = 0.36;
 
-inline double WrapHue(double value) {
-  return value - std::floor(value);
-}
-
-inline SpaceBackdropStyle::Gradient Gradient(double hue,
-                                             double saturation,
-                                             double spread,
-                                             bool third) {
-  const double offset = third ? spread / 2 : 0;
-  return {
-      {WrapHue(hue), WrapHue(hue + 0.5 - offset), WrapHue(hue + 0.5 + offset)},
-      saturation,
-      third};
+inline std::optional<SpaceBackdropStyle::Gradient> Gradient(
+    SpaceGradientResolver resolve,
+    double hue,
+    double saturation,
+    double spread,
+    bool third,
+    double* resolved_spread = nullptr) {
+  SpaceBackdropStyle::Gradient result{{}, 0, third};
+  if (!resolve || !resolve(third ? 3 : 2, hue, spread, saturation, -1, 0, 0,
+                           &result.hues[0], &result.hues[1], &result.hues[2],
+                           &spread, &result.saturation)) {
+    return std::nullopt;
+  }
+  if (resolved_spread)
+    *resolved_spread = spread;
+  return result;
 }
 
 inline std::optional<SkColor> Tint(std::string_view value) {
@@ -194,6 +197,7 @@ class SpaceEditor final : public views::View,
 
  public:
   SpaceEditor(SpaceEditorDraft& draft,
+              SpaceGradientResolver resolve_gradient,
               base::RepeatingClosure on_valid_edit,
               base::RepeatingClosure on_discard);
   ~SpaceEditor() override;
@@ -412,6 +416,14 @@ class SpaceEditor final : public views::View,
     saturation_ = MakeSlider(u"Saturation");
     spread_ = MakeSlider(u"Spread");
     opacity_ = MakeSlider(u"Opacity");
+    if (!resolve_gradient_) {
+      for (const auto& button : gradient_buttons_)
+        button->SetEnabled(false);
+      gradient_mode_->SetEnabled(false);
+      hue_.slider->SetEnabled(false);
+      saturation_.slider->SetEnabled(false);
+      spread_.slider->SetEnabled(false);
+    }
   }
 
   struct SliderRow {
@@ -529,15 +541,19 @@ class SpaceEditor final : public views::View,
   }
 
   void SetLastGradient() {
-    if (draft_->backdrop.gradient)
+    if (draft_->backdrop.gradient || !last_gradient_)
       return;
-    SetGradient(last_gradient_.hues[0], last_gradient_.saturation,
-                draft_->gradient_spread, last_gradient_.third);
+    SetGradient(last_gradient_->hues[0], last_gradient_->saturation,
+                draft_->gradient_spread, last_gradient_->third);
   }
 
   void SetGradient(double hue, double saturation, double spread, bool third) {
-    draft_->gradient_spread = spread;
-    last_gradient_ = space_editor::Gradient(hue, saturation, spread, third);
+    const auto gradient =
+        space_editor::Gradient(resolve_gradient_, hue, saturation, spread,
+                               third, &draft_->gradient_spread);
+    if (!gradient)
+      return;
+    last_gradient_ = gradient;
     draft_->backdrop.gradient = last_gradient_;
     draft_->backdrop.tint.clear();
     tint_->SetText({});
@@ -545,6 +561,8 @@ class SpaceEditor final : public views::View,
   }
 
   void ChangeColorCount(int change) {
+    if (!resolve_gradient_ || !last_gradient_)
+      return;
     const auto& current = draft_->backdrop.gradient;
     const int count = current ? (current->third ? 3 : 2) : 1;
     const int next = count + change;
@@ -567,7 +585,7 @@ class SpaceEditor final : public views::View,
     SkScalar hsv[3];
     SkColorToHSV(space_editor::Tint(draft_->backdrop.tint).value_or(0xff777777),
                  hsv);
-    SetGradient(hsv[1] > 0 ? hsv[0] / 360 : last_gradient_.hues[0], hsv[1],
+    SetGradient(hsv[1] > 0 ? hsv[0] / 360 : last_gradient_->hues[0], hsv[1],
                 draft_->gradient_spread, false);
   }
 
@@ -588,6 +606,8 @@ class SpaceEditor final : public views::View,
         !tint.empty() && !tint_->IsIMEComposing() &&
         !space_editor::Tint(base::UTF16ToUTF8(tint))) {
       text = u"Enter a color in #RRGGBB format. The last valid color is kept.";
+    } else if (text.empty() && theme_->GetVisible() && !resolve_gradient_) {
+      text = u"Gradient editing is unavailable.";
     } else if (text.empty() && identity_->GetVisible()) {
       if (!name_->IsIMEComposing() &&
           base::TrimWhitespace(name_->GetText(), base::TRIM_ALL).empty()) {
@@ -685,8 +705,9 @@ class SpaceEditor final : public views::View,
     SelectChoice(gradient_mode_, gradient.has_value());
     SelectChoice(remove_color_, false);
     SelectChoice(add_color_, false);
-    remove_color_->SetEnabled(gradient.has_value());
-    add_color_->SetEnabled(!gradient || !gradient->third);
+    remove_color_->SetEnabled(resolve_gradient_ && gradient);
+    add_color_->SetEnabled(resolve_gradient_ &&
+                           (!gradient || !gradient->third));
     tint_row_->SetVisible(!gradient);
     hue_.view->SetVisible(gradient.has_value());
     saturation_.view->SetVisible(gradient.has_value());
@@ -710,8 +731,9 @@ class SpaceEditor final : public views::View,
   }
 
   const raw_ref<SpaceEditorDraft> draft_;
+  const SpaceGradientResolver resolve_gradient_;
   const base::RepeatingClosure on_valid_edit_;
-  SpaceBackdropStyle::Gradient last_gradient_;
+  std::optional<SpaceBackdropStyle::Gradient> last_gradient_;
   std::u16string save_status_;
   raw_ptr<views::ScrollView> scroll_ = nullptr;
   raw_ptr<views::View> identity_ = nullptr;
@@ -743,15 +765,17 @@ class SpaceEditor final : public views::View,
 };
 
 inline SpaceEditor::SpaceEditor(SpaceEditorDraft& draft,
+                                SpaceGradientResolver resolve_gradient,
                                 base::RepeatingClosure on_valid_edit,
                                 base::RepeatingClosure on_discard)
     : draft_(draft),
+      resolve_gradient_(resolve_gradient),
       on_valid_edit_(std::move(on_valid_edit)),
-      last_gradient_(draft.backdrop.gradient.value_or(
-          space_editor::Gradient(0.61,
-                                 0.70,
-                                 space_editor::kDefaultSpread,
-                                 false))) {
+      last_gradient_(draft.backdrop.gradient) {
+  if (!last_gradient_) {
+    last_gradient_ = space_editor::Gradient(
+        resolve_gradient_, 0.61, 0.70, space_editor::kDefaultSpread, false);
+  }
   constexpr int radius = 16;
   SetBackground(
       views::CreateRoundedRectBackground(ui::kColorSysSurface, radius));
@@ -830,10 +854,11 @@ inline void SpaceEditor::OnThemeChanged() {
   }
   for (size_t i = 0; i < gradient_buttons_.size(); ++i) {
     const auto& preset = space_editor::kGradients[i];
-    SetSwatch(gradient_buttons_[i], gfx::Size(21, 16), base, std::nullopt,
-              space_editor::Gradient(
-                  preset.hue, 0.70, space_editor::kDefaultSpread, preset.third),
-              dark);
+    SetSwatch(
+        gradient_buttons_[i], gfx::Size(21, 16), base, std::nullopt,
+        space_editor::Gradient(resolve_gradient_, preset.hue, 0.70,
+                               space_editor::kDefaultSpread, preset.third),
+        dark);
   }
   UpdateControls();
 }

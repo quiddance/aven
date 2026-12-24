@@ -69,13 +69,6 @@ inline cef_color_t SpaceHue(double hue, double saturation, double brightness) {
   return ToColor({color.red + floor, color.green + floor, color.blue + floor});
 }
 
-inline void UpdateSpaceGradientHues(desktop::SpaceGradientStyle& gradient) {
-  const double opposite = gradient.hue + 0.5;
-  const double offset = gradient.count == 3 ? gradient.spread / 2 : 0;
-  gradient.second_hue = WrapSpaceHue(opposite - offset);
-  gradient.third_hue = WrapSpaceHue(opposite + offset);
-}
-
 inline std::array<cef_color_t, 3> SpaceGradientStops(
     const desktop::SpaceGradientStyle& gradient,
     bool dark) {

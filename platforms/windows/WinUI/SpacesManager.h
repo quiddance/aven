@@ -567,11 +567,24 @@ class SpacesManager {
   void ApplyTheme(Windows::UI::Color surface, ElementTheme theme) {
     // The editor can bind after the first palette update. Its floating
     // panel has a separate XAML root and needs its own opaque surface.
+    const bool changed = editor_surface_ != surface || editor_theme_ != theme ||
+                         editor_contrast_ != style_.high_contrast();
+    editor_contrast_ = style_.high_contrast();
     editor_surface_ = surface;
     editor_theme_ = theme;
     if (editor_)
       editor_->ApplyTheme(surface, theme);
+    if (changed) {
+      RefreshBrushes();
+    } else if (editor_ && editor_->presented()) {
+      // Auto and transparency can change without changing a forced active
+      // palette. Refresh only the card that owns the local sample.
+      const auto found = entries_.find(editor_->draft_.id);
+      if (found != entries_.end() && found->second->sample)
+        PaintColumn(*found->second);
+    }
   }
+
 
   void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
     first_icon_length_ = length;
@@ -601,6 +614,14 @@ class SpacesManager {
   }
   bool bound() const { return owner_ && context_ && action_; }
   bool HasEligiblePrivateProfile() const { return !profiles_.empty(); }
+  bool PreviewingSpace(std::string_view id) const {
+    if (!editor_ || !editor_->presented() || !editor_->dirty_ ||
+        editor_->draft_.id != id)
+      return false;
+    const auto found = entries_.find(editor_->draft_.id);
+    return found != entries_.end() && CanPreviewEditor(*found->second);
+  }
+
   void SetPreview(std::function<void(const SpaceStyleDisplay&)> preview) {
     preview_ = std::move(preview);
   }
@@ -676,7 +697,10 @@ class SpacesManager {
           },
           [this](const SpaceStyleDisplay& style) {
             const auto found = entries_.find(style.id);
-            if (found != entries_.end() && found->second->selected && preview_)
+            if (found == entries_.end())
+              return;
+            PaintColumn(*found->second);
+            if (CanPreviewEditor(*found->second) && preview_)
               preview_(style);
           },
           [this, life = std::weak_ptr<int>(lifetime_)](bool presented, bool) {
@@ -1044,6 +1068,7 @@ class SpacesManager {
     std::vector<Profile> profiles;
     Grid root, header, footer, locked_view;
     Border tint_wash;
+    std::unique_ptr<BrowserBackground> sample;
     ContentControl icon;
     TextBlock title, profile;
     Button edit{nullptr}, left{nullptr}, right{nullptr}, more{nullptr};
@@ -1132,20 +1157,6 @@ class SpacesManager {
     const auto selected = std::ranges::find_if(
         entries_, [](const auto& entry) { return entry.second->selected; });
     return selected == entries_.end() ? std::string() : selected->first;
-  }
-
-  static bool EditorCurrent(const Column& before,
-                            const SpacesManagerColumn& after) {
-    return before.has_style && !before.locked && after.ticket &&
-           !after.locked && after.id && after.profile_id && after.style.id &&
-           before.id == after.id && before.id == after.style.id &&
-           before.profile_id == after.profile_id &&
-           before.protected_space == after.protected_space &&
-           before.method == after.method &&
-           (after.capabilities &
-            SpacesManagerCapability(SpacesManagerAction::kEditSpace)) &&
-           (before.ticket == after.ticket ||
-            (after.capabilities & kSpacesEditorCurrent));
   }
 
   static bool Allowed(const Column& column, SpacesManagerAction action) {
@@ -1595,6 +1606,57 @@ class SpacesManager {
     return action_(context_, request);
   }
 
+  static bool EditorCurrent(const Column& before,
+                            const SpacesManagerColumn& after) {
+    return before.has_style && !before.locked && after.ticket &&
+           !after.locked && after.id && after.profile_id && after.style.id &&
+           before.id == after.id && before.id == after.style.id &&
+           before.profile_id == after.profile_id &&
+           before.protected_space == after.protected_space &&
+           before.method == after.method &&
+           (after.capabilities &
+            SpacesManagerCapability(SpacesManagerAction::kEditSpace)) &&
+           (before.ticket == after.ticket ||
+            (after.capabilities & kSpacesEditorCurrent));
+  }
+
+  static bool CanPreviewEditor(const Column& column) {
+    return column.selected && !column.locked && column.has_style &&
+           Allowed(column, SpacesManagerAction::kEditSpace);
+  }
+
+  void PaintColumn(Column& column) {
+    // A background edit belongs to this card only. Keep its contrast low
+    // enough for the current window's labels and restore the saved wash on
+    // dismissal. Never expose a preview through the lock view.
+    const bool editing =
+        editor_ && editor_->presented() && editor_->draft_.id == column.id;
+    if (editing && !column.selected && !column.locked &&
+        !style_.high_contrast()) {
+      if (!column.sample) {
+        Grid host;
+        host.Opacity(.23);
+        host.CornerRadius(Radius(16));
+        host.IsHitTestVisible(false);
+        column.sample = std::make_unique<BrowserBackground>();
+        column.sample->Attach(host);
+        column.tint_wash.Background(style_.clear());
+        column.tint_wash.Child(host);
+      }
+      column.sample->PreviewSample(editor_->draft_.Display());
+      return;
+    }
+    if (column.sample) {
+      column.tint_wash.Child(nullptr);
+      column.sample.reset();
+    }
+    const auto tint =
+        ParseSpaceTint(editing ? editor_->draft_.tint : column.tint);
+    column.tint_wash.Background(
+        tint && !column.locked && !style_.high_contrast() ? Brush(*tint, .23)
+                                                          : style_.clear());
+  }
+
   void RefreshBrushes() {
     if (dialog_) {
       const auto xaml = dialog_.XamlRoot();
@@ -1605,8 +1667,7 @@ class SpacesManager {
     create_.Background(Brush(style_.primary().Color(), 0.08));
     for (auto& [id, column] : entries_) {
       column->root.Background(Brush(style_.primary().Color(), 0.035));
-      const auto tint = ParseSpaceTint(column->tint.c_str());
-      column->tint_wash.Background(tint ? Brush(*tint, 0.23) : style_.clear());
+      PaintColumn(*column);
       column->root.BorderBrush(
           Brush(style_.primary().Color(), column->selected ? 0.12 : 0.035));
       column->title.Foreground(style_.primary());
@@ -2021,6 +2082,8 @@ class SpacesManager {
     Layout(root_.ActualWidth(), root_.ActualHeight());
     editor_->UpdateSaved(column.style);
     editor_->Open(anchor ? anchor : column.edit, entry);
+    if (editor_->presented())
+      PaintColumn(column);
   }
 
   // A dialog is hosted independently of its sidebar or Manager column.
@@ -4328,6 +4391,7 @@ class SpacesManager {
   bool editor_left_ = true;
   ElementTheme editor_theme_ = ElementTheme::Default;
   SpaceEditor::FirstIconLength first_icon_length_;
+  bool editor_contrast_ = false;
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;

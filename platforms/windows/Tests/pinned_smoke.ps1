@@ -87,7 +87,7 @@ if ($PinnedCase) {
         throw 'The first ARM64 SplitDrag case requires its stage-linked metadata receipt and existing owned capture helper and digest.'
     }
     if (!$SelfTest -and $PinnedCase -ceq 'SpaceEditor' -and !$CaptureHelper) {
-        throw 'SpaceEditor requires the existing owned capture helper and digest, plus UI69 full-child editor capability.'
+        throw 'SpaceEditor requires the existing owned capture helper and digest, plus UI146 full-child editor capability.'
     }
     if ($PinnedCase -ceq 'Creation') {
         $CreationCapability=@{Icon='Icon';Name='Name';Direct='Direct'}[$CreationCapability]
@@ -8571,7 +8571,7 @@ with ExitStack() as stack:
             $custom = Editor-Control 'Custom opacity' $checkBox -AllowOffscreen
             $opacity = Editor-Control 'Background opacity' $slider -AllowOffscreen
             $expected = if ($Explicit) { [Windows.Automation.ToggleState]::On } else { [Windows.Automation.ToggleState]::Off }
-            if ($custom -and $opacity -and $opacity.Current.IsEnabled -eq $Explicit -and
+            if ($custom -and $custom.Current.IsEnabled -and $opacity -and $opacity.Current.IsEnabled -and
                 $custom.GetCurrentPattern($toggle).Current.ToggleState -eq $expected) {
                 $percent = $opacity.GetCurrentPattern($range).Current.Value
                 if ($Value -lt 0 -or [Math]::Abs($percent - $Value) -lt 0.01) {

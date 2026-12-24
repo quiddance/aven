@@ -230,13 +230,16 @@ struct SpacesManagerApi {
   bool (*can_invoke)(HWND, void*, uint64_t request);
 };
 
+inline constexpr uint32_t kSpacesManagerVersion = 3;
+
 inline bool ValidSpacesManagerApi(const SpacesManagerApi* api) {
-  return api && api->version == 2 && api->size == sizeof(SpacesManagerApi) &&
-         api->bind && api->update && api->can_invoke;
+  return api && api->version == kSpacesManagerVersion &&
+         api->size == sizeof(SpacesManagerApi) && api->bind && api->update &&
+         api->can_invoke;
 }
 
 using GetSpacesManagerApi = const SpacesManagerApi* (*)();
-inline constexpr char kGetSpacesManagerApiSymbol[] = "AvenGetSpacesManagerApi2";
+inline constexpr char kGetSpacesManagerApiSymbol[] = "AvenGetSpacesManagerApi3";
 
 // Synchronous selection projection. Strings are borrowed UTF-8, and the sink
 // receives a CSV in display order. Mutations use the regular Space ticket.

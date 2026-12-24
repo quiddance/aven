@@ -1,6 +1,6 @@
 # Dedicated physical-input Space editor witness; existing case helpers own process/stage/cleanup.
 function Invoke-PinnedSpaceEditorWitness($Original) {
-    $se=[ordered]@{phase='primary_editor';dock=$Dock;generation=1;required_capability='AvenGetPinnedRegularSpaceEditor1 @69';
+    $se=[ordered]@{phase='primary_editor';dock=$Dock;generation=1;required_capability='AvenGetPinnedRegularSpaceEditor2 @146';
         capability_observed=$false;required_core_shortcut='aven_core_workspace_resolve_navigation_shortcut_in_window';
         keyboard_requests=[Collections.Generic.List[object]]::new();keyboard_delivery_before_fault=$false;
         keyboard_flush_paired=$false;owners=@{primary=$featurePrimary};checks=[Collections.Generic.List[string]]::new();
@@ -178,9 +178,10 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
                 [ordered]@{id=$_.id;space=$(if($ChildSpareTrip -and $_.id -ceq $savedOwners.child){$workSpace.id}else{$_.spaceID});selections=@(SE-Pairs $_.selections)}
             })} | ConvertTo-Json -Depth 12 -Compress
     }
+    $expectedGrain=0.31
     function SE-Isolation {
         Feature-Require ((SE-Selections (Saved-Workspace)) -ceq $se.selection_signature) 'Editing changed another selection, profile, tab identity, URL or sidebar state.'
-        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq 0.31) 'The editor changed saved grain without a grain control.'
+        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq $expectedGrain) 'An unrelated edit changed saved grain.'
     }
     function SE-TripIsolation([string]$ChildSpace) {
         Feature-Require ($ChildSpace -cin @($workSpace.id,$spareSpace.id)) 'Unexpected keyboard trip destination.'
@@ -191,7 +192,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         Feature-Require (@(SE-Pairs $records[0].selections|Where-Object {$_.space -ceq $spareSpace.id}).Count -eq 0) 'An empty Spare cannot have a saved tab UUID.'
         # Only this child's active Space may differ while visiting empty Spare; no expected-state refresh.
         Feature-Require ((SE-Selections $state -ChildSpareTrip) -ceq $se.selection_signature) 'The trip changed a parent/sibling selection, Work tab, profile, document URL or sidebar.'
-        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq 0.31) 'The Space trip changed grain.'
+        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq $expectedGrain) 'The Space trip changed grain.'
     }
     function SE-ShortcutNative([IntPtr]$Owner,[IntPtr]$Front=[IntPtr]::Zero,[IntPtr]$Native=[IntPtr]::Zero) {
         if(![AvenPinnedInput]::IsDefaultInputDesktop() -or $featureOwner -ne $Owner -or !(SE-Owner $Owner)){return $false}
@@ -294,7 +295,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         # Explicit physical focus setup; this also toggles this heading's pin disclosure.
         Feature-Click $heading
         SE-Key ContextMenu $anchor
-        $entry=Wait-For 'enabled owned Rename Space entry, requiring UI69 for a full child' {
+        $entry=Wait-For 'enabled owned Rename Space entry, requiring UI146 for a full child' {
             $item=Feature-One ('Rename Space'+[char]0x2026) $featureMenuItem
             if($item -and $item.Current.IsEnabled){$item}
         }
@@ -510,11 +511,32 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
                     })
             } | Out-Null
         }
+        SE-Press 'Light' $featureButton
+        Wait-For 'child Light appearance saved' {(SE-Space $workSpace.id).theme.appearance -ceq 'light'}|Out-Null
+        SE-Press 'Auto' $featureButton
+        Wait-For 'child system appearance saved' {(SE-Space $workSpace.id).theme.appearance -ceq 'automatic'}|Out-Null
         SE-Press 'Dark' $featureButton
         Wait-For 'child Dark appearance saved' {(SE-Space $workSpace.id).theme.appearance -ceq 'dark'}|Out-Null
         SE-Press 'Blue' $featureButton
         Wait-For 'child solid Blue saved' {
             $space=SE-Space $workSpace.id;$space.themeColor -ceq '#6276B8' -and !(SE-Property $space.theme 'gradient')
+        }|Out-Null
+        $hex=SE-TabTo 'Custom Solid Color' $featureEdit
+        SE-Type $hex '#02468A'
+        Wait-For 'child numeric solid color saved' {(SE-Space $workSpace.id).themeColor -ceq '#02468A'}|Out-Null
+        SE-Type $hex '#02468X'
+        Wait-For 'invalid color feedback retained the last accepted value' {
+            (SE-Control 'Enter a color in #RRGGBB format. The last valid color is kept.' ([Windows.Automation.ControlType]::Text)) -and
+                (SE-Space $workSpace.id).themeColor -ceq '#02468A'
+        }|Out-Null
+        SE-Press 'Choose Custom Color' $featureButton
+        $red=SE-TabTo 'Red channel' ([Windows.Automation.ControlType]::Slider)
+        SE-Key Down ($red.GetRuntimeId()-join ',')
+        Wait-For 'red channel replaced malformed hex and preserved green and blue' {
+            $value=$red.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+            $expected=('#{0:X2}468A' -f [int]$value)
+            $value -lt 2 -and (Field-Value $hex) -ceq $expected -and
+                (SE-Space $workSpace.id).themeColor -ceq $expected
         }|Out-Null
         SE-Press 'Coast' $featureButton
         Wait-For 'child two-color Coast saved' {
@@ -523,6 +545,13 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         SE-Press 'Aurora' $featureButton
         Wait-For 'child three-color Aurora saved' {
             $gradient=(SE-Space $workSpace.id).theme.gradient;$gradient -and $gradient.hue -eq 0.45 -and $gradient.hasThirdColor
+        }|Out-Null
+        $primary=SE-TabTo 'Primary Color' $featureButton
+        SE-Key Down ($primary.GetRuntimeId()-join ',')
+        Wait-For 'keyboard wheel adjustment saved without changing hue or count' {
+            $gradient=(SE-Space $workSpace.id).theme.gradient
+            $gradient -and $gradient.hue -eq 0.45 -and $gradient.hasThirdColor -and
+                [Math]::Abs($gradient.primarySaturation-0.65) -lt 0.000001
         }|Out-Null
         $custom=SE-TabTo 'Custom opacity' ([Windows.Automation.ControlType]::CheckBox)
         $toggle=$custom.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
@@ -537,6 +566,13 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
             $current -ne $beforeOpacity -and [Math]::Abs($saved.theme.opacity-$current/100) -lt 0.000001
         }|Out-Null
         SE-Isolation
+        $texture=SE-TabTo 'Grain' ([Windows.Automation.ControlType]::Slider)
+        $grainRange=$texture.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+        Feature-Require ($grainRange.Current.Value -eq 31) 'Saved grain did not reach the editor.'
+        SE-Key Down ($texture.GetRuntimeId()-join ',')
+        Wait-For 'Grain slider adjusted' {$grainRange.Current.Value -lt 31}|Out-Null
+        $expectedGrain=$grainRange.Current.Value/100
+        Wait-For 'child grain saved' {(SE-Space $workSpace.id).theme.grain -eq $expectedGrain}|Out-Null
         $se.saved_theme=(SE-Space $workSpace.id).theme
         SE-Capture ('child-theme-'+$Dock) $featureOwner
         if($edit.popup -ne [IntPtr]::Zero){SE-Capture ('child-theme-popup-'+$Dock) $edit.popup}

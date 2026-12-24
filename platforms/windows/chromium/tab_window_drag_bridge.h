@@ -68,7 +68,7 @@ struct TabWindowDragCallbacks {
 
 // Optional companion: all existing UI/capture/Split/factory layouts are frozen.
 // Calls stay on the registered UI thread and use physical screen coordinates.
-inline constexpr uint32_t kTabWindowDragApiVersion = 2;
+inline constexpr uint32_t kTabWindowDragApiVersion = 3;
 struct TabWindowDragApi {
   uint32_t version;
   uint32_t size;
@@ -116,7 +116,7 @@ struct TabWindowDragApi {
 
 using GetTabWindowDragApi = const TabWindowDragApi* (*)();
 inline constexpr char kGetTabWindowDragApiSymbol[] =
-    "AvenGetPinnedTabWindowDragApi1";
+    "AvenGetPinnedTabWindowDragApi3";
 
 }  // namespace aven
 

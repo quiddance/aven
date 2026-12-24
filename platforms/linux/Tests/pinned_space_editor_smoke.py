@@ -289,6 +289,36 @@ def exercise(driver, atspi, server, seed, report, *, native_pointer, native_resi
 
     open_editor(edited_name)
     press("Theme")
+    for action, hue, third in (("Dusk", 0.74, False), ("Add Color", 0.74, True), ("Ember", 0.98, True)):
+        press(action)
+        if action != "Add Color":
+            selected(action)
+        expected_gradient = {"hue": hue, "spread": 1 / 3, "hasThirdColor": third}
+        driver.wait(
+            lambda expected=expected_gradient: space()["theme"].get("gradient") == expected,
+            f"{action} to save the projected gradient",
+        )
+        if space().get("themeColor"):
+            raise RuntimeError("Selecting a gradient retained a solid tint.")
+    close_editor()
+    retained(token)
+    open_editor(edited_name)
+    press("Theme")
+    selected("Ember")
+    press("Remove Color")
+    driver.wait(
+        lambda: space()["theme"].get("gradient") == {"hue": 0.98, "spread": 1 / 3, "hasThirdColor": False},
+        "Remove Color to preserve the primary and spread",
+    )
+    press("Sand")
+    close_editor()
+    if space().get("themeColor") != SEED_TINT or space()["theme"].get("gradient"):
+        raise RuntimeError("Returning to a solid tint retained a gradient.")
+    retained(token)
+    checks.append("gradient-presets-color-count-and-reopen")
+
+    open_editor(edited_name)
+    press("Theme")
     before = workspace.read_bytes()
     backup = workspace.with_suffix(".fixture-backup")
     workspace.rename(backup)

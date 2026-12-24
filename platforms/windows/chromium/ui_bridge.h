@@ -165,6 +165,8 @@ struct SpaceStyleDisplay {
   double saturation;
   double second_hue;
   double third_hue;
+  double grain = -1;
+  double effective_grain = 0;
 };
 
 struct CommandRowDisplay {
@@ -255,7 +257,7 @@ struct UiApi {
 };
 
 using GetUiApi = const UiApi* (*)();
-inline constexpr char kGetUiApiSymbol[] = "AvenGetUiApi10";
+inline constexpr char kGetUiApiSymbol[] = "AvenGetUiApi11";
 
 using ConfirmUnloadWithPage = void (*)(HWND owner,
                                        bool is_reload,
