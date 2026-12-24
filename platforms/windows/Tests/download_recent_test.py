@@ -1,15 +1,161 @@
-"""Execute the Windows recent-file callback and retry scheduler with inert peers."""
+"""Exercise Windows recent download routing, callbacks and retries with inert peers."""
 
 import unittest
 from pathlib import Path
 
 import download_hover_open_test
+import glance_links_test
 import links_settings_test
 
 WINDOWS = Path(__file__).resolve().parents[1]
 
 
 class RecentDownloadTests(unittest.TestCase):
+    def test_escape_in_a_focused_download_precedes_sidebar_and_find(self):
+        view = (WINDOWS / "WinUI/AvenView.h").read_text()
+        private = (WINDOWS / "WinUI/PrivateWindow.h").read_text()
+        window = (WINDOWS / "WinUI/window.cpp").read_text()
+        route = glance_links_test.method(window, "bool PerformShortcutRoute(")
+        route = route[route.index('if (id.starts_with("settings/"))') : -1]
+        panel = (WINDOWS / "WinUI/DownloadViews.h").read_text()
+        # Exercise both pretranslation and the root's native Escape fallback.
+        prefix = view.index("if (FolderEditor())", view.index("root_.PreviewKeyDown("))
+        end = view.index("if ((key != VirtualKey::Left", prefix)
+        dismiss = 'if (command == "dismissFeature") {'
+        fixture = r"""
+#include <cassert>
+#include <string_view>
+
+bool native_focus = true;
+bool GetFocus(){return native_focus;}
+bool IsNativeSidebarFocus(bool focus){return focus;}
+int focused = 0;
+bool ShortcutFocusedElement(int root){return root == focused;}
+struct Hover {
+  int content_ = 1;
+  bool hover_open_ = true;
+  void Close(bool focus){
+    assert(focus && hover_open_);
+    hover_open_ = false;
+    focused = 2;
+  }
+  DISMISS_PANEL
+};
+struct Surface {
+  bool CancelReturn(){return false;}
+  bool CancelSpaceSwipe(){return false;}
+  bool InlineTabRenameActive(){return false;}
+  bool DragActive(){return false;}
+  bool open(){return false;}
+  void Dismiss(){assert(false);}
+};
+int find_dismissals = 0;
+struct Callbacks {
+  void* context = nullptr;
+  void (*dismiss_find)(void*) = [](void*){++find_dismissals;};
+};
+enum class VirtualKey {Escape, Other};
+struct Args {
+  VirtualKey key = VirtualKey::Escape;
+  bool handled = false;
+  VirtualKey Key(){return key;}
+  VirtualKey OriginalKey(){return key;}
+  void Handled(bool value){handled = value;}
+};
+struct View {
+  Hover downloads_;
+  bool find_open_ = false, browser_shortcut_routing_ = false, revealed = true;
+  Surface spaces_;
+  bool FolderEditor(){return false;}
+  bool BrowsingFocusAvailable(bool){return true;}
+  bool DismissSidebarReveal(){revealed = false;return true;}
+  REGULAR
+  bool PerformBrowserShortcut(std::string_view command){
+    assert(command == "dismissFeature");
+    if (find_open_) ++find_dismissals;
+    else DismissSidebarReveal();
+    return true;
+  }
+  void Preview(Args& args){
+    PREVIEW
+    (void)key;
+  }
+};
+using HWND = int;
+namespace Microsoft::UI {int GetWindowFromWindowId(int site){return site;}}
+int GetParent(int site){return site == 10 ? 1 : 0;}
+struct Window {
+  View* view_;
+  struct {int window = 1;} key{};
+  struct {bool SelectCommandSection(std::string_view){return false;}} settings_{};
+  struct Site {
+    explicit operator bool()const{return true;}
+    int WindowId()const{return 10;}
+  } site_{};
+  bool island_ = true;
+  bool IsIslandTabFocused(HWND)const{return native_focus;}
+  OWNER
+  bool Perform(std::string_view command){
+    const auto id = command;
+    ROUTE
+  }
+};
+struct Private {
+  Hover* downloads_;
+  bool command_open_ = false, find_open_ = true;
+  Surface *command_ = nullptr, *library_ = nullptr;
+  struct {Callbacks browser;} callbacks_{};
+  bool Perform(std::string_view command){
+    PRIVATE
+    return true;
+  }
+};
+int main(){
+  View view;
+  Window window{&view};
+  focused = 1;
+  native_focus = false;
+  view.find_open_ = true;
+  assert(window.Perform("dismissFeature") && find_dismissals == 1 && view.downloads_.hover_open_);
+  native_focus = true;
+  focused = 3;
+  assert(window.Perform("dismissFeature") && find_dismissals == 2 && view.downloads_.hover_open_);
+  view.find_open_ = false;
+  focused = 1;
+  assert(window.Perform("dismissFeature") && !view.downloads_.hover_open_ && focused == 2);
+  assert(view.revealed && find_dismissals == 2);
+  assert(window.Perform("dismissFeature") && !view.revealed);
+  View fallback;
+  Args key;
+  key.key = VirtualKey::Other;
+  focused = 1;
+  fallback.Preview(key);
+  assert(!key.handled && fallback.downloads_.hover_open_);
+  key.key = VirtualKey::Escape;
+  fallback.Preview(key);
+  assert(key.handled && !fallback.downloads_.hover_open_ && fallback.revealed && focused == 2);
+  View outside;
+  outside.find_open_ = true;
+  key.handled = false;
+  outside.Preview(key);
+  assert(!key.handled && outside.downloads_.hover_open_);
+  Hover hover;
+  Private priv{&hover};
+  assert(priv.Perform("dismissFeature") && find_dismissals == 3 && hover.hover_open_);
+  focused = 1;
+  assert(priv.Perform("dismissFeature") && !hover.hover_open_ && focused == 2 && find_dismissals == 3);
+}
+"""
+        for marker, source, signature in (
+            ("DISMISS_PANEL", panel, "bool DismissFocusedHover("),
+            ("REGULAR", view, "bool DismissFocusedDownloadHover("),
+            ("OWNER", window, "bool OwnsIslandFocus("),
+            ("PRIVATE", private, dismiss),
+        ):
+            fixture = fixture.replace(marker, glance_links_test.method(source, signature))
+        fixture = fixture.replace("PREVIEW", view[prefix:end]).replace("ROUTE", route)
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
     def test_staggered_completions_wait_for_their_own_index_writes(self):
         source = (WINDOWS / "WinUI/DownloadViews.h").read_text()
         schedule = links_settings_test.method(source, "  void ScheduleRetry(")

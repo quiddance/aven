@@ -2563,6 +2563,10 @@ class AvenWindow {
     const std::string_view id(command);
     if (id.starts_with("settings/"))
       return settings_.SelectCommandSection(id.substr(9));
+    // WinUI can remember its last focused control while the page owns input.
+    if (id == "dismissFeature" && OwnsIslandFocus(key.window) &&
+        view_->DismissFocusedDownloadHover())
+      return true;
     return view_->PerformBrowserShortcut(command);
   }
   bool AdmitPinnedShortcuts(HWND owner,
@@ -3619,14 +3623,8 @@ class AvenWindow {
           return owns && IsWindowVisible(owner) && !settings_.open() &&
                  !unload_dialog_;
         },
-        [this, owner] {
-          if (!island_ || !site_)
-            return false;
-          const HWND site =
-              Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
-          return site && GetParent(site) == owner && IsIslandTabFocused(site);
-        },
-        create_with_icon, first_icon_length);
+        [this, owner] { return OwnsIslandFocus(owner); }, create_with_icon,
+        first_icon_length);
   }
 
   bool BindPinnedSpaceEditor(HWND owner,
@@ -4184,6 +4182,13 @@ class AvenWindow {
            GetParent(viewport) == owner && IsWindowVisible(viewport) &&
            IsWindowEnabled(viewport) && IsWindowEnabled(owner) &&
            GetForegroundWindow() == owner && CanRestorePageFocus(owner);
+  }
+
+  bool OwnsIslandFocus(HWND owner) const {
+    if (!island_ || !site_)
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    return site && GetParent(site) == owner && IsIslandTabFocused(site);
   }
 
   bool IsIslandTabFocused(HWND site) const {

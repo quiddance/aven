@@ -21,6 +21,7 @@
 #include "CommandScrim.h"
 #include "DownloadArtwork.h"
 #include "DownloadFlight.h"
+#include "ShortcutUi.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -392,6 +393,14 @@ class DownloadViews {
     return flyout_.IsOpen() && presenter && presenter.Content() == panel_;
   }
   bool IsOpen() const { return hover_open_ || flyout_.IsOpen(); }
+
+  bool DismissFocusedHover() {
+    if (!hover_open_ || !ShortcutFocusedElement(content_))
+      return false;
+    Close(true);
+    return true;
+  }
+
   void BindLibrary(std::function<bool()> prepare, std::function<void()> open) {
     const bool was_available = LibraryAvailable();
     prepare_library_ = std::move(prepare);

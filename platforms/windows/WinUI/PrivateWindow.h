@@ -433,6 +433,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     else if (command == "privateWindow")
       Send(Action::kSelect);
     else if (command == "dismissFeature") {
+      if (downloads_ && IsNativeSidebarFocus(GetFocus()) &&
+          downloads_->DismissFocusedHover())
+        return true;
       if (library_ && library_->CancelReturn())
         return true;
       if (command_open_ && command_)

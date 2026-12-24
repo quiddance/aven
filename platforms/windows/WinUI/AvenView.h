@@ -514,6 +514,11 @@ class AvenView {
     root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
       if (FolderEditor())
         return;
+      if (args.Key() == VirtualKey::Escape &&
+          downloads_.DismissFocusedHover()) {
+        args.Handled(true);
+        return;
+      }
       if (spaces_.CancelSpaceSwipe() && args.Key() == VirtualKey::Escape) {
         args.Handled(true);
         return;
@@ -787,6 +792,9 @@ class AvenView {
          command.starts_with("tab") || command == "lastTab"))
       return false;
     return true;
+  }
+  bool DismissFocusedDownloadHover() {
+    return downloads_.DismissFocusedHover();
   }
   bool PerformBrowserShortcut(std::string_view command) {
     if (!CanBrowserShortcut(command))

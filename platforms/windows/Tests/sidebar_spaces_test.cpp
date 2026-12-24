@@ -4107,6 +4107,8 @@ struct SidebarSpacesTest {
                 Input::FocusManager::GetFocusedElement(peek_host.XamlRoot()) ==
                     original_focus,
             "Inline Downloads lost rows, footer clearance or original focus");
+      Check(!peek.DismissFocusedHover() && peek.IsOpen(),
+            "Hover stole Escape from the original text field");
       peek.Close();
       const auto masked = [](const UIElement& element) {
         const auto control = element.try_as<Control>();
@@ -4227,6 +4229,22 @@ struct SidebarSpacesTest {
                 Automation::AutomationProperties::GetName(recent_button) ==
                     L"Open recent.txt",
             "Eligible completion did not expose Open");
+      peek_host.UpdateLayout();
+      Check(recent_button.Focus(FocusState::Keyboard) &&
+                peek.DismissFocusedHover() && !peek.IsOpen() &&
+                Input::FocusManager::GetFocusedElement(peek_host.XamlRoot()) ==
+                    peek.Control() &&
+                !peek.DismissFocusedHover(),
+            "Downloads Escape did not return focus to its footer button");
+      peek.ShowHover();
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.identity = nullptr;
+      reply.ticket = peek.Recent(reply);
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(recent_button.IsEnabled(),
+            "Reopened Downloads failed to restore verified Open");
       reply.event = RecentDownloads::Event::kTicket;
       reply.identity = "replacement";
       Check(!peek.Recent(reply),
