@@ -92,8 +92,13 @@ final class SplitDropBridgeTests: XCTestCase {
             let duplicate = try XCTUnwrap(owner.rawSnapshot?.spaces[0])
             XCTAssertEqual(duplicate.splits, [group])
             XCTAssertEqual(duplicate.selectedTabID, id)
-            XCTAssertEqual(duplicate.tabs.first(where: { $0.id == id })?.profileID, other.id)
-            XCTAssertEqual(duplicate.tabs.filter { $0.id != id }, before.tabs)
+            let copy = try XCTUnwrap(duplicate.tabs.first { $0.id == id })
+            XCTAssertEqual(copy.profileID, other.id)
+            var expected = before.tabs
+            let anchor = try XCTUnwrap(expected.firstIndex { $0.id == group.anchor })
+            expected[anchor].connectionID = try XCTUnwrap(copy.connectionID)
+            XCTAssertEqual(duplicate.tabs.filter { $0.id != id }, expected)
+            XCTAssertEqual(duplicate.sidebarTabRows.map(\.id), [ids[0], group.anchor, id])
             var revision: UInt64 = 0
             var rows: UInt64 = 0
             for commit in [false, true] {

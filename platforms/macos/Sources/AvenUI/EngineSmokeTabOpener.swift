@@ -33,6 +33,15 @@ extension EngineSmoke {
             return !Self.isHeadless || (!window.isVisible && !NSApp.isActive)
         }
 
+        // Leave an unrelated following row so appending at the end cannot pass as adjacent placement.
+        store.navigate(fixture.appendingPathComponent("tab-opener-next").absoluteString)
+        guard let following = store.selectedTab?.id, following != parent else {
+            finish(error: "Could not create the neighboring tab"); return false
+        }
+        store.selectTab(parent)
+        guard await waitFor({ store.selectedPage === source && source.nativeView.window === self.window }) else {
+            finish(error: "Could not return to the link source"); return false
+        }
         for background in [false, true] {
             let before = Set(store.space.tabs.map(\.id))
             guard await click(source, y: background ? 90 : 30, modifiers: background ? .command : []),
@@ -41,6 +50,11 @@ extension EngineSmoke {
                 let page = store.pages[child.id],
                 await waitFor({ page.title == "opener-child" && !page.loading })
             else { finish(error: "Link did not create an opener-owned tab (background=\(background))"); return false }
+            let rows = store.space.sidebarTabRows.map(\.id)
+            guard let index = rows.firstIndex(of: parent),
+                rows[index...].prefix(3).elementsEqual([parent, child.id, following]),
+                let connection = child.connectionID, store.tab(parent)?.connectionID == connection
+            else { finish(error: "Link did not open next to its source"); return false }
             guard store.selectedTab?.id == (background ? parent : child.id) else {
                 finish(error: "Opener navigation changed link foreground/background behavior"); return false
             }

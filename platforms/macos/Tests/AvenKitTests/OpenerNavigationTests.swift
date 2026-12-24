@@ -19,6 +19,29 @@ final class OpenerNavigationTests: XCTestCase {
         body(store, engine, parent, child)
     }
 
+    func testNewBackgroundSiblingAndDuplicateStayBesideTheirOwnSource() async {
+        await MainActor.run {
+            withTabs { store, _, parent, child in
+                let sibling = TestPage(UUID().uuidString)
+                let original = store.selectedPage
+                store.didCreatePage(
+                    sibling, profile: store.space.profileID.uuidString, opener: parent.uuidString, foreground: false)
+                XCTAssertEqual(store.selectedTab?.id, parent)
+                XCTAssertTrue(store.selectedPage === original)
+                XCTAssertEqual(
+                    store.space.tabs.map(\.id.uuidString), [parent.uuidString, sibling.identifier, child.identifier])
+                let copy = store.duplicateTab(parent)
+                guard let copy, store.space.tabs.count == 4 else { return XCTFail("Duplicate missing") }
+                XCTAssertEqual(store.selectedTab?.id, copy)
+                XCTAssertEqual(store.space.tabs[1].id, copy)
+                XCTAssertFalse(store.canGoBack)
+                XCTAssertEqual(store.space.tabs[2].id.uuidString, sibling.identifier)
+                store.selectTab(store.space.tabs[2].id)
+                XCTAssertTrue(store.canGoBack)
+            }
+        }
+    }
+
     func testBackUsesChildHistoryThenClosesAndReturnsToItsOpener() async {
         await MainActor.run {
             withTabs { store, engine, parent, child in

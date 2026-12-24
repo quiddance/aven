@@ -42,7 +42,14 @@ final class EssentialQuickViewTests: XCTestCase {
             XCTAssertFalse(store.commandBarPresented)
             XCTAssertNil(coordinator.quickView)
             XCTAssertNil(store.toast)
-            XCTAssertEqual(store.tab(opener), original)
+            let connection = try XCTUnwrap(store.selectedTab?.connectionID)
+            var expectedOpener = original
+            if placement == .tabs {
+                expectedOpener.connectionID = connection
+            } else {
+                XCTAssertEqual(connection, opener)
+            }
+            XCTAssertEqual(store.tab(opener), expectedOpener)
             XCTAssertEqual(page.loadCount, 0)
             XCTAssertTrue(store.canGoBack)
         }

@@ -112,6 +112,7 @@ public struct TabTransfer: Equatable, Sendable {
                 }
             }
             if movesBetweenSpaces {
+                moving.connectionID = nil
                 if workspace.spaces[sourceIndex].protection != nil
                     || workspace.spaces[destinationIndex].protection != nil
                 {

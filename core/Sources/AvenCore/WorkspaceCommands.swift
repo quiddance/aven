@@ -213,7 +213,7 @@ extension Workspace {
         var copy = AvenTab(url: original.url, title: original.title)
         copy.profileID = navigationProfile(websiteProfile ?? original.profileID, inSpace: position.space)
         copy.customTitle = original.activeCustomTitle
-        spaces[position.space].tabs.append(copy)
+        spaces[position.space].insertConnectedTab(copy, after: position.tab)
         return copy.id
     }
 
