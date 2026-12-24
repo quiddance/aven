@@ -25,7 +25,7 @@ enum class Action {
   kForward,
   kReload,
   kDevTools,
-  // A nonzero argument transfers focus to another native surface.
+  // Argument 1 transfers focus to another native surface.
   kDismiss,
   kCloseWindow,
   kToggleSidebar,
@@ -37,6 +37,9 @@ enum class Action {
 // Regular callbacks keep argument zero as the legacy Reload/Stop button.
 // Private callbacks have their own independently scoped argument protocol.
 inline constexpr size_t kRegularExplicitReloadArgument = 1;
+
+// A focused primary sidebar toggle returns input to the mounted renderer.
+inline constexpr size_t kRegularSidebarFocusArgument = 2;
 
 // Optional presentation hint for the existing regular/private page update.
 // A zero generation denotes the regular window identified by owner/context.

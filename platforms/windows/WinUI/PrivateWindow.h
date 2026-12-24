@@ -29,6 +29,7 @@
 #include "LibraryView.h"
 #include "PageFindBar.h"
 #include "SidebarIcons.h"
+#include "SidebarMotion.h"
 #include "RecentTabs.h"
 #include "QuickView.h"
 #include "PrivateSplitSurface.h"
@@ -392,6 +393,14 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       ShowLinkCopied(command == "copyMarkdown" ? L"Link copied as Markdown"
                                                : L"Link copied as quote");
       return true;
+    }
+    if (command == "fullscreen") {
+      const auto self = weak_from_this().lock();
+      if (!self)
+        return false;
+      StopSidebarMotion();
+      return CanBrowserShortcut(command) &&
+             PerformShortcutWindow(window_.AppWindow(), command);
     }
     if (PerformShortcutWindow(window_.AppWindow(), command))
       return true;
@@ -821,18 +830,30 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   }
   bool OpenDownloadLibrary(
       LibrarySection section = LibrarySection::kDownloads) {
-    if (!CanPresentPinnedLibrary(key_.window, callbacks_.browser.context) ||
-        GetForegroundWindow() != key_.window ||
-        (!library_available_ &&
-         !(section == LibrarySection::kMedia && MediaPanelBound())) ||
-        !library_ || library_->open())
+    const auto self = weak_from_this().lock();
+    const auto key = key_;
+    const auto context = callbacks_.browser.context;
+    const auto available = [&] {
+      return self && key_ == key &&
+             CanPresentPinnedLibrary(key.window, context) &&
+             GetForegroundWindow() == key.window &&
+             (library_available_ ||
+              (section == LibrarySection::kMedia && MediaPanelBound())) &&
+             library_ && !library_->open();
+    };
+    if (!available())
       return false;
     if (downloads_)
       downloads_->Close();
-    Layout();
+    if (!available())
+      return false;
+    // Publish the final viewport before handing the width to Library. Even a
+    // refused open must leave the page aligned with the settled rail.
     StopSidebarMotion(false);
-    if (!library_->Open(true, sidebar_visible_ ? layout_sidebar_width_ : 0,
-                        key_.window, section))
+    Layout();
+    if (!available() || sidebar_motion_ ||
+        !library_->Open(true, sidebar_visible_ ? layout_sidebar_width_ : 0,
+                        key.window, section))
       return false;
     if (library_activation_)
       library_activation_(callbacks_.browser.context, true);
@@ -2160,40 +2181,45 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   }
 
   double PresentedSidebarWidth(double full_width) const {
-    return sidebar_visible_ ? full_width : sidebar_closing_width_.value_or(0);
+    return sidebar_motion_ ? sidebar_motion_->current.inset
+                           : (sidebar_visible_ ? full_width : 0);
   }
 
-  void StopSidebarMotion(bool publish_layout = true) {
-    const bool held = sidebar_closing_width_.has_value();
-    sidebar_closing_width_.reset();
-    ++sidebar_motion_generation_;
-    if (sidebar_motion_) {
-      sidebar_motion_.Stop();
-      sidebar_motion_ = nullptr;
-    }
-    sidebar_offset_.X(0);
-    sidebar_host_.Opacity(1);
-    const bool shown = sidebar_motion_shown_.value_or(false) && !close_queued_;
-    sidebar_host_.Visibility(shown ? Visibility::Visible
-                                   : Visibility::Collapsed);
+  void SetSidebarInteraction(bool shown) {
     sidebar_host_.IsHitTestVisible(shown);
     sidebar_host_.IsEnabled(shown);
     Automation::AutomationProperties::SetAccessibilityView(
         sidebar_host_, shown ? Automation::Peers::AccessibilityView::Content
                              : Automation::Peers::AccessibilityView::Raw);
+  }
+
+  void StopSidebarMotion(bool publish_layout = true) {
+    const bool held = sidebar_motion_.has_value();
+    ++sidebar_motion_generation_;
+    sidebar_rendering_.revoke();
+    sidebar_motion_.reset();
+    sidebar_offset_.X(0);
+    const bool shown = sidebar_motion_shown_.value_or(false) && !close_queued_;
+    sidebar_host_.Visibility(shown ? Visibility::Visible
+                                   : Visibility::Collapsed);
+    SetSidebarInteraction(shown);
     if (held && publish_layout && key_.window && command_ && !close_queued_)
       Layout();
   }
 
-  void PresentSidebar(bool shown, double width, double height, UINT dpi) {
-    using namespace Microsoft::UI::Xaml::Media::Animation;
+  void PresentSidebar(bool shown,
+                      double width,
+                      double owner_width,
+                      double height,
+                      UINT dpi) {
     const bool geometry = sidebar_motion_width_ != width ||
+                          sidebar_motion_owner_width_ != owner_width ||
                           sidebar_motion_height_ != height ||
                           sidebar_motion_dpi_ != dpi;
     const bool first = !sidebar_motion_shown_;
     const bool changed = first || *sidebar_motion_shown_ != shown;
-    const bool interrupted = changed && sidebar_motion_;
     sidebar_motion_width_ = width;
+    sidebar_motion_owner_width_ = owner_width;
     sidebar_motion_height_ = height;
     sidebar_motion_dpi_ = dpi;
     if (changed && !shown && split_surface_)
@@ -2216,52 +2242,50 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       }
     }
     sidebar_motion_shown_ = shown;
-    if (geometry || first || interrupted || !SidebarAnimationsEnabled() ||
-        !key_.window || GetForegroundWindow() != key_.window || prompt_ ||
-        command_open_ || close_queued_ || (library_ && library_->open())) {
+    if (changed)
+      Automation::AutomationProperties::SetItemStatus(
+          sidebar_toggle_, !shown   ? L"Hidden"
+                           : right_ ? L"Docked right"
+                                    : L"Docked left");
+    if (geometry || first || !SidebarAnimationsEnabled() || !key_.window ||
+        GetForegroundWindow() != key_.window || prompt_ || command_open_ ||
+        close_queued_ || (library_ && library_->open())) {
       StopSidebarMotion(false);
       return;
     }
     if (!changed)
       return;
-    StopSidebarMotion(false);
+    const auto initial = sidebar_motion_
+                             ? sidebar_motion_->current
+                             : SidebarFrame::For(width, !shown, true);
+    ++sidebar_motion_generation_;
+    sidebar_rendering_.revoke();
     try {
-      // Keep actual page bounds beside the closing pane until it has left.
-      if (!shown)
-        sidebar_closing_width_ = width;
+      sidebar_motion_.emplace(initial, SidebarFrame::For(width, shown, true));
+      sidebar_offset_.X(initial.Offset(width, !right_));
       sidebar_host_.Visibility(Visibility::Visible);
-      const auto generation = sidebar_motion_generation_;
-      const double offset = (right_ ? 1 : -1) * std::min(width, 48.0);
-      sidebar_motion_ = Storyboard();
-      CubicEase ease;
-      ease.EasingMode(EasingMode::EaseOut);
-      DoubleAnimation slide;
-      slide.From(box_value(shown ? offset : 0.0)
-                     .as<Windows::Foundation::IReference<double>>());
-      slide.To(box_value(shown ? 0.0 : offset)
-                   .as<Windows::Foundation::IReference<double>>());
-      slide.Duration({std::chrono::milliseconds(180), DurationType::TimeSpan});
-      slide.EasingFunction(ease);
-      Storyboard::SetTarget(slide, sidebar_offset_);
-      Storyboard::SetTargetProperty(slide, L"X");
-      sidebar_motion_.Children().Append(slide);
-      DoubleAnimation fade;
-      fade.From(box_value(shown ? 0.0 : 1.0)
-                    .as<Windows::Foundation::IReference<double>>());
-      fade.To(box_value(shown ? 1.0 : 0.0)
-                  .as<Windows::Foundation::IReference<double>>());
-      fade.Duration(slide.Duration());
-      Storyboard::SetTarget(fade, sidebar_host_);
-      Storyboard::SetTargetProperty(fade, L"Opacity");
-      sidebar_motion_.Children().Append(fade);
-      sidebar_motion_.Completed(
-          [weak = weak_from_this(), generation, key = key_](auto&&, auto&&) {
-            if (auto self = weak.lock();
-                self && self->key_ == key &&
-                generation == self->sidebar_motion_generation_)
+      SetSidebarInteraction(shown);
+      sidebar_rendering_ = CompositionTarget::Rendering(
+          auto_revoke,
+          [weak = weak_from_this(), generation = sidebar_motion_generation_,
+           key = key_](auto&&, auto&&) {
+            const auto self = weak.lock();
+            if (!self || self->key_ != key ||
+                generation != self->sidebar_motion_generation_ ||
+                !self->sidebar_motion_)
+              return;
+            auto& motion = *self->sidebar_motion_;
+            const double previous = motion.current.inset;
+            if (!motion.Advance(SidebarSlide::Clock::now())) {
               self->StopSidebarMotion();
+              return;
+            }
+            if (previous == motion.current.inset)
+              return;
+            self->sidebar_offset_.X(motion.current.Offset(
+                self->sidebar_motion_width_, !self->right_));
+            self->Layout();
           });
-      sidebar_motion_.Begin();
     } catch (const hresult_error&) {
       StopSidebarMotion(false);
     } catch (...) {
@@ -2289,14 +2313,16 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     const bool library_presented = library_ && library_->presented();
     if (!library_presented)
       PresentSidebar(sidebar_visible_ && full_sidebar > 0, full_sidebar,
-                     bounds.bottom / scale, dpi);
+                     bounds.right / scale, bounds.bottom / scale, dpi);
     const auto sidebar = PresentedSidebarWidth(full_sidebar);
     layout_sidebar_width_ = sidebar;
     if (copy_toast_)
       copy_toast_->Layout(right_ ? 0 : sidebar,
                           bounds.right / scale - (right_ ? sidebar : 0), 0,
                           bounds.bottom / scale);
-    (right_ ? trailing_ : leading_).Width({sidebar, GridUnitType::Pixel});
+    // Translate the whole pane without reflowing its rows during the slide.
+    (right_ ? trailing_ : leading_)
+        .Width({sidebar_motion_ ? full_sidebar : sidebar, GridUnitType::Pixel});
     (right_ ? leading_ : trailing_).Width({1, GridUnitType::Star});
     if (!library_presented)
       empty_.Visibility(!mounted_ ? Visibility::Visible
@@ -2357,6 +2383,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (!show_region || (native_page_presentation_ && changed_bounds))
       RestoreSiteRegion();
     const auto weak = weak_from_this();
+    // Private pages reject bounds outside the owner, even mid-slide.
     callbacks_.browser.layout(
         callbacks_.browser.context, page_x, top,
         std::max(0, page_right - page_x),
@@ -2524,14 +2551,15 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   Border footer_host_;
   ContentControl browsing_input_, sidebar_host_;
   TranslateTransform sidebar_offset_;
-  Microsoft::UI::Xaml::Media::Animation::Storyboard sidebar_motion_{nullptr};
+  std::optional<SidebarSlide> sidebar_motion_;
+  CompositionTarget::Rendering_revoker sidebar_rendering_;
   Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
       sidebar_animations_changed_;
   std::optional<bool> sidebar_motion_shown_;
-  std::optional<double> sidebar_closing_width_;
   uint64_t sidebar_motion_generation_ = 0;
   double layout_sidebar_width_ = 0;
   double sidebar_motion_width_ = 0, sidebar_motion_height_ = 0;
+  double sidebar_motion_owner_width_ = 0;
   UINT sidebar_motion_dpi_ = 0;
   ColumnDefinition leading_, trailing_;
   RowDefinition header_row_;

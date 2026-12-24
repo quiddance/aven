@@ -21595,6 +21595,34 @@ class WindowsWindow final : public Desktop,
     }
   }
 
+  void QueueSidebarTitleReturn() {
+    // A title click has no Command Bar focus snapshot. Clearing native focus
+    // alone leaves keyboard input on the viewport instead of the document.
+    const HWND origin = GetFocus();
+    if (origin != host_ && !IsPrimarySiteFocus(host_, origin))
+      return;
+    auto target = CaptureRegularChildReturnTarget();
+    if (!target)
+      return;
+    auto current = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> window, HWND origin,
+           const PinnedRendererFocusTarget& target) {
+          if (!window || GetCapture() ||
+              (GetFocus() != origin && GetFocus() != target.hwnd))
+            return false;
+          auto* page = window->active();
+          const HWND viewport = window->PinnedFocusableViewport(page);
+          return viewport &&
+                 window->MatchesPinnedRendererFocusTarget(target, *page,
+                                                          viewport) &&
+                 window->UniquePinnedRendererFocusChild(*page, viewport) ==
+                     target.hwnd;
+        },
+        weak_factory_.GetWeakPtr(), origin, *target);
+    QueuePinnedPageFocus(*active(), std::move(target), std::nullopt,
+                         std::nullopt, false, false, std::move(current));
+  }
+
   void QueuePinnedPageFocus(
       content::WebContents& page,
       std::optional<PinnedRendererFocusTarget> target,
@@ -25269,8 +25297,8 @@ class WindowsWindow final : public Desktop,
 
   bool ApplyPinnedSettingsDock(bool right) {
     if (!CanUsePinnedSettings() || !pinned_sidebar_preferences_bound_ ||
-        pinned_settings_layout_ || sidebar_clip_left_ || sidebar_clip_right_ ||
-        sidebar_page_shape_) {
+        resetting_sidebar_reveal_ || pinned_settings_layout_ ||
+        sidebar_clip_left_ || sidebar_clip_right_ || sidebar_page_shape_) {
       return false;
     }
     const HWND owner = host_;
@@ -25326,6 +25354,8 @@ class WindowsWindow final : public Desktop,
         window->LayoutFitsOwner(*next) && window->ApplyLayout(*next) &&
         can_save() && window->ReadSettingsDockLayout(viewport) == next &&
         window->SetSidebarOnRight(right, &save_error)) {
+      if (window)
+        window->PublishNativeSpaces();
       return true;
     }
 
@@ -25356,9 +25386,11 @@ class WindowsWindow final : public Desktop,
   }
 
   void Layout(int x, int y, int width, int height, bool visible) {
-    if (resetting_sidebar_reveal_)
-      return;
     const NativeLayout layout{x, y, width, height, visible};
+    if (resetting_sidebar_reveal_) {
+      sidebar_reset_layout_ = layout;
+      return;
+    }
     if (pinned_settings_layout_) {
       *pinned_settings_layout_ = layout;
       return;
@@ -25539,15 +25571,29 @@ class WindowsWindow final : public Desktop,
     }
     if (!owns_viewport())
       return false;
-    if (reveal) {
-      // The ordinary viewport survives a failed reveal. Its reset publishes
-      // the same layout synchronously, so finish this layout after it returns.
-      base::AutoReset resetting(&resetting_sidebar_reveal_, true);
-      if (cancel_pinned_sidebar_reveal_(owner, PinnedSettingsContext()) &&
-          owns_viewport() && SetSidebarPageShape(viewport, false) &&
-          owns_viewport() && PresentRegularPages(owner, &viewport, 1)) {
+    if (reveal && !resetting_sidebar_reveal_) {
+      // A reveal-to-dock frame can have both an inset and a clip. Capture
+      // WinUI's synchronous reset, then position the final rectangle before
+      // removing the clip and restoring page input. Keep the guard through
+      // the retry so another failure cannot recursively cancel the reveal.
+      resetting_sidebar_reveal_ = true;
+      const bool cancelled =
+          cancel_pinned_sidebar_reveal_(owner, PinnedSettingsContext());
+      if (!window)
+        return false;
+      const auto settled = std::exchange(sidebar_reset_layout_, std::nullopt);
+      const bool restored = cancelled && settled && owns_viewport() &&
+                            pinned_library_serial_ == library_serial &&
+                            !sidebar_clip_left_ && !sidebar_clip_right_ &&
+                            LayoutFitsOwner(*settled) && ApplyLayout(*settled);
+      if (!window)
+        return false;
+      resetting_sidebar_reveal_ = false;
+      sidebar_reset_layout_.reset();
+      if (!owns_viewport() || pinned_library_serial_ != library_serial)
+        return false;
+      if (restored)
         return true;
-      }
     }
     if (!owns_viewport())
       return false;
@@ -25746,6 +25792,10 @@ class WindowsWindow final : public Desktop,
       }
       case Action::kDismiss: {
         const auto window = weak_factory_.GetWeakPtr();
+        const bool sidebar_title = index == kRegularSidebarFocusArgument;
+        if (sidebar_title && (command_open_ || !IsPrimaryOwner(host_) ||
+                              !pinned_sidebar_preferences_bound_))
+          break;
         const bool primary_command = command_open_ && IsPrimaryOwner(host_);
         const bool child_command =
             command_open_ && IsPinnedRegularChildCommandOwner();
@@ -25753,15 +25803,19 @@ class WindowsWindow final : public Desktop,
         command_open_ = false;
         auto run = std::move(pending_catalog_action_);
         catalog_origin_.Reset();
-        if (!index && active() && host_ && GetForegroundWindow() == host_ &&
-            IsWindowVisible(host_) && IsWindowEnabled(host_) &&
-            CanTraversePageFocus()) {
+        if ((!index || sidebar_title) && active() && host_ &&
+            GetForegroundWindow() == host_ && IsWindowVisible(host_) &&
+            IsWindowEnabled(host_) && CanTraversePageFocus()) {
           if ((pinned_tab_focus_bound_ || child_command) &&
               can_use_page_history_ && !split_layout_) {
-            if (primary_command && !target)
-              target = CaptureRegularChildReturnTarget();
-            QueuePinnedPageFocus(*active(), std::move(target), std::nullopt,
-                                 std::nullopt, false, child_command);
+            if (sidebar_title) {
+              QueueSidebarTitleReturn();
+            } else {
+              if (primary_command && !target)
+                target = CaptureRegularChildReturnTarget();
+              QueuePinnedPageFocus(*active(), std::move(target), std::nullopt,
+                                   std::nullopt, false, child_command);
+            }
           } else if (split_layout_) {
             FocusPinnedSplitAfterCommand();
           } else {
@@ -26243,6 +26297,7 @@ class WindowsWindow final : public Desktop,
   std::optional<gfx::Rect> sidebar_page_shape_;
   UINT sidebar_page_shape_dpi_ = 0;
   bool resetting_sidebar_reveal_ = false;
+  std::optional<NativeLayout> sidebar_reset_layout_;
   BindPinnedSidebarPin bind_pinned_sidebar_pin_ = nullptr;
   BindPinnedSidebarPlacement bind_pinned_sidebar_placement_ = nullptr;
   bool pinned_placement_bound_ = false;

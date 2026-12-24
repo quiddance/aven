@@ -2576,10 +2576,17 @@ class AvenWindow {
       return false;
     if (key.scope == 4)
       return settings_.PerformShortcutInput(key.window, key.context, command);
+    const std::string_view id(command);
+    if (id == "fullscreen") {
+      // Release a transient edge or divider before changing screen geometry.
+      const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+      view_->ResetReveal();
+      if (lifetime.expired() || !CanShortcutRoute(key, command))
+        return false;
+    }
     const auto window = native_ ? native_.AppWindow() : primary_app_window_;
     if (winui::PerformShortcutWindow(window, command))
       return true;
-    const std::string_view id(command);
     if (id.starts_with("settings/"))
       return settings_.SelectCommandSection(id.substr(9));
     // WinUI can remember its last focused control while the page owns input.
@@ -4293,6 +4300,11 @@ class AvenWindow {
     view_callbacks_.context = this;
     view_callbacks_.action = [](void* context, Action action, size_t index) {
       auto& host = *static_cast<AvenWindow*>(context);
+      // Full secondary windows share the primary title controls. Preserve
+      // their ordinary page or selected split-pane focus path.
+      if (action == Action::kDismiss && index == kRegularSidebarFocusArgument &&
+          host.IsRegularSecondary())
+        index = 0;
       host.callbacks_.action(host.callbacks_.context, action, index);
     };
     view_callbacks_.resolve = [](void* context, const wchar_t* text,
@@ -4718,8 +4730,12 @@ class AvenWindow {
     }
     // A rapid return must not restore an in-flight sidebar reveal, even if
     // this window handed activation to its own Downloads popup.
-    if (view_)
+    if (view_) {
+      // Timers skip samples while an owned popup has the foreground. Drop
+      // the deadline now even if activation returns before the next tick.
+      view_->HoldSidebarReveal();
       view_->InterruptSelectedTabReveal();
+    }
     if (lifetime.expired() || library_popup_)
       return;
     const auto queue =
