@@ -15636,14 +15636,28 @@ class WindowsWindow final : public Desktop,
            IsWindowEnabled(hwnd);
   }
 
+  // A page and its dock share a viewport, but never a renderer HWND.
+  // Re-resolve the actual endpoint even when document and routing IDs match.
+  static HWND PinnedRendererEndpoint(content::WebContents& page,
+                                     HWND viewport) {
+    auto* frame = page.GetPrimaryMainFrame();
+    auto* view = page.GetRenderWidgetHostView();
+    if (!frame || !view || frame->GetView() != view || !view->IsShowing() ||
+        views::HWNDForNativeView(view->GetNativeView()) != viewport)
+      return nullptr;
+    const HWND endpoint = static_cast<content::RenderWidgetHostViewBase*>(view)
+                              ->AccessibilityGetAcceleratedWidget();
+    return IsRendererFocusChild(endpoint, viewport) ? endpoint : nullptr;
+  }
+
   bool MatchesPinnedRendererFocusTarget(const PinnedRendererFocusTarget& target,
                                         content::WebContents& page,
                                         HWND viewport) const {
     auto* frame = target.document.AsRenderFrameHostIfValid();
     if (!frame || frame != page.GetPrimaryMainFrame() || !target.widget ||
         target.widget.get() != renderer_.get() || target.widget->IsClosed() ||
-        GetParent(viewport) != host_ ||
-        !IsRendererFocusChild(target.hwnd, viewport)) {
+        GetParent(viewport) != host_ || !target.hwnd ||
+        PinnedRendererEndpoint(page, viewport) != target.hwnd) {
       return false;
     }
     auto* view = page.GetRenderWidgetHostView();
@@ -15658,7 +15672,7 @@ class WindowsWindow final : public Desktop,
       content::WebContents& page,
       HWND viewport,
       HWND hwnd) const {
-    if (!IsRendererFocusChild(hwnd, viewport))
+    if (!hwnd || PinnedRendererEndpoint(page, viewport) != hwnd)
       return std::nullopt;
     auto* view = page.GetRenderWidgetHostView();
     auto* render_host = view ? view->GetRenderWidgetHost() : nullptr;
@@ -15671,26 +15685,62 @@ class WindowsWindow final : public Desktop,
         render_host->GetRoutingID()};
   }
 
+  HWND PinnedDockEndpoint(content::WebContents& page,
+                          HWND viewport,
+                          views::WebView& dock) const {
+    auto* frontend = dock.web_contents();
+    if (!frontend || frontend == &page || !dock.IsDrawn() ||
+        active() != &page || frontend->IsBeingDestroyed() ||
+        frontend->IsCrashed() ||
+        frontend->GetBrowserContext() != page.GetBrowserContext() ||
+        !IsWorkspacePageAccessible(&page) ||
+        DevToolsWindow::GetInTabWebContents(&page, nullptr) != frontend)
+      return nullptr;
+    auto* tools = DevToolsWindow::GetInstanceForInspectedWebContents(&page);
+    if (!tools || !tools->IsDocked() ||
+        tools->GetDevToolsWebContents() != frontend)
+      return nullptr;
+    return PinnedRendererEndpoint(*frontend, viewport);
+  }
+
   HWND UniquePinnedRendererFocusChild(content::WebContents& page,
                                       HWND viewport) const {
-    auto* frame = page.GetPrimaryMainFrame();
-    auto* view = page.GetRenderWidgetHostView();
-    if (!frame || !view || frame->GetView() != view || !view->IsShowing() ||
-        views::HWNDForNativeView(view->GetNativeView()) != viewport ||
-        panes_[1].web->web_contents()) {
+    if (split_layout_ || !panes_[0].web ||
+        panes_[0].web->web_contents() != &page || !panes_[0].web->IsDrawn())
       return nullptr;
+    for (size_t i = 1; i < panes_.size(); ++i) {
+      if ((panes_[i].web && panes_[i].web->web_contents()) ||
+          (panes_[i].tools && panes_[i].tools->web_contents()))
+        return nullptr;
     }
-    // Look only at the direct children of the one mounted page's viewport.
-    HWND result = nullptr;
+    const HWND endpoint = PinnedRendererEndpoint(page, viewport);
+    if (!endpoint)
+      return nullptr;
+    // Only a known, mounted inspector may accompany a single page. Both
+    // exact children must be present, in either order, with no third renderer.
+    HWND dock = nullptr;
+    auto* tools = panes_[0].tools.get();
+    if (tools && (tools->web_contents() || tools->IsDrawn())) {
+      dock = PinnedDockEndpoint(page, viewport, *tools);
+      if (!dock || dock == endpoint)
+        return nullptr;
+    } else if (DevToolsWindow::GetInTabWebContents(&page, nullptr)) {
+      return nullptr;  // The inspected page and its host disagree.
+    }
+    bool found = false;
     for (HWND child = GetWindow(viewport, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
       if (!IsRendererFocusChild(child, viewport))
         continue;
-      if (result)
+      if (child == dock) {
+        dock = nullptr;
+      } else if (child == endpoint && !found) {
+        found = true;
+      } else {
         return nullptr;
-      result = child;
+      }
     }
-    return result;
+    return found && !dock ? endpoint : nullptr;
   }
 
   struct PinnedQuickViewSurface {
@@ -17549,12 +17599,26 @@ class WindowsWindow final : public Desktop,
       }
     }
     if (page) {
-      source.focus =
-          CapturePinnedRendererFocusTarget(*page, viewport, GetFocus());
-      if (!source.focus) {
-        source.focus = CapturePinnedRendererFocusTarget(
-            *page, viewport, UniquePinnedRendererFocusChild(*page, viewport));
+      HWND endpoint = nullptr;
+      if (source.panes.empty()) {
+        endpoint = UniquePinnedRendererFocusChild(*page, viewport);
+      } else if (SelectedSplitPaneMounted(page)) {
+        // A sibling's focus is never proof for the selected split pane.
+        const HWND focused = GetFocus();
+        for (const auto& pane : panes_) {
+          if (!pane.web || pane.web->web_contents() != page)
+            continue;
+          const HWND inspected = PinnedRendererEndpoint(*page, viewport);
+          if (focused &&
+              (focused == inspected ||
+               (pane.tools &&
+                focused == PinnedDockEndpoint(*page, viewport, *pane.tools))))
+            endpoint = inspected;
+          break;
+        }
       }
+      source.focus =
+          CapturePinnedRendererFocusTarget(*page, viewport, endpoint);
     }
     return source;
   }
@@ -17886,8 +17950,10 @@ class WindowsWindow final : public Desktop,
                IsWindowVisible(saved.viewport) &&
                IsWindowEnabled(saved.viewport)) {
       saved.page->Focus();
-      if (lifetime && saved.focus && pinned_library_serial_ == serial &&
-          !pinned_library_ && GetForegroundWindow() == saved.owner &&
+      if (lifetime && saved.page && saved.focus &&
+          pinned_library_serial_ == serial &&
+          pinned_split_input_ == input_epoch && !pinned_library_ &&
+          GetForegroundWindow() == saved.owner &&
           SamePinnedLibrarySource(saved) && CanUsePinnedLibrary() &&
           !GetCapture() &&
           MatchesPinnedRendererFocusTarget(*saved.focus, *saved.page,
