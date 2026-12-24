@@ -35,9 +35,11 @@ final class TabRowMotionTests: XCTestCase {
 
         let session = SidebarSwipeSession()
         let drag = TabDragSession()
+        var reducedMotion: Bool?
         func list() -> some View {
             SidebarSpaces(store: store, swipeSession: session) { space in
                 TabList(store: store, space: space, edit: { _ in })
+                    .background(ReduceMotionProbe { reducedMotion = $0 })
             }
             .environmentObject(drag)
             .background(Color.white)
@@ -75,6 +77,7 @@ final class TabRowMotionTests: XCTestCase {
             return (try XCTUnwrap(green), try XCTUnwrap(blue), red, bitmap)
         }
         let initial = try sample()
+        let reduced = try XCTUnwrap(reducedMotion)
         for opening in [true, false] {
             store.workspace = opening ? after : before
             update()
@@ -94,6 +97,12 @@ final class TabRowMotionTests: XCTestCase {
                 }
                 try await Task.sleep(for: .milliseconds(12))
             } while ContinuousClock.now - start < .milliseconds(380)
+            if reduced {
+                XCTAssertTrue(positions.allSatisfy { $0 == (opening ? 40 : 0) }, "\(positions)")
+                XCTAssertTrue(opacities.allSatisfy { opening ? $0 > 0.7 : $0 < 0.05 }, "\(opacities)")
+                XCTAssertNil(host.window)
+                continue
+            }
             if let path = ProcessInfo.processInfo.environment["AVEN_CONNECTED_TAB_EVIDENCE"] {
                 let name = opening ? "opening.png" : "closing.png"
                 try XCTUnwrap(image?.representation(using: .png, properties: [:])).write(
