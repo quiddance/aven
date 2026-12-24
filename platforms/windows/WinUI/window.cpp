@@ -2731,6 +2731,25 @@ class AvenWindow {
            settings_.RefreshWebsiteSettings(owner, context);
   }
 
+  bool OfferSetupImport(HWND owner, void* context, void (*open)(void*)) {
+    if (!open || !view_ || !OwnsPinnedTabFocus(context, owner) ||
+        primary_close_queued_ || regular_close_queued_)
+      return false;
+    view_->OfferSetupImport(context, open);
+    return true;
+  }
+
+  bool StartSetupImport(HWND owner, void* context) {
+    if (!pinned_settings_open_ || !OwnsPinnedTabFocus(context, owner) ||
+        primary_close_queued_ || regular_close_queued_ || unload_dialog_ ||
+        !settings_.CanSelectCommandSection(owner, context) ||
+        !settings_.StartSetupImport())
+      return false;
+    if (view_)
+      view_->SetupImportOpened();
+    return true;
+  }
+
   bool BindPinnedProfiles(HWND owner,
                           void* context,
                           ProfilesSettingsCallbacks callbacks) {
@@ -6356,6 +6375,18 @@ const PinnedSettingsProfilesApi pinned_settings_profiles_api = {
       const auto target = FindPinnedRegularOwner(owner, context);
       return target && target->HidePinnedProfileManagement(
                            owner, context, settings, area, profile);
+    },
+    [](HWND owner, void* context, void (*open)(void*)) {
+      const auto target = pinned_browser_application
+                              ? FindPinnedRegularOwner(owner, context)
+                              : nullptr;
+      return target && target->OfferSetupImport(owner, context, open);
+    },
+    [](HWND owner, void* context) {
+      const auto target = pinned_browser_application
+                              ? FindPinnedRegularOwner(owner, context)
+                              : nullptr;
+      return target && target->StartSetupImport(owner, context);
     },
 };
 

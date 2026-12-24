@@ -79,6 +79,20 @@ final class DesktopBookmarkImportTests: XCTestCase {
         }
     }
 
+    func testProfileRenameAfterReviewRequiresFreshConsent() throws {
+        try withWorkspace { owner, file, space in
+            let draft = DesktopBookmarkImport(try DesktopBookmarkFile.html.read(Data(html.utf8)))
+            _ = try draft.review(in: owner, space: space.id, profile: space.profileID)
+            try owner.mutate { $0.profiles[1].name = "Changed elsewhere" }
+            let before = try Data(contentsOf: file)
+            XCTAssertThrowsError(try draft.save(in: owner, space: space.id, profile: space.profileID))
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            XCTAssertEqual(owner.snapshot?.spaces[1].tabs.count, 0)
+            _ = try draft.review(in: owner, space: space.id, profile: space.profileID)
+            XCTAssertEqual(try draft.save(in: owner, space: space.id, profile: space.profileID).pins, 1)
+        }
+    }
+
     func testChromiumAndMarkdownExports() throws {
         let json = """
             {"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[

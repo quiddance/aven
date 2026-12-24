@@ -42,13 +42,8 @@ public struct ZenBrowserImport: Sendable {
         for directory in candidates {
             let key = directory.lastPathComponent
             var session: ZenSessionImport?
-            let prefs =
-                scan.read(in: directory, named: "prefs.js", limit: 4 * 1024 * 1024)
-                .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let separate =
-                prefs.range(
-                    of: #"user_pref\("zen\.workspaces\.separate-essentials",\s*true\s*\)"#, options: .regularExpression)
-                != nil
+            let separate = ZenSessionImport.separateEssentials(
+                scan.read(in: directory, named: "prefs.js", limit: 4 * 1024 * 1024))
             // Prefer the saved session, then Zen's clean backup. Never combine different generations.
             for name in ["zen-sessions.jsonlz4", "zen-sessions-backup/clean.jsonlz4"] {
                 guard
@@ -70,7 +65,8 @@ public struct ZenBrowserImport: Sendable {
             } else {
                 issues.append(key)
             }
-            let containers = Self.containers(directory, scan: scan)
+            let containers = ZenSessionImport.containerNames(
+                scan.read(in: directory, named: "containers.json", limit: 1024 * 1024))
             let contexts = (session?.contexts ?? []).union(containers.keys).union([0]).sorted()
             let places = scan.file(in: directory, named: "places.sqlite", limit: 512 * 1024 * 1024)
             let cookies =
@@ -105,21 +101,6 @@ public struct ZenBrowserImport: Sendable {
             issues.isEmpty
             ? nil
             : "Some Zen layouts couldn’t be read. Quit Zen and try again. Current Zen saved sessions are supported; bookmarks and history remain available."
-    }
-
-    private static func containers(_ directory: URL, scan: BrowserImportScan) -> [Int: String] {
-        guard
-            let data = scan.read(in: directory, named: "containers.json", limit: 1024 * 1024),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let identities = json["identities"] as? [[String: Any]], identities.count <= 256
-        else { return [:] }
-        var result = [Int: String]()
-        for identity in identities where identity["public"] as? Bool == true {
-            guard let id = identity["userContextId"] as? Int, (1...1_000_000).contains(id) else { continue }
-            let name = String((identity["name"] as? String ?? "Container \(id)").prefix(256))
-            result[id] = name
-        }
-        return result
     }
 
     private static func profileNames(_ root: URL, scan: BrowserImportScan) -> [String: String] {

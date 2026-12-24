@@ -5896,34 +5896,115 @@ applied to the pinned Windows sources. The complete WinUI suite, locked-Space
 interaction, Narrator and x64 remain unverified. Local records are in
 `.local/windows-more-settings/` and `.local/windows-e2e/windows-more-settings/`.
 
-## Windows bookmark import — 14 December 2026
+## Windows bookmark and profile import — 24 December 2026
 
-In a regular Windows window, open **Settings → Advanced → Workspace data →
-Import Browser Data…**. The launcher expands into a card in the Advanced
-pane. Focus moves to **Import from**. Pick a local bookmark export or a
-supported Chromium browser, then choose the source profile when applicable.
-**Destination Space and profile** lists regular Spaces alongside their
-attached profiles. A single eligible destination is preselected. With several
-Spaces, select one explicitly. A private or protected Space cannot receive
-these pins. Missing sources and unavailable destinations show an explanation.
+On first launch of a new or setup-pending workspace, the empty primary
+window offers **Import Browser Data…** below search. This optional button
+uses the same editor as **Settings → Advanced → Workspace data → Import
+Browser Data…**. It opens no files and does not interrupt browsing. The button
+remains available if Advanced fails to open. The complete setup sequence,
+queued links and tour are separate work (QUI-140). Existing workspaces retain the Advanced
+entry. Private windows do not offer import.
 
-**Review** becomes available when both ends are selected. Reading and parsing
-run in the background. The source and destination controls are disabled while
-reading. A malformed, oversized or unreadable file leaves the form editable.
-Review shows the source, Space, profile and counts for pins, new folders,
-duplicates and skipped entries. It does not change browsing data. **Import**
-commits the reviewed snapshot once. A changed destination, pin list or folder
-list requires another review. A failed save leaves existing pins intact.
-When nothing is new, the summary offers **Done** without a write.
+The launcher expands in place. **Import from** scrolls into view and receives
+focus when loaded if this editor is still active. General does not take focus
+from the setup handoff. The source defaults to **Bookmark file**. A file or folder picker opens after the button
+invocation returns. Canceling it keeps the previous choice. Choosing a new
+source type clears the previous files and review. Only **Installed browsers →
+Find browsers** searches standard locations. This looks for supported filenames
+under Edge, Chrome, Brave, Vivaldi, Opera and Zen. Folder pickers scope discovery
+to the chosen directory and supported descendants. A missing source, an
+unsupported layout or a folder with too many profiles gives an inline retry
+message. A missing profile-import capability leaves the bookmark picker usable.
 
-The result uses the same counts. **Done** or **Cancel** returns focus to the
-launcher. Escape dismisses an open picker first, then exits import. Leaving
-Advanced or closing Settings discards pending work. Late results from a
-dismissed review are ignored. The controls have keyboard and accessibility
-names, and progress and results use a polite live region. The native file
-picker opens after button invocation returns. No new shortcut or custom
-motion is introduced. Existing tabs keep their selection, and new pins stay
-unloaded. See [Windows import formats](MIGRATION.md#windows-bookmarks).
+One to three columns of named profile tiles fit the available width. A trailing
+check shows selection. One available profile starts checked. With several,
+choose one or more before continuing. Selected profiles are added in display
+order as new profiles, with Spaces in source order. A selected profile with
+a local History or places.sqlite file offers **Include browsing history for
+new profiles**. It starts unchecked. Existing-Space append hides and clears it.
+Only a checked selection reads visits. A closed Zen places database can also
+supply bookmarks for the default profile. Container Spaces stay separate.
+Aven reads available site icons for exact imported URLs in each selected
+profile. Open or unsupported databases can yield partial results. Explicit
+exports give no permission to inspect sibling files. Passwords, cookies,
+sign-ins and extensions are excluded. A
+single standard Chromium profile can instead add bookmarks to an existing
+Space. The **Bookmark file** choice always uses an existing Space.
+**Destination Space and profile** lists only regular, unprotected destinations
+and preselects a sole eligible Space. Without a writable Space the bookmark
+file picker and destination control stay disabled. An explanation prompts
+the user to create a regular Space. New-profile import remains available.
+Checking or unchecking tiles with a pointer, keyboard or accessibility tool
+updates the review action and hides the existing-Space option for multiple
+profiles. See [formats and limits](MIGRATION.md#windows-bookmarks).
+
+**Review** runs file reads and parsing in the background with selection disabled
+and **Cancel** focused. The polite status region raises a live-region event
+for discovery, reading, saving and results. Unreadable, empty or invalid sources are named as excluded,
+with advice to retry separately. Zen can use its clean backup only when a
+current session is missing or unreadable. Exceeding a file or selection
+limit excludes that source instead of substituting an older session.
+If none can be imported, the form stays editable. Otherwise a summary shows
+new profiles, Spaces, Essentials, ordinary
+tabs, pins, folders, duplicates and skipped items. Expand **Review Spaces** to
+see each Space, its destination profile and counts. Arc uses the source profile
+directory when known. Names matching another selected or visible profile get numbered
+suffixes in both review and the saved profile list. If that name becomes
+unavailable before saving, review again. Existing destinations with the same
+label show a Space identifier. Cancel stops further folder enumeration.
+System and guest profile subfolders are excluded. Invalid bookmark labels
+containing a null character count as skipped. Single-Space bookmark
+review names the origin, destination and bookmark counts. No new pins in
+that mode leads directly to **Done** with no write.
+
+**Back** drops the snapshot and keeps selections for a new review. **Import**
+saves the reviewed organization once to the reviewing workspace.
+New Spaces and profiles append without switching selection or opening pages.
+History has its own stage after that save. Only the fresh profile IDs from
+this review can receive visits. Before import the summary lists candidate
+visits, duplicates and skipped rows. During import it names the source and
+its position. Switching to another app can leave the confirmed import
+running only while the same Settings review and its destination are valid.
+Chromium rechecks expiration, duplicates and history policy.
+The result reports verified visits and any unconfirmed profile. If a database
+job does not report back within two minutes, check History before retrying.
+A failed history addition leaves saved profiles and pins in place.
+Before preview and save, the selected Space and profile must still have
+the same identities and names. Renames, moves to another profile and removed
+destinations reopen the form for a fresh selection. Changed pins or folders
+require another review. A failed save leaves earlier work intact. The result repeats the counts and
+excluded-source advice. **Done** or **Cancel** returns focus to the launcher.
+Escape closes an open picker or dropdown first. Leaving Advanced, closing
+Settings or canceling a read discards pending work. Queued history writes
+are dropped when their review ends. A database write that already started
+may finish. Late results are ignored.
+Keyboard focus moves to **Import** or **Done** after review and back to source
+on retry. Keyboard and accessibility focus bring the control into view without
+animating the scroll. Pointer focus leaves the scroll position alone.
+Controls have accessible names. Entering, reviewing and returning
+fade and move horizontally by 24 DIP over 220 ms, reversing on Back. With
+Windows animations off the card only fades for 100 ms. No new shortcut.
+
+**Implementation and verification, 24 December 2026.** QUI-144, Aven macOS
+`BrowserImportPreview`, `ZenBrowserImport`, discovery and organization behavior
+at `c49ff83f` and the bookmark reader described below inform this change.
+AvenCore `BrowserImportBatch` reuses the Chromium, Opera, Arc, Dia and Zen
+readers and `BrowserOrganizationImport`. The macOS and desktop callers share
+Zen metadata parsing, Gecko bookmark traversal, history queries, visit
+validation, Chromium history writes and site icon selection. Synthetic
+DesktopHistoryImportTests, DesktopGeckoBookmarkImportTests,
+DesktopFaviconImportTests and tools/tests/test_import_history.py exercise
+these boundaries. The two clients also share organization review counts. `DesktopBrowserImport` connects these
+to the versioned Settings callback group, `BrowserProfileSources.h`,
+`BrowserImport.h` and the empty view in `AvenView.h`. Synthetic portable tests
+in `DesktopBrowserImportTests`, `BrowserImportBatchTests`, `ZenSessionImportTests`
+and the bookmark suite cover candidate filtering, ordered imports, profile
+isolation, review, cancellation and saving. Live discovery, real browser data,
+the full first-run flow, Narrator, pointer and motion are not established by
+these tests. See [provenance](BROWSER_IMPORT.md#windows-profile-review).
+
+### Windows bookmark import — 14 December 2026
 
 **Behavioral sources.** Nick’s Windows Settings parity request, D04 in
 the [parity map](../plans/windows-settings-parity.md), and Aven’s macOS

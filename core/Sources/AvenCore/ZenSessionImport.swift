@@ -8,16 +8,39 @@ package struct ZenSessionImport: Sendable {
     package let organization: BrowserOrganizationImport
     package var contexts: Set<Int> { Set(organization.profileIDs.compactMap(Int.init)) }
 
+    package static func separateEssentials(_ data: Data?) -> Bool {
+        guard let data, data.count <= 4 * 1024 * 1024, let prefs = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        return
+            prefs.range(
+                of: #"user_pref\("zen\.workspaces\.separate-essentials",\s*true\s*\)"#, options: .regularExpression)
+            != nil
+    }
+
+    package static func containerNames(_ data: Data?) -> [Int: String] {
+        guard let data, data.count <= 1024 * 1024,
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let identities = json["identities"] as? [[String: Any]], identities.count <= 256
+        else { return [:] }
+        var result = [Int: String]()
+        for identity in identities where identity["public"] as? Bool == true {
+            guard let id = identity["userContextId"] as? Int, (1...1_000_000).contains(id) else { continue }
+            let name = String((identity["name"] as? String ?? "Container \(id)").prefix(256))
+            result[id] = name
+        }
+        return result
+    }
+
     package init(data: Data, containerSpecificEssentials: Bool = false) throws {
         let json = data.starts(with: Array("mozLz40\0".utf8)) ? try MozillaLZ4.decode(data) : data
-        guard json.count <= 64 * 1024 * 1024,
-            let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        guard json.count <= 64 * 1024 * 1024 else { throw WorkspaceMigrationError.oversizedFile }
+        guard let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
         else { throw WorkspaceMigrationError.invalidBookmarks }
         func records(_ key: String, maximum: Int) throws -> [[String: Any]] {
             if root[key] == nil && key != "spaces" { return [] }
-            guard let rows = root[key] as? [[String: Any]], rows.count <= maximum else {
-                throw WorkspaceMigrationError.invalidBookmarks
-            }
+            guard let rows = root[key] as? [[String: Any]] else { throw WorkspaceMigrationError.invalidBookmarks }
+            guard rows.count <= maximum else { throw WorkspaceMigrationError.oversizedFile }
             return rows
         }
         let spaces = try records("spaces", maximum: 256)
@@ -166,8 +189,8 @@ package struct ZenSessionImport: Sendable {
     }
 
     private static func index(_ value: Any?, count: Int) -> Int? {
-        let index = (value as? Int ?? count) - 1
-        return (0..<count).contains(index) ? index : nil
+        let index = value as? Int ?? count
+        return index > 0 && index <= count ? index - 1 : nil
     }
 
     private static func label(_ value: Any?, fallback: String) -> String {

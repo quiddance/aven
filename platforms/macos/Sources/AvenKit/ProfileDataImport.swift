@@ -22,20 +22,7 @@ extension BrowserHistoryImport {
         var read = [Visit?]()
         let source = try ImportDatabase(file, live: live)
         let firefox = try source.hasTable("moz_historyvisits")
-        let query =
-            firefox
-            ? """
-            SELECT p.url, p.title, v.visit_date FROM moz_historyvisits v
-            JOIN moz_places p ON p.id = v.place_id
-            WHERE v.visit_date > 0 AND v.visit_type IN (1, 2, 3, 5, 6, 9)
-            ORDER BY v.visit_date DESC LIMIT 100001
-            """
-            : """
-            SELECT u.url, u.title, v.visit_time FROM visits v
-            JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
-            ORDER BY v.visit_time DESC LIMIT 100001
-            """
-        try source.read(query) { row in
+        try source.read(Self.databaseQuery(gecko: firefox, newestFirst: true)) { row in
             guard read.count < Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
             read.append(
                 Visit(

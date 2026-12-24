@@ -31,20 +31,26 @@ public struct BrowserHistoryImport: Sendable {
     package struct Visit: Sendable {
         package let url: String
         package let title: String
+        package let unixMicroseconds: Int64
+        // Existing seconds-based stores use this historical conversion as
+        // part of the visit identity. The integer bridge keeps exact micros.
         package let time: Double
 
         package init?(_ address: String, title: String, microseconds: Int64, chromiumDatabase: Bool = false, now: Date)
         {
-            let epochOffset = chromiumDatabase ? 11_644_473_600.0 : 0
-            let seconds = Double(microseconds) / 1_000_000 - epochOffset
-            guard seconds > 0, seconds <= now.timeIntervalSince1970,
+            let epochOffset: Int64 = chromiumDatabase ? 11_644_473_600_000_000 : 0
+            guard microseconds > epochOffset else { return nil }
+            let unixMicroseconds = microseconds - epochOffset
+            guard Double(unixMicroseconds) / 1_000_000 <= now.timeIntervalSince1970,
+                !address.utf8.contains(0), !title.utf8.contains(0),
                 address.utf8.count <= 8192, let url = URLComponents(string: address),
                 ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false,
                 url.user == nil, url.password == nil, let normalized = url.url
             else { return nil }
             self.url = normalized.absoluteString
             self.title = String(title.prefix(2048))
-            self.time = seconds
+            self.unixMicroseconds = unixMicroseconds
+            self.time = Double(microseconds) / 1_000_000 - (chromiumDatabase ? 11_644_473_600.0 : 0)
         }
     }
 

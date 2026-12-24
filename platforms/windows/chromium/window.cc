@@ -157,7 +157,12 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "aven_desktop/import_history.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/history/core/browser/history_db_task.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/common/pref_names.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "components/favicon/core/favicon_service.h"
@@ -233,6 +238,71 @@ const content::OpenURLParams* extension_open = nullptr;
 }  // namespace aven
 
 namespace aven::windows {
+
+struct HistorySelection {
+  using Handle = std::shared_ptr<HistorySelection>;
+  ImportHistoryStatus status;
+  std::string profile;
+  history::URLRows rows;
+  std::set<std::pair<GURL, base::Time>> seen;
+
+  static void Add(void* sink,
+                  const char* address,
+                  const char* title,
+                  int64_t micros) {
+    auto& self = *static_cast<HistorySelection*>(sink);
+    const GURL url(address);
+    const auto time = base::Time::UnixEpoch() + base::Microseconds(micros);
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+        url.has_password() || micros <= 0 || time > base::Time::Now() ||
+        self.rows.size() >= 100000) {
+      ++self.status.skipped;
+      return;
+    }
+    if (!self.seen.emplace(url, time).second) {
+      ++self.status.duplicates;
+      return;
+    }
+    history::URLRow row(url);
+    row.set_title(base::UTF8ToUTF16(title));
+    row.set_visit_count(1);
+    row.set_last_visit(time);
+    self.rows.push_back(std::move(row));
+  }
+};
+
+// Only schedule this task after the exact new profile has been committed,
+// re-admitted and opened. Nothing on the database sequence touches WinUI.
+class ProfileHistoryTask final : public history::HistoryDBTask {
+ public:
+  explicit ProfileHistoryTask(const HistorySelection::Handle& selection)
+      : owner_(selection), rows_(std::move(selection->rows)) {}
+  ~ProfileHistoryTask() override = default;
+  bool RunOnDBThread(history::HistoryBackend* backend,
+                     history::HistoryDatabase* database) override {
+    // Leaving review drops the last UI handle. A write already executing
+    // on this sequence can finish, but never start a retired request.
+    if (owner_.expired())
+      return true;
+    result_ = ImportHistory(backend, database, rows_, true);
+    return true;
+  }
+  void DoneRunOnMainThread() override {
+    if (auto owner = owner_.lock()) {
+      owner->status.saved = result_.saved;
+      owner->status.skipped += result_.skipped;
+      owner->status.duplicates += result_.duplicates;
+      owner->status.failed =
+          result_.error || result_.saved != static_cast<int32_t>(rows_.size());
+      owner->status.done = true;
+    }
+  }
+
+ private:
+  std::weak_ptr<HistorySelection> owner_;
+  history::URLRows rows_;
+  HistoryImportResult result_;
+};
 
 std::vector<PrivateMediaExportRecord>& PrivateMediaExportRecords() {
   static auto* const records = new std::vector<PrivateMediaExportRecord>;
@@ -3300,7 +3370,8 @@ class WindowsWindow final : public Desktop,
             profiles->version == kPinnedSettingsProfilesVersion &&
             profiles->size == sizeof(PinnedSettingsProfilesApi) &&
             profiles->bind && profiles->admit && profiles->refresh &&
-            profiles->hide_for_management)
+            profiles->hide_for_management && profiles->offer_import &&
+            profiles->start_import)
           pinned_settings_profiles_ = profiles;
         const auto get_links = reinterpret_cast<GetPinnedSettingsLinksApi>(
             base::GetFunctionPointerFromNativeLibrary(
@@ -6391,6 +6462,20 @@ class WindowsWindow final : public Desktop,
               window->QueuePinnedSettings();
           };
     pinned_settings_bound_ = bind_pinned_settings_(host_, context, open);
+    if (pinned_settings_bound_ && !IsRegularChild() && !private_session_ &&
+        pinned_settings_profiles_) {
+      const auto core = GetProfileSettingsCore();
+      if (core && core->browser_import_setup && core->browser_import_apply &&
+          core->browser_import_candidate && core->browser_import_add &&
+          core->browser_import_close &&
+          core->browser_import_setup(core->workspace)) {
+        pinned_settings_profiles_->offer_import(
+            host_, context, [](void* value) {
+              if (auto* window = CallbackWindow<WindowsWindow>(value))
+                window->QueuePinnedSettings(true);
+            });
+      }
+    }
   }
 
   bool OwnsPinnedSettingsOwner() const {
@@ -8580,6 +8665,72 @@ class WindowsWindow final : public Desktop,
     ++pinned_profile_presentation_;
     pinned_profile_states_ = {};
   }
+  void* SaveImportedHistory(HWND settings,
+                            void* draft,
+                            const char* profile,
+                            void* rows,
+                            void (*emit)(void*, void*, AvenHistoryVisit)) {
+    if (!profile || !rows || !emit ||
+        !AdmitProfileSettings(settings, ProfileSettingsArea::kImport, profile,
+                              false, true))
+      return nullptr;
+    const auto core = GetProfileSettingsCore();
+    if (!core || !core->browser_import_history ||
+        !core->browser_import_history(core->workspace, draft, profile))
+      return nullptr;
+    auto selection = std::make_shared<windows::HistorySelection>();
+    selection->profile = profile;
+    emit(rows, selection.get(), windows::HistorySelection::Add);
+    selection->seen.clear();
+    if (selection->rows.empty()) {
+      selection->status.done = true;
+      return new windows::HistorySelection::Handle(selection);
+    }
+    const auto weak = weak_factory_.GetWeakPtr();
+    std::weak_ptr<windows::HistorySelection> pending = selection;
+    auto admitted = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> window, HWND settings,
+           std::weak_ptr<windows::HistorySelection> pending) {
+          auto item = pending.lock();
+          return window && item &&
+                 window->IsWorkspaceProfileAccessible(item->profile) &&
+                 window->AdmitProfileSettings(
+                     settings, ProfileSettingsArea::kImport,
+                     item->profile.c_str(), false, true);
+        },
+        weak, settings, pending);
+    PrepareSettingsProfile(
+        selection->profile, admitted,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window,
+               std::weak_ptr<windows::HistorySelection> pending,
+               base::RepeatingCallback<bool()> admitted, std::u16string error) {
+              auto item = pending.lock();
+              if (!item)
+                return;
+              auto* context =
+                  window && error.empty() && admitted.Run()
+                      ? window->SettingsProfileContext(item->profile)
+                      : nullptr;
+              auto* service =
+                  context && !context->GetPrefs()->GetBoolean(
+                                 prefs::kSavingBrowserHistoryDisabled)
+                      ? HistoryServiceFactory::GetForProfile(
+                            context, ServiceAccessType::EXPLICIT_ACCESS)
+                      : nullptr;
+              if (!service) {
+                item->status.failed = item->status.done = true;
+                return;
+              }
+              service->ScheduleDBTask(
+                  FROM_HERE,
+                  std::make_unique<windows::ProfileHistoryTask>(item),
+                  &window->history_import_tasks_);
+            },
+            weak, pending, admitted));
+    return new windows::HistorySelection::Handle(selection);
+  }
+
   template <typename Context>
   BookmarkImportCallbacks BookmarkCallbacks() {
     const auto core = GetProfileSettingsCore();
@@ -8587,7 +8738,8 @@ class WindowsWindow final : public Desktop,
         !core->bookmark_parse || !core->bookmark_close)
       return {};
     return {
-        core->bookmark_parse, core->bookmark_close,
+        core->bookmark_parse,
+        core->bookmark_close,
         [](void* context, HWND settings, void* sink,
            AvenBookmarkDestination visit) {
           auto* window = context ? CallbackWindow<Context>(context) : nullptr;
@@ -8617,6 +8769,47 @@ class WindowsWindow final : public Desktop,
             window->Update();
           }
           return true;
+        },
+        core->browser_import_apply ? core->browser_import_candidate : nullptr,
+        core->browser_import_add,
+        core->browser_import_close,
+        [](void* context, HWND settings, void* draft, bool commit, void* sink,
+           AvenBrowserSpace visit) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!window || !draft ||
+              !window->AdmitProfileSettings(
+                  settings, ProfileSettingsArea::kImport, "", commit))
+            return false;
+          const auto bridge = window->GetProfileSettingsCore();
+          if (!bridge || !bridge->browser_import_apply ||
+              !bridge->browser_import_apply(bridge->workspace, draft, commit,
+                                            sink, visit))
+            return false;
+          if (commit) {
+            window->NotifyOtherWindowOfWorkspaceChange();
+            window->Update();
+          }
+          return true;
+        },
+        core->browser_import_source,
+        core->browser_import_icon,
+        core->read_browser_favicons,
+        core->gecko_bookmark_import,
+        core->history_import_query,
+        core->history_import_visit,
+        [](void* context, HWND settings, void* draft, const char* profile,
+           void* rows, void (*emit)(void*, void*, AvenHistoryVisit)) -> void* {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          return window ? window->SaveImportedHistory(settings, draft, profile,
+                                                      rows, emit)
+                        : nullptr;
+        },
+        [](void* handle) {
+          return (*static_cast<windows::HistorySelection::Handle*>(handle))
+              ->status;
+        },
+        [](void* handle) {
+          delete static_cast<windows::HistorySelection::Handle*>(handle);
         }};
   }
 
@@ -9456,14 +9649,19 @@ class WindowsWindow final : public Desktop,
     };
   }
 
-  void QueuePinnedSettings() {
+  void QueuePinnedSettings(bool setup_import = false) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<WindowsWindow> window) {
-                         if (window)
-                           window->OpenPinnedSettings();
-                       },
-                       weak_factory_.GetWeakPtr()));
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window, bool setup) {
+              if (!window || (setup && GetForegroundWindow() != window->host_))
+                return;
+              if (window->OpenPinnedSettings() && window && setup &&
+                  window->pinned_settings_profiles_)
+                window->pinned_settings_profiles_->start_import(
+                    window->host_, window->PinnedSettingsContext());
+            },
+            weak_factory_.GetWeakPtr(), setup_import));
   }
 
   bool ApplyPinnedGeneralSetting(Setting setting, bool value) {
@@ -25369,6 +25567,7 @@ class WindowsWindow final : public Desktop,
   std::wstring label_;
   std::optional<std::u16string> last_command_query_;
   NativeCommandPresentation command_presentation_;
+  base::CancelableTaskTracker history_import_tasks_;
   base::CancelableTaskTracker command_icon_tasks_;
   uint64_t command_icon_generation_ = 0;
   std::map<std::string, std::vector<uint8_t>> command_icons_;

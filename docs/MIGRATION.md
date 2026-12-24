@@ -11,18 +11,45 @@ Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs.
 ## Windows bookmarks
 
 Open **Settings → Advanced → Workspace data → Import Browser Data…**.
-Choose a source and a destination Space. The profile shown beside each
-Space helps distinguish destinations. Use **Review** to check the counts
-before choosing **Import**. No other browsing data is copied.
+New workspaces also offer import on the empty first page. Pick one of these
+sources, check the profiles you want, then choose **Review**. Expand **Review
+Spaces** before you choose **Import**. You can go **Back** to change selections.
 
-- **From a file** accepts local Netscape bookmark HTML, Markdown links
-  and Chromium bookmark JSON. Choose a file up to 16 MiB with at most
-  20,000 link records. Online-only files, network shares and redirected
-  paths are unsupported. Save a local copy first.
-- **Microsoft Edge, Google Chrome, Brave and Vivaldi** look for a
-  `Bookmarks` file under `Default` or `Profile N` in the selected browser’s
-  standard local user data directory. The picker shows the directory name.
-  For a browser installed elsewhere, export bookmarks to HTML.
+- **Bookmark file** accepts local Netscape bookmark HTML, Markdown links
+  and Chromium bookmark JSON. Choose the Space and profile to receive the pins.
+- **Chromium profile folder** looks for bookmarks in a selected profile or
+  the standard Default and Profile N directories inside User Data. Choose
+  **Opera profile folder** for Opera’s additional roots. Speed Dial, Pinboards
+  and Trash are excluded. Choose **Installed browsers → Find browsers** for
+  automatic discovery of Edge, Chrome, Brave, Vivaldi, Opera and Zen.
+- **Zen profile folder** accepts a browser root, Profiles or a single profile.
+  Aven tries the clean backup only if the saved session is missing or
+  unreadable. If the selection is too large, retry the profile on its own.
+  Local container names and separate Essentials preferences are used when
+  available. A **Zen session
+  export** reads just the chosen JSON or JSONLZ4 file.
+- **Arc sidebar export** accepts sidebar JSON and keeps shared profile links.
+  **Dia Markdown export** creates a separate profile per exported Space.
+  Supported organization includes Essentials, pins, folder paths, Space
+  symbols and tabs where supplied by the format. Passwords, cookies and
+  extensions are excluded.
+
+Close the source browser first. For profile folders, Aven can read matching
+site icons and Zen bookmarks. Choose **Include browsing history for new
+profiles** to include available visits. Zen history and bookmarks belong to
+the default profile. Existing-Space imports add bookmarks only. Check the
+summary before saving. History runs after the new Spaces are saved. If
+history verification fails, inspect the new profile before repeating the
+import. A repeat import creates more profiles with numbered names.
+
+The Windows reader accepts closed, local SQLite databases up to 512 MiB
+each with no pending transaction. Review at most 100,000 visits at once.
+Use local bookmark files and session exports up to 16 MiB each. Network shares, linked or online-only
+files are unsupported. Review at most 256 profiles and Spaces and 20,000
+tabs or folders at once. If a source is excluded, close the source browser
+and retry it separately. New profiles are independent. When importing a
+single standard Chromium profile, you can also choose to add its bookmarks
+to an existing Space.
 
 Aven adds HTTP and HTTPS links as pins. It skips unsafe links and existing
 pinned destinations. Matching folders are reused. Nested names become a

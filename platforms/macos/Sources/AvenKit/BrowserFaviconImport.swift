@@ -5,7 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct BrowserFaviconImport: Sendable {
-    enum Format: Sendable { case chromium, gecko }
+    typealias Format = BrowserFaviconDatabaseImport.Format
     let file: URL
     let format: Format
 
@@ -16,7 +16,7 @@ struct BrowserFaviconImport: Sendable {
     }
 
     func read(urls: Set<URL>, byteLimit: Int) throws -> [URL: Data] {
-        guard !urls.isEmpty, urls.count <= 20_000, byteLimit > 0,
+        guard !urls.isEmpty, urls.count <= BrowserFaviconDatabaseImport.maximumURLs, byteLimit > 0,
             file.resolvingSymlinksInPath().path == file.standardizedFileURL.path
         else { return [:] }
         do {
@@ -61,56 +61,25 @@ struct BrowserFaviconImport: Sendable {
     }
 
     private func read(database: ImportDatabase, urls: Set<URL>, byteLimit: Int) throws -> [URL: Data] {
-        var pageIDs = [URL: Int64]()
+        guard var plan = BrowserFaviconDatabaseImport(format: format, urls: urls) else { return [:] }
         if format == .gecko {
-            // Gecko indexes hashes, not page_url. Scan names once, then use indexed page IDs.
-            try database.read("SELECT id, page_url FROM moz_pages_w_icons LIMIT 1000000") { row in
-                guard let value = row.text(1), let url = URL(string: value), urls.contains(url), pageIDs[url] == nil,
-                    row.integer(0) > 0
-                else { return }
-                pageIDs[url] = row.integer(0)
+            try database.read(BrowserFaviconDatabaseImport.geckoPages) { row in
+                if let address = row.text(1) { plan.addPage(id: row.integer(0), address: address) }
             }
         }
-        let query: String
-        switch format {
-        case .chromium:
-            query = """
-                SELECT b.image_data FROM icon_mapping m
-                JOIN favicon_bitmaps b ON b.icon_id = m.icon_id
-                WHERE m.page_url = ? AND b.width BETWEEN 1 AND 1024 AND b.height BETWEEN 1 AND 1024
-                ORDER BY ABS(b.width - 32), b.last_updated DESC, b.id DESC LIMIT 8
-                """
-        case .gecko:
-            query = """
-                SELECT i.data FROM moz_icons_to_pages m JOIN moz_icons i ON i.id = m.icon_id
-                WHERE m.page_id = ? AND i.width BETWEEN 1 AND 1024
-                ORDER BY ABS(i.width - 32), i.expire_ms DESC, i.id DESC LIMIT 8
-                """
-        }
-        var result = [URL: Data](), bytes = 0
-        var normalized = [Data: Data]()
-        for url in urls.sorted(by: { $0.absoluteString < $1.absoluteString }) {
-            guard ArcSidebarImport.webURL(url.absoluteString) != nil else { continue }
-            if format == .gecko, pageIDs[url] == nil { continue }
-            let key = format == .gecko ? String(pageIDs[url] ?? 0) : url.absoluteString
-            var image: Data?
-            try database.read(query, parameters: [key]) { row in
-                guard image == nil, let raw = row.blob(0), !raw.isEmpty else { return }
-                if let cached = normalized[raw] { image = cached; return }
-                guard let png = Self.png(raw), bytes + png.count <= byteLimit else { return }
-                normalized[raw] = png
-                image = png
-            }
-            if let image, bytes + image.count <= byteLimit {
-                result[url] = image; bytes += image.count
-            }
-            if bytes >= byteLimit { break }
-        }
-        return result
+        return try plan.read(
+            byteLimit: byteLimit,
+            candidates: { query, key in
+                var rows = [Data]()
+                try database.read(query, parameters: [key]) { row in
+                    if let bytes = row.blob(0) { rows.append(bytes) }
+                }
+                return rows
+            }, png: Self.png)
     }
 
     private static func png(_ data: Data) -> Data? {
-        guard data.count <= 32_768,
+        guard data.count <= BrowserFaviconDatabaseImport.maximumBlob,
             let source = CGImageSourceCreateWithData(
                 data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
             let type = CGImageSourceGetType(source) as String?,
@@ -131,7 +100,8 @@ struct BrowserFaviconImport: Sendable {
         guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination), output.length <= 32_768 else { return nil }
+        guard CGImageDestinationFinalize(destination), output.length <= BrowserFaviconDatabaseImport.maximumBlob
+        else { return nil }
         return output as Data
     }
 }

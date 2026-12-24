@@ -13,6 +13,19 @@ namespace aven {
 // Settings table. The existing house Core module stays process-loaded.
 struct ProfileSettingsCore {
   raw_ptr<void> workspace = nullptr;
+  decltype(&aven_core_history_import_query) history_import_query = nullptr;
+  decltype(&aven_core_history_import_visit) history_import_visit = nullptr;
+  decltype(&aven_core_read_browser_favicons) read_browser_favicons = nullptr;
+  decltype(&aven_core_browser_import_source) browser_import_source = nullptr;
+  decltype(&aven_core_browser_import_icon) browser_import_icon = nullptr;
+  decltype(&aven_core_gecko_bookmark_import) gecko_bookmark_import = nullptr;
+  decltype(&aven_core_browser_import_history) browser_import_history = nullptr;
+  decltype(&aven_core_browser_import_setup) browser_import_setup = nullptr;
+  decltype(&aven_core_browser_import_candidate) browser_import_candidate =
+      nullptr;
+  decltype(&aven_core_browser_import_add) browser_import_add = nullptr;
+  decltype(&aven_core_browser_import_apply) browser_import_apply = nullptr;
+  decltype(&aven_core_browser_import_close) browser_import_close = nullptr;
   decltype(&aven_core_bookmark_targets) bookmark_targets = nullptr;
   decltype(&aven_core_bookmark_parse) bookmark_parse = nullptr;
   decltype(&aven_core_bookmark_close) bookmark_close = nullptr;
