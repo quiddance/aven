@@ -76,13 +76,12 @@ inline bool SidebarAnimationsEnabled() {
 }
 
 inline Microsoft::UI::Composition::Vector3KeyFrameAnimation
-SidebarSpringTranslation(
-    const UIElement& element,
-    Windows::Foundation::Numerics::float3 target,
-    double response,
-    float damping,
-    int delay_ms = 0,
-    std::optional<Windows::Foundation::Numerics::float3> initial = {}) {
+SidebarSpringTranslation(const UIElement& element,
+                         Windows::Foundation::Numerics::float3 target,
+                         double response,
+                         float damping,
+                         int delay_ms = 0,
+                         float layout_shift_y = 0) {
   element.TranslationTransition(nullptr);
   if (SidebarAnimationsEnabled()) {
     try {
@@ -98,9 +97,13 @@ SidebarSpringTranslation(
           std::chrono::duration<double>(duration)));
       spring.DelayTime(std::chrono::milliseconds(delay_ms));
       spring.SetVector3Parameter(L"endpoint", target);
-      if (initial)
-        spring.SetVector3Parameter(L"origin", *initial);
-      const std::wstring origin = initial ? L"origin" : L"this.StartingValue";
+      // A new layout slot moves immediately. Offset the current presentation
+      // by the same distance so a reversal can start between endpoints.
+      std::wstring origin = L"this.StartingValue";
+      if (layout_shift_y != 0) {
+        spring.SetVector3Parameter(L"layoutShift", {0, layout_shift_y, 0});
+        origin = L"(this.StartingValue - layoutShift)";
+      }
       // Match Aven's sampled size response while retaining signed translation.
       for (int index = 0; index < 30; ++index) {
         const double t = duration * index / 30;

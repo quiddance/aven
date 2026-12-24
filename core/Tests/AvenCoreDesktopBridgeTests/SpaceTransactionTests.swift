@@ -520,6 +520,75 @@ final class DesktopSpaceTransactionTests: XCTestCase {
         }
     }
 
+    func testGroupPreviewConsentAndStaleTargetKeepTheOriginalPins() throws {
+        try withWorkspace { owner, original, _ in
+            let moving = original.spaces[0].tabs[0]
+            let profile = AvenProfile(name: "Work")
+            let pin = AvenTab(url: moving.url, title: "Work Pin", pinned: true)
+            let source = original.spaces[0].id
+            let destination = original.spaces[1].id
+            try owner.mutate { workspace in
+                workspace.profiles.append(profile)
+                workspace.spaces[1].profileID = profile.id
+                workspace.spaces[1].tabs = [pin]
+                workspace.spaces[1].selectedTabID = pin.id
+            }
+            let before = owner.rawSnapshot
+            func group(_ action: DesktopSpaceChangeOperation, _ target: UUID) throws
+                -> DesktopWorkspace.SpaceProfilePlan
+            {
+                try owner.prepareSpaceChange(
+                    in: nil, operation: action, space: source, name: "New Folder", method: nil, target: target,
+                    moving: moving.id, placement: .pins, before: pin.id)
+            }
+            XCTAssertThrowsError(try group(.checkGroupTabs, source))
+            let denied = try group(.groupTabs, destination)
+            XCTAssertEqual(denied.retiring, [moving.id])
+            XCTAssertEqual(try group(.checkGroupTabs, destination).token, 0)
+            _ = try owner.finishSpaceChange(in: nil, token: denied.token, authenticated: false, commit: false)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            let stale = try group(.groupTabs, destination)
+            try owner.mutate { $0.spaces[1].tabs[0].title = "Replaced" }
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: nil, token: stale.token, authenticated: false, commit: true))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].folders, [])
+            let accepted = try group(.groupTabs, destination)
+            _ = try owner.finishSpaceChange(in: nil, token: accepted.token, authenticated: false, commit: true)
+            let after = try XCTUnwrap(owner.rawSnapshot?.spaces[1])
+            let folder = try XCTUnwrap(after.folders.first)
+            let replacement = try XCTUnwrap(accepted.replacements.first?.next)
+            XCTAssertNotEqual(replacement, moving.id)
+            XCTAssertEqual(after.tabs.map(\.id), [pin.id, replacement])
+            XCTAssertTrue(after.tabs.allSatisfy { $0.folderID == folder.id })
+            XCTAssertEqual(after.pinnedItems, [.folder(folder.id)])
+        }
+    }
+
+    func testBatchFolderFirstUsesSavedMembersAndExcludesTheWholeSelection() throws {
+        try withWorkspace { _, original, _ in
+            var workspace = original
+            var folder = AvenFolder(name: "Collapsed")
+            folder.collapsed = true
+            let ordinary = original.spaces[0].tabs[0]
+            var moving = AvenTab(url: ordinary.url, title: "Moving", pinned: true)
+            var hidden = AvenTab(url: ordinary.url, title: "Sleeping", pinned: true)
+            moving.folderID = folder.id
+            hidden.folderID = folder.id
+            let loose = AvenTab(url: ordinary.url, title: "Loose", pinned: true)
+            workspace.spaces[0].folders = [folder]
+            workspace.spaces[0].tabs = [moving, hidden, ordinary, loose]
+            let source = workspace.spaces[0]
+            let batch = try DesktopSidebarBatch("\(ordinary.id),\(moving.id),\(loose.id)", in: source)
+            let result = try batch.move(
+                in: workspace, to: source, placement: .folder(folder.id), before: folder.id)
+            let updated = result.workspace.spaces[0]
+            XCTAssertTrue(updated.folders[0].collapsed)
+            XCTAssertEqual(updated.tabs.map(\.id), batch.ids + [hidden.id])
+            XCTAssertTrue(updated.tabs.allSatisfy { $0.folderID == folder.id })
+            XCTAssertThrowsError(try DesktopSidebarBatch(folder.id.uuidString, in: source))
+        }
+    }
+
     func testManagerFolderRowsResolveAgainstSavedOrder() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

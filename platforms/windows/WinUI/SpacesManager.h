@@ -130,6 +130,7 @@ class SpacesManager {
       lock_auto_started_ = true;
   }
   void DismissForms() {
+    CancelGroupFocus();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
@@ -755,6 +756,7 @@ class SpacesManager {
     entries_.clear();
     ordered_.clear();
     pending_order_.reset();
+    CancelGroupFocus();
     profiles_.clear();
   }
 
@@ -992,6 +994,7 @@ class SpacesManager {
       form_auth_fields_();
     RefreshAuthenticationRetry();
     RefreshStorageFields();
+    CompleteGroup(result);
     CompleteColumnMove(result);
     return true;
   }
@@ -3208,7 +3211,9 @@ class SpacesManager {
     Windows::Foundation::Point origin;
     weak_ref<Button> button;
     weak_ref<FrameworkElement> source;
-    bool started = false, split = false;
+    bool started = false, split = false, groupable = false;
+    Windows::Foundation::Point grip{};
+    double opacity = 1;
     std::optional<SidebarSpaces::DragFace> face;
     Windows::Foundation::Point point{};
     ScrollEdge edge;
@@ -3290,6 +3295,10 @@ class SpacesManager {
                                args.GetCurrentPoint(root_).Position(),
                                make_weak(button),
                                source};
+                  const auto bounds = Bounds(current);
+                  drag_->grip = {drag_->origin.X - bounds.X,
+                                 drag_->origin.Y - bounds.Y};
+                  drag_->opacity = current.Opacity();
                 })),
             true);
       };
@@ -3510,10 +3519,13 @@ class SpacesManager {
           } else if (!below) {
             if (row.id == drag_->row)
               return {};
-            if (!drag_->split && point.Y > bounds.Y + edge &&
-                point.Y < bottom - edge)
+            if (drag_->groupable && point.Y > bounds.Y + edge &&
+                point.Y < bottom - edge) {
+              if (!column.folder_bound)
+                return {};
               return Drop{id,     "",  row.id, SpacesManagerPlacement::kPins,
                           bounds, true};
+            }
           }
           // A root anchor can be either a loose pin or a folder. Skip
           // displayed children and the retained drag source.
@@ -3733,7 +3745,10 @@ class SpacesManager {
         drag_->face = source_column->second->sidebar->DragVisual(
             *row, row->kind == SidebarRowKind::kEssential);
       }
-      source.Opacity(0.35);
+      drag_->groupable = row->kind == SidebarRowKind::kRegular ||
+                         row->kind == SidebarRowKind::kPin ||
+                         row->kind == SidebarRowKind::kFolderTab;
+      source.Opacity(drag_->opacity * 0.35);
       drag_->started = true;
       drag_layer_.Children().Append(drag_->face->root);
     }
@@ -3745,8 +3760,9 @@ class SpacesManager {
     if (drop_) {
       const auto life = std::weak_ptr<int>(lifetime_);
       const auto serial = drag_->serial;
-      const bool allowed =
-          DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab);
+      const bool allowed = DispatchDrop(
+          *drop_, drop_->group ? SpacesManagerAction::kCheckGroupTabs
+                               : SpacesManagerAction::kCheckMoveTab);
       if (life.expired() || !drag_ || drag_->serial != serial)
         return;
       if (!allowed)
@@ -3774,8 +3790,10 @@ class SpacesManager {
       face.icon.Height(tile ? 24 : 16);
       face.icon_offset.X(tile ? (face.root.Width() - 44) / 2 : 0);
     }
-    Canvas::SetLeft(face.root, point.X - 20);
-    Canvas::SetTop(face.root, point.Y - (tile ? 26 : 18.5));
+    Canvas::SetLeft(face.root, point.X - std::clamp<double>(drag_->grip.X, 0,
+                                                            face.root.Width()));
+    Canvas::SetTop(face.root, point.Y - std::clamp<double>(drag_->grip.Y, 0,
+                                                           face.root.Height()));
     UpdateDragScroll(point);
   }
 
@@ -3823,9 +3841,10 @@ class SpacesManager {
       RestoreDropLayout();
       return;
     }
-    // Group and order can use the same pin as anchor. A previous
-    // insertion placeholder must not survive a switch to the area cue.
-    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder) {
+    // A row-edge cue must not push a pin out from under the pointer.
+    // Reserve space only for broad section targets and the Essential grid.
+    if (drop_->group || drop_->bounds.Height == 2 ||
+        drop_->placement == SpacesManagerPlacement::kFolder) {
       RestoreDropLayout();
       return;
     }
@@ -3923,7 +3942,7 @@ class SpacesManager {
     const auto context = context_;
     const auto request_serial = ++request_serial_;
     if (const auto source = gesture.source.get())
-      source.Opacity(1);
+      source.Opacity(gesture.opacity);
     if (gesture.started) {
       suppressed_space_ = gesture.space;
       suppressed_row_ = gesture.row;
@@ -3948,16 +3967,12 @@ class SpacesManager {
           });
     // Native may synchronously publish or ask for a cross-profile unload.
     // Everything after this call belongs to the captured request, not this UI.
-    if (destination && destination->group) {
-      GroupForm(gesture.space, gesture.row, gesture.ticket, destination->space,
-                destination->anchor);
-      return;
-    }
     if (destination && callback && context) {
       SpacesManagerRequest request{};
       request.ticket = gesture.ticket;
       request.request = request_serial;
-      request.action = SpacesManagerAction::kMoveTab;
+      request.action = destination->group ? SpacesManagerAction::kGroupTabs
+                                          : SpacesManagerAction::kMoveTab;
       request.source_space = gesture.space.c_str();
       request.row = gesture.row.c_str();
       request.destination_space = destination->space.c_str();
@@ -3966,57 +3981,69 @@ class SpacesManager {
       request.placement = destination->placement;
       const auto scope = std::make_shared<uint64_t>(request.request);
       dispatch_scope_ = scope;
-      callback(context, request);
+      if (destination->group) {
+        const auto column = entries_.find(destination->space);
+        if (column == entries_.end() || column->second->locked)
+          return;
+        PendingGroup group{
+            request_serial, destination->space, destination->anchor, {}};
+        for (const auto& row : column->second->rows) {
+          if (row.kind == SidebarRowKind::kFolder)
+            group.previous_folders.push_back(row.id);
+        }
+        pending_group_ = std::move(group);
+      }
+      const auto life = std::weak_ptr<int>(lifetime_);
+      if (!callback(context, request) && !life.expired() && pending_group_ &&
+          pending_group_->request == request_serial)
+        pending_group_.reset();
     }
   }
 
-  void GroupForm(const std::string& space,
-                 const std::string& row,
-                 uint64_t ticket,
-                 const std::string& destination,
-                 const std::string& anchor) {
-    if (dialog_)
+  struct PendingGroup {
+    uint64_t request;
+    std::string space, anchor;
+    std::vector<std::string> previous_folders;
+  };
+
+  void CancelGroupFocus() {
+    pending_group_.reset();
+    ++group_generation_;
+  }
+
+  void CompleteGroup(const SpacesManagerResult& result) {
+    if (!pending_group_ || result.request != pending_group_->request ||
+        result.busy)
       return;
-    form_space_ = space;
-    TextBox name;
-    Name(name, L"Folder name");
-    name.PlaceholderText(L"Folder name");
-    form_valid_ = [this, space, name] {
-      const auto text = name.Text();
-      return Send(space, SpacesManagerAction::kValidateName, {}, {},
-                  {text.c_str(), text.size()});
-    };
-    name.TextChanged([this, life = std::weak_ptr<int>(lifetime_),
-                      body = make_weak(name)](auto&&, auto&&) {
-      if (!life.expired() && form_body_.get() == body.get())
-        RefreshFormValidity();
-    });
-    ShowForm(L"New Folder", name, L"Create",
-             [this, space, row, ticket, destination, anchor, name] {
-               const auto current = entries_.find(space);
-               if (current == entries_.end())
-                 return false;
-               const auto source = FindRow(*current->second, row);
-               const auto text = name.Text();
-               if (!source || source->ticket != ticket ||
-                   !Send(space, SpacesManagerAction::kValidateName, {}, {},
-                         {text.c_str(), text.size()}))
-                 return false;
-               SpacesManagerRequest request{};
-               request.ticket = ticket;
-               request.request = ++request_serial_;
-               active_request_ = request.request;
-               request.action = SpacesManagerAction::kGroupTabs;
-               request.source_space = space.c_str();
-               request.row = row.c_str();
-               request.destination_space = destination.c_str();
-               request.folder = "";
-               request.anchor = anchor.c_str();
-               request.placement = SpacesManagerPlacement::kPins;
-               request.text = text.c_str();
-               request.text_count = text.size();
-               return action_(context_, request);
-             });
+    const auto group = std::exchange(pending_group_, std::nullopt);
+    const auto found = entries_.find(group->space);
+    if (!result.succeeded || found == entries_.end() || found->second->locked)
+      return;
+    // A cross-profile move may replace the source ID. The original
+    // destination pin must now belong to a newly created folder, never an
+    // existing folder that acquired the pin before this result arrived.
+    const auto& rows = found->second->rows;
+    const auto pin = std::ranges::find(rows, group->anchor, &Row::id);
+    if (pin == rows.end() || pin->kind != SidebarRowKind::kFolderTab ||
+        pin->folder.empty() ||
+        std::ranges::find(group->previous_folders, pin->folder) !=
+            group->previous_folders.end())
+      return;
+    // Defer the live folder query until native publication has unwound.
+    root_.DispatcherQueue().TryEnqueue(
+        [this, life = std::weak_ptr<int>(lifetime_), group,
+         ticket = found->second->ticket, generation = group_generation_] {
+          if (life.expired() || generation != group_generation_ || !bound() ||
+              drag_ || dialog_ || (editor_ && editor_->presented()) ||
+              GetForegroundWindow() != owner_ || !root_.IsLoaded() ||
+              root_.Visibility() != Visibility::Visible)
+            return;
+          const auto column = entries_.find(group->space);
+          if (column == entries_.end() || column->second->ticket != ticket ||
+              column->second->locked || !column->second->folder_bound)
+            return;
+          column->second->sidebar->RenameGroup(group->anchor, {});
+        });
   }
 
   void ResetFormState() {
@@ -4396,6 +4423,8 @@ class SpacesManager {
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;
   std::optional<ColumnMove> pending_order_;
+  std::optional<PendingGroup> pending_group_;
+  uint64_t group_generation_ = 0;
   std::vector<Profile> profiles_;
   std::vector<std::string> owned_target_ids_;
   bool busy_ = false;

@@ -4588,15 +4588,24 @@ class Desktop::SwiftWorkspace {
                       const std::string& anchor,
                       bool after,
                       bool folder_header,
+                      SidebarDropMode mode,
                       const RegularWindow* window,
                       bool commit,
                       std::u16string* failure) const {
     if (!regular_sidebar_action_)
       return false;
-    const auto operation = folder_header
-                               ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
-                           : after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
-                                   : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
+    if ((mode == SidebarDropMode::kGroupWithPin && folder_header) ||
+        (mode == SidebarDropMode::kFolderEdge && !folder_header))
+      return false;
+    const auto operation =
+        mode == SidebarDropMode::kFolderEdge
+            ? (after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER
+                     : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER)
+        : mode == SidebarDropMode::kGroupWithPin
+            ? AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN
+        : folder_header ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
+        : after         ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
+                        : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
     char* message = nullptr;
     const auto status = regular_sidebar_action_(
         workspace_, window ? window->handle.get() : nullptr, space.c_str(),
@@ -14147,8 +14156,12 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
           if (change->change_done)
             std::move(change->change_done).Run(true, base::UTF8ToUTF16(error));
         }, request);
+    // Grouping doesn't activate the destination. Finish against the just
+    // committed rows, before another window can change them during a profile
+    // load. RestoreTabs already loads each owner's selected profiles.
     if (request->change->operation == AVEN_SPACE_CHANGE_DELETE ||
         request->change->operation == AVEN_SPACE_CHANGE_CLOSE_SELECTION ||
+        request->change->operation == AVEN_SPACE_CHANGE_GROUP_TABS ||
         request->change->operation == AVEN_SPACE_CHANGE_MOVE_SELECTION)
       std::move(finish).Run({});
     else {
@@ -19722,17 +19735,23 @@ bool Desktop::PlaceSidebarTabBeside(const std::string& space,
                                     bool after,
                                     bool folder_header,
                                     bool commit,
-                                    std::u16string* error) {
+                                    std::u16string* error,
+                                    SidebarDropMode mode) {
   const auto current = TabPlacementProfile(space, id);
   if (!current || *current != profile)
     return false;
   if (folder_header) {
-    const auto folders = SidebarPlacementFolders(space, id);
-    if (!anchor_profile.empty() || !folders ||
-        std::ranges::none_of(*folders, [&](const auto& folder) {
-          return folder.first == anchor;
-        }))
+    if (!anchor_profile.empty())
       return false;
+    // A managed folder can anchor a root edge without accepting members.
+    // Core validates that anchor against the current interleaved pin order.
+    if (mode != SidebarDropMode::kFolderEdge) {
+      const auto folders = SidebarPlacementFolders(space, id);
+      if (!folders || std::ranges::none_of(*folders, [&](const auto& folder) {
+            return folder.first == anchor;
+          }))
+        return false;
+    }
   } else {
     const auto target = TabPlacementProfile(space, anchor);
     if (!target || *target != anchor_profile)
@@ -19740,7 +19759,8 @@ bool Desktop::PlaceSidebarTabBeside(const std::string& space,
   }
   const auto owner = weak_.GetWeakPtr();
   if (!swift_workspace_->PlaceTabBeside(space, id, anchor, after, folder_header,
-                                        regular_window_.get(), commit, error))
+                                        mode, regular_window_.get(), commit,
+                                        error))
     return false;
   if (commit && owner) {
     Update();

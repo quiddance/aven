@@ -140,6 +140,7 @@ final class DesktopWorkspace {
         var protection: SpaceProtectionSettings?
         var retiring: [UUID] = []
         var selection: DesktopSidebarBatch?
+        var grouping: (source: UUID, moving: UUID, anchor: UUID)?
         var transferReplacement: (previous: UUID, next: UUID)?
     }
     var spaceProfilePlans: [UUID: SpaceProfilePlan] = [:]
@@ -609,8 +610,12 @@ final class DesktopWorkspace {
         }
     }
 
+    private enum SidebarPlacement: Int32 {
+        case before = 4, after, folderFirst, groupWithPin, beforeFolder, afterFolder
+    }
+
     private func placeSidebarTab(
-        _ tab: UUID, beside anchor: UUID, after: Bool, folderHeader: Bool,
+        _ tab: UUID, beside anchor: UUID, operation: SidebarPlacement,
         in spaceID: UUID, sourceWindow: UUID?, commit: Bool
     ) throws {
         func placed(_ workspace: Workspace) throws -> Workspace {
@@ -624,8 +629,15 @@ final class DesktopWorkspace {
             guard original.pendingWebNavigation != true else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
             let placement: TabPlacement
-            let before: UUID?
-            if folderHeader {
+            var before: UUID?
+            var beforeFolder: UUID?
+            let after = operation == .after || operation == .afterFolder
+            var rootAnchor: AvenSpace.PinnedItem?
+            if operation == .beforeFolder || operation == .afterFolder {
+                guard !space.pinsCollapsed else { throw WorkspaceStatus.invalid }
+                placement = .pins
+                rootAnchor = .folder(anchor)
+            } else if operation == .folderFirst {
                 guard space.folders.contains(where: { $0.id == anchor }) else { throw WorkspaceStatus.invalid }
                 placement = .folder(anchor)
                 before = space.dropMembers(in: placement, excluding: tab).first?.id
@@ -638,19 +650,54 @@ final class DesktopWorkspace {
                 guard !hasCloseConflict(anchor, route: target) else { throw WorkspaceStatus.busy }
                 let other = workspace.spaces[destination.space].tabs[destination.tab]
                 guard other.pendingWebNavigation != true else { throw WorkspaceStatus.invalid }
+                if operation == .groupWithPin {
+                    guard !space.pinsCollapsed else { throw WorkspaceStatus.invalid }
+                    let group = try stagePinGroup(
+                        in: workspace, source: spaceID, destination: spaceID, moving: tab, anchor: anchor,
+                        name: "New Folder")
+                    let move = TabTransfer(
+                        tabID: tab, destinationID: spaceID, placement: .folder(group.folder), before: nil,
+                        activate: false)
+                    guard case .ready(let plan) = move.decide(in: group.workspace, isPrivate: false, hasLivePage: true),
+                        let result = plan.applying(to: group.workspace, replacementID: tab, hasLivePage: true)
+                    else { throw WorkspaceStatus.invalid }
+                    return result
+                }
                 placement =
                     space.split(containing: anchor) != nil
                     ? .tabs : other.isEssential ? .essentials : space.dropPlacement(for: other)
                 if tab == anchor { return workspace }
-                let siblings = space.dropMembers(in: placement, excluding: tab)
-                guard let neighbor = siblings.firstIndex(where: { $0.id == anchor }) else {
-                    throw WorkspaceStatus.invalid
+                if placement == .pins {
+                    rootAnchor = .tab(anchor)
+                } else {
+                    let siblings = space.dropMembers(in: placement, excluding: tab)
+                    guard let neighbor = siblings.firstIndex(where: { $0.id == anchor }) else {
+                        throw WorkspaceStatus.invalid
+                    }
+                    before = after ? siblings.dropFirst(neighbor + 1).first?.id : anchor
                 }
-                before = after ? siblings.dropFirst(neighbor + 1).first?.id : anchor
             }
+            // Local and internal pages can only move among ordinary tabs.
+            guard placement == .tabs || isDesktopPage(original.url) else { throw WorkspaceStatus.unsupported }
             let sourcePlacement: TabPlacement = original.isEssential ? .essentials : space.dropPlacement(for: original)
             let samePlacement = sourcePlacement == placement
-            if samePlacement {
+            if let rootAnchor {
+                // Pins and folders share a visible order independent of tab storage.
+                let items = space.pinnedItems
+                let remaining = items.filter { $0 != .tab(tab) }
+                guard let index = remaining.firstIndex(of: rootAnchor) else { throw WorkspaceStatus.invalid }
+                let next = remaining.dropFirst(index + (after ? 1 : 0)).first
+                if samePlacement, let current = items.firstIndex(of: .tab(tab)),
+                    items.dropFirst(current + 1).first == next
+                {
+                    return workspace
+                }
+                switch next {
+                case .tab(let id): before = id
+                case .folder(let id): beforeFolder = id
+                case nil: break
+                }
+            } else if samePlacement {
                 let members = (placement == .tabs ? space.sidebarTabRows : space.standaloneTabs).filter {
                     ($0.isEssential && space.split(containing: $0.id) == nil
                         ? TabPlacement.essentials : space.dropPlacement(for: $0)) == placement
@@ -659,7 +706,8 @@ final class DesktopWorkspace {
                 if members.dropFirst(current + 1).first?.id == before { return workspace }
             }
             let request = TabTransfer(
-                tabID: tab, destinationID: spaceID, placement: placement, before: before, activate: false)
+                tabID: tab, destinationID: spaceID, placement: placement, before: before, activate: false,
+                beforeFolder: beforeFolder)
             switch request.decide(in: workspace, isPrivate: false, hasLivePage: true) {
             case .ready(let plan):
                 guard !plan.replacesIdentity,
@@ -698,11 +746,11 @@ final class DesktopWorkspace {
             guard let item, let anchor else { throw WorkspaceStatus.invalid }
             try reorderOrdinaryTab(item, beside: anchor, after: kind == 3, in: expectedSpace, sourceWindow: window)
             return
-        case 4, 5, 6, 260, 261, 262:
+        case 4...9, 260...265:
             guard let item, let anchor else { throw WorkspaceStatus.invalid }
-            let operation = kind & 255
+            guard let operation = SidebarPlacement(rawValue: kind & 255) else { throw WorkspaceStatus.invalid }
             try placeSidebarTab(
-                item, beside: anchor, after: operation == 5, folderHeader: operation == 6,
+                item, beside: anchor, operation: operation,
                 in: expectedSpace, sourceWindow: window, commit: kind < 256)
             return
         default: throw WorkspaceStatus.invalid
@@ -865,6 +913,9 @@ final class DesktopWorkspace {
                 placement = .folder(destination)
                 unchanged = source.pinned && !source.isEssential && source.folderID == destination
             default: throw WorkspaceStatus.invalid
+            }
+            guard unchanged || placement == .tabs || isDesktopPage(source.url) else {
+                throw WorkspaceStatus.unsupported
             }
             return TabTransfer(
                 tabID: tab, destinationID: expectedSpace, placement: placement,

@@ -681,24 +681,23 @@ void PublishNativeSpaces() {
           display.split_pane_count = panes.size();
         }
         uint64_t capabilities = 0;
-        for (auto action : {SpacesManagerAction::kSelectTab,
-                            SpacesManagerAction::kCloseTab,
-                            SpacesManagerAction::kChangeTabIcon,
-                            SpacesManagerAction::kRenameTab,
-                            SpacesManagerAction::kToggleMute,
-                            SpacesManagerAction::kOpenSplit,
-                            SpacesManagerAction::kDuplicateTab,
-                            SpacesManagerAction::kShowTabInWindow,
-                            SpacesManagerAction::kCheckMoveTab,
-                            SpacesManagerAction::kPinTab,
-                            SpacesManagerAction::kUnpinTab,
-                            SpacesManagerAction::kMakeEssential,
-                            SpacesManagerAction::kToggleFolder,
-                            SpacesManagerAction::kRenameFolder,
-                            SpacesManagerAction::kChangeFolderIcon,
-                            SpacesManagerAction::kRemoveFolder,
-                            SpacesManagerAction::kDissolveSplit,
-                            SpacesManagerAction::kGroupTabs})
+        for (auto action :
+             {SpacesManagerAction::kSelectTab, SpacesManagerAction::kCloseTab,
+              SpacesManagerAction::kChangeTabIcon,
+              SpacesManagerAction::kRenameTab, SpacesManagerAction::kToggleMute,
+              SpacesManagerAction::kOpenSplit,
+              SpacesManagerAction::kDuplicateTab,
+              SpacesManagerAction::kShowTabInWindow,
+              SpacesManagerAction::kCheckMoveTab, SpacesManagerAction::kPinTab,
+              SpacesManagerAction::kUnpinTab,
+              SpacesManagerAction::kMakeEssential,
+              SpacesManagerAction::kToggleFolder,
+              SpacesManagerAction::kRenameFolder,
+              SpacesManagerAction::kChangeFolderIcon,
+              SpacesManagerAction::kRemoveFolder,
+              SpacesManagerAction::kDissolveSplit,
+              SpacesManagerAction::kCheckGroupTabs,
+              SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
@@ -1185,7 +1184,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
       static_cast<uint32_t>(request.action) >
           static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
       (request.action > SpacesManagerAction::kCreateSpaceDraft &&
-       request.action < SpacesManagerAction::kCheckSelection) ||
+       request.action < SpacesManagerAction::kCheckGroupTabs) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1490,6 +1489,7 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     return false;
   if (request.action == SpacesManagerAction::kMoveTab ||
       request.action == SpacesManagerAction::kCheckMoveTab ||
+      request.action == SpacesManagerAction::kCheckGroupTabs ||
       request.action == SpacesManagerAction::kGroupTabs ||
       ((request.action == SpacesManagerAction::kCreateSpace ||
         request.action == SpacesManagerAction::kCreateSpaceDraft) &&
@@ -1501,10 +1501,15 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       operation = AVEN_SPACE_CHANGE_CREATE_SPACE;
     else if (request.action == SpacesManagerAction::kCreateSpaceDraft)
       operation = AVEN_SPACE_CHANGE_CREATE_DRAFT;
-    else if (request.action == SpacesManagerAction::kGroupTabs)
-      operation = AVEN_SPACE_CHANGE_GROUP_TABS;
-    else if (request.action == SpacesManagerAction::kMoveTab &&
-             !native_spaces_.open)
+    else if (request.action == SpacesManagerAction::kGroupTabs ||
+             request.action == SpacesManagerAction::kCheckGroupTabs) {
+      operation = request.action == SpacesManagerAction::kCheckGroupTabs
+                      ? AVEN_SPACE_CHANGE_CHECK_GROUP_TABS
+                      : AVEN_SPACE_CHANGE_GROUP_TABS;
+      if (text.empty())
+        text = u"New Folder";
+    } else if (request.action == SpacesManagerAction::kMoveTab &&
+               !native_spaces_.open)
       operation = AVEN_SPACE_CHANGE_MOVE_TO_SPACE;
     auto prepared = PrepareSpaceChange(
         operation,
@@ -1517,7 +1522,8 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
         static_cast<int32_t>(request.placement));
     if (!prepared.first)
       return false;
-    if (request.action == SpacesManagerAction::kCheckMoveTab)
+    if (request.action == SpacesManagerAction::kCheckMoveTab ||
+        request.action == SpacesManagerAction::kCheckGroupTabs)
       return true;
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = request.request;
