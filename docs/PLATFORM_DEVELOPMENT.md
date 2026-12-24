@@ -6,7 +6,7 @@ Each root agent owns one task at a time. Each task has its own worktree, branch 
 
 1. Verify the preceding task’s PR has merged into `main` before picking up the next task. Other agents’ unrelated PRs do not block this check.
 2. For each request for changes, identify the primary platform. When you have Linear access, verify any supplied issue or search by feature, symptom and platform before creating a branch. Check the scope of matches, including completed work and follow-ups. A similar ticket for another platform may cover a different change.
-3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Keep related work across clients on the same issue.
+3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Track the task on the primary issue. When adding a macOS feature, also create or reuse [platform parity issues](#macos-feature-parity).
 4. Fetch `origin/main` and create a clean task worktree from that commit. Preserve existing worktrees, local changes and published history.
 5. Name the branch `<platform>/<TICKET>-<short-description>`. Use the lowercase primary platform or `shared`, the complete uppercase Linear identifier and a short lowercase description with hyphenated words. Omit the `codex/` prefix. If Linear is unavailable, use an ID supplied with the request. Without a known ID, use `<platform>/<short-description>` and flag the missing link in the handoff. Never guess an ID.
 6. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
@@ -20,6 +20,24 @@ cd ../aven-qui-180 &&
 git status --short --branch &&
 git rev-parse HEAD origin/main
 ```
+
+## macOS feature parity
+
+For every new macOS feature, the task owner maintains one related Linear issue in each other Aven client project. This applies even when the work starts in shared code or a target lacks a capability.
+
+1. **At feature start**, check the current client projects. Today these include **Aven for Windows — macOS parity** and **Aven for Linux — macOS parity**. Include each mobile or other client project as it opens. Search each project for the same feature, check completed work for gaps and reuse an exact match. Create any missing issues. Link each to the primary feature issue in Linear and record the initial scope, expected behavior and open questions.
+2. **During implementation and review**, update each issue description whenever a decision, design or behavior changes, including user feedback and review fixes. Replace stale instructions and screenshots. Keep target-specific work and verification evidence intact. A reader should be able to implement the feature without reconstructing decisions from comments or the PR.
+3. **Before merge**, check each description against the reviewed build and the [UI behavior guide](UI_BEHAVIOR.md). Resolve superseded proposals, identify remaining unknowns and link the reviewed revision. Use `Refs` for parity work referenced in the macOS PR. After merge, verify the links and issue states. Keep each outstanding issue open until that platform's implementation is verified and the user confirms it.
+
+### What each platform issue must contain
+
+- **Decisions and design.** Record the final scope, rationale, layout, visual hierarchy, labels, icons, appearance variants and responsive behavior. Attach captioned screenshots of the relevant Aven states from an isolated test build with disposable data. Identify the build and state. Write requirements and acceptance criteria independently of screenshots. For a feature with no visible surface, say so.
+- **Behavior.** Specify entry and exit, prerequisites, availability, defaults, input methods, shortcuts, focus, accessibility, persistence and side effects. For each state, give the triggering action, visible result and next state. Include loading, empty, error, cancellation, recovery and edge cases where applicable.
+- **Motion.** For each transition, describe the trigger, start and end states, animated properties, ordering, delays, duration, easing or spring parameters, interruption, reversal and reduced-motion behavior. Identify instant changes explicitly. Label measured or implemented values by client.
+- **Implementation.** Link the Aven source, tests and relevant documentation. Identify the shared rules and data flow, persistence, native UI and adapter responsibilities, dependencies, platform constraints, fallbacks and intentional differences. Distinguish confirmed decisions from proposed adaptations.
+- **Verification.** Give reproducible steps, expected outcomes and acceptance criteria for the target. Separate macOS evidence from target results and list outstanding checks.
+
+If Linear access or isolated capture is unavailable, record the missing issue, update or screenshot and the blocker in the handoff. Complete the missing work when access returns.
 
 ## Link the pull request
 
@@ -88,6 +106,8 @@ If cleanup cannot be completed safely, record the exact path or unavailable gues
 Include one line per volume in the task notes or PR, for example `Ubuntu / · 21 GiB free before → 24 GiB after · removed disposable test runtime · preview and recovery verified · no pending cleanup`. If a VM was offline, report that explicitly and record the pending check instead of estimating.
 
 ## Provenance
+
+On 24 December 2026 the maintainer required a separate Linear issue in every other client project for each new macOS feature, kept current through review with design screenshots, final decisions and detailed implementation and behavior specifications.
 
 The maintainer’s 22 December 2026 cleanup instruction requires removal of unused intermediate builds after testing on the host and both guests. The managed recovery copy belongs to the live installation. It is separate from test builds.
 
