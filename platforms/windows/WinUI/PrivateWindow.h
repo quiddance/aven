@@ -101,8 +101,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       sidebar_animations_changed_ = colors_.AnimationsEnabledChanged(
           auto_revoke, [weak, queue = root_.DispatcherQueue()](auto&&, auto&&) {
             queue.TryEnqueue([weak] {
-              if (auto self = weak.lock())
+              if (auto self = weak.lock()) {
+                if (self->downloads_)
+                  self->downloads_->MotionChanged();
                 self->StopSidebarMotion();
+              }
             });
           });
     sidebar_host_.Unloaded([weak](auto&&, auto&&) {
@@ -430,6 +433,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     else if (command == "privateWindow")
       Send(Action::kSelect);
     else if (command == "dismissFeature") {
+      if (downloads_ && IsNativeSidebarFocus(GetFocus()) &&
+          downloads_->DismissFocusedHover())
+        return true;
       if (library_ && library_->CancelReturn())
         return true;
       if (command_open_ && command_)
@@ -1134,6 +1140,17 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       (selected_row ? selected_row : new_tab_).Focus(FocusState::Programmatic);
     }
     return true;
+  }
+
+  uint64_t Recent(const RecentDownloads& update) {
+    return downloads_ && downloads_bound_ && !close_queued_
+               ? downloads_->Recent(update)
+               : 0;
+  }
+
+  void DownloadStarted(POINT origin) {
+    if (downloads_ && downloads_bound_ && !close_queued_)
+      downloads_->DownloadStarted(origin);
   }
 
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {

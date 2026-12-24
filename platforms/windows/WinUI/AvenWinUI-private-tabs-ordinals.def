@@ -133,3 +133,5 @@ EXPORTS
     AvenGetPinnedSettingsLinksApi3 @147
     AvenGetPinnedFolderDropApi1 @148
     AvenSetDeveloperMode1 @149
+    AvenWindowDownloadStarted1 @150
+    AvenUpdateRecentDownloads1 @151

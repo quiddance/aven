@@ -19,6 +19,9 @@
 
 #include "../chromium/ui_bridge.h"
 #include "CommandScrim.h"
+#include "DownloadArtwork.h"
+#include "DownloadFlight.h"
+#include "ShortcutUi.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -41,7 +44,16 @@ class DownloadViews {
         }) {
     const auto life = std::weak_ptr<int>(lifetime_);
     ToolTipService::SetToolTip(button_, nullptr);
-    indicator_icon_ = NamedGlyph(L"arrow.down.circle", 15);
+    indicator_.Width(24);
+    indicator_.Height(24);
+    books_ = NamedGlyph(L"books.vertical", 19);
+    books_.RenderTransform(book_offset_);
+    sparkle_ = NamedGlyph(L"sparkle", 10, true);
+    sparkle_.Translation({7, -8, 0});
+    sparkle_.Opacity(0);
+    indicator_.Children().Append(books_);
+    indicator_.Children().Append(sparkle_);
+    indicator_icon_ = NamedGlyph(L"arrow.down", 11);
     indicator_icon_.Foreground(style_.secondary());
     indicator_.Children().Append(indicator_icon_);
     progress_ring_.Width(23);
@@ -49,6 +61,8 @@ class DownloadViews {
     progress_ring_.Foreground(style_.primary());
     progress_ring_.Visibility(Visibility::Collapsed);
     progress_ring_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        progress_ring_, Automation::Peers::AccessibilityView::Raw);
     indicator_.Children().Append(progress_ring_);
     button_.Content(indicator_);
 
@@ -117,6 +131,21 @@ class DownloadViews {
                           FlyoutPlacementMode::TopEdgeAlignedLeft);
     flyout_.Content(panel_);
     InitializeHover();
+    retry_timer_ = button_.DispatcherQueue().CreateTimer();
+    retry_timer_.IsRepeating(false);
+    retry_timer_.Tick([this, life](auto&&, auto&&) {
+      if (!life.expired() && presentation_ && IsOpen())
+        RetryDuePreviews(Clock::now());
+    });
+    age_timer_ = button_.DispatcherQueue().CreateTimer();
+    age_timer_.IsRepeating(true);
+    age_timer_.Interval(std::chrono::minutes(1));
+    age_timer_.Tick([this, life](auto&&, auto&&) {
+      if (life.expired() || !IsOpen())
+        return;
+      for (auto& row : controls_)
+        UpdateAge(row);
+    });
     hover_timer_ = button_.DispatcherQueue().CreateTimer();
     hover_timer_.IsRepeating(false);
     hover_tick_ = hover_timer_.Tick([this, life](auto&&, auto&&) {
@@ -179,15 +208,18 @@ class DownloadViews {
       const bool can_toggle = CanToggle();
       if (life.expired())
         return;
-      if (can_toggle && (!page_visible_ || page_shield_.visible()))
+      if (can_toggle && (!page_visible_ || page_shield_.visible())) {
+        StartPreviews();
         close_.Focus(FocusState::Programmatic);
-      else
+      } else {
         Close();
+      }
     });
     flyout_closed_ = flyout_.Closed(auto_revoke, [this, life](auto&&, auto&&) {
       if (life.expired())
         return;
       if (!hover_content_.Child()) {
+        StopPreviews();
         presentation_.reset();
         hover_timer_.Stop();
         over_panel_ = false;
@@ -205,6 +237,8 @@ class DownloadViews {
   }
 
   ~DownloadViews() {
+    flight_.Stop();
+    StopPreviews();
     lifetime_.reset();
     hover_host_size_.revoke();
     hover_footer_size_.revoke();
@@ -227,11 +261,111 @@ class DownloadViews {
   }
 
   Button Control() const { return button_; }
+
+  void MotionChanged() {
+    if (!SidebarAnimationsEnabled()) {
+      flight_.Stop();
+      AnimateHover(hover_open_, false);
+    }
+    UpdateIndicator(all_paused_);
+    for (auto& row : controls_)
+      row.progress.IsIndeterminate(row.can_spin && SidebarAnimationsEnabled());
+  }
+
+  void DownloadStarted(POINT origin) {
+    flight_.Stop();
+    const auto life = std::weak_ptr<int>(lifetime_);
+    if (page_visible_ && CanToggle() && !life.expired())
+      flight_.Start(owner_, button_, indicator_, origin);
+  }
+
+  uint64_t Recent(const RecentDownloads& update) {
+    using Event = RecentDownloads::Event;
+    if (update.event == Event::kSnapshot) {
+      UpdateIndicator(update.all_paused);
+      const std::span<const RecentDownload> rows(update.rows, update.count);
+      for (size_t i = 0; i < ids_.size(); ++i) {
+        auto& row = controls_[i];
+        const auto item =
+            std::ranges::find(rows, ids_[i], &RecentDownload::token);
+        if (item == rows.end()) {
+          if (row.completed) {
+            row.completed = false;
+            ClearArtwork(row);
+            SetAvailable(row, false);
+          }
+          continue;
+        }
+        const auto host = item->host ? to_hstring(item->host) : hstring();
+        if (!row.completed || row.started != item->started ||
+            row.host != host || row.eligible != item->openable ||
+            row.image_file != item->image) {
+          ClearArtwork(row);
+          row.completed = true;
+          row.eligible = item->openable;
+          row.image_file = item->image;
+          row.started = item->started;
+          row.host = host;
+          SetAvailable(row, false);
+        }
+        UpdateAge(row);
+      }
+      if (presentation_ && IsOpen())
+        StartPreviews();
+      MaskRetiringHover(content_);
+      return 0;
+    }
+    const auto found = std::ranges::find(ids_, update.token);
+    if (found == ids_.end() || !presentation_ || !IsOpen())
+      return 0;
+    auto& row = controls_[found - ids_.begin()];
+    const auto artwork = row.artwork;
+    if (!artwork || !row.eligible || !row.completed)
+      return 0;
+    if (!row.failure.empty())
+      return 0;
+    if (update.event == Event::kTicket) {
+      if (update.identity && artwork->identity != update.identity)
+        return 0;
+      return artwork->ticket;
+    }
+    if (update.ticket != artwork->ticket)
+      return 0;
+    if (update.event == Event::kInspect && update.identity &&
+        *update.identity && (!row.image_file || update.stream)) {
+      artwork->identity = update.identity;
+      SetAvailable(row, true);
+      if (row.image_file) {
+        DownloadArtwork::Decode(
+            artwork, static_cast<IStream*>(update.stream),
+            [this, life = std::weak_ptr<int>(lifetime_), id = update.token] {
+              if (!life.expired())
+                Invoke(DownloadAction::kVerify, id);
+            });
+      }
+    } else if (update.event != Event::kVerify ||
+               !artwork->Verify(update.identity)) {
+      // The transfer can finish just before its identity is committed.
+      // Retry this observation once. Never replay a user action.
+      if (update.event == Event::kUnavailable && artwork->identity.empty())
+        ScheduleRetry(row, Clock::now());
+      row.failure = update.event == Event::kMissing ? L"File missing"
+                                                    : L"File unavailable";
+      artwork->pending = nullptr;
+      if (artwork->installed) {
+        row.preview.Source(nullptr);
+        row.icon.Visibility(Visibility::Visible);
+      }
+      SetAvailable(row, false);
+      UpdateAge(row);
+    }
+    return 0;
+  }
+
   void SetOpenable(std::span<const uint64_t> tokens) {
     for (size_t i = 0; i < controls_.size(); ++i) {
       const bool available = std::ranges::find(tokens, ids_[i]) != tokens.end();
-      controls_[i].open.IsEnabled(available);
-      controls_[i].open.IsTabStop(available);
+      SetAvailable(controls_[i], available);
     }
     MaskRetiringHover(content_);
   }
@@ -259,6 +393,14 @@ class DownloadViews {
     return flyout_.IsOpen() && presenter && presenter.Content() == panel_;
   }
   bool IsOpen() const { return hover_open_ || flyout_.IsOpen(); }
+
+  bool DismissFocusedHover() {
+    if (!hover_open_ || !ShortcutFocusedElement(content_))
+      return false;
+    Close(true);
+    return true;
+  }
+
   void BindLibrary(std::function<bool()> prepare, std::function<void()> open) {
     const bool was_available = LibraryAvailable();
     prepare_library_ = std::move(prepare);
@@ -290,6 +432,9 @@ class DownloadViews {
     RefreshColors();
   }
   void SetLeft(bool left) {
+    if (left != left_)
+      flight_.Stop();
+    left_ = left;
     using Microsoft::UI::Xaml::Controls::Primitives::FlyoutPlacementMode;
     flyout_.Placement(left ? FlyoutPlacementMode::TopEdgeAlignedLeft
                            : FlyoutPlacementMode::TopEdgeAlignedRight);
@@ -348,6 +493,8 @@ class DownloadViews {
   }
 
   void SetPageBounds(RECT bounds, bool visible) {
+    if (!visible)
+      flight_.Stop();
     page_visible_ = visible;
     page_shield_.SetClientBounds(bounds);
     if (!visible)
@@ -391,23 +538,14 @@ class DownloadViews {
   void Update(std::span<const DownloadDisplay> rows,
               size_t active,
               double overall_progress) {
+    active_ = active;
+    progress_ = overall_progress;
     const auto label = active
                            ? hstring(L"Downloads, " + std::to_wstring(active) +
                                      L" in progress")
                            : hstring(L"Downloads");
     Name(button_, label);
-    const auto glyph =
-        icons::FontGlyph(active ? L"arrow.down" : L"arrow.down.circle");
-    if (indicator_icon_.Glyph() != glyph)
-      indicator_icon_.Glyph(glyph);
-    const bool indeterminate = active && overall_progress < 0;
-    progress_ring_.Visibility(active ? Visibility::Visible
-                                     : Visibility::Collapsed);
-    progress_ring_.IsIndeterminate(indeterminate);
-    progress_ring_.IsActive(active != 0);
-    if (active && !indeterminate)
-      progress_ring_.Value(overall_progress * 100);
-
+    UpdateIndicator(active != 0 && all_paused_);
     std::vector<uint64_t> ids;
     for (const auto& row : rows)
       ids.push_back(row.transfer_id);
@@ -434,6 +572,34 @@ class DownloadViews {
 
  private:
   friend struct SidebarSpacesTest;
+
+  void UpdateIndicator(bool all_paused) {
+    all_paused_ = all_paused;
+    const bool active = active_ != 0;
+    books_.Visibility(active ? Visibility::Collapsed : Visibility::Visible);
+    sparkle_.Visibility(books_.Visibility());
+    indicator_icon_.Visibility(active ? Visibility::Visible
+                                      : Visibility::Collapsed);
+    indicator_icon_.Glyph(
+        icons::FontGlyph(all_paused ? L"pause.fill" : L"arrow.down"));
+    const bool unknown = progress_ < 0;
+    const bool spin =
+        active && unknown && !all_paused && SidebarAnimationsEnabled();
+    progress_ring_.Visibility(indicator_icon_.Visibility());
+    progress_ring_.IsIndeterminate(spin);
+    progress_ring_.IsActive(active);
+    if (active && !spin)
+      progress_ring_.Value(unknown ? 28 : progress_ * 100);
+    std::wstring status;
+    if (active) {
+      if (all_paused)
+        status = L"All paused, ";
+      status += unknown ? L"Progress unknown"
+                        : std::to_wstring(static_cast<int>(progress_ * 100)) +
+                              L" percent";
+    }
+    Automation::AutomationProperties::SetItemStatus(button_, hstring(status));
+  }
 
   bool LibraryAvailable() const {
     return library_available_ && prepare_library_ && open_library_;
@@ -545,6 +711,7 @@ class DownloadViews {
     hover_root_.IsHitTestVisible(true);
     Automation::AutomationProperties::SetAccessibilityView(
         hover_root_, Automation::Peers::AccessibilityView::Content);
+    StartPreviews();
     AnimateHover(true);
   }
 
@@ -578,7 +745,14 @@ class DownloadViews {
     const bool visible = hover_root_.Visibility() == Visibility::Visible;
     const double opacity = visible ? hover_root_.Opacity() : 0;
     const double offset = visible ? hover_offset_.Y() : 10;
+    const double book = book_offset_.Y();
+    const double sparkle = sparkle_.Opacity();
     StopHoverMotion();
+    const bool lift = showing && SidebarAnimationsEnabled();
+    book_offset_.Y(lift ? 2 : 0);
+    sparkle_.Opacity(lift ? 1 : 0);
+    books_.Foreground(showing ? style_.primary() : style_.secondary());
+    sparkle_.Foreground(style_.primary());
     hover_root_.Opacity(showing ? 1 : 0);
     hover_offset_.Y(showing ? 0 : 10);
     if (showing)
@@ -614,6 +788,10 @@ class DownloadViews {
       };
       append(hover_root_, L"Opacity", opacity, showing ? 1 : 0);
       append(hover_offset_, L"Y", offset, showing ? 0 : 10);
+      if (!active_) {
+        append(book_offset_, L"Y", book, lift ? 2 : 0);
+        append(sparkle_, L"Opacity", sparkle, lift ? 1 : 0);
+      }
       const auto generation = hover_motion_generation_;
       hover_completed_ = hover_motion_.Completed(
           [this, generation, showing, life = std::weak_ptr<int>(lifetime_)](
@@ -633,6 +811,7 @@ class DownloadViews {
   void HideHover(bool animate) {
     if (!hover_content_.Child())
       return;
+    StopPreviews();
     const bool was_open = std::exchange(hover_open_, false);
     over_panel_ = false;
     hover_root_.IsHitTestVisible(false);
@@ -733,6 +912,10 @@ class DownloadViews {
     const bool gradient = hover_content_.Child() && !hover_high_contrast_;
     const auto primary = style_.primary();
     const auto secondary = style_.secondary();
+    books_.Foreground(hover_open_ ? primary : secondary);
+    sparkle_.Foreground(primary);
+    indicator_icon_.Foreground(primary);
+    progress_ring_.Foreground(primary);
     title_.Foreground(primary);
     close_.Foreground(secondary);
     library_.Foreground(primary);
@@ -782,12 +965,132 @@ class DownloadViews {
     return true;
   }
 
+  using Clock = std::chrono::steady_clock;
+
   struct Row {
     FontIcon icon;
+    Image preview;
+    std::shared_ptr<DownloadArtwork> artwork;
+    bool completed = false, eligible = false, image_file = false;
+    std::optional<Clock::time_point> retry;
+    bool retried = false, can_spin = false;
+    double started = 0;
+    hstring host, failure;
     TextBlock title, status;
     ProgressBar progress;
     Button open{nullptr}, pause{nullptr}, resume{nullptr}, cancel{nullptr};
   };
+
+  static void SetAvailable(const Row& row, bool available) {
+    row.open.IsEnabled(available);
+    row.open.IsTabStop(available);
+    UpdateOpenLabel(row, available);
+  }
+
+  static void ClearArtwork(Row& row) {
+    row.artwork.reset();
+    row.preview.Source(nullptr);
+    row.icon.Visibility(Visibility::Visible);
+    row.failure = hstring();
+    row.retry.reset();
+    row.retried = false;
+  }
+
+  void ScheduleRetry(Row& row, Clock::time_point now) {
+    if (row.retry || row.retried)
+      return;
+    constexpr auto delay = std::chrono::milliseconds(450);
+    row.retry = now + delay;
+    if (!retry_timer_.IsRunning()) {
+      retry_timer_.Interval(delay);
+      retry_timer_.Start();
+    }
+  }
+
+  void RetryDuePreviews(Clock::time_point now) {
+    // A staggered completion must wait its own full interval. One timer
+    // serves the earliest deadline, including early dispatcher callbacks.
+    retry_timer_.Stop();
+    auto next = Clock::time_point::max();
+    bool due = false;
+    for (auto& row : controls_) {
+      if (!row.retry)
+        continue;
+      if (*row.retry > now) {
+        next = std::min(next, *row.retry);
+        continue;
+      }
+      ClearArtwork(row);
+      row.retried = true;
+      due = true;
+    }
+    if (next != Clock::time_point::max()) {
+      retry_timer_.Interval(
+          std::chrono::ceil<std::chrono::milliseconds>(next - now));
+      retry_timer_.Start();
+    }
+    if (due)
+      StartPreviews();
+  }
+
+  static void UpdateAge(const Row& row) {
+    if (!row.completed)
+      return;
+    hstring status = row.failure;
+    if (status.empty()) {
+      const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+      using Age = char* (*)(double, double);
+      using Dispose = void (*)(char*);
+      const auto age = core ? reinterpret_cast<Age>(GetProcAddress(
+                                  core, "aven_core_download_age"))
+                            : nullptr;
+      const auto dispose = core ? reinterpret_cast<Dispose>(GetProcAddress(
+                                      core, "aven_core_dispose_string"))
+                                : nullptr;
+      if (age && dispose) {
+        const auto now =
+            std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        std::unique_ptr<char, Dispose> text(age(row.started, now), dispose);
+        if (text)
+          status = to_hstring(text.get());
+      }
+      if (status.empty())
+        status = L"Completed";
+      if (!row.host.empty())
+        status = status + L" · " + row.host;
+    }
+    row.status.Text(status);
+    Automation::AutomationProperties::SetItemStatus(row.open, status);
+  }
+
+  void StartPreviews() {
+    if (!age_timer_.IsRunning())
+      age_timer_.Start();
+    for (size_t i = 0; i < controls_.size(); ++i) {
+      auto& row = controls_[i];
+      if (!row.completed || row.artwork)
+        continue;
+      UpdateAge(row);
+      row.artwork = std::make_shared<DownloadArtwork>(++next_ticket_,
+                                                      row.preview, row.icon);
+      DownloadArtwork::TypeIcon(row.artwork, std::wstring(row.title.Text()));
+      if (row.eligible)
+        Invoke(DownloadAction::kInspect, ids_[i]);
+    }
+  }
+
+  void StopPreviews() {
+    retry_timer_.Stop();
+    age_timer_.Stop();
+    for (auto& row : controls_) {
+      if (row.completed) {
+        ClearArtwork(row);
+        SetAvailable(row, false);
+      }
+    }
+  }
 
   void Invoke(DownloadAction action, uint64_t id) {
     const auto life = std::weak_ptr<int>(lifetime_);
@@ -812,7 +1115,7 @@ class DownloadViews {
       grid.ColumnDefinitions().Append(column);
     }
     row.icon.FontFamily(SharedIconFont());
-    row.icon.Glyph(L"\uE8A5");
+    row.icon.Glyph(icons::FontGlyph(L"doc"));
     row.icon.FontSize(24);
     row.icon.Foreground(style_.secondary());
     Grid body;
@@ -822,6 +1125,13 @@ class DownloadViews {
     body.ColumnDefinitions().Append(body_icon);
     body.ColumnDefinitions().Append(ColumnDefinition());
     body.Children().Append(row.icon);
+    row.preview.Width(27);
+    row.preview.Height(27);
+    row.preview.Stretch(Stretch::Uniform);
+    row.preview.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        row.preview, Automation::Peers::AccessibilityView::Raw);
+    body.Children().Append(row.preview);
     StackPanel labels;
     labels.Spacing(3);
     labels.VerticalAlignment(VerticalAlignment::Center);
@@ -877,13 +1187,37 @@ class DownloadViews {
     rows_.Children().Append(grid);
   }
 
-  void Refresh(const Row& row, const DownloadDisplay& item) {
-    SetActionName(row.open, L"Open ", item.name);
+  static void UpdateOpenLabel(const Row& row, bool available) {
+    SetActionName(row.open, available ? L"Open " : L"",
+                  row.title.Text().c_str());
+  }
+
+  void Refresh(Row& row, const DownloadDisplay& item) {
+    if (row.title.Text() != item.name || item.running) {
+      ClearArtwork(row);
+      row.completed = false;
+      SetAvailable(row, false);
+    }
     row.title.Text(item.name);
-    row.status.Text(item.status);
+    std::wstring detail(item.status);
+    if (item.running && active_ > 1 && item.transfer_id == ids_.front())
+      detail += L" · " + std::to_wstring(active_) + L" transfers";
+    if (item.running && item.progress < 0)
+      detail += L" · Size unknown";
+    row.status.Text(hstring(detail));
+    UpdateOpenLabel(row, row.open.IsEnabled());
+    Automation::AutomationProperties::SetItemStatus(row.open, hstring(detail));
     row.progress.Visibility(item.running ? Visibility::Visible
                                          : Visibility::Collapsed);
-    row.progress.IsIndeterminate(item.progress < 0);
+    row.can_spin = item.running && item.progress < 0 && item.can_pause;
+    const bool spin = row.can_spin && SidebarAnimationsEnabled();
+    row.progress.IsIndeterminate(spin);
+    Automation::AutomationProperties::SetAccessibilityView(
+        row.progress, item.progress < 0
+                          ? Automation::Peers::AccessibilityView::Raw
+                          : Automation::Peers::AccessibilityView::Content);
+    if (item.progress < 0)
+      row.progress.Value(28);
     if (item.progress >= 0)
       row.progress.Value(item.progress * 100);
     row.pause.Visibility(item.can_pause ? Visibility::Visible
@@ -922,10 +1256,19 @@ class DownloadViews {
   winrt::event_token hover_tick_{};
   bool open_library_requested_ = false;
   bool reopen_after_explicit_close_ = false;
-  bool page_visible_ = false;
+  bool page_visible_ = false, left_ = true;
+  uint64_t next_ticket_ = 0;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer age_timer_{nullptr};
+  Microsoft::UI::Dispatching::DispatcherQueueTimer retry_timer_{nullptr};
+  size_t active_ = 0;
+  double progress_ = -1;
+  bool all_paused_ = false;
+  FontIcon books_{nullptr}, sparkle_{nullptr};
+  TranslateTransform book_offset_;
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   std::shared_ptr<int> presentation_;
   Grid indicator_, header_;
+  DownloadFlight flight_;
   FontIcon indicator_icon_{nullptr};
   ProgressRing progress_ring_;
   Border panel_;

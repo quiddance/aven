@@ -115,7 +115,48 @@ enum class CommandRowKind {
   kHistory
 };
 enum class CommandResult { kNone, kProvider, kDismiss, kBrowse };
-enum class DownloadAction { kPause, kResume, kCancel, kOpen };
+enum class DownloadAction {
+  kPause,
+  kResume,
+  kCancel,
+  kOpen,
+  kInspect,
+  kVerify
+};
+
+// Optional companion to DownloadDisplay. The UI owns a fresh ticket for each
+// visible file. Native borrows it synchronously before each asynchronous read.
+// Neither a filesystem path nor authority to open one crosses this boundary.
+struct RecentDownload {
+  uint64_t token;
+  double started;
+  AVEN_UI_BORROWED const char* host;
+  bool openable;
+  bool image;
+};
+struct RecentDownloads {
+  enum class Event {
+    kSnapshot,
+    kTicket,
+    kInspect,
+    kVerify,
+    kMissing,
+    kUnavailable
+  };
+  Event event = Event::kSnapshot;
+  AVEN_UI_BORROWED const RecentDownload* rows = nullptr;
+  size_t count = 0;
+  bool all_paused = false;
+  uint64_t token = 0;
+  uint64_t ticket = 0;
+  AVEN_UI_BORROWED const char* identity = nullptr;
+  AVEN_UI_BORROWED void* stream = nullptr;  // Borrowed IStream.
+};
+using UpdateRecentDownloads = uint64_t (*)(HWND,
+                                           uint64_t,
+                                           const RecentDownloads*);
+inline constexpr char kUpdateRecentDownloadsSymbol[] =
+    "AvenUpdateRecentDownloads1";
 
 struct DownloadDisplay {
   uint64_t transfer_id;
@@ -127,6 +168,14 @@ struct DownloadDisplay {
   bool can_resume;
   bool can_cancel;
 };
+// An optional, owner-local visual event. Only client coordinates cross the
+// boundary. Restoring or refreshing transfer rows never sends this event.
+using WindowDownloadStarted = void (*)(HWND owner,
+                                       uint64_t private_generation,
+                                       POINT origin);
+inline constexpr char kWindowDownloadStartedSymbol[] =
+    "AvenWindowDownloadStarted1";
+
 // Optional extension; the existing DownloadDisplay layout remains unchanged.
 using UpdateDownloadOpenability = void (*)(HWND,
                                            uint64_t,

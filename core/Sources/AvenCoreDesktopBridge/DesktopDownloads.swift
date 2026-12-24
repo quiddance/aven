@@ -193,3 +193,26 @@ public func desktopDownloadsOverallProgress(_ handle: UnsafeMutableRawPointer?, 
     guard let handle, filter.valid else { return -1 }
     return Unmanaged<DesktopDownloads>.fromOpaque(handle).takeUnretainedValue().overallProgress(profile: filter.id)
 }
+
+@c(aven_core_downloads_activity)
+public func desktopDownloadsActivity(
+    _ count: Int, _ received: UnsafePointer<Int64>?, _ totals: UnsafePointer<Int64>?, _ paused: UnsafePointer<UInt8>?,
+    _ allPaused: UnsafeMutablePointer<Int32>?
+) -> Double {
+    allPaused?.pointee = 0
+    guard count > 0, let received, let totals, let paused, let allPaused else { return -1 }
+    var activity = DownloadActivity()
+    for index in 0..<count {
+        activity.include(received: received[index], total: totals[index], paused: paused[index] != 0)
+    }
+    allPaused.pointee = activity.allPaused ? 1 : 0
+    return activity.progress ?? -1
+}
+
+@c(aven_core_download_age)
+public func desktopDownloadAge(_ started: Double, _ now: Double) -> UnsafeMutablePointer<CChar>? {
+    guard (0...253_402_300_799).contains(started), (0...253_402_300_799).contains(now) else { return nil }
+    return copyString(
+        DownloadPresentation.age(
+            started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now)))
+}

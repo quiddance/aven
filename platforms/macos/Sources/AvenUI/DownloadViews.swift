@@ -92,19 +92,31 @@ struct DownloadProgress: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
-            if downloads.active.isEmpty { Image(avenSymbol: "arrow.down.circle", size: size) }
-            else {
+            if downloads.active.isEmpty {
+                Image(avenSymbol: "arrow.down.circle", size: size)
+            } else {
                 Circle().stroke(.primary.opacity(0.15), lineWidth: 2)
                 if let progress = downloads.overallProgress {
-                    Circle().trim(from: 0, to: progress).stroke(.primary.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
+                    Circle().trim(from: 0, to: progress).stroke(
+                        .primary.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                    ).rotationEffect(.degrees(-90))
                 } else {
-                    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || downloads.active.allSatisfy(\.paused))) { time in
-                        Circle().trim(from: 0, to: 0.28).stroke(.primary.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(reduceMotion ? -90 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1 * 360))
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || downloads.allPaused)) {
+                        time in
+                        Circle().trim(from: 0, to: 0.28).stroke(
+                            .primary.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                        )
+                        .rotationEffect(
+                            .degrees(
+                                reduceMotion
+                                    ? -90
+                                    : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1)
+                                        / 1.1 * 360))
                     }
                 }
-                Image(avenSymbol: 
-                    downloads.active.allSatisfy(\.paused) ? "pause.fill" : "arrow.down", size: size / 2,
+                Image(
+                    avenSymbol:
+                        downloads.allPaused ? "pause.fill" : "arrow.down", size: size / 2,
                     weight: .semibold)
             }
         }.frame(width: size, height: size)
@@ -464,8 +476,7 @@ extension DownloadRecord {
     }
 
     func downloadAge(at now: Date) -> String {
-        guard now.timeIntervalSince(started) >= 60 else { return "Just now" }
-        return RelativeDateTimeFormatter().localizedString(for: started, relativeTo: now)
+        DownloadPresentation.age(started: started, now: now)
     }
 
     var presentation: DownloadPresentation {
