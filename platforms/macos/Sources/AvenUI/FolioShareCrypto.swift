@@ -151,7 +151,7 @@
             try sealed.write(to: file, options: .atomic)
         }
         static func local(in directory: URL) -> Self {
-            let file = directory.appendingPathComponent("sharing.sealed")
+            let file = directory.appendingPathComponent(FolioLibrary.sharingJournal)
             let account = Data(SHA256.hash(data: Data(file.standardizedFileURL.path.utf8))).folioToken
             return Self(file: file) { create in
                 let query: [String: Any] = [
