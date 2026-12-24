@@ -1,0 +1,91 @@
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/devtools_dock.h"
++#endif
+
+ #include <algorithm>
+ #include <memory>
+@@ -1130,6 +1134,22 @@
+
+   OverrideAndSyncDevToolsRendererPrefs();
+ #else
++#if BUILDFLAG(IS_WIN)
++  if (is_docked_) {
++    if (auto* dock = aven::DevToolsDock::Get(GetInspectedWebContents())) {
++      main_web_contents_->SetDelegate(this);
++      main_web_contents_->SetIgnoreZoomGestures(true);
++      if (dock->Update()) {
++        main_web_contents_->SetInitialFocus();
++      }
++      PrefsTabHelper::CreateForWebContents(main_web_contents_);
++      OverrideAndSyncDevToolsRendererPrefs();
++      MaybeShowSharedProcessInfobar();
++      DoAction(action);
++      return;
++    }
++  }
++#endif
+   if (is_docked_) {
+     CHECK(can_dock_, base::NotFatalUntil::M161);
+     content::WebContents* inspected_web_contents = GetInspectedWebContents();
+@@ -1489,7 +1509,11 @@
+     DevtoolsUIController* devtools_ui_controller =
+         browser ? DevtoolsUIController::From(browser) : nullptr;
+     if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
++#if BUILDFLAG(IS_WIN)
++      can_dock = can_dock && aven::DevToolsDock::Get(inspected_web_contents);
++#else
+       can_dock = false;
++#endif
+     }
+   }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+@@ -1798,6 +1822,16 @@
+ #if BUILDFLAG(IS_ANDROID)
+   NOTIMPLEMENTED();
+ #else
++#if BUILDFLAG(IS_WIN)
++  if (is_docked_) {
++    if (auto* dock = aven::DevToolsDock::Get(GetInspectedWebContents())) {
++      if (dock->Update()) {
++        main_web_contents_->Focus();
++      }
++      return;
++    }
++  }
++#endif
+   if (is_docked_ && GetInspectedBrowserWindow()) {
+     main_web_contents_->Focus();
+   } else if (!is_docked_ && browser_ && !browser_->GetWindow()->IsActive()) {
+--- a/chrome/browser/devtools/devtools_window_views.cc
++++ b/chrome/browser/devtools/devtools_window_views.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/devtools_dock.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -131,6 +135,12 @@
+   if (!inspected_web_contents) {
+     return;
+   }
++#if BUILDFLAG(IS_WIN)
++  if (auto* dock = aven::DevToolsDock::Get(inspected_web_contents)) {
++    dock->Update(false);
++    return;
++  }
++#endif
+   BrowserWindowInterface* inspected_browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+           inspected_web_contents);

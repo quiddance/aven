@@ -612,6 +612,7 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<std::string> ReadApplicationQuitStamp() const;
   std::optional<std::string> CommitApplicationQuitBatch(const std::string& json,
                                                         std::string* error);
+  int32_t DeveloperMode(const GURL& url, int32_t setting) const;
   bool SupportsBrowserShortcuts() const;
   std::optional<std::string> BrowserShortcutIntentJSON(
       const std::string& command,

@@ -705,6 +705,14 @@ class AvenView {
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
   }
+  void SetDeveloperMode(bool enabled,
+                        std::function<void()> toggle,
+                        std::function<void()> source) {
+    title_bar_.developer_enabled = enabled;
+    title_bar_.developer_mode = std::move(toggle);
+    title_bar_.view_source = std::move(source);
+    spaces_.SetDeveloperMode(enabled);
+  }
   void BindBrowserShortcutRouting() {
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);

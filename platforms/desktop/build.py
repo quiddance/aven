@@ -143,6 +143,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [DESKTOP / "chromium/site_permission_documents.patch"])
         # Prompt handlers can be added to an already staged desktop checkout.
         apply_patch_series(chromium, [client / "chromium/pinned_save_page.patch"])
+        apply_patch_series(chromium, [client / "chromium/devtools_dock.patch"])
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])

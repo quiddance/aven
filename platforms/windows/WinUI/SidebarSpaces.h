@@ -46,6 +46,13 @@ namespace aven::winui {
 
 class SidebarSpaces {
  public:
+  void SetDeveloperMode(bool enabled) {
+    if (developer_mode_ == enabled)
+      return;
+    developer_mode_ = enabled;
+    RefreshDeveloperStripe(true);
+  }
+
   void SetNewTabShortcut(const hstring& label) {
     new_tab_shortcut_ = label;
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
@@ -611,6 +618,8 @@ class SidebarSpaces {
     reveal_surface_.Background(Brush(surface));
     folder_surface_ = surface;
     folder_preview_->ApplyTheme(surface, viewport_.ActualTheme());
+    if (developer_mode_ || developer_stripe_)
+      RefreshDeveloperStripe(true);
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
       if (controls_[i].folder_icon)
         controls_[i].folder_icon->Palette(style_.primary(), surface);
@@ -2337,6 +2346,7 @@ class SidebarSpaces {
       for (size_t i = 0; i < last_.size(); ++i) {
         Refresh(last_[i], controls_[i]);
       }
+      RefreshDeveloperStripe();
       if (!batch_ids_.empty())
         PaintBatch();
       if (preserve_drag && drag_->started) {
@@ -2599,6 +2609,7 @@ class SidebarSpaces {
       }
       Refresh(row, control);
     }
+    RefreshDeveloperStripe();
     const auto previous_empty = empty_essentials_;
     empty_essentials_ = nullptr;
     if (!essential_count && !private_mode_) {
@@ -3335,6 +3346,8 @@ class SidebarSpaces {
       status = active ? L"Active, in tab selection, " : L"In tab selection, ";
       status += std::to_wstring(batch_ids_.size()) + L" selected";
     }
+    if (active && developer_mode_)
+      status += L", Developer Mode";
     Automation::AutomationProperties::SetItemStatus(button, hstring(status));
   }
 
@@ -3449,6 +3462,80 @@ class SidebarSpaces {
     std::vector<Border> pane_separators;
     Button split_close{nullptr};
   };
+
+  // A single non-interactive layer tracks the selected row, including
+  // reused controls and the selected tile within a split.
+  bool developer_mode_ = false;
+  Border developer_stripe_{nullptr};
+  void RefreshDeveloperStripe(bool palette_changed = false) {
+    if (!developer_mode_ && !developer_stripe_ && !palette_changed)
+      return;
+    Grid target{nullptr};
+    double radius = 11;
+    if (controls_.size() == last_.size()) {
+      for (size_t i = 0; i < last_.size(); ++i) {
+        const auto& row = last_[i];
+        const auto& control = controls_[i];
+        if (row.kind == SidebarRowKind::kSplit) {
+          for (size_t j = 0;
+               j < row.panes.size() && j < control.pane_tiles.size(); ++j) {
+            if (!row.panes[j].selected || j >= control.pane_buttons.size() ||
+                !control.pane_buttons[j])
+              continue;
+            target = control.pane_tiles[j];
+            SetTabStatus(control.pane_buttons[j], row.panes[j].id, true);
+            radius = 7;
+            break;
+          }
+        } else if (row.selected && control.button &&
+                   (row.kind == SidebarRowKind::kRegular ||
+                    row.kind == SidebarRowKind::kPin ||
+                    row.kind == SidebarRowKind::kFolderTab ||
+                    row.kind == SidebarRowKind::kEssential)) {
+          target = control.root;
+          SetTabStatus(control.button, row.id, true);
+          if (row.kind == SidebarRowKind::kEssential)
+            radius = 12;
+        }
+        if (target)
+          break;
+      }
+    }
+    if (!developer_mode_)
+      target = nullptr;
+    if (developer_stripe_) {
+      auto previous = developer_stripe_.Parent().try_as<Grid>();
+      if (previous && previous == target && !palette_changed)
+        return;
+      uint32_t index;
+      if (previous && previous.Children().IndexOf(developer_stripe_, index))
+        previous.Children().RemoveAt(index);
+      developer_stripe_ = nullptr;
+    }
+    if (!target || style_.high_contrast())
+      return;
+    LinearGradientBrush stripe;
+    stripe.MappingMode(BrushMappingMode::Absolute);
+    stripe.SpreadMethod(GradientSpreadMethod::Repeat);
+    stripe.StartPoint({0, 0});
+    stripe.EndPoint({5.5f, 5.5f});
+    for (double offset : {0., 0.075, 0.38, 0.455, 1.}) {
+      auto color = style_.primary().Color();
+      color.A = offset > 0 && offset < 0.45 ? (color.R > 128 ? 7 : 21) : 0;
+      GradientStop stop;
+      stop.Offset(offset);
+      stop.Color(color);
+      stripe.GradientStops().Append(stop);
+    }
+    developer_stripe_ = Border();
+    developer_stripe_.CornerRadius(Radius(radius));
+    developer_stripe_.Background(stripe);
+    developer_stripe_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        developer_stripe_, Automation::Peers::AccessibilityView::Raw);
+    Grid::SetColumnSpan(developer_stripe_, 2);
+    target.Children().Append(developer_stripe_);
+  }
 
   void QueueGroupRename(const std::string& target, const std::string& moved) {
     // Re-resolve the two members after publication. Never pick a folder by
