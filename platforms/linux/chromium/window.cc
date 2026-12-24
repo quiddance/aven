@@ -8145,7 +8145,7 @@ void Surface::OpenManagerSpaceEditor(SpaceEditorDraft draft) {
 void Surface::ShowSpaceEditor(SpaceEditorDraft draft) {
   space_editor_draft_ = std::move(draft);
   space_editor_ = AddChildView(std::make_unique<SpaceEditor>(
-      *space_editor_draft_,
+      *space_editor_draft_, window_->GetSpaceGradientResolver(),
       base::BindRepeating(&Surface::SpaceEditorChanged, base::Unretained(this)),
       base::BindRepeating(
           [](Surface* surface) {

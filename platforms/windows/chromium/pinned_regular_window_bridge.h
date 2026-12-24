@@ -60,11 +60,11 @@ struct PinnedRegularWindowUiApi {
 
 using GetPinnedRegularWindowUiApi = const PinnedRegularWindowUiApi* (*)();
 inline constexpr char kGetPinnedRegularWindowUiApiSymbol[] =
-    "AvenGetPinnedRegularWindowUiApi1";
+    "AvenGetPinnedRegularWindowUiApi2";
 
 // A live independent Glance can create a full regular destination after every
 // ordinary HWND has retired. The published regular-owner table stays unchanged.
-inline constexpr uint32_t kPinnedGlanceRegularFactoryVersion = 1;
+inline constexpr uint32_t kPinnedGlanceRegularFactoryVersion = 2;
 struct PinnedGlanceRegularFactoryApi {
   uint32_t version;
   uint32_t size;
@@ -104,7 +104,7 @@ struct PinnedGlanceRegularFactoryApi {
 using GetPinnedGlanceRegularFactoryApi =
     const PinnedGlanceRegularFactoryApi* (*)();
 inline constexpr char kGetPinnedGlanceRegularFactoryApiSymbol[] =
-    "AvenGetPinnedGlanceRegularFactoryApi1";
+    "AvenGetPinnedGlanceRegularFactoryApi2";
 
 // OS link activation: no main-window HWND, ownership or activation dependency.
 using OpenExternalGlanceUi = PinnedGlanceKey (*)(PinnedGlanceCallbacks,

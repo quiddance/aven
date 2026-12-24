@@ -6985,6 +6985,7 @@ struct SidebarSpacesTest {
         style.tint = L"#5577AA";
         style.appearance = requested_appearance;
         style.effective_opacity = 0.45;
+        style.effective_grain = 0.6;
         style.gradient_count = gradient_count;
         style.hue = 0.2;
         style.second_hue = 0.6;
@@ -7019,16 +7020,21 @@ struct SidebarSpacesTest {
                     title.Root().Background() == sidebar.Background() &&
                     root.Background() != sidebar.Background(),
                 "Sidebar/title no longer reveal the common root backdrop");
-          if (high_contrast || gradient_count == 0) {
-            Check(base.Background().as<SolidColorBrush>().Color().A == 255,
-                  "Non-material chrome lost its opaque fallback");
-          } else {
-            const auto stops =
-                base.Background().as<LinearGradientBrush>().GradientStops();
-            Check(stops.Size() == 2 && stops.GetAt(0).Color().A == 255 &&
-                      stops.GetAt(1).Color().A == 255,
-                  "Gradient chrome lost its opaque fallback");
-          }
+          const auto stops =
+              base.Background().as<LinearGradientBrush>().GradientStops();
+          Check(stops.Size() == 2 && stops.GetAt(0).Color().A == 255 &&
+                    stops.GetAt(1).Color().A == 255,
+                "Non-material chrome lost its opaque fallback");
+          Check((stops.GetAt(0).Color() == stops.GetAt(1).Color()) ==
+                    (high_contrast || !gradient_count),
+                "Retained diagonal did not switch between solid and gradient");
+          const auto texture = base.Child().as<Controls::Image>();
+          Check(!texture.IsHitTestVisible() &&
+                    (texture.Visibility() == Visibility::Visible) ==
+                        (!high_contrast &&
+                         Windows::UI::ViewManagement::UISettings()
+                             .AdvancedEffectsEnabled()),
+                "Grain intercepted input or ignored accessibility settings");
           Check(bottom.Visibility() == (!high_contrast && gradient_count == 3
                                             ? Visibility::Visible
                                             : Visibility::Collapsed),
@@ -11542,7 +11548,7 @@ struct SidebarSpacesTest {
   static void SpacesProtectionState(OwnedWindow& owner,
                                     const Grid& application_host) {
     SpacesManagerApi bridge{
-        2, sizeof(SpacesManagerApi),
+        kSpacesManagerVersion, sizeof(SpacesManagerApi),
         [](HWND, void*, SpacesManagerCallback, SpacesManagerCommitStyle) {
           return true;
         },
@@ -11552,14 +11558,14 @@ struct SidebarSpacesTest {
            const wchar_t*) { return true; },
         [](HWND, void*, uint64_t) { return true; }};
     Check(ValidSpacesManagerApi(&bridge),
-          "Spaces API2 rejected its exact layout");
-    bridge.version = 1;
-    Check(!ValidSpacesManagerApi(&bridge),
-          "Spaces API2 accepted a mixed Api1 layout");
+          "Spaces API rejected its exact layout");
     bridge.version = 2;
+    Check(!ValidSpacesManagerApi(&bridge),
+          "Spaces API accepted a column without grain");
+    bridge.version = kSpacesManagerVersion;
     --bridge.size;
     Check(!ValidSpacesManagerApi(&bridge),
-          "Spaces API2 accepted a mismatched struct size");
+          "Spaces API accepted a mismatched struct size");
     struct Provider {
       SpacesManager* manager = nullptr;
       uint64_t request = 0, precheck_request = 0;
@@ -11864,6 +11870,29 @@ struct SidebarSpacesTest {
     };
     PumpUntil([&] { return manager.editor_->presented() && editor_name(); },
               "Manager autosave editor did not mount");
+    {
+      auto& editor = *manager.editor_;
+      editor.Layout(760, 520, 320, true);
+      editor.SetSection(true);
+      PumpUntil(
+          [&] {
+            return editor.wheel_.ActualWidth() == 204 &&
+                   editor.add_color_.ActualHeight() > 0;
+          },
+          "Minimum-height wheel did not mount");
+      const auto top = [&](const FrameworkElement& element) {
+        return element.TransformToVisual(editor.theme_)
+            .TransformPoint({0, 0})
+            .Y;
+      };
+      const auto bottom = top(editor.wheel_) + editor.wheel_.ActualHeight();
+      Check(top(editor.gradient_) >= bottom &&
+                top(editor.remove_color_) >= bottom &&
+                top(editor.add_color_) >= bottom,
+            "A gradient command can cover a minimum-size wheel handle");
+      editor.SetSection(false);
+      manager.Layout(host.ActualWidth(), host.ActualHeight());
+    }
     const auto name = editor_name();
     name.Text(L"Owned newer draft");
     ++column.ticket;

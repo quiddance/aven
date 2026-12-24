@@ -19,12 +19,16 @@ class SidebarEditorTests(unittest.TestCase):
             "bool CollectTint(",
             "bool CollectText(",
             "bool SnapshotApplicationQuit(",
+            "void StopDrag(",
+            "static hstring Percent(",
+            "void UpdatePercentages(",
             "bool Flush(",
             "bool Finish(",
             "void Close(",
         )
         fixture = r"""
 #include <cassert>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <string>
@@ -33,7 +37,8 @@ using hstring = std::wstring;
 using PreparedCloseKey = int;
 constexpr auto imported = L"legacy.custom";
 bool IconPreset(const hstring& value) { return value == L"star.fill"; }
-bool ParseSpaceTint(const hstring&) { return false; }
+bool ParseSpaceTint(const hstring& value) { return value == L"#123456"; }
+hstring to_hstring(int percent) { return std::to_wstring(percent); }
 struct IconPicker {
   hstring text = imported;
   int writes = 0;
@@ -45,16 +50,31 @@ struct SpaceStyleDisplay {
   const wchar_t* name = L"Home";
   const wchar_t* symbol = imported;
   const wchar_t* tint = L"";
-  int gradient_count = 0;
-  double opacity = 1, effective_opacity = 1;
-  double hue = .25, spread = 1. / 3., saturation = .8, second_hue = .5, third_hue = .75;
+  int gradient_count = 3;
+  double hue = .45, spread = .3, saturation = .65, second_hue = .8, third_hue = .1;
+  double opacity = -1, effective_opacity = .5, grain = -1, effective_grain = .25;
 };
 struct Editor {
   DRAFT;
   Draft draft_{SpaceStyleDisplay{}};
   std::optional<Draft> saved_{draft_};
   struct Field { hstring text; hstring Text() const { return text; } } name_{L"Home"}, tint_{};
-  struct Opacity { void Value(double) {} } opacity_;
+  struct Range { double value = -1; void Value(double n) { value = n; } } opacity_, grain_;
+  struct Label { hstring value; void Text(hstring text) { value = std::move(text); } } opacity_label_, grain_label_;
+  struct Button { bool enabled = true; void IsEnabled(bool value) { enabled = value; } } remove_color_, add_color_;
+  const void* resolve_gradient_ = this;
+  std::optional<int> drag_;
+  struct Wheel { int releases = 0; void ReleasePointerCaptures() { ++releases; } } wheel_input_;
+  struct Timer { bool running = false; explicit operator bool() const { return running; }
+                 void Stop() { running = false; } } mouse_timer_;
+  struct Sample {
+    double opacity = -1, grain = -1;
+    void PreviewSample(const SpaceStyleDisplay& value) {
+      opacity = value.effective_opacity;
+      grain = value.effective_grain;
+    }
+  } sample_background_;
+  void DrawWave() {}
   IconPicker picker;
   IconPicker* icon_picker_ = &picker;
   using FirstIconLength = std::function<size_t(const wchar_t*)>;
@@ -78,6 +98,8 @@ struct Editor {
     if (refuse)
       return false;
     saved_ = Draft(value);
+    if (value.opacity < 0) saved_->values.effective_opacity = .75;
+    if (value.grain < 0) saved_->values.effective_grain = .5;
     return true;
   }
   METHODS
@@ -123,16 +145,48 @@ int main() {
       const SpaceStyleDisplay* base, const SpaceStyleDisplay* next) {
     assert(base && next && hstring(base->symbol) == imported && hstring(next->symbol) == imported);
     assert(hstring(next->name) == L"Renamed");
-    for (const auto* style : {base, next}) {
-      assert(!style->gradient_count && !style->hue && !style->spread && !style->saturation);
-      assert(!style->second_hue && !style->third_hue);
-    }
+    assert(base->grain == -1 && next->grain == -1 && next->effective_grain == .25);
+    assert(next->gradient_count == 3 && next->hue == .45 && next->saturation == .65);
     *static_cast<bool*>(context) = true;
   }));
   rename.quit_key_ = 0;
   rename.Close();
   assert(visited && !rename.open_ && rename.commits == 1 && !rename.picker.writes && !rename.lengths);
   assert(rename.saved_->symbol == imported && rename.saved_->name == L"Renamed");
+
+  assert(rename.opacity_.value == 75 && rename.opacity_label_.value == L"75%");
+  assert(rename.grain_.value == 50 && rename.grain_label_.value == L"50%");
+
+  // An inactive card has no outer theme update to refresh its sample.
+  Editor inactive;
+  inactive.draft_.values.effective_opacity = .63;
+  inactive.sample_background_.PreviewSample(inactive.draft_.Display());
+  inactive.dirty_ = true;
+  assert(inactive.Flush() && inactive.open_);
+  assert(inactive.sample_background_.opacity == .75 && inactive.sample_background_.grain == .5);
+
+  Editor solid;
+  solid.drag_ = 1;
+  solid.mouse_timer_.running = true;
+  solid.tint_.text = L"#123456";
+  solid.draft_.values.grain = solid.draft_.values.effective_grain = .375;
+  solid.quit_key_ = 1;
+  visited = false;
+  assert(solid.SnapshotApplicationQuit(1, &visited, [](void* context,
+      const SpaceStyleDisplay* base, const SpaceStyleDisplay* next) {
+    assert(base && next && base->gradient_count == 3 && base->grain == -1);
+    assert(!next->gradient_count && !next->hue && !next->spread && !next->saturation);
+    assert(!next->second_hue && !next->third_hue && next->grain == .375);
+    assert(hstring(next->tint) == L"#123456" && hstring(next->symbol) == imported);
+    *static_cast<bool*>(context) = true;
+  }));
+  solid.quit_key_ = 0;
+  solid.Close();
+  assert(visited && solid.commits == 1 && !solid.open_ && !solid.drag_);
+  assert(solid.wheel_input_.releases == 1 && !solid.mouse_timer_.running);
+  assert(!solid.remove_color_.enabled && solid.add_color_.enabled);
+  assert(solid.saved_->values.grain == .375 && solid.grain_label_.value == L"38%");
+  assert(!solid.saved_->values.gradient_count && !solid.saved_->values.spread);
 
   Editor changed;
   changed.picker.text = L"e\u0301extra";

@@ -423,6 +423,9 @@ class LibraryView {
     return spaces_manager_.SettingsMenu(space, anchor, std::move(current));
   }
   void NewSpace(const std::string& space) { spaces_manager_.NewSpace(space); }
+  bool PreviewingSpace(std::string_view id) const {
+    return spaces_manager_.PreviewingSpace(id);
+  }
   void SetSpacesPreview(std::function<void(const SpaceStyleDisplay&)> preview) {
     spaces_manager_.SetPreview(std::move(preview));
   }

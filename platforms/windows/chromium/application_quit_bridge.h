@@ -41,10 +41,10 @@ struct ApplicationQuitUiApi {
                                    void*,
                                    void (*resolved)(void*, QuitAction, bool));
 };
-inline constexpr uint32_t kApplicationQuitUiVersion = 1;
+inline constexpr uint32_t kApplicationQuitUiVersion = 2;
 using GetApplicationQuitUiApi = const ApplicationQuitUiApi* (*)();
 inline constexpr char kGetApplicationQuitUiSymbol[] =
-    "AvenGetApplicationQuitUiApi1";
+    "AvenGetApplicationQuitUiApi2";
 
 }  // namespace aven
 

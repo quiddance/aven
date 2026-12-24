@@ -33,7 +33,7 @@ struct PinnedRegularSpaceEditorApi {
 
 using GetPinnedRegularSpaceEditorApi = const PinnedRegularSpaceEditorApi* (*)();
 inline constexpr char kGetPinnedRegularSpaceEditorApiSymbol[] =
-    "AvenGetPinnedRegularSpaceEditor1";
+    "AvenGetPinnedRegularSpaceEditor2";
 
 using VisitPinnedSpaceProfile = void (*)(void* visitor_context,
                                          const char* profile,

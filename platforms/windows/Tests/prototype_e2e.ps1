@@ -4084,6 +4084,25 @@ public sealed class AvenTestDesktop : IDisposable {
                         $pixel = $bitmap.GetPixel($x,$y)
                         $result[$point.Name] = @([int]$pixel.R,[int]$pixel.G,[int]$pixel.B)
                     }
+                    # At 192 DPI these points are inside the viewport rectangle
+                    # but outside the page curve. Compare the material at the
+                    # same height so a gradient can vary down the sidebar.
+                    $edge = [int]($pageBounds[0] - $bounds.Left)
+                    $top = [int]($pageBounds[1] - $bounds.Top)
+                    foreach ($y in @(($top + 2), ($top + $pageBounds[3] - 3))) {
+                        foreach ($x in @(($edge + 2), ($edge - 4))) {
+                            if (![AvenTestDesktop]::OwnsPointerTarget([int]$bounds.Left + $x, [int]$bounds.Top + $y, $process.Id)) {
+                                throw 'Another window covers the owned page corner sample.'
+                            }
+                        }
+                        $corner = $bitmap.GetPixel(($edge + 2), $y)
+                        $backdrop = $bitmap.GetPixel(($edge - 4), $y)
+                        foreach ($channel in @('R', 'G', 'B')) {
+                            if ([Math]::Abs([int]$corner.$channel - [int]$backdrop.$channel) -gt 12) {
+                                throw "The page corner covers the Space background in $Name at row $y."
+                            }
+                        }
+                    }
                     $samples[$Name] = $result
                 } finally { $bitmap.Dispose() }
             }
@@ -4288,7 +4307,11 @@ public sealed class AvenTestDesktop : IDisposable {
 
         $field = Open-SpaceEditor 'Outside Space'
         Set-SpaceDraftName $field ([string][char]0x00A0)
-        Invoke-AvenButton 'Star'
+        # The picker uses ToggleButton.Click. A UIA toggle alone need not
+        # dispatch the same selection handler as a physical click.
+        Click-Element (Wait-For 'visible Star preset' {
+            Find-AvenElement 'Star' ([Windows.Automation.ControlType]::Button)
+        })
         Wait-For 'same saved name after Unicode blank with a new icon' {
             $saved = Saved-Space
             $saved.name -ceq 'Outside Space' -and $saved.symbol -eq 'star.fill'
@@ -4501,7 +4524,11 @@ public sealed class AvenTestDesktop : IDisposable {
 
         $field = Open-SpaceEditor 'Personal'
         $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Design Space')
-        Invoke-AvenButton 'Star'
+        # The picker uses ToggleButton.Click. A UIA toggle alone need not
+        # dispatch the same selection handler as a physical click.
+        Click-Element (Wait-For 'visible Star preset' {
+            Find-AvenElement 'Star' ([Windows.Automation.ControlType]::Button)
+        })
         Invoke-AvenButton 'Theme'
         Invoke-AvenButton 'Dark'
         $color = Wait-For 'custom color field' {

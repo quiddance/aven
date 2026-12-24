@@ -42,25 +42,33 @@ public struct SpaceGradient: Codable, Equatable, Sendable {
 
     public var saturation: Double { primarySaturation ?? Self.defaultSaturation }
 
-    public mutating func moveColor(at index: Int, to hue: Double? = nil, saturation: Double? = nil) {
-        guard (0..<(hasThirdColor ? 3 : 2)).contains(index) else { return }
+    /// Returns whether the wheel accepted the input, including a move onto the current position.
+    @discardableResult
+    public mutating func moveColor(at index: Int, to hue: Double? = nil, saturation: Double? = nil) -> Bool {
+        guard (0..<(hasThirdColor ? 3 : 2)).contains(index) else { return false }
         if index == 0, let saturation, saturation.isFinite {
             let next = min(max(saturation, 0), 1)
             primarySaturation = next == Self.defaultSaturation ? nil : next
         }
 
-        guard let hue, hue.isFinite else { return }
+        guard let hue, hue.isFinite else { return index == 0 && saturation?.isFinite == true }
         if index == 0 {
             self.hue = Self.wrap(hue)
-        } else if hasThirdColor {
-            let offset = Self.wrap(hue - self.hue) - 0.5
-            guard abs(offset) < 0.33 else { return }
-            let next = (index == 1 ? -offset : offset) * 2
-            spread = min(max(next, Self.spreadRange.lowerBound), Self.spreadRange.upperBound)
+            return true
         }
+        guard hasThirdColor else { return false }
+        let offset = Self.wrap(hue - self.hue) - 0.5
+        guard abs(offset) < 0.33 else { return false }
+        let next = (index == 1 ? -offset : offset) * 2
+        spread = min(max(next, Self.spreadRange.lowerBound), Self.spreadRange.upperBound)
+        return true
     }
 
-    private static func wrap(_ hue: Double) -> Double { hue - floor(hue) }
+    private static func wrap(_ hue: Double) -> Double {
+        // A small negative angle can round up to a full turn, outside the persisted range.
+        let wrapped = hue - floor(hue)
+        return wrapped == 1 ? 0 : wrapped
+    }
 
     package var isValid: Bool {
         (0..<1).contains(hue) && Self.spreadRange.contains(spread) && (0...1).contains(saturation)

@@ -2267,6 +2267,23 @@ enum AvenCoreSpaceAppearance {
 int32_t aven_core_space_secret_is_valid(const char* text, uint64_t byte_count);
 uint32_t aven_core_space_retry_seconds(uint32_t failures);
 
+// Preview 1 (solid), 2 or 3 colors without saving. Handle -1 resolves the
+// supplied palette, 0 moves the primary, and 1 or 2 adjusts a trio's spread.
+// Hues use turns. All inputs must be finite. On success (1), unused hues are
+// zero. Invalid input or a locked handle returns 0 and leaves outputs intact.
+int32_t aven_core_space_gradient_resolve(int32_t count,
+                                         double hue,
+                                         double spread,
+                                         double saturation,
+                                         int32_t handle,
+                                         double requested_hue,
+                                         double requested_saturation,
+                                         double* primary,
+                                         double* second,
+                                         double* third,
+                                         double* resolved_spread,
+                                         double* resolved_saturation);
+
 // Opacity/grain overrides use -1 to inherit the workspace default. Effective
 // values are always 0...1. Gradient count is 0, 2, or 3.
 typedef void (*AvenCoreSpaceStyleVisitor)(void* context,

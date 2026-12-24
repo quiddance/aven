@@ -518,6 +518,69 @@ int main() {
         )
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
 
+    def test_backdrop_interruption_and_motion_fallback(self):
+        source = (Path(__file__).resolve().parents[1] / "WinUI/BrowserBackground.h").read_text()
+        start = source.index("struct BackdropFrame {")
+        end = source.index("class SpacePalette {", start)
+        fixture = r"""
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+namespace Windows::UI {
+struct Color {
+  uint8_t A, R, G, B;
+  bool operator==(const Color&) const = default;
+};
+}
+ACTUAL
+int main() {
+  using namespace std::chrono_literals;
+  const BackdropTransition::Clock::time_point now{};
+  const BackdropFrame solid{{255, 28, 65, 180}, {255, 28, 65, 180}, {}, 0};
+  const BackdropFrame gradient{{180, 235, 65, 100}, {180, 38, 215, 165},
+                               {120, 100, 140, 255}, .15};
+  BackdropTransition blend;
+  blend.Set(solid, false);
+  assert(blend.current == solid && !blend.running);
+  blend.Set(gradient, true);
+  blend.Advance(now);
+  assert(blend.current == solid);
+  blend.Advance(now + 45ms);
+  const auto midway = blend.current;
+  assert(midway.first.A < 255 && midway.first.A > 180);
+  assert(midway.first.R > 28 && midway.first.R < 235);
+  assert(midway.last.G > 65 && midway.last.G < 215);
+  assert(midway.bottom.A > 0 && midway.bottom.A < 120 && midway.bottom.B == 255);
+  assert(midway.grain > 0 && midway.grain < gradient.grain);
+  blend.Set(gradient, true);
+  assert(blend.start == now);
+  blend.Set(solid, true);
+  blend.Advance(now + 61ms);
+  assert(blend.current == midway);
+  blend.Advance(now + 101ms);
+  assert(blend.current.grain < midway.grain && blend.current.bottom.B == 255);
+  const auto reversing = blend.current;
+  blend.Set(gradient, true);
+  blend.Advance(now + 108ms);
+  assert(blend.current == reversing && blend.from == reversing);
+  blend.Advance(now + 187ms);
+  assert(blend.current.first.A < reversing.first.A && blend.current.grain > reversing.grain);
+  blend.Advance(now + 348ms);
+  assert(blend.current == gradient && !blend.running);
+  blend.Set(solid, false);
+  blend.Set(gradient, true);
+  blend.Advance(now + 350ms);
+  blend.Set(gradient, false);
+  blend.Advance(now + 380ms);
+  assert(blend.current == gradient && !blend.running);
+  blend.Set(gradient, true);
+  assert(!blend.running);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("ACTUAL", source[start:end]))
+
     def test_palette_preview_and_publication(self):
         source = (Path(__file__).resolve().parents[1] / "WinUI/BrowserBackground.h").read_text()
         start = source.index("class SpacePalette {")
@@ -533,7 +596,7 @@ namespace appearance { constexpr double kDefaultBackgroundOpacity = 1; }
 enum class SpaceAppearance { kAutomatic, kLight, kDark };
 struct SpaceStyleDisplay {
   SpaceAppearance appearance;
-  double effective_opacity;
+  double effective_opacity, effective_grain;
   const wchar_t* tint;
   int gradient_count;
   double hue, second_hue, third_hue, saturation;
@@ -546,19 +609,19 @@ ACTUAL
 int main() {
   SpacePalette palette;
   wchar_t tint[] = L"one";
-  SpaceStyleDisplay first{SpaceAppearance::kLight, .8, tint, 0, 0, 0, 0, 0};
-  SpaceStyleDisplay next{SpaceAppearance::kDark, .7, nullptr, 3, .1, .2, .3, .9};
+  SpaceStyleDisplay first{SpaceAppearance::kLight, .8, .1, tint, 0, 0, 0, 0, 0};
+  SpaceStyleDisplay next{SpaceAppearance::kDark, .7, .2, nullptr, 3, .1, .2, .3, .9};
   assert(palette.Set(first));
   const auto original = palette.Current();
   assert(palette.Preview(&next));
   const auto preview = palette.Current();
   assert(preview.mode == SpaceAppearance::kDark && !preview.tint);
   assert(preview.gradient_count == 3 && preview.hues[2] == .3);
-  assert(preview.opacity == .7 && preview.saturation == .9);
+  assert(preview.opacity == .7 && preview.grain == .2 && preview.saturation == .9);
   assert(!palette.Preview(&next));
   tint[0] = L'x';
   assert(palette.Preview(nullptr) && palette.Current() == original);
-  assert(palette.Current().tint == L'o');
+  assert(palette.Current().tint == L'o' && palette.Current().grain == .1);
   assert(palette.Preview(&next));
   assert(!palette.Set(first));
   assert(palette.Current() == preview);
@@ -570,7 +633,208 @@ int main() {
 """.replace("ACTUAL", source[start:end])
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
 
-    def test_manager_reauthorizes_only_unchanged_edit(self):
+    def test_backdrop_effects_disabled_and_high_contrast(self):
+        winui = Path(__file__).resolve().parents[1] / "WinUI"
+        source = (winui / "BrowserBackground.h").read_text()
+        style = (winui / "SidebarStyle.h").read_text()
+        fixture = r"""
+#include <cassert>
+#include <optional>
+#include "platforms/desktop/prototype/appearance.h"
+namespace Windows::UI {
+struct Color {
+  uint8_t A, R, G, B;
+  bool operator==(const Color&) const = default;
+};
+}
+namespace appearance = aven::desktop::appearance;
+BYTE
+COLOR
+FRAME;
+struct SpacePalette {
+  struct Values {
+    double opacity, grain;
+    std::optional<Windows::UI::Color> tint;
+    int gradient_count;
+    std::array<double, 3> hues;
+    double saturation;
+  };
+};
+struct Paint {
+  Windows::UI::Color surface_{255, 245, 248, 250};
+  OVERLAY
+  RESOLVE
+};
+int main() {
+  Paint p;
+  SpacePalette::Values palette{0, .7, Windows::UI::Color{255, 200, 120, 15},
+                               3, {.21, .52, .68}, .7};
+  for (const auto count : {0, 2, 3}) {
+    palette.gradient_count = count;
+    const auto normal = p.Resolve(palette, false, true, true, false);
+    assert(normal.first.A > 0 && normal.first.A < 255 && normal.grain > 0);
+    const auto opaque = p.Resolve(palette, false, false, false, false);
+    assert(opaque.first.A == 255 && opaque.last.A == 255 && opaque.grain == 0);
+    assert(opaque.first != p.surface_ && (opaque.bottom.A != 0) == (count == 3));
+    const auto contrast = p.Resolve(palette, false, false, false, true);
+    assert(contrast.first == p.surface_ && contrast.last == p.surface_);
+    assert(contrast.bottom.A == 0 && contrast.grain == 0);
+  }
+}
+"""
+        fixture = (
+            fixture.replace("BYTE", method(style, "inline uint8_t Byte("))
+            .replace("COLOR", method(style, "inline Windows::UI::Color Color("))
+            .replace("FRAME", method(source, "struct BackdropFrame {"))
+            .replace("OVERLAY", method(source, "static Windows::UI::Color Overlay("))
+            .replace("RESOLVE", method(source, "BackdropFrame Resolve("))
+        )
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_editor_clamps_wheel_geometry_and_flushes_accepted_draft(self):
+        source = (Path(__file__).resolve().parents[1] / "WinUI/SpaceEditor.h").read_text()
+        fixture = r"""
+#include <cassert>
+#include <chrono>
+#include <optional>
+#include <string>
+#include "platforms/desktop/prototype/appearance.h"
+struct SpaceStyleDisplay {
+  const char* id;
+  const wchar_t *name, *symbol, *tint;
+  double hue, spread, saturation, second_hue, third_hue, grain;
+  int gradient_count;
+};
+STYLE_DRAFT;
+struct Editor {
+  struct Slider {
+    double v = .0;
+    double Value() const { return v; }
+    void Value(double next) { v = next; }
+    void IsChecked(bool) {}
+    void IsEnabled(bool) {}
+  } grain_, opacity_, custom_opacity_, remove_color_, add_color_;
+  struct Field {
+    std::wstring text;
+    auto Text() const { return text; }
+  } tint_;
+  struct Clock {
+    int starts = 0;
+    void Start(){ ++starts; }
+    void Stop(){}
+    void Interval(std::chrono::milliseconds duration) { assert(duration.count() == 160); }
+  } save_timer_;
+  std::chrono::steady_clock::time_point save_at_;
+  struct Draft {
+    std::string id;
+    std::wstring tint;
+    struct Values { double grain = -1, effective_grain = 0, opacity = -1, effective_opacity = 0;
+                    int gradient_count = 3; } values;
+    auto Display() const { return values; }
+  } draft_, written;
+  std::optional<Draft> saved_;
+  bool open_ = true, dirty_ = false, quit_key_ = false, composing_ = false, committing_ = false;
+  bool pinned_owner_ = false, updating_ = false, save_failed_ = false, refuse = false;
+  int commits = 0;
+  const void* resolve_gradient_ = this;
+  static auto ParseSpaceTint(std::wstring_view text) {
+    return aven::desktop::appearance::ParseSpaceTint(text);
+  }
+  bool autosave() const { return true; }
+  void StopTimer(){}
+  bool CollectText() { return CollectTint(); }
+  struct Sample { void PreviewSample(Draft::Values) {} } sample_background_;
+  void UpdatePercentages(){}
+  void UpdateAutosaveError(){}
+  void Hide(bool){ open_ = false; }
+  void preview_(Draft::Values) {}
+  void PreviewTheme(){ DraftChanged(); }
+  bool commit_(Draft::Values v){ ++commits; written.values = v; written.tint = draft_.tint; return !refuse; }
+  struct Drag { size_t index; double dx, dy, start_x, start_y; bool moved = false; };
+  std::optional<Drag> drag_;
+  struct Surface {
+    double width = 354, height = 0;
+    double Width() const { return width; }
+    void Width(double next) { width = next; }
+    void Height(double next) { height = next; }
+  } panel_, ring_, wheel_;
+  void DrawHandles() {}
+  double height_ = 520;
+  double wheel_size_ = 324, raw_hue = 0, raw_saturation = 0;
+  static constexpr double kTurn = 6.283185307179586;
+  double HandleHue(size_t) const { return .42; }
+  void MoveHandle(size_t index, double h, double s) {
+    assert(index == 0);
+    raw_hue = h;
+    raw_saturation = s;
+    DraftChanged();
+  }
+  void StopDrag(){drag_.reset();}
+  METHODS
+};
+int main() {
+  Draft projection({"edited", L"Space", L"star", L"#223344", .4, .3, .6, .2, .9, .42, 0});
+  const auto solid = projection.Display();
+  assert(solid.grain == .42 && !solid.hue && !solid.spread && !solid.saturation);
+  assert(!solid.second_hue && !solid.third_hue);
+  projection.values.gradient_count = 3;
+  const auto gradient = projection.Display();
+  assert(gradient.spread == .3 && gradient.third_hue == .9 && gradient.grain == .42);
+  Editor e;
+  for (double height : {520., 560., 650.}) {
+    e.height_ = height;
+    e.SizeWheel();
+    assert(e.wheel_.height == e.wheel_.width && e.ring_.height == e.ring_.width);
+    assert(e.wheel_.width >= 204 && e.wheel_.width <= 324);
+    assert(std::abs(e.ring_.width * 143 / 324 - e.RadiusForWheel()) < .000001);
+    assert(std::abs(e.ring_.width * 143 / 324 * 25 / 59 - e.InnerRadius()) < .000001);
+    assert(e.RadiusForWheel() + 16 <= e.wheel_.width / 2);
+  }
+  e.drag_ = Editor::Drag{0, 0, 0, 162, 19};
+  e.MoveDrag(162, 19);
+  e.MoveDrag(162.3, 19.4);
+  assert(!e.dirty_ && !e.drag_->moved && e.save_timer_.starts == 0);
+  e.MoveDrag(162, 162);
+  assert(e.raw_hue == .42 && e.raw_saturation > 1);
+  e.MoveDrag(162, -20);
+  assert(std::abs(e.raw_hue) < .000001 && e.raw_saturation < 0);
+  assert(e.dirty_ && e.save_timer_.starts == 0);
+  e.EndDrag();
+  assert(e.save_timer_.starts == 1 && !e.drag_);
+  e.tint_.text = L"#12Ab45";
+  assert(e.CollectTint() && !e.draft_.values.gradient_count);
+  e.tint_.text = L"#12Ab4Z";
+  assert(!e.CollectTint() && e.draft_.tint == L"#12Ab45");
+  e.grain_.v = 73;
+  e.ChangeTexture(true);
+  e.opacity_.v = 42;
+  e.ChangeTexture(false);
+  assert(e.save_timer_.starts == 3 && e.commits == 0);
+  e.refuse = true;
+  assert(!e.Finish(false) && e.dirty_ && e.open_ && e.save_failed_);
+  e.refuse = false;
+  assert(e.Finish(false) && !e.dirty_ && !e.open_ && e.commits == 2);
+  assert(e.written.values.grain == .73 && e.written.values.opacity == .42);
+  assert(e.written.tint == L"#12Ab45" && !e.written.values.gradient_count);
+}
+"""
+        signatures = (
+            "void SizeWheel(",
+            "double RadiusForWheel(",
+            "double InnerRadius(",
+            "void MoveDrag(",
+            "void EndDrag(",
+            "bool CollectTint(",
+            "void ChangeTexture(",
+            "void DraftChanged(",
+            "bool Flush(",
+            "bool Finish(",
+        )
+        methods = "\n".join(method(source, signature) for signature in signatures)
+        fixture = fixture.replace("STYLE_DRAFT", method(source, "struct Draft {"))
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("METHODS", methods))
+
+    def test_manager_reauthorizes_only_unchanged_edit_and_refreshes_the_sample(self):
         windows = Path(__file__).resolve().parents[1]
         native = (windows / "chromium/spaces_manager_native.h").read_text()
         ui = (windows / "WinUI/SpacesManager.h").read_text()
@@ -609,13 +873,15 @@ struct Native {
   std::string PrivateSpaceStatus(const std::string&) const { return sealing ? "busy" : ""; }
   NATIVE
 };
+using ElementTheme = int;
+namespace Windows::UI { using Color = int; }
 enum class SpacesManagerAction { kEditSpace };
 constexpr uint64_t kSpacesEditorCurrent = uint64_t{1} << 61;
 constexpr uint64_t SpacesManagerCapability(SpacesManagerAction) { return 1; }
 struct Column {
   std::string id = "work", profile_id = "profile";
   uint64_t ticket = 10;
-  bool locked = false, protected_space = false, has_style = true;
+  bool locked = false, protected_space = false, has_style = true, sample = true;
   int method = 0;
 };
 struct SpacesManagerColumn {
@@ -627,6 +893,18 @@ struct SpacesManagerColumn {
   int method = 0;
 };
 struct UI {
+  struct Editor {
+    struct {std::string id = "work";} draft_;
+    bool open = true;
+    bool presented() const { return open; }
+    void ApplyTheme(int, int) {}
+  } editor, *editor_ = &editor;
+  std::map<std::string, Column*> entries_;
+  int editor_surface_ = 1, editor_theme_ = 2, cards = 0, all = 0;
+  bool editor_contrast_ = false;
+  struct { bool high_contrast() const {return false;} } style_;
+  void RefreshBrushes() {++all;}
+  void PaintColumn(Column& value) {assert(value.id == "work"); ++cards;}
   UI_METHODS
 };
 int main() {
@@ -684,6 +962,7 @@ int main() {
   state.editor_commit = false;
   owner.RefreshNativeSpacesTickets(next);
   assert(!state.editor && !state.editor_ticket && owner.NativeSpacesTicket("work") != 14);
+  UI manager;
   Column before;
   SpacesManagerColumn after;
   assert(UI::EditorCurrent(before, after));
@@ -697,7 +976,14 @@ int main() {
   after.locked = false;
   after.profile_id = "other";
   assert(!UI::EditorCurrent(before, after));
-
+  manager.entries_[before.id] = &before;
+  manager.ApplyTheme(1, 2);
+  assert(manager.cards == 1 && !manager.all);
+  manager.editor.open = false;
+  manager.ApplyTheme(1, 2);
+  assert(manager.cards == 1 && !manager.all);
+  manager.ApplyTheme(1, 3);
+  assert(manager.cards == 1 && manager.all == 1);
 }
 """
         ticket_start = native.index("uint64_t NativeSpacesTicket(")
@@ -712,6 +998,61 @@ int main() {
             fixture.replace("BACKDROP", method(desktop, "struct SpaceBackdropStyle {"))
             .replace("DRAFT", method(desktop, "struct SpaceEditorDraft {"))
             .replace("NATIVE", ticket + "\n" + "\n".join(method(native, sig) for sig in methods))
-            .replace("UI_METHODS", method(ui, "static bool EditorCurrent("))
+            .replace("UI_METHODS", method(ui, "static bool EditorCurrent(") + "\n" + method(ui, "void ApplyTheme("))
         )
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_regular_page_fallback_is_rounded_and_scoped_to_each_pane(self):
+        source = (Path(__file__).resolve().parents[1] / "chromium/window.cc").read_text()
+        start = source.index("  void RefreshSiteStyleBackdrop() {")
+        end = source.index("  void ConfigureSiteStylePage(", start)
+        fixture = r"""
+#include <cassert>
+#include <memory>
+#include "platforms/desktop/prototype/appearance.h"
+namespace appearance = aven::desktop::appearance;
+namespace ui { constexpr int kColorWindowBackground = 17; }
+namespace views {
+std::unique_ptr<int> CreateRoundedRectBackground(int color, int radius, int inset) {
+  assert(color == ui::kColorWindowBackground && radius == appearance::kPageCornerRadius && inset == 1);
+  return std::make_unique<int>(color);
+}
+}
+struct SiteStylePage {
+  bool clear = false;
+  bool transparent() const { return clear; }
+  static auto FromWebContents(SiteStylePage* p) { return p; }
+};
+struct PaneView {
+  std::unique_ptr<int> fill;
+  SiteStylePage style;
+  int changes = 0;
+  auto web_contents() { return &style; }
+  auto background() { return fill.get(); }
+  void SetBackground(std::unique_ptr<int> b) { ++changes; fill = std::move(b); }
+};
+struct Window {
+  bool board_ = false;
+  struct Pane { PaneView* web; };
+  PaneView first, second;
+  Pane panes_[3] = {{&first}, {&second}, {nullptr}};
+  ACTUAL
+};
+int main() {
+  Window w;
+  w.RefreshSiteStyleBackdrop();
+  assert(!w.first.changes && !w.second.changes);
+  w.board_ = true;
+  w.RefreshSiteStyleBackdrop();
+  assert(w.first.fill && w.second.fill);
+  w.first.style.clear = true;
+  w.RefreshSiteStyleBackdrop();
+  w.RefreshSiteStyleBackdrop();
+  assert(!w.first.fill && w.second.fill && w.first.changes == 2 && w.second.changes == 1);
+  w.first.style.clear = false;
+  w.second.style.clear = true;
+  w.RefreshSiteStyleBackdrop();
+  assert(w.first.fill && !w.second.fill);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("ACTUAL", source[start:end]))

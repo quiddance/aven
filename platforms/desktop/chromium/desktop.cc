@@ -2512,6 +2512,10 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_visit_splits");
     visit_space_style_ = Symbol<&aven_core_workspace_visit_space_style>(
         library, "aven_core_workspace_visit_space_style");
+#if BUILDFLAG(IS_LINUX)
+    resolve_gradient_ = Symbol<&aven_core_space_gradient_resolve>(
+        library, "aven_core_space_gradient_resolve");
+#endif
     edit_space_ = Symbol<&aven_core_workspace_edit_space>(
         library, "aven_core_workspace_edit_space");
     resolve_shortcut_ =
@@ -4048,8 +4052,8 @@ class Desktop::SwiftWorkspace {
           workspace_, id.c_str(), &style,
           [](void* context, const char* name, const char* symbol,
              const char* tint, int32_t appearance, double opacity, double grain,
-             double effective_opacity, double, int32_t count, double hue,
-             double spread, double saturation, double second_hue,
+             double effective_opacity, double effective_grain, int32_t count,
+             double hue, double spread, double saturation, double second_hue,
              double third_hue) {
             auto& draft = static_cast<std::optional<SpaceEditorDraft>*>(context)
                               ->emplace();
@@ -4064,6 +4068,7 @@ class Desktop::SwiftWorkspace {
               value.dark = appearance == AVEN_SPACE_DARK;
             value.tint = tint;
             value.opacity = effective_opacity;
+            value.effective_grain = effective_grain;
             if (count == 2 || count == 3) {
               draft.gradient_spread = spread;
               value.gradient = SpaceBackdropStyle::Gradient{
@@ -4079,6 +4084,12 @@ class Desktop::SwiftWorkspace {
   bool SupportsSpaceEditing() const {
     return visit_space_style_ && edit_space_;
   }
+
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver GetSpaceGradientResolver() const {
+    return resolve_gradient_;
+  }
+#endif
 
   std::u16string EditSpace(const SpaceEditorDraft& draft,
                            std::u16string_view current_name) const {
@@ -5974,6 +5985,9 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
   decltype(&aven_core_workspace_visit_space_style) visit_space_style_ = nullptr;
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver resolve_gradient_ = nullptr;
+#endif
   decltype(&aven_core_workspace_edit_space) edit_space_ = nullptr;
   decltype(&aven_core_workspace_resolve_navigation_shortcut) resolve_shortcut_ =
       nullptr;
@@ -14288,6 +14302,13 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
   else if (request->initiator && request->initiator->CanFocusAfterSpaceSwitch())
     request->initiator->FocusRegularTabWhenActive(request->initiator->active());
 }
+
+#if BUILDFLAG(IS_LINUX)
+SpaceGradientResolver Desktop::GetSpaceGradientResolver() const {
+  return swift_workspace_ ? swift_workspace_->GetSpaceGradientResolver()
+                          : nullptr;
+}
+#endif
 
 std::optional<SpaceEditorDraft> Desktop::GetActiveSpaceEdit() const {
   if ((IsRegularChild() && !SupportsMultipleRegularWindows()) ||

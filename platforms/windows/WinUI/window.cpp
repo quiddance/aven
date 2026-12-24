@@ -8590,7 +8590,7 @@ const SidebarSelectionApi sidebar_selection_api = {
 };
 
 const SpacesManagerApi spaces_manager_api = {
-    2,
+    kSpacesManagerVersion,
     sizeof(SpacesManagerApi),
     [](HWND owner,
        void* context,
@@ -8833,7 +8833,7 @@ extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
   aven::EndPrompt(token, approved);
 }
 
-extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
+extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi11() {
   return &aven::api;
 }
 
@@ -9251,7 +9251,7 @@ AvenGetSpaceEditorAutosave1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularSpaceEditorApi*
-AvenGetPinnedRegularSpaceEditor1() {
+AvenGetPinnedRegularSpaceEditor2() {
   static const aven::PinnedRegularSpaceEditorApi api{
       [](HWND owner, void* context, const aven::SpaceStyleDisplay& style) {
         try {
@@ -9340,7 +9340,7 @@ AvenGetPinnedGlanceUiApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedGlanceRegularFactoryApi*
-AvenGetPinnedGlanceRegularFactoryApi1() {
+AvenGetPinnedGlanceRegularFactoryApi2() {
   return &aven::pinned_glance_regular_factory_api;
 }
 
@@ -9375,7 +9375,7 @@ AvenGetRecentTabsApi() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularWindowUiApi*
-AvenGetPinnedRegularWindowUiApi1() {
+AvenGetPinnedRegularWindowUiApi2() {
   return &aven::pinned_regular_window_ui_api;
 }
 
@@ -9385,7 +9385,7 @@ AvenGetPinnedSplitResizeApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::TabWindowDragApi*
-AvenGetPinnedTabWindowDragApi1() {
+AvenGetPinnedTabWindowDragApi3() {
   return &aven::tab_window_drag_api;
 }
 
@@ -10026,7 +10026,7 @@ AvenGetPinnedRegularChildControls1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularChildAppearanceApi*
-AvenGetPinnedRegularChildAppearance1() {
+AvenGetPinnedRegularChildAppearance2() {
   return &aven::pinned_regular_child_appearance_api;
 }
 
@@ -10098,7 +10098,7 @@ AvenGetSidebarSelectionApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::SpacesManagerApi*
-AvenGetSpacesManagerApi2() {
+AvenGetSpacesManagerApi3() {
   return &aven::spaces_manager_api;
 }
 
@@ -10113,7 +10113,7 @@ AvenGetDebuggingSettings1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedTrafficControlApi*
-AvenGetPinnedTrafficControlApi1() {
+AvenGetPinnedTrafficControlApi2() {
   return &aven::pinned_traffic_control_api;
 }
 
@@ -10123,7 +10123,7 @@ AvenGetPinnedLinkHoverApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedSettingsShortcutIconApi*
-AvenGetPinnedSettingsShortcutIconApi1() {
+AvenGetPinnedSettingsShortcutIconApi3() {
   return &aven::pinned_settings_shortcut_icon_api;
 }
 
@@ -10133,12 +10133,12 @@ AvenGetPinnedSettingsProfilesApi1() {
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedSettingsLinksApi*
-AvenGetPinnedSettingsLinksApi1() {
+AvenGetPinnedSettingsLinksApi3() {
   return &aven::pinned_settings_links_api;
 }
 
 extern "C" __declspec(dllexport) const aven::ApplicationQuitUiApi*
-AvenGetApplicationQuitUiApi1() {
+AvenGetApplicationQuitUiApi2() {
   return &aven::application_quit_ui_api;
 }
 

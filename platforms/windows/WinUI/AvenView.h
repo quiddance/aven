@@ -623,6 +623,7 @@ class AvenView {
                     space_picker_.SettleMotion();
                   if (!life.expired() &&
                       !sidebar_motion_settings_.AnimationsEnabled()) {
+                    background_.SettleMotion();
                     PreviewDrawer(0);
                     library_.CancelReturn();
                   }
@@ -3064,7 +3065,9 @@ class AvenView {
   }
 
   bool SetSpaceBackdrop(const SpaceStyleDisplay& style) {
-    return background_.SetSpaceStyle(style);
+    if (style.id && library_.PreviewingSpace(style.id))
+      return false;
+    return background_.SetSpaceStyle(style, /*animate=*/true);
   }
 
   bool EnableSpaceEditorAutosave() {

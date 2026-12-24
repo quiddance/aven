@@ -91,11 +91,11 @@ struct PinnedSettingsShortcutIconApi {
   bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
   bool (*bind_integrations)(HWND, void*, IntegrationQuery);
 };
-inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 2;
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 3;
 using GetPinnedSettingsShortcutIconApi =
     const PinnedSettingsShortcutIconApi* (*)();
 inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =
-    "AvenGetPinnedSettingsShortcutIconApi1";
+    "AvenGetPinnedSettingsShortcutIconApi3";
 
 }  // namespace aven
 #endif

@@ -22,6 +22,9 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
+#if BUILDFLAG(IS_LINUX)
+#include "aven_desktop/aven_core_bridge.h"
+#endif
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/private_split_model.h"
 #include "aven_desktop/application_quit.h"
@@ -65,6 +68,7 @@ enum class PinnedCreateKind : uint32_t;
 #if BUILDFLAG(IS_LINUX)
 class LinuxVault;
 class LinuxVaultEvents;
+using SpaceGradientResolver = decltype(&aven_core_space_gradient_resolve);
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -303,6 +307,7 @@ struct SpaceBackdropStyle {
   std::string tint;
   double opacity;
   std::optional<Gradient> gradient;
+  double effective_grain = 0;
 };
 
 struct SpaceEditorDraft {
@@ -724,6 +729,9 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<gfx::Size> GetPrimaryWindowSize() const;
   void SavePrimaryWindowSize(const gfx::Size& size);
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
+#if BUILDFLAG(IS_LINUX)
+  SpaceGradientResolver GetSpaceGradientResolver() const;
+#endif
   std::optional<SpaceEditorDraft> GetActiveSpaceEdit() const;
   std::u16string SaveActiveSpaceEdit(const SpaceEditorDraft& draft);
   struct SpacesManagerSnapshot {

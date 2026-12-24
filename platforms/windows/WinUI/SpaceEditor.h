@@ -15,6 +15,7 @@
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Windows.System.h>
 
@@ -22,6 +23,7 @@
 #include "CommandScrim.h"
 #include "IconPicker.h"
 #include "../../desktop/chromium/prepared_close.h"
+#include "../../desktop/prototype/aven_core_bridge.h"
 
 namespace aven::winui {
 
@@ -129,7 +131,8 @@ class SpaceEditor {
     auto tick = timer.Tick(
         auto_revoke,
         [this, lifetime = std::weak_ptr<int>(timer_lifetime_)](auto&&, auto&&) {
-          if (lifetime.expired() || !open_ || !dirty_ || composing_)
+          if (lifetime.expired() || !open_ || !dirty_ || composing_ || drag_ ||
+              quit_key_)
             return;
           const auto remaining = save_at_ - std::chrono::steady_clock::now();
           if (remaining > std::chrono::steady_clock::duration::zero()) {
@@ -176,7 +179,8 @@ class SpaceEditor {
     sidebar_ = sidebar;
     left_ = left;
     panel_.Width(std::min(354.0, std::max(0.0, width_ - 24)));
-    scroll_.MaxHeight(std::max(60.0, height_ - 153));
+    scroll_.MaxHeight(std::max(60.0, height_ - 122));
+    SizeWheel();
     Place();
   }
 
@@ -187,7 +191,12 @@ class SpaceEditor {
     panel_.Background(Brush(surface));
     if (high_contrast_ != high_contrast) {
       high_contrast_ = high_contrast;
+      if (open_ && theme_.Visibility() == Visibility::Visible)
+        EnsureWheelImage();
+      DrawWave();
       UpdateSwatches();
+    } else if (open_) {
+      sample_background_.PreviewSample(draft_.Display());
     }
   }
 
@@ -202,8 +211,12 @@ class SpaceEditor {
     if (retrying && saved_->id != draft_.id)
       return;
     anchor_ = make_weak(anchor);
-    if (!retrying)
+    if (!retrying) {
       draft_ = *saved_;
+      last_gradient_ =
+          draft_.values.gradient_count > 1 ? CurrentWheel() : WheelColor{};
+    }
+    ShowChannels(false);
     updating_ = true;
     name_.Text(draft_.name);
     icon_picker_->Set(draft_.symbol);
@@ -294,6 +307,7 @@ class SpaceEditor {
         return false;
       quit_key_ = key;
       StopSectionMotion();
+      StopDrag();
       StopTimer();
       quit_overlay_visible_ = overlay_.Visibility();
       quit_popup_visible_ = popup_ && popup_.IsOpen();
@@ -373,6 +387,7 @@ class SpaceEditor {
     if (quit_key_)
       return false;
     StopTimer();
+    StopDrag();
     if (autosave() && !Flush())
       return false;
     Hide(restore_focus);
@@ -385,17 +400,20 @@ class SpaceEditor {
     if (!autosave() || !open_)
       return;
     StopTimer();
+    StopDrag();
     Flush();
     Hide(false);
   }
 
  private:
   friend class SpacesManager;
+  friend struct SidebarSpacesTest;
   void Hide(bool restore_focus, bool notify = true) {
     if (!open_)
       return;
     open_ = false;
     StopSectionMotion();
+    StopDrag();
     open_lifetime_.reset();
     popup_opened_.revoke();
     composing_ = false;
@@ -529,7 +547,8 @@ class SpaceEditor {
   static Slider Range(const wchar_t* title, double min, double max) {
     Slider range;
     Name(range, title);
-    range.Header(box_value(title));
+    range.MinHeight(0);
+    range.Height(28);
     range.Minimum(min);
     range.Maximum(max);
     range.StepFrequency(1);
@@ -671,13 +690,22 @@ class SpaceEditor {
   }
 
   void BuildTheme() {
+    const auto life = std::weak_ptr<int>(timer_lifetime_);
     theme_.Spacing(8);
     auto appearance = Tiles(3, 3);
+    appearance.Width(180);
+    appearance.HorizontalAlignment(HorizontalAlignment::Left);
+    appearance.Background(style_.row_hover());
+    appearance.CornerRadius(Radius(8));
     constexpr std::array labels{L"Auto", L"Light", L"Dark"};
     for (size_t index = 0; index < labels.size(); ++index) {
       auto button = Choice(labels[index]);
+      button.MinHeight(0);
+      button.Height(27);
       button.Content(box_value(labels[index]));
-      button.Click([this, index](auto&&, auto&&) {
+      button.Click([this, life, index](auto&&, auto&&) {
+        if (life.expired() || !open_ || quit_key_)
+          return;
         draft_.values.appearance = static_cast<SpaceAppearance>(index);
         Refresh();
         PreviewTheme();
@@ -685,39 +713,106 @@ class SpaceEditor {
       Tile(appearance, button, index, 3);
       appearance_buttons_[index] = button;
     }
-    theme_.Children().Append(appearance);
+    Grid modes;
+    modes.Children().Append(appearance);
+    theme_.Children().Append(modes);
 
-    sample_.Height(58);
-    sample_.CornerRadius(Radius(10));
-    sample_.BorderBrush(style_.divider());
-    sample_.BorderThickness({1, 1, 1, 1});
-    theme_.Children().Append(sample_);
-    theme_.Children().Append(Label(L"Solid Colors"));
-    auto tints = Tiles(static_cast<int>(kTints.size()), 7);
+    BuildWheel();
+    theme_.Children().Append(Label(L"Solid Colors", 12));
+    constexpr int tint_columns = static_cast<int>(kTints.size()) + 1;
+    auto tints = Tiles(tint_columns, tint_columns);
+    tints.ColumnSpacing(0);
     for (size_t index = 0; index < kTints.size(); ++index) {
       auto button = Choice(kTints[index].name);
-      button.Click([this, index](auto&&, auto&&) {
+      button.Padding({});
+      button.MinHeight(0);
+      button.Height(24);
+      button.Click([this, life, index](auto&&, auto&&) {
+        if (life.expired() || !open_ || quit_key_)
+          return;
         draft_.tint = kTints[index].value;
         draft_.values.gradient_count = 0;
         Refresh(true);
         PreviewTheme();
       });
-      Tile(tints, button, index, 7);
+      Tile(tints, button, index, tint_columns);
       tint_buttons_[index] = button;
     }
+    auto custom = Choice(L"Choose Custom Color");
+    custom.Padding({});
+    custom.MinHeight(0);
+    custom.Height(24);
+    custom.Content(NamedGlyph(L"paintpalette", 15));
+    custom_color_ = custom;
+    // A nested color flyout in a desktop popup can lose its XAML root.
+    // Keep channel editing in the same focus and scroll scope as the wheel.
+    custom.Click([this, life](auto&&, auto&&) {
+      if (life.expired() || !open_ || quit_key_)
+        return;
+      ShowChannels(channels_.Visibility() != Visibility::Visible);
+    });
+    Tile(tints, custom, kTints.size(), tint_columns);
     theme_.Children().Append(tints);
-    tint_ = Field(L"Custom Solid Color");
+    channels_.Padding({10, 6, 10, 6});
+    channels_.Background(style_.row_hover());
+    channels_.CornerRadius(Radius(10));
+    constexpr std::array channel_names{L"Red", L"Green", L"Blue"};
+    for (size_t i = 0; i < channel_names.size(); ++i) {
+      Grid line;
+      line.ColumnSpacing(8);
+      for (int width : {45, 0, 30}) {
+        ColumnDefinition column;
+        if (width)
+          column.Width({double(width), GridUnitType::Pixel});
+        line.ColumnDefinitions().Append(column);
+      }
+      auto name = Label(channel_names[i], 12);
+      name.VerticalAlignment(VerticalAlignment::Center);
+      line.Children().Append(name);
+      const auto label = hstring(channel_names[i]) + L" channel";
+      auto slider = Range(label.c_str(), 0, 255);
+      Grid::SetColumn(slider, 1);
+      rgb_[i] = slider;
+      line.Children().Append(slider);
+      auto value = Label(L"", 12);
+      value.VerticalAlignment(VerticalAlignment::Center);
+      value.HorizontalAlignment(HorizontalAlignment::Right);
+      Grid::SetColumn(value, 2);
+      line.Children().Append(value);
+      channel_values_[i] = value;
+      slider.ValueChanged([this, life](auto&&, auto&&) {
+        if (life.expired() || updating_ || !open_ || quit_key_)
+          return;
+        SetSolid({255, static_cast<uint8_t>(rgb_[0].Value()),
+                  static_cast<uint8_t>(rgb_[1].Value()),
+                  static_cast<uint8_t>(rgb_[2].Value())});
+        Refresh(true);
+        PreviewTheme();
+      });
+      channels_.Children().Append(line);
+    }
+    theme_.Children().Append(channels_);
+    ShowChannels(false);
+    tint_ = TextBox();
+    Name(tint_, L"Custom Solid Color");
+    tint_.MinWidth(0);
+    tint_.MinHeight(0);
+    tint_.Width(109);
+    tint_.Height(28);
+    tint_.FontSize(13);
+    tint_.Padding({7, 2, 7, 2});
     WatchComposition(tint_);
     tint_.PlaceholderText(L"#RRGGBB");
-    tint_.TextChanged([this](auto&&, auto&&) {
-      if (!open_ || updating_ || composing_)
+    tint_.TextChanged([this, life](auto&&, auto&&) {
+      if (life.expired() || !open_ || updating_ || composing_ || quit_key_)
         return;
       if (CollectTint())
         PreviewTheme();
       else if (autosave())
         UpdateAutosaveError();
     });
-    theme_.Children().Append(tint_);
+    tint_.HorizontalAlignment(HorizontalAlignment::Right);
+    modes.Children().Append(tint_);
 
     theme_.Children().Append(Label(L"Gradients"));
     auto gradients = Tiles(static_cast<int>(kGradients.size()), 8);
@@ -727,10 +822,10 @@ class SpaceEditor {
       Automation::AutomationProperties::SetHelpText(
           button,
           preset.count == 2 ? L"Two-color gradient" : L"Three-color gradient");
-      button.Click([this, preset](auto&&, auto&&) {
-        SetGradient(preset.hue, 1.0 / 3, 0.70, preset.count);
-        Refresh(true);
-        PreviewTheme();
+      button.Click([this, life, preset](auto&&, auto&&) {
+        if (life.expired() || !open_ || quit_key_)
+          return;
+        SelectGradient({preset.hue, .70, .98, 1.0 / 3, preset.count});
       });
       Tile(gradients, button, index, 8);
       gradient_buttons_[index] = button;
@@ -738,43 +833,94 @@ class SpaceEditor {
     theme_.Children().Append(gradients);
     StackPanel colors;
     colors.Orientation(Orientation::Horizontal);
-    colors.Spacing(8);
+    colors.Spacing(2);
     remove_color_ = Choice(L"Remove Color");
     remove_color_.Width(32);
     remove_color_.Content(box_value(L"−"));
-    remove_color_.Click([this](auto&&, auto&&) { ChangeColorCount(-1); });
+    remove_color_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && open_ && !quit_key_)
+        ChangeColorCount(-1);
+    });
     add_color_ = Choice(L"Add Color");
     add_color_.Width(32);
     add_color_.Content(box_value(L"+"));
-    add_color_.Click([this](auto&&, auto&&) { ChangeColorCount(1); });
+    add_color_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && open_ && !quit_key_)
+        ChangeColorCount(1);
+    });
     colors.Children().Append(remove_color_);
     colors.Children().Append(add_color_);
-    theme_.Children().Append(colors);
-    hue_ = Range(L"Hue", 0, 359);
-    spread_ = Range(L"Color spread", 10, 36);
-    saturation_ = Range(L"Saturation", 0, 100);
-    auto change_gradient = [this](auto&&, auto&&) {
-      if (updating_)
-        return;
-      SetGradient(hue_.Value() / 360, spread_.Value() / 100,
-                  saturation_.Value() / 100, draft_.values.gradient_count);
-      RefreshSelections();
-      PreviewTheme();
-    };
-    hue_.ValueChanged(change_gradient);
-    spread_.ValueChanged(change_gradient);
-    saturation_.ValueChanged(change_gradient);
-    theme_.Children().Append(hue_);
-    theme_.Children().Append(spread_);
-    theme_.Children().Append(saturation_);
-    custom_opacity_.Content(box_value(L"Custom opacity"));
-    custom_opacity_.Checked([this](auto&&, auto&&) { ChangeOpacity(); });
-    custom_opacity_.Unchecked([this](auto&&, auto&&) { ChangeOpacity(); });
+    // Keep commands out of the wheel's entire pointer and focus area.
+    colors.HorizontalAlignment(HorizontalAlignment::Right);
+    Grid controls;
+    controls.Children().Append(gradient_);
+    controls.Children().Append(colors);
+    theme_.Children().Append(controls);
     opacity_ = Range(L"Background opacity", 0, 100);
-    opacity_.ValueChanged([this](auto&&, auto&&) { ChangeOpacity(); });
+    grain_ = Range(L"Grain", 0, 100);
+    auto add_slider = [&](const wchar_t* name, const Slider& slider,
+                          TextBlock& value, bool wave) {
+      Grid line;
+      line.ColumnSpacing(8);
+      for (int w : {54, 0, 40}) {
+        ColumnDefinition column;
+        if (w)
+          column.Width({double(w), GridUnitType::Pixel});
+        line.ColumnDefinitions().Append(column);
+      }
+      auto label = Label(name);
+      label.Foreground(style_.primary());
+      label.VerticalAlignment(VerticalAlignment::Center);
+      line.Children().Append(label);
+      value = Label(L"", 12);
+      value.VerticalAlignment(VerticalAlignment::Center);
+      value.HorizontalAlignment(HorizontalAlignment::Right);
+      Grid::SetColumn(value, 2);
+      line.Children().Append(value);
+      Grid::SetColumn(slider, 1);
+      line.Children().Append(slider);
+      if (wave) {
+        Grid::SetColumn(wave_, 1);
+        wave_.IsHitTestVisible(false);
+        const auto paint = [this, life](auto&&, auto&&) {
+          if (!life.expired())
+            DrawWave();
+        };
+        wave_.SizeChanged(paint);
+        line.Children().Append(wave_);
+        slider.GotFocus(paint);
+        slider.LostFocus(paint);
+      }
+      theme_.Children().Append(line);
+    };
+    custom_opacity_.Content(box_value(L"Custom opacity"));
+    custom_opacity_.Checked([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        ChangeOpacityOverride();
+    });
+    custom_opacity_.Unchecked([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        ChangeOpacityOverride();
+    });
     theme_.Children().Append(custom_opacity_);
-    theme_.Children().Append(opacity_);
+    add_slider(L"Opacity", opacity_, opacity_label_, true);
+    add_slider(L"Grain", grain_, grain_label_, false);
+    opacity_.ValueChanged([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        ChangeTexture(false);
+    });
+    grain_.ValueChanged([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        ChangeTexture(true);
+    });
     UpdateSwatches();
+  }
+
+  void ShowChannels(bool show) {
+    channels_.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+    Select(custom_color_, show, style_);
+    if (show)
+      rgb_[0].Focus(FocusState::Keyboard);
   }
 
   void StopSectionMotion() {
@@ -830,6 +976,10 @@ class SpaceEditor {
   }
 
   void SetSection(bool theme) {
+    if (drag_)
+      return;
+    if (theme)
+      EnsureWheelImage();
     const auto& incoming = theme ? theme_ : identity_;
     const bool switching =
         open_ && incoming.Visibility() == Visibility::Collapsed;
@@ -866,7 +1016,18 @@ class SpaceEditor {
       Select(appearance_buttons_[index],
              static_cast<size_t>(draft_.values.appearance) == index, style_);
     }
+    DrawHandles();
     const auto tint = ParseSpaceTint(draft_.tint);
+    const auto active = CurrentWheel();
+    const auto rgb = tint.value_or(
+        SpaceHue(active.hue, active.saturation, active.brightness));
+    const std::array values{rgb.R, rgb.G, rgb.B};
+    const bool prior = std::exchange(updating_, true);
+    for (size_t i = 0; i < values.size(); ++i) {
+      rgb_[i].Value(values[i]);
+      channel_values_[i].Text(to_hstring(int(values[i])));
+    }
+    updating_ = prior;
     for (size_t index = 0; index < kTints.size(); ++index) {
       const bool selected =
           draft_.values.gradient_count == 0 &&
@@ -883,15 +1044,7 @@ class SpaceEditor {
                  draft_.values.saturation == 0.70,
              style_);
     }
-    if (high_contrast_) {
-      sample_.Background(style_.row_hover());
-    } else if (draft_.values.gradient_count > 1) {
-      sample_.Background(GradientBrush(
-          draft_.values.hue, draft_.values.second_hue, draft_.values.third_hue,
-          draft_.values.saturation, draft_.values.gradient_count));
-    } else {
-      sample_.Background(tint ? Brush(*tint) : style_.row_hover());
-    }
+    sample_background_.PreviewSample(draft_.Display());
   }
 
   void Refresh(bool reset_tint = false) {
@@ -899,20 +1052,12 @@ class SpaceEditor {
     if (reset_tint || !autosave() || !InvalidTintInput())
       tint_.Text(draft_.tint);
     const int count = draft_.values.gradient_count;
-    remove_color_.IsEnabled(count > 1);
-    add_color_.IsEnabled(count < 3);
-    hue_.Visibility(count > 1 ? Visibility::Visible : Visibility::Collapsed);
-    saturation_.Visibility(hue_.Visibility());
-    spread_.Visibility(count == 3 ? Visibility::Visible
-                                  : Visibility::Collapsed);
-    if (count > 1) {
-      hue_.Value(draft_.values.hue * 360);
-      spread_.Value(draft_.values.spread * 100);
-      saturation_.Value(draft_.values.saturation * 100);
-    }
-    custom_opacity_.IsChecked(draft_.values.opacity >= 0);
+    remove_color_.IsEnabled(resolve_gradient_ && count > 1);
+    add_color_.IsEnabled(resolve_gradient_ && count < 3);
     opacity_.Value(draft_.values.effective_opacity * 100);
-    opacity_.IsEnabled(draft_.values.opacity >= 0);
+    grain_.Value(draft_.values.effective_grain * 100);
+    custom_opacity_.IsChecked(draft_.values.opacity >= 0);
+    UpdatePercentages();
     updating_ = false;
     RefreshIdentity();
     RefreshSelections();
@@ -938,53 +1083,507 @@ class SpaceEditor {
     return brush;
   }
 
-  void SetGradient(double hue, double spread, double saturation, int count) {
-    draft_.tint.clear();
-    draft_.values.gradient_count = count;
-    draft_.values.hue = hue;
-    draft_.values.spread = spread;
-    draft_.values.saturation = saturation;
-    draft_.values.second_hue =
-        WrapHue(hue + 0.5 - (count == 3 ? spread / 2 : 0));
-    draft_.values.third_hue = count == 3 ? WrapHue(hue + 0.5 + spread / 2) : 0;
+  struct WheelColor {
+    double hue = .61;
+    double saturation = .7;
+    double brightness = .98;
+    double spread = 1.0 / 3;
+    int count = 2;
+    double second = 0, third = 0;
+  };
+
+  // The browser owns this module. Do not search for or load a DLL from UI.
+  static decltype(&aven_core_space_gradient_resolve) GradientResolver() {
+    const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    return core ? reinterpret_cast<decltype(&aven_core_space_gradient_resolve)>(
+                      GetProcAddress(core, "aven_core_space_gradient_resolve"))
+                : nullptr;
   }
 
-  void ChangeColorCount(int change) {
-    auto& values = draft_.values;
-    if (values.gradient_count == 0) {
-      SetGradient(0.61, 1.0 / 3, 0.70, 2);
-    } else if (values.gradient_count + change == 1) {
-      const auto solid = SpaceHue(values.hue, values.saturation, 0.98);
-      constexpr wchar_t digits[] = L"0123456789ABCDEF";
-      draft_.tint = L"#";
-      for (const auto byte : {solid.R, solid.G, solid.B}) {
-        draft_.tint += digits[byte >> 4];
-        draft_.tint += digits[byte & 0x0f];
-      }
-      values.gradient_count = 0;
-    } else {
-      SetGradient(values.hue, values.spread, values.saturation,
-                  values.gradient_count + change);
-    }
+  bool ResolveWheel(WheelColor& color,
+                    int handle = -1,
+                    double hue = 0,
+                    double saturation = 0) const {
+    return resolve_gradient_ &&
+           resolve_gradient_(color.count, color.hue, color.spread,
+                             color.saturation, handle, hue, saturation,
+                             &color.hue, &color.second, &color.third,
+                             &color.spread, &color.saturation);
+  }
+
+  void ApplyGradient(const WheelColor& color) {
+    draft_.tint.clear();
+    last_gradient_ = color;
+    auto& v = draft_.values;
+    v.gradient_count = color.count;
+    v.hue = color.hue;
+    v.spread = color.spread;
+    v.saturation = color.saturation;
+    v.second_hue = color.second;
+    v.third_hue = color.third;
+  }
+
+  void SelectGradient(WheelColor color) {
+    if (!ResolveWheel(color))
+      return;
+    ApplyGradient(color);
     Refresh(true);
     PreviewTheme();
   }
 
-  void ChangeOpacity() {
-    if (updating_)
+  WheelColor CurrentWheel() const {
+    const auto& v = draft_.values;
+    if (v.gradient_count > 1)
+      return {v.hue, v.saturation, .98, v.spread, v.gradient_count};
+    const auto color = ParseSpaceTint(draft_.tint)
+                           .value_or(Windows::UI::Color{255, 119, 119, 119});
+    const double r = color.R, g = color.G, b = color.B;
+    const double high = std::max({r, g, b}), delta = high - std::min({r, g, b});
+    double hue = last_gradient_.hue;
+    if (delta > 0) {
+      const double sector = high == r   ? (g - b) / delta
+                            : high == g ? 2 + (b - r) / delta
+                                        : 4 + (r - g) / delta;
+      hue = WrapHue(sector / 6);
+    }
+    return {hue, high ? delta / high : 0, high / 255, last_gradient_.spread, 1};
+  }
+
+  void SetSolid(Windows::UI::Color solid) {
+    constexpr wchar_t digits[] = L"0123456789ABCDEF";
+    draft_.tint = L"#";
+    for (const auto byte : {solid.R, solid.G, solid.B}) {
+      draft_.tint += digits[byte >> 4];
+      draft_.tint += digits[byte & 15];
+    }
+    draft_.values.gradient_count = 0;
+  }
+
+  void ChangeColorCount(int change) {
+    auto wheel = CurrentWheel();
+    wheel.count += change;
+    wheel.brightness = .98;
+    if (!ResolveWheel(wheel))
       return;
-    const auto checked = custom_opacity_.IsChecked();
-    const bool custom = checked && checked.Value();
-    opacity_.IsEnabled(custom);
-    draft_.values.opacity = custom ? opacity_.Value() / 100 : -1;
-    const double inherited = pinned_owner_ && !received_inherited_opacity_
-                                 ? saved_->values.effective_opacity
-                                 : inherited_opacity_;
-    draft_.values.effective_opacity =
-        custom ? draft_.values.opacity : inherited;
+    if (wheel.count == 1)
+      SetSolid(SpaceHue(wheel.hue, wheel.saturation, wheel.brightness));
+    else
+      ApplyGradient(wheel);
+    Refresh(true);
     PreviewTheme();
   }
 
+  void MoveHandle(size_t index, double hue, double saturation) {
+    auto v = CurrentWheel();
+    if (!ResolveWheel(v, static_cast<int>(index), hue, saturation))
+      return;
+    if (v.count == 1) {
+      last_gradient_ = {v.hue, v.saturation, .98, v.spread,
+                        last_gradient_.count};
+      SetSolid(SpaceHue(v.hue, v.saturation, v.brightness));
+    } else {
+      ApplyGradient(v);
+    }
+    // A move affects only the wheel, swatches, tint and preview. Avoid
+    // rebuilding the identity icons and drawing the wheel twice per sample.
+    if (tint_.Text() != draft_.tint) {
+      const bool previous = std::exchange(updating_, true);
+      tint_.Text(draft_.tint);
+      updating_ = previous;
+    }
+    PreviewTheme();
+  }
+
+  static constexpr double kTurn = 6.283185307179586;
+  double RadiusForWheel() const { return wheel_size_ / 2 - 19; }
+  double InnerRadius() const { return RadiusForWheel() * 25 / 59; }
+  double HandleHue(size_t index) const {
+    return index == 0   ? CurrentWheel().hue
+           : index == 1 ? draft_.values.second_hue
+                        : draft_.values.third_hue;
+  }
+
+  void StopDrag() {
+    const bool captured = drag_.has_value();
+    drag_.reset();
+    if (captured)
+      wheel_input_.ReleasePointerCaptures();
+    if (mouse_timer_)
+      mouse_timer_.Stop();
+  }
+
+  void EndDrag() {
+    if (!drag_)
+      return;
+    StopDrag();
+    if (dirty_)
+      DraftChanged();
+  }
+
+  void DragColor(const Input::PointerRoutedEventArgs& event) {
+    if (!drag_ || drag_->pointer != event.Pointer().PointerId())
+      return;
+    const auto point = event.GetCurrentPoint(wheel_input_).Position();
+    MoveDrag(point.X, point.Y);
+    event.Handled(true);
+  }
+
+  void MoveDrag(double left, double top) {
+    // Releasing a stationary handle must not turn Default into explicit gray.
+    if (!drag_->moved) {
+      if (std::hypot(left - drag_->start_x, top - drag_->start_y) < 1)
+        return;
+      drag_->moved = true;
+    }
+    const double x = left + drag_->dx - wheel_size_ / 2;
+    const double y = top + drag_->dy - wheel_size_ / 2;
+    const double distance = std::hypot(x, y);
+    const double hue = distance < InnerRadius()
+                           ? HandleHue(drag_->index)
+                           : std::atan2(y, x) / kTurn + .25;
+    MoveHandle(
+        drag_->index, hue,
+        (RadiusForWheel() - distance) / (RadiusForWheel() - InnerRadius()));
+  }
+
+  // A captured mouse in a separate popup can deliver only press and
+  // release. Follow its physical displacement while the same capture is
+  // held. Touch and pen continue to use routed pointer coordinates.
+  void TrackMouse(double x, double y) {
+    POINT origin{};
+    const auto root = wheel_input_.XamlRoot();
+    if (!root || !GetCursorPos(&origin))
+      return;
+    if (!mouse_timer_) {
+      mouse_timer_ = wheel_input_.DispatcherQueue().CreateTimer();
+      mouse_timer_.Interval(std::chrono::milliseconds(16));
+      mouse_tick_ = mouse_timer_.Tick(
+          auto_revoke,
+          [this, life = std::weak_ptr<int>(timer_lifetime_)](auto&&, auto&&) {
+            if (!life.expired() && drag_ && drag_->mouse)
+              SampleMouse();
+          });
+    }
+    drag_->mouse = MouseTrack{origin, origin, x, y, root.RasterizationScale()};
+    mouse_timer_.Start();
+  }
+
+  void SampleMouse() {
+    bool captured = false;
+    if (const auto captures = wheel_input_.PointerCaptures()) {
+      for (const auto& pointer : captures)
+        captured |= pointer.PointerId() == drag_->pointer;
+    }
+    if (!captured || !open_ || !wheel_input_.IsLoaded()) {
+      EndDrag();
+      return;
+    }
+    auto& mouse = *drag_->mouse;
+    if (!(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                           : VK_LBUTTON) &
+          0x8000)) {
+      // Give a queued PointerReleased its final position first.
+      if (++mouse.released_ticks >= 2) {
+        EndDrag();
+      }
+      return;
+    }
+    mouse.released_ticks = 0;
+    POINT point{};
+    if (!GetCursorPos(&point) ||
+        (mouse.last.x == point.x && mouse.last.y == point.y))
+      return;
+    mouse.last = point;
+    MoveDrag(mouse.x + (point.x - mouse.origin.x) / mouse.scale,
+             mouse.y + (point.y - mouse.origin.y) / mouse.scale);
+  }
+
+  void EnsureWheelImage() {
+    if (ring_.Source() || high_contrast_)
+      return;
+    try {
+      DrawWheelImage();
+    } catch (const hresult_error&) {
+      // The handles, channel sliders and text field work without a ring.
+      ring_.Source(nullptr);
+    }
+  }
+
+  void DrawWheelImage() {
+    // Rasterize the two rings once. Only the handles and preview brushes
+    // move while dragging, with the same polar coordinates as SpaceGradient.
+    constexpr int size = 648;
+    Imaging::WriteableBitmap bitmap(size, size);
+    auto* out = bitmap.PixelBuffer().data();
+    for (int j = 0; j < size; ++j) {
+      for (int i = 0; i < size; ++i) {
+        const double x = (i + .5) / 2 - 162, y = (j + .5) / 2 - 162;
+        const double radius = std::hypot(x, y);
+        const double hue = WrapHue(std::atan2(y, x) / kTurn + .25);
+        const bool inner = radius < 100;
+        const double distance =
+            std::abs(radius - (inner ? 143.0 * 25 / 59 : 143.0));
+        const double alpha = inner
+                                 ? (std::fmod(hue * 54, 1.0) < .31 ? .24 : 0) *
+                                       std::clamp(.75 - distance, 0., 1.)
+                                 : .78 * std::clamp(1.35 - distance, 0., 1.);
+        const auto rgb = SpaceHue(hue, inner ? 0 : .8, inner ? .58 : .94);
+        *out++ = static_cast<uint8_t>(rgb.B * alpha);
+        *out++ = static_cast<uint8_t>(rgb.G * alpha);
+        *out++ = static_cast<uint8_t>(rgb.R * alpha);
+        *out++ = Byte(alpha);
+      }
+    }
+    ring_.Source(bitmap);
+  }
+
+  void BuildWheel() {
+    const auto life = std::weak_ptr<int>(timer_lifetime_);
+    ring_.Stretch(Stretch::Fill);
+    ring_.HorizontalAlignment(HorizontalAlignment::Center);
+    ring_.VerticalAlignment(VerticalAlignment::Center);
+    ring_.IsHitTestVisible(false);
+    wheel_.Children().Append(ring_);
+    wheel_.Children().Append(handles_);
+    for (size_t i = 0; i < dots_.size(); ++i) {
+      auto button = Choice(i == 0   ? L"Primary Color"
+                           : i == 1 ? L"Complementary Color"
+                                    : L"Bottom Color");
+      button.Width(32);
+      button.Padding({});
+      auto& dot = dots_[i];
+      dot.Width(i == 0 ? 27 : 17);
+      dot.Height(dot.Width());
+      dot.CornerRadius(Radius(15));
+      dot.BorderThickness({2, 2, 2, 2});
+      dot.BorderBrush(Brush({255, 255, 255, 255}));
+      button.Content(dot);
+      button.PreviewKeyDown(
+          [this, life, i](auto&&, const Input::KeyRoutedEventArgs& e) {
+            using Key = Windows::System::VirtualKey;
+            if (life.expired() || !open_ || composing_ || drag_ || quit_key_)
+              return;
+            auto hue = HandleHue(i), sat = CurrentWheel().saturation;
+            if (e.Key() == Key::Right || e.Key() == Key::Left)
+              hue += e.Key() == Key::Right ? 1. / 72 : -1. / 72;
+            else if (i == 0 && (e.Key() == Key::Up || e.Key() == Key::Down))
+              sat += e.Key() == Key::Up ? .05 : -.05;
+            else
+              return;
+            MoveHandle(i, hue, sat);
+            e.Handled(true);
+          });
+      handles_.Children().Append(button);
+      handles_buttons_[i] = button;
+    }
+    wheel_input_.Background(style_.clear());
+    wheel_input_.ManipulationMode(Input::ManipulationModes::None);
+    wheel_input_.PointerPressed(
+        [this, life](auto&&, const Input::PointerRoutedEventArgs& e) {
+          if (life.expired() || !open_ || composing_ || committing_ ||
+              quit_key_ || drag_)
+            return;
+          const auto current = e.GetCurrentPoint(wheel_input_);
+          if (!current.Properties().IsLeftButtonPressed())
+            return;
+          const auto p = current.Position();
+          for (size_t i = 0; i < dots_.size(); ++i) {
+            auto button = handles_buttons_[i];
+            if (button.Visibility() != Visibility::Visible ||
+                !button.IsTabStop())
+              continue;
+            const double dx = Canvas::GetLeft(button) + 16 - p.X;
+            const double dy = Canvas::GetTop(button) + 16 - p.Y;
+            if (std::hypot(dx, dy) <= 17 &&
+                wheel_input_.CapturePointer(e.Pointer())) {
+              drag_ = Drag{
+                  i, e.Pointer().PointerId(), dx, dy, p.X, p.Y, std::nullopt};
+              StopTimer();
+              if (e.Pointer().PointerDeviceType() ==
+                  Microsoft::UI::Input::PointerDeviceType::Mouse)
+                TrackMouse(p.X, p.Y);
+              e.Handled(true);
+              break;
+            }
+          }
+        });
+    // Observe the captured stream even when a popup or scroll presenter
+    // already handled a routed move. End only the pointer that started it.
+    wheel_input_.AddHandler(
+        UIElement::PointerMovedEvent(),
+        box_value(Input::PointerEventHandler(
+            [this, life](auto&&, const Input::PointerRoutedEventArgs& e) {
+              if (life.expired())
+                return;
+              if (drag_ && drag_->mouse &&
+                  drag_->pointer == e.Pointer().PointerId())
+                e.Handled(true);
+              else
+                DragColor(e);
+            })),
+        true);
+    for (auto event :
+         {UIElement::PointerReleasedEvent(), UIElement::PointerCanceledEvent(),
+          UIElement::PointerCaptureLostEvent()}) {
+      const bool release = event == UIElement::PointerReleasedEvent();
+      wheel_input_.AddHandler(
+          event,
+          box_value(Input::PointerEventHandler(
+              [this, life, release](auto&&,
+                                    const Input::PointerRoutedEventArgs& e) {
+                if (life.expired() || !drag_ ||
+                    drag_->pointer != e.Pointer().PointerId())
+                  return;
+                if (release)
+                  DragColor(e);
+                EndDrag();
+              })),
+          true);
+    }
+    wheel_.Children().Append(wheel_input_);
+    gradient_ = Choice(L"Gradient");
+    gradient_.Content(box_value(L"Gradient"));
+    gradient_.HorizontalAlignment(HorizontalAlignment::Left);
+    gradient_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && open_ && !quit_key_)
+        SelectGradient(last_gradient_);
+    });
+    wheel_.CornerRadius(Radius(12));
+    wheel_.Background(style_.row_hover());
+    wheel_.HorizontalAlignment(HorizontalAlignment::Center);
+    sample_.Opacity(.42);
+    sample_.IsHitTestVisible(false);
+    sample_background_.Attach(sample_);
+    wheel_.Children().InsertAt(0, sample_);
+    theme_.Children().Append(wheel_);
+    SizeWheel();
+  }
+
+  void SizeWheel() {
+    const double width = std::isfinite(panel_.Width()) ? panel_.Width() : 354.;
+    wheel_size_ = std::clamp(std::min(width - 30, height_ - 317), 204., 324.);
+    wheel_.Width(wheel_size_);
+    wheel_.Height(wheel_size_);
+    // The raster has a 143-unit radius in a 324-unit square. Scale only the
+    // artwork so both rings keep the fixed 19 DIP handle clearance.
+    const double image_size = RadiusForWheel() * 324 / 143;
+    ring_.Width(image_size);
+    ring_.Height(image_size);
+    DrawHandles();
+  }
+
+  void DrawHandles() {
+    const auto color = CurrentWheel();
+    ring_.Opacity(high_contrast_ ? 0 : color.count > 1 ? .83 : .54);
+    gradient_.IsEnabled(resolve_gradient_ != nullptr);
+    Select(gradient_, color.count > 1, style_);
+    for (size_t i = 0; i < dots_.size(); ++i) {
+      auto button = handles_buttons_[i];
+      button.Visibility(int(i) < color.count ? Visibility::Visible
+                                             : Visibility::Collapsed);
+      button.IsTabStop(resolve_gradient_ && (i == 0 || color.count == 3));
+      const double hue = HandleHue(i);
+      const double a = hue * kTurn;
+      const double r = RadiusForWheel() -
+                       color.saturation * (RadiusForWheel() - InnerRadius());
+      Canvas::SetLeft(button, wheel_size_ / 2 + std::sin(a) * r - 16);
+      Canvas::SetTop(button, wheel_size_ / 2 - std::cos(a) * r - 16);
+      dots_[i].BorderBrush(high_contrast_ ? style_.primary()
+                                          : Brush({255, 255, 255, 255}));
+      dots_[i].Background(
+          Brush(SpaceHue(hue, color.saturation, color.brightness)));
+      Automation::AutomationProperties::SetHelpText(
+          button,
+          i == 0 ? L"Drag around for hue and inward for saturation. Use Left "
+                   L"and Right for hue, Up and Down for saturation."
+          : color.count == 2
+              ? L"Stays opposite the primary color."
+              : L"Drag around or use Left and Right to adjust color spacing.");
+      Automation::AutomationProperties::SetItemStatus(
+          button, to_hstring(int(std::round(hue * 360)) % 360) + L"°, " +
+                      Percent(color.saturation));
+    }
+  }
+
+  static hstring Percent(double v) {
+    return to_hstring(int(std::round(100 * v))) + L"%";
+  }
+
+  void ChangeOpacityOverride() {
+    if (updating_ || !open_ || quit_key_)
+      return;
+    const auto checked = custom_opacity_.IsChecked();
+    if (checked && checked.Value()) {
+      ChangeTexture(false);
+      return;
+    }
+    auto& v = draft_.values;
+    v.opacity = -1;
+    v.effective_opacity = pinned_owner_ && !received_inherited_opacity_
+                              ? saved_->values.effective_opacity
+                              : inherited_opacity_;
+    updating_ = true;
+    opacity_.Value(v.effective_opacity * 100);
+    updating_ = false;
+    UpdatePercentages();
+    PreviewTheme();
+  }
+
+  void ChangeTexture(bool grain) {
+    if (updating_ || !open_ || quit_key_)
+      return;
+    auto& v = draft_.values;
+    if (grain)
+      v.effective_grain = v.grain = grain_.Value() / 100;
+    else {
+      v.effective_opacity = v.opacity = opacity_.Value() / 100;
+      updating_ = true;
+      custom_opacity_.IsChecked(true);
+      updating_ = false;
+    }
+    UpdatePercentages();
+    PreviewTheme();
+  }
+
+  void UpdatePercentages() {
+    DrawWave();
+    opacity_label_.Text(Percent(draft_.values.effective_opacity));
+    grain_label_.Text(Percent(draft_.values.effective_grain));
+  }
+
+  void DrawWave() {
+    if (!opacity_)
+      return;
+    const bool native =
+        high_contrast_ || opacity_.FocusState() == FocusState::Keyboard;
+    opacity_.Opacity(native ? 1 : .02);
+    wave_.Visibility(native ? Visibility::Collapsed : Visibility::Visible);
+    if (native || wave_.ActualWidth() < 28)
+      return;
+    if (!wave_line_) {
+      wave_line_ = Shapes::Polyline();
+      wave_line_.Stroke(style_.secondary());
+      wave_line_.StrokeThickness(1.6);
+      wave_.Children().Append(wave_line_);
+      wave_thumb_.Width(8);
+      wave_thumb_.Height(18);
+      wave_thumb_.CornerRadius(Radius(4));
+      wave_thumb_.Background(style_.primary());
+      wave_.Children().Append(wave_thumb_);
+    }
+    const double w = wave_.ActualWidth() - 20;
+    const double y = wave_.ActualHeight() / 2;
+    const double v = opacity_.Value() / 100;
+    PointCollection points;
+    for (int i = 0; i <= 80; ++i) {
+      const double x = i / 80.;
+      points.Append(
+          {float(10 + x * w), float(y + std::sin(x * 5 * kTurn) * 6 * v)});
+    }
+    wave_line_.Points(points);
+    Canvas::SetLeft(wave_thumb_, 6 + v * w);
+    Canvas::SetTop(wave_thumb_, y - 9);
+  }
   void UpdateSwatches() {
     for (size_t index = 0; index < kTints.size(); ++index) {
       const auto color = ParseSpaceTint(kTints[index].value);
@@ -993,12 +1592,40 @@ class SpaceEditor {
     }
     for (size_t index = 0; index < kGradients.size(); ++index) {
       const auto preset = kGradients[index];
-      const double separation = preset.count == 3 ? 1.0 / 6 : 0;
-      gradient_buttons_[index].Content(Swatch(
-          preset.name,
-          GradientBrush(preset.hue, WrapHue(preset.hue + 0.5 - separation),
-                        WrapHue(preset.hue + 0.5 + separation), 0.70,
-                        preset.count)));
+      WheelColor color{preset.hue, .70, .98, 1.0 / 3, preset.count};
+      const bool available = ResolveWheel(color);
+      gradient_buttons_[index].IsEnabled(available);
+      if (!available) {
+        gradient_buttons_[index].Content(box_value(preset.name));
+        continue;
+      }
+      auto swatch = Swatch(preset.name,
+                           GradientBrush(color.hue, color.second, color.third,
+                                         color.saturation, color.count));
+      if (auto border = swatch.try_as<Border>()) {
+        border.Width(29);
+        border.Height(23);
+        border.CornerRadius(Radius(6));
+        StackPanel marker;
+        marker.Orientation(Orientation::Horizontal);
+        marker.Spacing(3);
+        marker.Padding({4, 3, 4, 3});
+        marker.Background(Brush({255, 0, 0, 0}, .32));
+        marker.CornerRadius(Radius(5));
+        marker.HorizontalAlignment(HorizontalAlignment::Center);
+        marker.VerticalAlignment(VerticalAlignment::Center);
+        for (int i = 0; i < preset.count; ++i) {
+          Border dot;
+          dot.Width(2);
+          dot.Height(2);
+          dot.CornerRadius(Radius(1));
+          dot.Background(Brush({255, 255, 255, 255}));
+          marker.Children().Append(dot);
+        }
+        border.Child(marker);
+      }
+      gradient_buttons_[index].Padding({});
+      gradient_buttons_[index].Content(swatch);
     }
     RefreshSelections();
   }
@@ -1011,9 +1638,9 @@ class SpaceEditor {
       return label;
     }
     Border sample;
-    sample.Width(21);
+    sample.Width(18);
     sample.Height(18);
-    sample.CornerRadius(Radius(5));
+    sample.CornerRadius(Radius(9));
     sample.BorderThickness({1, 1, 1, 1});
     sample.BorderBrush(style_.divider());
     sample.Background(brush);
@@ -1106,6 +1733,8 @@ class SpaceEditor {
       return false;
     draft_.tint = text;
     draft_.values.gradient_count = 0;
+    remove_color_.IsEnabled(false);
+    add_color_.IsEnabled(resolve_gradient_ != nullptr);
     return true;
   }
 
@@ -1168,7 +1797,7 @@ class SpaceEditor {
     if (!autosave() || !open_ || updating_ || committing_)
       return;
     dirty_ = true;
-    if (composing_)
+    if (composing_ || drag_)
       return;
     constexpr auto delay = std::chrono::milliseconds(160);
     save_timer_.Stop();
@@ -1204,6 +1833,14 @@ class SpaceEditor {
         opacity_.Value(draft_.values.effective_opacity * 100);
         updating_ = false;
       }
+      if (draft_.values.grain < 0) {
+        draft_.values.effective_grain = saved_->values.effective_grain;
+        updating_ = true;
+        grain_.Value(draft_.values.effective_grain * 100);
+        updating_ = false;
+      }
+      UpdatePercentages();
+      sample_background_.PreviewSample(draft_.Display());
       preview_(saved_->Display());
     }
     return true;
@@ -1251,7 +1888,9 @@ class SpaceEditor {
   CommandScrim scrim_;
   Popup popup_{nullptr};
   Grid overlay_;
-  Border inline_scrim_, panel_, icon_preview_, sample_;
+  Border inline_scrim_, panel_, icon_preview_;
+  Grid sample_;
+  BrowserBackground sample_background_;
   ScrollViewer scroll_;
   TranslateTransform section_offset_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard section_motion_{nullptr};
@@ -1265,8 +1904,39 @@ class SpaceEditor {
   std::array<Button, kGradients.size()> gradient_buttons_;
   std::array<Button, 3> appearance_buttons_;
   TextBox name_{nullptr}, tint_{nullptr};
-  Slider hue_{nullptr}, spread_{nullptr}, saturation_{nullptr},
-      opacity_{nullptr};
+  Slider opacity_{nullptr}, grain_{nullptr};
+  TextBlock opacity_label_, grain_label_;
+  Border wheel_input_, wave_thumb_;
+  StackPanel channels_;
+  Button custom_color_{nullptr};
+  std::array<Slider, 3> rgb_;
+  std::array<TextBlock, 3> channel_values_;
+  Grid wheel_;
+  Canvas handles_, wave_;
+  Shapes::Polyline wave_line_{nullptr};
+  Controls::Image ring_;
+  Button gradient_{nullptr};
+  std::array<Button, 3> handles_buttons_;
+  std::array<Border, 3> dots_;
+  struct MouseTrack {
+    POINT origin, last;
+    double x, y, scale;
+    int released_ticks = 0;
+  };
+  struct Drag {
+    size_t index;
+    uint32_t pointer;
+    double dx, dy, start_x, start_y;
+    std::optional<MouseTrack> mouse;
+    bool moved = false;
+  };
+  Microsoft::UI::Dispatching::DispatcherQueueTimer mouse_timer_{nullptr};
+  Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker mouse_tick_;
+  std::optional<Drag> drag_;
+  decltype(&aven_core_space_gradient_resolve) resolve_gradient_ =
+      GradientResolver();
+  WheelColor last_gradient_;
+  double wheel_size_ = 324;
   CheckBox custom_opacity_;
   weak_ref<Button> anchor_;
   HWND pinned_owner_ = nullptr;
