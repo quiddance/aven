@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -186,6 +187,7 @@
 #include "base/task/thread_pool.h"
 #include "net/base/mime_util.h"
 #include "ui/gfx/geometry/transform.h"
+#include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -1902,6 +1904,8 @@ class WindowsWindow final : public Desktop,
     regular_child_footer2_ = primary.regular_child_footer2_;
     bind_pinned_create_new_ = primary.bind_pinned_create_new_;
     update_download_openability_ = primary.update_download_openability_;
+    download_started_ = primary.download_started_;
+    recent_downloads_ = primary.recent_downloads_;
     bind_pinned_create_new2_ = primary.bind_pinned_create_new2_;
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
@@ -1948,6 +1952,8 @@ class WindowsWindow final : public Desktop,
     if (regular_child_footer2_) {
       pinned_downloads_.emplace(base::BindRepeating(
           &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+      pinned_downloads_->SetStartCallback(base::BindRepeating(
+          &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
       pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     }
     const auto callbacks = MakeCallbacks(regular_child_context_.get());
@@ -2104,6 +2110,8 @@ class WindowsWindow final : public Desktop,
     pinned_pretranslator_installed_ = root->pinned_pretranslator_installed_;
     pinned_downloads_.emplace(base::BindRepeating(
         &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+    pinned_downloads_->SetStartCallback(base::BindRepeating(
+        &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
     pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     const auto preferences = GetSidebarPreferences();
     const auto backdrop = GetActiveSpaceBackdrop();
@@ -2873,6 +2881,8 @@ class WindowsWindow final : public Desktop,
       // Keep the footer callback bound while the selected Space is locked.
       pinned_downloads_.emplace(base::BindRepeating(
           &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+      pinned_downloads_->SetStartCallback(base::BindRepeating(
+          &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
       pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     }
     const auto opened = [](void* self, HWND owner) {
@@ -3187,6 +3197,12 @@ class WindowsWindow final : public Desktop,
           reinterpret_cast<ConfigurePinnedSidebarPreferences>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kConfigurePinnedSidebarPreferencesSymbol));
+      recent_downloads_ = reinterpret_cast<UpdateRecentDownloads>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kUpdateRecentDownloadsSymbol));
+      download_started_ = reinterpret_cast<WindowDownloadStarted>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kWindowDownloadStartedSymbol));
       update_download_openability_ =
           reinterpret_cast<UpdateDownloadOpenability>(
               base::GetFunctionPointerFromNativeLibrary(
@@ -3664,8 +3680,7 @@ class WindowsWindow final : public Desktop,
                                      uint64_t token) {
         auto* window = CallbackWindow<Context>(self);
         if (window && window->CanActOnPinnedDownloads()) {
-          window->pinned_downloads_->Act(window->PinnedDownloadsProfile(),
-                                         action, token);
+          window->RecentDownloadAction(false, action, token);
         }
       };
     }
@@ -3710,6 +3725,43 @@ class WindowsWindow final : public Desktop,
     return changed;
   }
 
+  UpdateRecentDownloads recent_downloads_ = nullptr;
+  WindowDownloadStarted download_started_ = nullptr;
+  POINT download_click_{};
+  HWND download_click_window_ = nullptr;
+  base::TimeTicks download_click_time_;
+
+  void DownloadStarted(bool is_private, download::DownloadItem* item) {
+    const HWND owner = is_private ? private_key_.window : host_;
+    if (!download_started_ || !owner || GetForegroundWindow() != owner ||
+        !IsWindowVisible(owner) || IsIconic(owner) || !IsWindowEnabled(owner))
+      return;
+    // A profile can feed several footers. Resolve the live renderer instead
+    // of animating every window that happens to display the transfer.
+    auto* page = content::DownloadItemUtils::GetWebContents(item);
+    auto* view = page ? page->GetRenderWidgetHostView() : nullptr;
+    const HWND renderer =
+        view ? static_cast<content::RenderWidgetHostViewBase*>(view)
+                   ->AccessibilityGetAcceleratedWidget()
+             : nullptr;
+    RECT bounds{};
+    if (!renderer || !IsChild(owner, renderer) || !IsWindowVisible(renderer) ||
+        !GetWindowRect(renderer, &bounds) || IsRectEmpty(&bounds))
+      return;
+    POINT origin{std::midpoint(bounds.left, bounds.right),
+                 std::midpoint(bounds.top, bounds.bottom)};
+    if (item->HasUserGesture() && !download_click_time_.is_null() &&
+        base::TimeTicks::Now() - download_click_time_ < base::Seconds(1) &&
+        (renderer == download_click_window_ ||
+         IsChild(renderer, download_click_window_)) &&
+        PtInRect(&bounds, download_click_))
+      origin = download_click_;
+    download_click_time_ = {};
+    if (ScreenToClient(owner, &origin))
+      download_started_(owner, is_private ? private_key_.generation : 0,
+                        origin);
+  }
+
   UpdateDownloadOpenability update_download_openability_ = nullptr;
 
   void PublishPinnedDownloads() {
@@ -3736,10 +3788,12 @@ class WindowsWindow final : public Desktop,
             window.api_->downloads(rows, count, active, progress);
           }
         });
-    if (update_download_openability_) {
-      const auto tokens =
-          pinned_downloads_->OpenableTokens(PinnedDownloadsProfile());
-      update_download_openability_(host_, 0, tokens.data(), tokens.size());
+    if (recent_downloads_) {
+      pinned_downloads_->PublishRecent(PinnedDownloadsProfile(), host_, 0,
+                                       recent_downloads_);
+    } else if (update_download_openability_) {
+      // Older shells cannot bind a file check to this presentation.
+      update_download_openability_(host_, 0, nullptr, 0);
     }
   }
 
@@ -4294,6 +4348,13 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (message.message == WM_LBUTTONDOWN && message.hwnd &&
+        ((host_ && IsChild(host_, message.hwnd)) ||
+         (private_key_.window && IsChild(private_key_.window, message.hwnd)))) {
+      download_click_ = message.pt;
+      download_click_window_ = message.hwnd;
+      download_click_time_ = base::TimeTicks::Now();
+    }
     if (message.message == WM_KEYDOWN && host_ &&
         GetForegroundWindow() == host_ &&
         (message.hwnd == host_ || IsChild(host_, message.hwnd)) &&
@@ -23280,6 +23341,8 @@ class WindowsWindow final : public Desktop,
                             weak_factory_.GetWeakPtr(), private_key_),
         PinnedDownloads::Scope::kPrivate);
     auto* profile = private_session_->profile.get();
+    private_downloads_->SetStartCallback(base::BindRepeating(
+        &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), true));
     private_downloads_->SetProfile(profile);
     if (!private_downloads_->ready() || !SyncPrivateDownloads() ||
         !MarkPinnedPrivateDownloads(*profile)) {
@@ -23299,11 +23362,13 @@ class WindowsWindow final : public Desktop,
           private_tab_context_ ? &HandlePrivateDownloadAction<PrivateTabContext>
                                : &HandlePrivateDownloadAction<WindowsWindow>);
     });
-    if (synced && update_download_openability_ && private_session_) {
-      const auto tokens =
-          private_downloads_->OpenableTokens(private_session_->profile.get());
+    if (synced && recent_downloads_ && private_session_) {
+      private_downloads_->PublishRecent(
+          private_session_->profile.get(), private_key_.window,
+          private_key_.generation, recent_downloads_);
+    } else if (synced && update_download_openability_ && private_session_) {
       update_download_openability_(private_key_.window, private_key_.generation,
-                                   tokens.data(), tokens.size());
+                                   nullptr, 0);
     }
     return synced;
   }
@@ -23339,12 +23404,12 @@ class WindowsWindow final : public Desktop,
     sync_private_downloads_(private_key_, nullptr, 0, 0, -1, nullptr);
   }
 
-  void ActOnPrivateDownload(DownloadAction action, uint64_t transfer) {
+  bool CanActOnPrivateDownload() const {
     if (!private_downloads_ || !private_session_ || !private_page_ ||
         !private_page_->CanUsePrivateDownloads() ||
         !IsWindowEnabled(private_key_.window) ||
         IsIconic(private_key_.window)) {
-      return;
+      return false;
     }
     const HWND foreground = GetForegroundWindow();
     if (foreground != private_key_.window &&
@@ -23352,9 +23417,152 @@ class WindowsWindow final : public Desktop,
                         L"Microsoft.UI.Content.PopupWindowSiteBridge") ||
          GetWindow(foreground, GW_OWNER) != private_key_.window ||
          !IsWindowVisible(foreground) || !IsWindowEnabled(foreground))) {
+      return false;
+    }
+    return true;
+  }
+
+  void ActOnPrivateDownload(DownloadAction action, uint64_t transfer) {
+    if (CanActOnPrivateDownload())
+      RecentDownloadAction(true, action, transfer);
+  }
+
+  // The panel requests a checked stream on presentation and a second
+  // observation after decoding. Opening gets a fresh deny-delete handle.
+  void RecentDownloadAction(bool off_record,
+                            DownloadAction action,
+                            uint64_t token) {
+    auto& list = off_record ? *private_downloads_ : *pinned_downloads_;
+    auto* profile =
+        off_record ? private_session_->profile.get() : PinnedDownloadsProfile();
+    if (action != DownloadAction::kInspect &&
+        action != DownloadAction::kVerify && action != DownloadAction::kOpen) {
+      list.Act(profile, action, token);
       return;
     }
-    private_downloads_->Act(private_session_->profile.get(), action, transfer);
+    if (!recent_downloads_)
+      return;
+    using Event = RecentDownloads::Event;
+    const auto key = off_record ? private_key_ : PrivateWindowKey{host_, 0};
+    RecentDownloads request;
+    request.event = Event::kTicket;
+    request.token = token;
+    const auto weak = weak_factory_.GetWeakPtr();
+    const auto ticket = recent_downloads_(key.window, key.generation, &request);
+    if (!weak || !ticket)
+      return;
+    auto* item = list.Openable(profile, token);
+    if (!item) {
+      request.event = Event::kUnavailable;
+      request.ticket = ticket;
+      recent_downloads_(key.window, key.generation, &request);
+      return;
+    }
+    const auto path = item->GetTargetFilePath().AsUTF8Unsafe();
+    const auto name = item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe();
+    const auto started = item->GetStartTime().InSecondsFSinceUnixEpoch();
+    const auto guid = item->GetGuid();
+    const auto id = off_record ? std::string() : PinnedLibraryProfileID();
+    auto done = base::BindOnce(
+        [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,
+           DownloadAction action, uint64_t token, uint64_t ticket,
+           std::string profile_id, std::string path, std::string name,
+           std::string guid, double started,
+           DesktopDownloadIndex::LibraryFileResult file) {
+          if (!owner || !owner->recent_downloads_)
+            return;
+          const bool session = key.generation != 0;
+          if (session ? owner->private_key_ != key ||
+                            !owner->CanActOnPrivateDownload()
+                      : owner->host_ != key.window ||
+                            !owner->CanActOnPinnedDownloads() ||
+                            owner->PinnedLibraryProfileID() != profile_id)
+            return;
+          auto& list =
+              session ? *owner->private_downloads_ : *owner->pinned_downloads_;
+          auto* profile = session ? owner->private_session_->profile.get()
+                                  : owner->PinnedDownloadsProfile();
+          auto* item = list.Openable(profile, token);
+          if (session && file.stream) {
+            const auto& state = owner->private_media_;
+            if (!state || !state->tokens.contains(guid))
+              return;
+            const auto saved = state->identities.find(state->tokens.at(guid));
+            if (saved == state->identities.end() ||
+                saved->second != file.identity)
+              return;
+          }
+          RecentDownloads result;
+          result.token = token;
+          result.ticket = ticket;
+          if (!item || item->GetGuid() != guid ||
+              item->GetTargetFilePath().AsUTF8Unsafe() != path ||
+              item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe() !=
+                  name ||
+              item->GetStartTime().InSecondsFSinceUnixEpoch() != started ||
+              !file.stream || file.identity.empty() || file.renamed) {
+            result.event = file.unavailable || file.renamed
+                               ? Event::kMissing
+                               : Event::kUnavailable;
+          } else if (action == DownloadAction::kOpen) {
+            result.event = Event::kTicket;
+            result.identity = file.identity.c_str();
+            if (owner->recent_downloads_(key.window, key.generation, &result) ==
+                    ticket &&
+                owner)
+              list.Act(profile, action, token);
+            return;
+          } else {
+            result.event = action == DownloadAction::kInspect ? Event::kInspect
+                                                              : Event::kVerify;
+            result.identity = file.identity.c_str();
+            result.stream = file.stream.Get();
+          }
+          owner->recent_downloads_(key.window, key.generation, &result);
+        },
+        weak, key, action, token, ticket, id, path, name, guid, started);
+    if (!off_record) {
+      auto* index = PinnedLibraryDownloadIndex();
+      if (!index || !index->ready() || id.empty() || path.empty() ||
+          PinnedLibraryProfile(id) != profile) {
+        std::move(done).Run({});
+        return;
+      }
+      index->OpenLibraryFile(id, id + ":" + base::ToUpperASCII(guid), path,
+                             name, started, std::move(done),
+                             action != DownloadAction::kOpen);
+      return;
+    }
+    // The first private observation can fail transiently (e.g. a sharing
+    // violation). Re-observe only for an initial inspection or its one retry.
+    // Existing identities, definitive misses and in-flight work are skipped.
+    if (action == DownloadAction::kInspect && private_media_ &&
+        (!private_media_->tokens.contains(guid) ||
+         !private_media_->identities.contains(private_media_->tokens.at(guid))))
+      ObservePrivateMediaFiles();
+    if (!private_media_ || !private_media_->tokens.contains(guid)) {
+      std::move(done).Run({});
+      return;
+    }
+    const auto media_token = private_media_->tokens.at(guid);
+    const auto identity = private_media_->identities.find(media_token);
+    if (identity == private_media_->identities.end()) {
+      DesktopDownloadIndex::LibraryFileResult unavailable;
+      unavailable.unavailable =
+          private_media_->unavailable.contains(media_token);
+      std::move(done).Run(std::move(unavailable));
+      return;
+    }
+    const auto protected_id = EncryptedPrivateParentProfile();
+    auto vault = PrivateSpaceVault(protected_id);
+    auto access = BeginPrivateSpaceFileOperation(protected_id);
+    if (!protected_id.empty() && (!vault || !access)) {
+      std::move(done).Run({});
+      return;
+    }
+    DesktopDownloadIndex::OpenSessionLibraryFile(
+        path, identity->second, std::move(done), std::move(vault),
+        std::move(access));
   }
 
   const wchar_t* ResolvePinnedPrivateAddress(const wchar_t* input,

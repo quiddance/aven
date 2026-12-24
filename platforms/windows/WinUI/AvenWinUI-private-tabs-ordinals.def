@@ -132,3 +132,5 @@ EXPORTS
     AvenGetPinnedRegularSpaceEditor2 @146
     AvenGetPinnedSettingsLinksApi3 @147
     AvenGetPinnedFolderDropApi1 @148
+    AvenWindowDownloadStarted1 @150
+    AvenUpdateRecentDownloads1 @151

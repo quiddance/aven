@@ -3990,7 +3990,26 @@ struct SidebarSpacesTest {
       peek.SetLibraryAvailable(true);
       const DownloadDisplay transfer{
           17, L"fixture.bin", L"Downloading", 0.5, true, true, false, true};
+      peek.Update(std::span(&transfer, 1), 13, -1);
+      RecentDownloads activity;
+      activity.all_paused = true;
+      peek.Recent(activity);
+      Check(
+          !peek.progress_ring_.IsIndeterminate() &&
+              peek.controls_[0].status.Text() ==
+                  L"Downloading · 13 transfers" &&
+              peek.indicator_icon_.Glyph() == icons::FontGlyph(L"pause.fill") &&
+              Automation::AutomationProperties::GetName(peek.Control()) ==
+                  L"Downloads, 13 in progress" &&
+              Automation::AutomationProperties::GetItemStatus(peek.Control()) ==
+                  L"All paused, Progress unknown",
+          "Unknown all-paused activity must remain legible without spinning");
+      activity.all_paused = false;
+      peek.Recent(activity);
       peek.Update(std::span(&transfer, 1), 1, 0.5);
+      Check(Automation::AutomationProperties::GetItemStatus(peek.Control()) ==
+                L"50 percent",
+            "Downloads lost its accessible progress status");
       Check(!ToolTipService::GetToolTip(peek.Control()) &&
                 Automation::AutomationProperties::GetName(peek.Control()) ==
                     L"Downloads, 1 in progress",
@@ -4182,6 +4201,51 @@ struct SidebarSpacesTest {
                 std::abs(private_backdrop_bottom.Y -
                          geometry_host.ActualHeight()) < 0.01,
             "Private Downloads moved the footer or left a bottom-edge gap");
+      const DownloadDisplay completed{
+          21, L"recent.txt", L"Completed", 1, false, false, false, false};
+      peek.Update(std::span(&completed, 1), 0, -1);
+      const RecentDownload recent{21, 1000, "example.test", true, false};
+      RecentDownloads snapshot;
+      snapshot.rows = &recent;
+      snapshot.count = 1;
+      peek.Recent(snapshot);
+      const auto recent_button = peek.controls_[0].open;
+      RecentDownloads reply;
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.token = 21;
+      reply.ticket = peek.Recent(reply);
+      Check(reply.ticket && !recent_button.IsEnabled() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"recent.txt" &&
+                std::wstring_view(peek.controls_[0].status.Text())
+                    .ends_with(L"example.test"),
+            "Unchecked completion offered Open or lost the source");
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(recent_button.IsEnabled() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"Open recent.txt",
+            "Eligible completion did not expose Open");
+      reply.event = RecentDownloads::Event::kTicket;
+      reply.identity = "replacement";
+      Check(!peek.Recent(reply),
+            "A different file identity passed the Open check");
+      reply.event = RecentDownloads::Event::kMissing;
+      peek.Recent(reply);
+      Check(!recent_button.IsEnabled() && !recent_button.IsTabStop() &&
+                Automation::AutomationProperties::GetName(recent_button) ==
+                    L"recent.txt" &&
+                Automation::AutomationProperties::GetItemStatus(
+                    recent_button) == L"File missing",
+            "Missing file retained its Open action");
+      peek.Close();
+      peek.ShowHover();
+      reply.event = RecentDownloads::Event::kInspect;
+      reply.identity = "file-identity";
+      peek.Recent(reply);
+      Check(!recent_button.IsEnabled(),
+            "A retired observation enabled Open on a new presentation");
       peek.Close();
       PumpUntil(
           [&] {

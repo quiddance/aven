@@ -947,6 +947,7 @@ class Backend {
                      FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
       if (reader != INVALID_HANDLE_VALUE)
         leaf.reset(reader);
+      result.identity = file.identity;
       auto shared = std::make_shared<VerifiedDownloadStream::File>();
       shared->inspected = std::move(file);
       shared->private_access = std::move(private_access);

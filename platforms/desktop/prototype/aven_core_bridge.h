@@ -98,6 +98,16 @@ enum AvenCoreDownloadFlags {
   AVEN_DOWNLOAD_CAN_HIDE = 1u << 6,
 };
 
+// All admitted active transfers, including rows outside the hover list.
+// A negative result means empty or unknown progress. Age is a UTF-8 label
+// for Unix seconds, released with aven_core_dispose_string.
+double aven_core_downloads_activity(intptr_t count,
+                                    const int64_t* received,
+                                    const int64_t* totals,
+                                    const uint8_t* paused,
+                                    int32_t* all_paused);
+char* aven_core_download_age(double started, double now);
+
 // Session-only records. Use one handle on the native host's UI thread.
 AvenCoreDownloadsHandle aven_core_downloads_open(void);
 void aven_core_downloads_close(AvenCoreDownloadsHandle downloads);

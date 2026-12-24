@@ -628,8 +628,10 @@ class AvenView {
                     PreviewDrawer(0);
                     library_.CancelReturn();
                   }
-                  if (!life.expired())
+                  if (!life.expired()) {
+                    downloads_.MotionChanged();
                     StopSidebarMotion();
+                  }
                 });
               });
     Update(nullptr, 0, L"Search or Enter URL…", false, false, false, false);
@@ -2392,6 +2394,12 @@ class AvenView {
   void UpdateFind(int total, int active) {
     find_bar_.UpdateCount(total, active);
   }
+
+  uint64_t Recent(const RecentDownloads& update) {
+    return downloads_.Recent(update);
+  }
+
+  void DownloadStarted(POINT origin) { downloads_.DownloadStarted(origin); }
 
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     downloads_.SetOpenable(tokens);
