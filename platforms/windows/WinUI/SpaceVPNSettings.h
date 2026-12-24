@@ -1,14 +1,272 @@
 #ifndef AVEN_WINDOWS_SPACE_VPN_SETTINGS_H_
 #define AVEN_WINDOWS_SPACE_VPN_SETTINGS_H_
 
+#include <optional>
+
 #include "AvenPrompt.h"
 #include "IntegrationView.h"
 
 namespace aven::winui::integrations {
 
-// One snapshot per visit to Privacy. A dialog edits its own draft and only
-// submits it against the profile, Space and connection revision it opened on.
-class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
+class VPNForm {
+ protected:
+  static TextBlock Detail(const hstring& text) {
+    return SettingsText(text.c_str(), 13, false, true);
+  }
+  static StackPanel Labels(const hstring& name, const hstring& detail) {
+    StackPanel labels;
+    labels.Spacing(2);
+    labels.Children().Append(SettingsText(name.c_str()));
+    labels.Children().Append(Detail(detail));
+    return labels;
+  }
+  static Grid Row(const FrameworkElement& left,
+                  const FrameworkElement& right,
+                  GridUnitType first = GridUnitType::Star,
+                  GridUnitType last = GridUnitType::Auto) {
+    Grid row;
+    row.ColumnSpacing(12);
+    for (auto unit : {first, last}) {
+      ColumnDefinition column;
+      column.Width({1, unit});
+      row.ColumnDefinitions().Append(column);
+    }
+    left.VerticalAlignment(VerticalAlignment::Center);
+    right.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(right, 1);
+    row.Children().Append(left);
+    row.Children().Append(right);
+    return row;
+  }
+
+  static Expander Disclosure(const wchar_t* title, const UIElement& content) {
+    Expander expander;
+    expander.HorizontalAlignment(HorizontalAlignment::Stretch);
+    expander.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    expander.Header(box_value(title));
+    expander.Content(content);
+    Name(expander, title);
+    return expander;
+  }
+  static ToggleSwitch Switch(const wchar_t* label, bool on) {
+    ToggleSwitch toggle;
+    toggle.MinWidth(0);
+    toggle.OffContent(box_value(L""));
+    toggle.OnContent(box_value(L""));
+    toggle.IsOn(on);
+    Name(toggle, label);
+    return toggle;
+  }
+  ComboBox Select(const wchar_t* title,
+                  const Items& items,
+                  const hstring& selected,
+                  const wchar_t* key,
+                  bool include_revision = false) {
+    ComboBox box;
+    picker_ = box;
+    Name(box, title);
+    box.HorizontalAlignment(HorizontalAlignment::Stretch);
+    box.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    int index = 0;
+    for (const auto& choice : items) {
+      if (Text(choice, L"id") == selected)
+        index = static_cast<int>(box.Items().Size());
+      box.Items().Append(box_value(Text(choice, L"name")));
+    }
+    if (!items.empty())
+      box.SelectedIndex(index);
+    form_.values.push_back(
+        [box, items, key, include_revision](const Object& input) {
+          auto i = static_cast<size_t>(box.SelectedIndex());
+          if (i >= items.size())
+            return;
+          Put(input, key, Text(items[i], L"id"));
+          if (include_revision)
+            Put(input, L"revision", Text(items[i], L"revision"));
+        });
+    return box;
+  }
+
+  Form form_;
+  ComboBox picker_{nullptr};
+};
+
+// Both Privacy and the Space menu edit a fixed Space from a single snapshot.
+// Only Privacy owns a dialog here. Spaces Manager hosts the same controls.
+class VPNAssignment : private VPNForm {
+ public:
+  VPNAssignment(Query query, const hstring& space, const hstring& profile)
+      : query_(std::move(query)) {
+    try {
+      Load({space, profile});
+    } catch (const hresult_error&) {
+      Unavailable();
+    }
+  }
+
+  // A Privacy card can outlive an assignment saved in another window.
+  // Use its identity, never its cached selection or connection revision.
+  VPNAssignment(Query query, const Object& space)
+      : VPNAssignment(std::move(query),
+                      Text(space, L"id"),
+                      Text(space, L"profile")) {}
+
+  StackPanel root() const { return form_.rows; }
+  hstring DialogName() const {
+    return Ready() ? L"VPN · " + name_ : hstring(L"Space VPN");
+  }
+  bool Ready() const { return !!picker_; }
+  bool PickerOpen() const { return picker_ && picker_.IsDropDownOpen(); }
+  ComboBox picker() const { return picker_; }
+  bool Saved() const { return saved_; }
+  hstring Error() const { return error_; }
+
+  bool Commit() {
+    if (!Ready())
+      return false;
+    // Only the explicit No connection row may clear an existing assignment.
+    const auto index = picker_.SelectedIndex();
+    if ((index < 0 && (index != -1 || !selected_.empty())) ||
+        index >= static_cast<int>(picker_.Items().Size())) {
+      error_ = L"Choose a connection or No connection.";
+      return false;
+    }
+    auto request = Action(L"assign");
+    Put(request, L"space", space_);
+    Put(request, L"profile", profile_);
+    Put(request, L"expectedId", selected_);
+    request.SetNamedValue(L"expectedDirect",
+                          Value::CreateBooleanValue(direct_));
+    Put(request, L"revision", L"");
+    form_.Read(request);
+    if (Text(request, L"id") == selected_ &&
+        Flag(request, L"direct") == direct_)
+      return true;
+    const auto result = query_(request);
+    saved_ = !result.HasKey(L"error") && Flag(result, L"changed");
+    error_ = Text(result, L"error");
+    if (!saved_ && error_.empty())
+      error_ = L"Couldn’t save VPN settings.";
+    return saved_;
+  }
+
+ private:
+  void Unavailable() {
+    picker_ = nullptr;
+    form_ = Form();
+    form_.rows.Children().Append(
+        Detail(L"VPN settings are unavailable for this Space."));
+  }
+
+  void Load(const LiveSpace& scope) {
+    if (!query_ || scope.space.empty() || scope.profile.empty())
+      return Unavailable();
+    auto request = Action(L"settings");
+    Put(request, L"section", L"vpn");
+    Put(request, L"space", scope.space);
+    Put(request, L"profile", scope.profile);
+    const auto data = query_(request);
+    if (data.HasKey(L"error") || !scope.Matches(data))
+      return Unavailable();
+    std::optional<Object> target;
+    for (const auto& row : Rows(data, L"spaces")) {
+      if (!LiveSpace::Same(scope.space, Text(row, L"id")))
+        continue;
+      if (target || !LiveSpace::Same(scope.profile, Text(row, L"profile")))
+        return Unavailable();
+      target = row;
+    }
+    if (!target)
+      return Unavailable();
+    Configure(data, *target);
+  }
+
+  void Configure(const Object& data, const Object& space) {
+    space_ = Text(space, L"id");
+    profile_ = Text(space, L"profile");
+    if (!query_ || space_.empty() || profile_.empty() ||
+        Text(space, L"name").empty() || data.HasKey(L"error") ||
+        !data.HasKey(L"connections"))
+      return Unavailable();
+    selected_ = space.GetNamedString(L"selected");
+    direct_ = space.GetNamedBoolean(L"direct");
+    auto items = Rows(data, L"connections");
+    bool found = selected_.empty();
+    for (const auto& item : items) {
+      const auto id = Text(item, L"id");
+      if (id.empty() || Text(item, L"revision").empty() ||
+          Text(item, L"name").empty())
+        return Unavailable();
+      if (id == selected_)
+        found = true;
+    }
+    if (!found)
+      return Unavailable();
+    form_.rows.Spacing(12);
+    // The Windows provider has no route acknowledgement. Never infer
+    // protection from a stored connection or disconnected-traffic preference.
+    auto enabled = Switch(L"Use VPN in this Space", false);
+    enabled.IsEnabled(false);
+    StackPanel heading;
+    heading.Children().Append(SettingsText(L"VPN", 20, true));
+    name_ = Text(space, L"name");
+    heading.Children().Append(Detail(name_));
+    form_.rows.Children().Append(Row(heading, enabled));
+
+    items.insert(items.begin(), Choice(L"", L"No connection"));
+    auto picker = Select(L"Connection", items, selected_, L"id",
+                         /*include_revision=*/true);
+    picker.PlaceholderText(L"Choose a connection");
+    if (selected_.empty())
+      picker.SelectedIndex(-1);
+    picker.IsEnabled(items.size() > 1);
+    form_.rows.Children().Append(picker);
+    if (items.size() == 1)
+      form_.rows.Children().Append(
+          Detail(L"Add a VPN connection in Privacy to choose one here."));
+    Button connect;
+    connect.Content(box_value(L"Connect"));
+    connect.IsEnabled(false);
+    form_.rows.Children().Append(
+        Row(Labels(L"VPN off · Normal internet",
+                   L"This build can’t connect or block traffic."),
+            connect));
+
+    auto direct = Switch(L"Allow direct traffic when disconnected", direct_);
+    auto summary = Detail(L"");
+    auto update = [summary](const ToggleSwitch& toggle) {
+      summary.Text(toggle.IsOn() ? L"Allow traffic while disconnected"
+                                 : L"Block traffic while disconnected");
+    };
+    update(direct);
+    direct.Toggled([update](auto&& sender, auto&&) {
+      update(sender.template as<ToggleSwitch>());
+    });
+    StackPanel label;
+    label.Spacing(2);
+    label.Children().Append(SettingsText(L"Connection settings"));
+    label.Children().Append(summary);
+    auto settings = Disclosure(
+        L"Connection settings",
+        Row(SettingsText(L"Allow direct traffic when disconnected"), direct));
+    settings.Header(label);
+    form_.rows.Children().Append(settings);
+    form_.values.push_back([direct](const Object& input) {
+      input.SetNamedValue(L"direct", Value::CreateBooleanValue(direct.IsOn()));
+    });
+  }
+
+  Query query_;
+  hstring space_, profile_, selected_, name_;
+  bool direct_ = false;
+  bool saved_ = false;
+  hstring error_;
+};
+
+// The Privacy card lists saved connections. Configure reads a fresh draft
+// for the listed Space and profile when the user opens it.
+class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings>,
+                         private VPNForm {
  public:
   using Reload = std::function<void(const hstring&)>;
 
@@ -73,41 +331,12 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
   }
 
  private:
-  static TextBlock Detail(const hstring& text) {
-    return SettingsText(text.c_str(), 13, false, true);
-  }
   static FontIcon Shield() {
     auto icon = NamedGlyph(L"lock.shield", 18);
     Automation::AutomationProperties::SetAccessibilityView(
         icon, Automation::Peers::AccessibilityView::Raw);
     return icon;
   }
-  static StackPanel Labels(const hstring& name, const hstring& detail) {
-    StackPanel labels;
-    labels.Spacing(2);
-    labels.Children().Append(SettingsText(name.c_str()));
-    labels.Children().Append(Detail(detail));
-    return labels;
-  }
-  static Grid Row(const FrameworkElement& left,
-                  const FrameworkElement& right,
-                  GridUnitType first = GridUnitType::Star,
-                  GridUnitType last = GridUnitType::Auto) {
-    Grid row;
-    row.ColumnSpacing(12);
-    for (auto unit : {first, last}) {
-      ColumnDefinition column;
-      column.Width({1, unit});
-      row.ColumnDefinitions().Append(column);
-    }
-    left.VerticalAlignment(VerticalAlignment::Center);
-    right.VerticalAlignment(VerticalAlignment::Center);
-    Grid::SetColumn(right, 1);
-    row.Children().Append(left);
-    row.Children().Append(right);
-    return row;
-  }
-
   Button Launcher(const hstring& label,
                   const hstring& target,
                   const Object& item,
@@ -128,24 +357,6 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     return button;
   }
 
-  static Expander Disclosure(const wchar_t* title, const UIElement& content) {
-    Expander expander;
-    expander.HorizontalAlignment(HorizontalAlignment::Stretch);
-    expander.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-    expander.Header(box_value(title));
-    expander.Content(content);
-    Name(expander, title);
-    return expander;
-  }
-  static ToggleSwitch Switch(const wchar_t* label, bool on) {
-    ToggleSwitch toggle;
-    toggle.MinWidth(0);
-    toggle.OffContent(box_value(L""));
-    toggle.OnContent(box_value(L""));
-    toggle.IsOn(on);
-    Name(toggle, label);
-    return toggle;
-  }
   static TextBox Field(const wchar_t* label,
                        const wchar_t* hint,
                        const hstring& value) {
@@ -158,31 +369,6 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     field.IsTextPredictionEnabled(false);
     return field;
   }
-  ComboBox Select(const wchar_t* title,
-                  const Items& items,
-                  const hstring& selected,
-                  const wchar_t* key) {
-    ComboBox box;
-    picker_ = box;
-    Name(box, title);
-    box.HorizontalAlignment(HorizontalAlignment::Stretch);
-    box.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-    int index = 0;
-    for (const auto& choice : items) {
-      if (Text(choice, L"id") == selected)
-        index = static_cast<int>(box.Items().Size());
-      box.Items().Append(box_value(Text(choice, L"name")));
-    }
-    if (!items.empty())
-      box.SelectedIndex(index);
-    form_.values.push_back([box, items, key](const Object& input) {
-      auto i = static_cast<size_t>(box.SelectedIndex());
-      if (i < items.size())
-        Put(input, key, Text(items[i], L"id"));
-    });
-    return box;
-  }
-
   static void Reveal(const UIElement& target) {
     BringIntoViewOptions options;
     options.AnimationDesired(false);
@@ -247,10 +433,20 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     error_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetLiveSetting(
         error_, Automation::Peers::AutomationLiveSetting::Polite);
-    if (space)
-      Configure(item);
-    else
+    if (space) {
+      assignment_ = std::make_shared<VPNAssignment>(query_, item);
+      form_.rows = assignment_->root();
+      picker_ = assignment_->picker();
+      if (assignment_->Ready())
+        dialog_.PrimaryButtonText(L"Done");
+      else {
+        dialog_.CloseButtonText(L"Done");
+        dialog_.DefaultButton(ContentDialogButton::Close);
+      }
+      Name(dialog_, assignment_->DialogName());
+    } else {
       Edit(item);
+    }
     form_.rows.Children().Append(error_);
     if (space) {
       dialog_.Content(form_.rows);
@@ -283,8 +479,11 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
         self->resize_.revoke();
         self->dialog_ = nullptr;
         self->picker_ = nullptr;
+        const bool rejected =
+            self->assignment_ && !self->assignment_->Error().empty();
+        self->assignment_.reset();
         self->form_ = Form();
-        if (self->saved_)
+        if (self->saved_ || rejected)
           self->reload_(self->focus_);
       }
     });
@@ -294,6 +493,7 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
       resize_.revoke();
       dialog_ = nullptr;
       picker_ = nullptr;
+      assignment_.reset();
       form_ = Form();
       notice_.Text(
           L"Couldn’t open VPN settings. Close any other dialog and try again.");
@@ -302,21 +502,25 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
   }
 
   bool Commit() {
-    form_.Read(request_);
-    if (Text(request_, L"op") == L"assign" &&
-        Text(request_, L"id") == Text(initial_, L"selected") &&
-        Flag(request_, L"direct") == Flag(initial_, L"direct"))
-      return true;
-    const auto result = query_(request_);
-    const auto error = Text(result, L"error");
-    if (!error.empty()) {
-      error_.Text(error);
-      error_.Visibility(Visibility::Visible);
-      Reveal(error_);
-      return false;
+    hstring error;
+    if (const auto assignment = assignment_) {
+      if (assignment->Commit()) {
+        saved_ = assignment->Saved();
+        return true;
+      }
+      error = assignment->Error();
+    } else {
+      form_.Read(request_);
+      error = Text(query_(request_), L"error");
+      if (error.empty()) {
+        saved_ = true;
+        return true;
+      }
     }
-    saved_ = true;
-    return true;
+    error_.Text(error);
+    error_.Visibility(Visibility::Visible);
+    Reveal(error_);
+    return false;
   }
 
   void Edit(const Object& item) {
@@ -452,68 +656,6 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     focus_ = L"add";
   }
 
-  void Configure(const Object& space) {
-    initial_ = space;
-    request_ = Action(L"assign");
-    Put(request_, L"space", Text(space, L"id"));
-    Put(request_, L"profile", Text(space, L"profile"));
-    dialog_.PrimaryButtonText(L"Done");
-
-    // The Windows provider has no route acknowledgement. Never infer
-    // protection from a stored connection or disconnected-traffic preference.
-    auto enabled = Switch(L"Use VPN in this Space", false);
-    enabled.IsEnabled(false);
-    StackPanel heading;
-    heading.Children().Append(SettingsText(L"VPN", 20, true));
-    heading.Children().Append(Detail(Text(space, L"name")));
-    Name(dialog_, L"VPN · " + Text(space, L"name"));
-    form_.rows.Children().Append(Row(heading, enabled));
-
-    auto items = Rows(data_, L"connections");
-    auto selected = Text(space, L"selected");
-    items.insert(items.begin(), Choice(L"", L"No connection"));
-    auto picker = Select(L"Connection", items, selected, L"id");
-    picker.PlaceholderText(L"Choose a connection");
-    if (selected.empty())
-      picker.SelectedIndex(-1);
-    picker.IsEnabled(items.size() > 1);
-    form_.rows.Children().Append(picker);
-    if (items.size() == 1)
-      form_.rows.Children().Append(
-          Detail(L"Add a VPN connection in Privacy to choose one here."));
-    Button connect;
-    connect.Content(box_value(L"Connect"));
-    connect.IsEnabled(false);
-    form_.rows.Children().Append(
-        Row(Labels(L"VPN off · Normal internet",
-                   L"This build can’t connect or block traffic."),
-            connect));
-
-    auto direct = Switch(L"Allow direct traffic when disconnected",
-                         Flag(space, L"direct"));
-    auto summary = Detail(L"");
-    auto update = [summary](const ToggleSwitch& toggle) {
-      summary.Text(toggle.IsOn() ? L"Allow traffic while disconnected"
-                                 : L"Block traffic while disconnected");
-    };
-    update(direct);
-    direct.Toggled([update](auto&& sender, auto&&) {
-      update(sender.template as<ToggleSwitch>());
-    });
-    StackPanel label;
-    label.Spacing(2);
-    label.Children().Append(SettingsText(L"Connection settings"));
-    label.Children().Append(summary);
-    auto settings = Disclosure(
-        L"Connection settings",
-        Row(SettingsText(L"Allow direct traffic when disconnected"), direct));
-    settings.Header(label);
-    form_.rows.Children().Append(settings);
-    form_.values.push_back([direct](const Object& input) {
-      input.SetNamedValue(L"direct", Value::CreateBooleanValue(direct.IsOn()));
-    });
-  }
-
   Query query_;
   Object data_;
   Reload reload_;
@@ -522,11 +664,9 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
   XamlRoot::Changed_revoker resize_;
   ContentDialog dialog_{nullptr};
   TextBlock guidance_{nullptr};
-  ComboBox picker_{nullptr};
   TextBlock error_{nullptr};
-  Form form_;
   Object request_;
-  Object initial_;
+  std::shared_ptr<VPNAssignment> assignment_;
   hstring focus_;
   bool saved_ = false;
 };

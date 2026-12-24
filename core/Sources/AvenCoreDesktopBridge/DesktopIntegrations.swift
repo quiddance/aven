@@ -10,6 +10,43 @@ extension Dictionary where Key == String, Value == Any {
     func number(_ key: String) -> Int { self[key] as? Int ?? 0 }
 }
 
+// Only an explicit empty string means no connection. A malformed ID must
+// never clear an assignment or turn an edit into a new connection.
+private func vpnID(_ value: Any?) throws -> UUID? {
+    guard let text = value as? String else { throw WorkspaceStatus.invalid }
+    if text.isEmpty { return nil }
+    guard let id = UUID(uuidString: text) else { throw WorkspaceStatus.invalid }
+    return id
+}
+
+private struct VPNAssignment: Decodable {
+    let expectedId: String
+    let expectedDirect: Bool
+    let id: String
+    let revision: String
+    let direct: Bool
+
+    func apply(to configuration: inout VPNConfiguration, space: UUID) throws {
+        // Another window can refresh the shared settings snapshot while this
+        // dialog is open. Compare its own initial values with the saved route.
+        let current = configuration.spaces[space] ?? .init()
+        guard !current.enabled, current.connectionID == (try vpnID(expectedId)),
+            current.disconnectedTraffic == (expectedDirect ? .allowDirect : .block)
+        else { throw WorkspaceStatus.invalid }
+
+        let selected = try vpnID(id)
+        if let selected {
+            guard let version = UUID(uuidString: revision),
+                configuration.connections.contains(where: { $0.id == selected && $0.revision == version })
+            else { throw WorkspaceStatus.invalid }
+        } else if !revision.isEmpty {
+            throw WorkspaceStatus.invalid
+        }
+        configuration.spaces[space] = .init(
+            enabled: false, connectionID: selected, disconnectedTraffic: direct ? .allowDirect : .block)
+    }
+}
+
 @c(aven_core_workspace_integrations)
 public func desktopIntegrationQuery(
     _ handle: UnsafeMutableRawPointer?, _ request: UnsafePointer<CChar>?
@@ -66,6 +103,14 @@ final class DesktopIntegrations {
             ]
             switch input.string("section") {
             case "vpn":
+                // Privacy may send just a Space or an empty initial selection.
+                // A Space menu supplies both identifiers and cannot fall back.
+                let requested = try vpnID(input["space"] ?? "")
+                if input["profile"] != nil {
+                    guard requested == space.id, input.id("profile") == profile.id else {
+                        throw WorkspaceStatus.invalid
+                    }
+                }
                 do {
                     var configuration = VPNConfiguration()
                     if FileManager.default.fileExists(atPath: owner.file.vpnURL.path) {
@@ -246,19 +291,16 @@ final class DesktopIntegrations {
     }
 
     private func saveVPN(_ input: IntegrationData, space: AvenSpace, file: URL) throws {
-        guard var next = vpn else { throw WorkspaceStatus.invalid }
-        let disk = FileManager.default.fileExists(atPath: file.path) ? try VPNConfiguration.read(from: file) : .init()
-        guard disk == next else { throw WorkspaceStatus.invalid }
-        let id = input.id("id")
-        let existing = next.connections.first { $0.id == id }
+        guard let snapshot = vpn else { throw WorkspaceStatus.invalid }
+        var next = FileManager.default.fileExists(atPath: file.path) ? try VPNConfiguration.read(from: file) : .init()
         if input.string("op") == "assign" {
-            guard (id == nil || existing != nil), next.spaces[space.id]?.enabled != true else {
-                throw WorkspaceStatus.invalid
-            }
-            next.spaces[space.id] = .init(
-                enabled: false, connectionID: id,
-                disconnectedTraffic: input.flag("direct") ? .allowDirect : .block)
+            let data = try JSONSerialization.data(withJSONObject: input)
+            let assignment = try JSONDecoder().decode(VPNAssignment.self, from: data)
+            try assignment.apply(to: &next, space: space.id)
         } else {
+            guard next == snapshot else { throw WorkspaceStatus.invalid }
+            let id = try vpnID(input["id"] ?? "")
+            let existing = next.connections.first { $0.id == id }
             guard id == nil || (existing != nil && existing?.revision == input.id("revision")) else {
                 throw WorkspaceStatus.invalid
             }

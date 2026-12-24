@@ -165,6 +165,18 @@ final class IntegrationSettingsTests: XCTestCase {
         }
     }
 
+    private func vpnAssignment(
+        _ scope: IntegrationData, from current: SpaceVPNSettings = .init(), to connection: VPNConnection?, direct: Bool
+    ) -> IntegrationData {
+        [
+            "op": "assign", "space": scope.string("space"), "profile": scope.string("profile"),
+            "expectedId": current.connectionID?.uuidString.lowercased() ?? "",
+            "expectedDirect": current.disconnectedTraffic == .allowDirect,
+            "id": connection?.id.uuidString.lowercased() ?? "",
+            "revision": connection?.revision.uuidString.lowercased() ?? "", "direct": direct,
+        ]
+    }
+
     func testVPNMetadataHasNoCredentialsAndCannotEnableARoute() throws {
         try exercise { owner, scope in
             let api = owner.integrations
@@ -186,10 +198,8 @@ final class IntegrationSettingsTests: XCTestCase {
             _ = try api.perform(edit, owner: owner)
             let saved = try VPNConfiguration.read(from: owner.file.vpnURL)
             XCTAssertEqual(saved.connections.first?.keepAlive, true)
-            edit["op"] = "assign"
-            edit["id"] = saved.connections.first?.id.uuidString
+            edit = vpnAssignment(scope, to: saved.connections.first, direct: true)
             edit["enabled"] = true
-            edit["direct"] = true
             _ = try api.perform(edit, owner: owner)
             let view = try api.perform(["op": "settings", "section": "vpn"], owner: owner)
             let rows = try XCTUnwrap(view["spaces"] as? [IntegrationData])
@@ -199,6 +209,118 @@ final class IntegrationSettingsTests: XCTestCase {
             let route = try VPNConfiguration.read(from: owner.file.vpnURL).spaces[try XCTUnwrap(scope.id("space"))]
             XCTAssertEqual(route?.enabled, false)
             XCTAssertEqual(route?.connectionID, saved.connections.first?.id)
+            let clear = vpnAssignment(scope, from: try XCTUnwrap(route), to: nil, direct: false)
+            XCTAssertTrue(try api.perform(clear, owner: owner).flag("changed"))
+            let cleared = try VPNConfiguration.read(from: owner.file.vpnURL)
+            XCTAssertEqual(cleared.spaces[try XCTUnwrap(scope.id("space"))], SpaceVPNSettings())
+            XCTAssertEqual(cleared.connections, saved.connections)
+        }
+    }
+
+    func testVPNScopedAssignmentPreservesOtherSpaceOnSharedProfile() throws {
+        try exercise { owner, scope in
+            let api = owner.integrations
+            let selected = try XCTUnwrap(scope.id("space"))
+            let profile = try XCTUnwrap(scope.id("profile"))
+            let target = AvenSpace(name: "Second", profileID: profile)
+            try owner.mutate { $0.spaces.append(target) }
+            let connection = VPNConnection(name: "Office", gateway: "https://vpn.example")
+            var saved = VPNConfiguration(connections: [connection])
+            try saved.write(to: owner.file.vpnURL)
+
+            var request: IntegrationData = ["op": "settings", "section": "vpn", "space": ""]
+            XCTAssertEqual(try api.perform(request, owner: owner).id("space"), selected)
+            request["space"] = target.id.uuidString.lowercased()
+            XCTAssertEqual(try api.perform(request, owner: owner).id("space"), target.id)
+            request["profile"] = profile.uuidString.lowercased()
+            let view = try api.perform(request, owner: owner)
+            XCTAssertEqual(view.id("space"), target.id)
+            XCTAssertEqual(view.id("profile"), profile)
+            let rows = try XCTUnwrap(view["spaces"] as? [IntegrationData])
+            XCTAssertEqual(rows.compactMap { $0.id("id") }, [selected, target.id])
+            XCTAssertEqual(rows.last?.string("name"), target.name)
+
+            // A separate update to the other Space must survive this save.
+            saved.spaces[selected] = .init(enabled: true, connectionID: connection.id)
+            try saved.write(to: owner.file.vpnURL)
+            let assign = vpnAssignment(request, to: connection, direct: true)
+            XCTAssertTrue(try api.perform(assign, owner: owner).flag("changed"))
+            saved.spaces[target.id] = .init(connectionID: connection.id, disconnectedTraffic: .allowDirect)
+            XCTAssertEqual(try VPNConfiguration.read(from: owner.file.vpnURL), saved)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, selected)
+        }
+    }
+
+    func testVPNAssignmentRejectsStaleDialogEvenAfterSettingsReread() throws {
+        try exercise { owner, scope in
+            let api = owner.integrations
+            let space = try XCTUnwrap(scope.id("space"))
+            let original = VPNConnection(name: "Office", gateway: "https://office.example")
+            let chosen = VPNConnection(name: "Home", gateway: "https://home.example")
+            let initial = SpaceVPNSettings(connectionID: original.id)
+            let saved = VPNConfiguration(connections: [original, chosen], spaces: [space: initial])
+            let assign = vpnAssignment(scope, from: initial, to: chosen, direct: true)
+            let settings = ["op": "settings", "section": "vpn"]
+
+            func rejectChange(_ change: (inout VPNConfiguration) throws -> Void) throws {
+                try saved.write(to: owner.file.vpnURL)
+                _ = try api.perform(settings, owner: owner)
+                var changed = saved
+                try change(&changed)
+                try changed.write(to: owner.file.vpnURL)
+                XCTAssertThrowsError(try api.perform(assign, owner: owner))
+                _ = try api.perform(settings, owner: owner)
+                XCTAssertThrowsError(try api.perform(assign, owner: owner))
+                XCTAssertEqual(try VPNConfiguration.read(from: owner.file.vpnURL), changed)
+            }
+
+            try rejectChange { $0.spaces[space]?.connectionID = nil }
+            try rejectChange { $0.spaces[space]?.disconnectedTraffic = .allowDirect }
+            try rejectChange { $0.spaces[space]?.enabled = true }
+            try rejectChange { $0.removeConnection(chosen.id) }
+            try rejectChange {
+                var edited = chosen
+                edited.gateway = "https://new.example"
+                try $0.saveConnection(edited)
+            }
+        }
+    }
+
+    func testVPNAssignmentRequiresExplicitChoicesAndExactScope() throws {
+        try exercise { owner, scope in
+            let api = owner.integrations
+            let connection = VPNConnection(name: "Office", gateway: "https://vpn.example")
+            let saved = VPNConfiguration(connections: [connection])
+            try saved.write(to: owner.file.vpnURL)
+            var settings = scope
+            settings["op"] = "settings"
+            settings["section"] = "vpn"
+            _ = try api.perform(settings, owner: owner)
+            let assign = vpnAssignment(scope, to: nil, direct: true)
+            for key in ["space", "profile", "id", "revision", "expectedId", "expectedDirect", "direct"] {
+                var invalid = assign
+                invalid[key] = nil
+                XCTAssertThrowsError(try api.perform(invalid, owner: owner), key)
+                invalid[key] = "invalid"
+                XCTAssertThrowsError(try api.perform(invalid, owner: owner), key)
+            }
+            for key in ["space", "profile"] {
+                for value in ["", "invalid", UUID().uuidString] {
+                    var read = settings
+                    read[key] = value
+                    XCTAssertThrowsError(try api.perform(read, owner: owner))
+                    var write = assign
+                    write[key] = value
+                    XCTAssertThrowsError(try api.perform(write, owner: owner))
+                }
+            }
+            var orphan = assign
+            orphan["revision"] = connection.revision.uuidString
+            XCTAssertThrowsError(try api.perform(orphan, owner: owner))
+            var unversioned = vpnAssignment(scope, to: connection, direct: false)
+            unversioned["revision"] = ""
+            XCTAssertThrowsError(try api.perform(unversioned, owner: owner))
+            XCTAssertEqual(try VPNConfiguration.read(from: owner.file.vpnURL), saved)
         }
     }
 }
