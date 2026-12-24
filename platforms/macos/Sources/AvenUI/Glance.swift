@@ -132,6 +132,12 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             else { self.show(id) }
             self.sessions[id]?.page?.focus()
         }
+        store.reuseQuickViewLink = { [weak self] page, url, modified in
+            guard let self, let id = UUID(uuidString: page.identifier), let session = self.sessions[id],
+                session.page === page, !session.closing, session.contentRevealed, self.isQuickViewVisible(session)
+            else { return false }
+            return session.kind.reusesNewTabLink(url, modified: modified)
+        }
         store.auxiliaryPageCreated = { [weak self] page, profile, opener in
             guard let self, !self.store.isPrivate, !self.store.onboardingPresented,
                   let openerID = UUID(uuidString: opener), let profileID = UUID(uuidString: profile),

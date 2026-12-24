@@ -205,6 +205,10 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (BOOL)shouldReuseQuickView:(id<AVPage>)page
+                  forNewLink:(NSURL*)URL
+                   modifiers:(NSUInteger)modifiers
+    NS_SWIFT_NAME(shouldReuseQuickView(_:for:modifiers:));
 - (void)openNetworkFlowForSpace:(NSString*)space
                      generation:(uint64_t)generation
                       operation:(NSString*)operation

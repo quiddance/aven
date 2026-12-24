@@ -16,6 +16,12 @@ public enum AuxiliarySessionKind {
         }
     }
 
+    // The engine must be able to retarget the original navigation without replaying it.
+    package func reusesNewTabLink(_ url: URL, modified: Bool) -> Bool {
+        guard isQuickView, !modified, url.host != nil else { return false }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
     package func owner(of sessionID: UUID) -> UUID? { isQuickView ? sourceID : sessionID }
 }
 
