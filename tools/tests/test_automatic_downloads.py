@@ -269,6 +269,7 @@ struct PinnedDownloads : download::AllDownloadItemNotifier::Observer {
   Scope scope_ = Scope::kRegular;
   struct Timer { void Stop() {} } publish_timer_;
   std::vector<int> visible_tokens_;
+  std::map<std::string, std::pair<std::wstring, int>> completed_files_;
   std::optional<download::AllDownloadItemNotifier> notifier_;
   auto* Manager() { return notifier_ ? notifier_->GetManager() : nullptr; }
   bool Allows(Profile*) const;
@@ -352,7 +353,9 @@ int main() {
   assert(background.Effective() == CONTENT_SETTING_ALLOW && background.defaults.writes == 1);
   aven::PinnedDownloads downloads;
   assert(downloads.SetProfile(&background));
+  downloads.completed_files_["saved"] = {L"test.png", 1};
   assert(background.defaults.writes == 1 && downloads.SetProfile(nullptr));
+  assert(downloads.completed_files_.empty());
   assert(!downloads.SetProfile(nullptr));
   assert(!downloads.SetProfile(&session));
   assert(downloads.SetProfile(&normal));
