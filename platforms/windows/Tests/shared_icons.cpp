@@ -66,22 +66,37 @@ winrt::fire_and_forget Capture() {
     DownloadViews downloads(style, nullptr,
                             [](aven::DownloadAction, uint64_t) {});
     const auto indicator = downloads.Control().Content().as<Grid>();
-    const auto download_icon = indicator.Children().GetAt(0).as<FontIcon>();
-    const auto ring = indicator.Children().GetAt(1).as<ProgressRing>();
-    const auto check_download = [&](size_t active, double progress) {
+    const auto children = indicator.Children();
+    if (children.Size() != 4)
+      throw std::runtime_error("Unexpected Downloads indicator content");
+    const auto books = children.GetAt(0).as<FontIcon>();
+    const auto sparkle = children.GetAt(1).as<FontIcon>();
+    const auto arrow = children.GetAt(2).as<FontIcon>();
+    const auto ring = children.GetAt(3).as<ProgressRing>();
+    const auto check_download = [&](size_t active, double progress,
+                                    bool paused) {
       downloads.Update({}, active, progress);
-      if (download_icon.Glyph() !=
-              aven::icons::FontGlyph(active ? L"arrow.down"
-                                            : L"arrow.down.circle") ||
-          ring.Visibility() !=
-              (active ? Visibility::Visible : Visibility::Collapsed) ||
+      aven::RecentDownloads snapshot;
+      snapshot.all_paused = paused;
+      downloads.Recent(snapshot);
+      const auto idle = active ? Visibility::Collapsed : Visibility::Visible;
+      const auto running = active ? Visibility::Visible : Visibility::Collapsed;
+      if (books.Glyph() != aven::icons::FontGlyph(L"books.vertical") ||
+          sparkle.Glyph() != aven::icons::FontGlyph(L"sparkle", true) ||
+          books.Visibility() != idle || sparkle.Visibility() != idle ||
+          sparkle.Opacity() != 0 ||
+          arrow.Glyph() !=
+              aven::icons::FontGlyph(paused ? L"pause.fill" : L"arrow.down") ||
+          arrow.Visibility() != running || ring.Visibility() != running ||
           ring.IsActive() != (active != 0) || ring.IsIndeterminate() ||
-          (active && ring.Value() != 50))
+          (active && ring.Value() != (progress < 0 ? 28 : progress * 100)))
         throw std::runtime_error("Downloads icon/progress state changed");
     };
-    check_download(0, 0);
-    check_download(1, 0.5);
-    check_download(0, 0);
+    check_download(0, -1, false);
+    check_download(3, 0.5, false);
+    check_download(3, 0.5, true);
+    check_download(3, -1, true);
+    check_download(0, -1, false);
     // The left cell uses the real font URI, the right a deliberately missing
     // file with the same family. Equal crops would mean silent font fallback.
     size_t differences = 0, painted = 0;

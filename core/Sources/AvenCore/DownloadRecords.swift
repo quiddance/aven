@@ -1,5 +1,51 @@
 import Foundation
 
+package struct DownloadActivity {
+    private var received: Double = 0
+    private var total: Double = 0
+    private var unknown = false
+    private var count = 0
+    private var pausedCount = 0
+
+    package init() {}
+
+    package init(_ active: [DownloadRecord]) {
+        for item in active {
+            include(received: item.received, total: item.total, paused: item.paused)
+        }
+    }
+
+    package mutating func include(received bytes: Int64, total expected: Int64, paused: Bool) {
+        count += 1
+        if paused { pausedCount += 1 }
+        guard expected > 0 else {
+            unknown = true
+            return
+        }
+        received += Double(max(0, min(bytes, expected)))
+        total += Double(expected)
+    }
+
+    package var allPaused: Bool { count > 0 && pausedCount == count }
+    package var progress: Double? { unknown || total == 0 ? nil : received / total }
+}
+
+extension DownloadPresentation {
+    package static func age(started: Date, now: Date) -> String {
+        let elapsed = now.timeIntervalSince(started)
+        guard elapsed >= 60 else { return "Just now" }
+        #if canImport(Darwin)
+            return RelativeDateTimeFormatter().localizedString(for: started, relativeTo: now)
+        #else
+            // Corelibs Foundation lacks RelativeDateTimeFormatter.
+            let (unit, seconds): (String, Double) =
+                elapsed >= 86_400 ? ("day", 86_400) : elapsed >= 3600 ? ("hour", 3600) : ("minute", 60)
+            let count = Int(elapsed / seconds)
+            return "\(count) \(unit)\(count == 1 ? "" : "s") ago"
+        #endif
+    }
+}
+
 public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var profile: UUID
@@ -27,8 +73,7 @@ public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     package static func overallProgress(_ active: [Self]) -> Double? {
-        guard !active.isEmpty, active.allSatisfy({ $0.total > 0 }) else { return nil }
-        return min(1, active.reduce(0) { $0 + Double($1.received) } / active.reduce(0) { $0 + Double($1.total) })
+        DownloadActivity(active).progress
     }
     public init(
         id: String, profile: UUID, name: String, path: String, source: String, mime: String, state: DownloadState,

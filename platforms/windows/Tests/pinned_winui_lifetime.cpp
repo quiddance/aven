@@ -601,6 +601,7 @@ enum class SidebarQuery {
   kFocusMenuItem,
   kIdentity,
   kPolite,
+  kHasStatus,
 };
 
 bool QuerySidebar(const Fixture& test,
@@ -679,6 +680,14 @@ bool QuerySidebar(const Fixture& test,
           return SUCCEEDED(
                      element->get_CurrentBoundingRectangle(&match.bounds)) &&
                  !IsRectEmpty(&match.bounds);
+        case SidebarQuery::kHasStatus: {
+          BSTR status{};
+          const bool available =
+              SUCCEEDED(element->get_CurrentItemStatus(&status)) && status &&
+              *status;
+          SysFreeString(status);
+          return available;
+        }
         case SidebarQuery::kPolite: {
           VARIANT live{};
           const bool polite = SUCCEEDED(element->GetCurrentPropertyValue(
@@ -941,10 +950,10 @@ bool VerifyPinnedSidebarPreferences(const Fixture& test, Owner& owner) {
   }
   if (!SendOwnedKey(owner, 'S', VK_LCONTROL) || !wait([&] {
         return owner.sidebar_saves == 2 && owner.sidebar_visible &&
-               GetFocus() == renderer;
+               owner.viewport.right < hidden.right && GetFocus() == renderer;
       }) ||
-      !query(L"Hide Sidebar", SidebarQuery::kPresent) || !owner.sidebar_right ||
-      owner.viewport.left != hidden.left ||
+      !query(L"Hide Sidebar", SidebarQuery::kHasStatus) ||
+      !owner.sidebar_right || owner.viewport.left != hidden.left ||
       owner.viewport.right >= hidden.right || !owner.preference_layout_ok ||
       !viewport_matches() || !RegionExcludesPage(owner)) {
     std::puts("pinned_sidebar_preferences=right_show_failed");
@@ -977,7 +986,8 @@ bool VerifyPinnedSidebarPreferences(const Fixture& test, Owner& owner) {
   const RECT left = owner.viewport;
   if (!SendOwnedKey(owner, VK_SPACE) || !wait([&] {
         return owner.sidebar_saves == 4 && !owner.sidebar_visible &&
-               GetFocus() == renderer;
+               EqualRect(&owner.viewport, &hidden) && !owner.clip_left &&
+               !owner.clip_right && GetFocus() == renderer;
       }) ||
       !EqualRect(&owner.viewport, &hidden) ||
       !query(L"Show Sidebar", SidebarQuery::kPresent)) {
@@ -990,9 +1000,9 @@ bool VerifyPinnedSidebarPreferences(const Fixture& test, Owner& owner) {
     return false;
   }
   test.ui->toggle_sidebar();
-  if (!EqualRect(&owner.viewport, &left) || owner.sidebar_saves != 4 ||
-      GetFocus() != renderer || !owner.preference_layout_ok ||
-      owner.renderer != renderer) {
+  if (!wait([&] { return EqualRect(&owner.viewport, &left); }) ||
+      owner.sidebar_saves != 4 || GetFocus() != renderer ||
+      !owner.preference_layout_ok || owner.renderer != renderer) {
     std::puts("pinned_sidebar_preferences=local_fallback_failed");
     return false;
   }
@@ -1069,8 +1079,10 @@ bool VerifyPinnedSidebarPointer(const Fixture& test, Owner& owner) {
     GetWindowTextW(page, draft, std::size(draft));
     RECT original{};
     owner.preference_island = test.island;
+    const RECT docked = owner.viewport;
     test.ui->toggle_sidebar();
-    if (!GetWindowRect(page, &original))
+    if (!wait([&] { return !owner.viewport.left && !owner.clip_left; }) ||
+        !GetWindowRect(page, &original))
       return false;
     // The preceding preference test leaves the mock dock on the left.
     const int x = original.left;
@@ -1162,7 +1174,23 @@ bool VerifyPinnedSidebarPointer(const Fixture& test, Owner& owner) {
     }
     test.ui->toggle_sidebar();
     RECT divider{};
-    if (!QuerySidebar(test, owner, L"Sidebar resize divider",
+    const auto resize = [&](SidebarQuery query) {
+      return QuerySidebar(test, owner, L"Sidebar resize divider", query);
+    };
+    if (!wait([&] { return EqualRect(&owner.viewport, &docked); }) ||
+        !wait([&] { return resize(SidebarQuery::kHasStatus); }) ||
+        !resize(SidebarQuery::kFocus) ||
+        !SendOwnedKey(owner, 'S', VK_LCONTROL) ||
+        !wait([&] { return !owner.viewport.left && !owner.clip_left; }) ||
+        !QuerySidebar(test, owner, L"Show Sidebar", SidebarQuery::kFocused) ||
+        !SendOwnedKey(owner, VK_SPACE) ||
+        !wait([&] { return EqualRect(&owner.viewport, &docked); }) ||
+        !wait([&] { return resize(SidebarQuery::kFocus); }) ||
+        !SendOwnedKey(owner, VK_RIGHT) ||
+        !wait([&] { return owner.viewport.left > docked.left; }) ||
+        !SendOwnedKey(owner, VK_LEFT) ||
+        !wait([&] { return EqualRect(&owner.viewport, &docked); }) ||
+        !QuerySidebar(test, owner, L"Sidebar resize divider",
                       SidebarQuery::kBounds, &divider)) {
       std::puts("pinned_sidebar_pointer=divider_unavailable");
       return false;
@@ -1172,9 +1200,11 @@ bool VerifyPinnedSidebarPointer(const Fixture& test, Owner& owner) {
     if (!move({divider_x, y}) || !settle() || !button(MOUSEEVENTF_LEFTDOWN)) {
       return false;
     }
-    const bool dragged = settle() && move({divider_x + 90, y}) && wait([&] {
-                           return owner.viewport.left > before + 40;
-                         });
+    const bool dragged =
+        settle() && move({divider_x + 32, y}) &&
+        wait([&] { return owner.viewport.left > before + 16; }) &&
+        move({divider_x + 90, y}) &&
+        wait([&] { return owner.viewport.left > before + 60; });
     if (!release() || !dragged || !settle() || !owner.preference_layout_ok ||
         owner.renderer != page || owner.sidebar_saves != saves ||
         owner.stock_presses != 2 || !RegionExcludesPage(owner)) {

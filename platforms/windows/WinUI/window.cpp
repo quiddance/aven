@@ -2587,12 +2587,23 @@ class AvenWindow {
       return false;
     if (key.scope == 4)
       return settings_.PerformShortcutInput(key.window, key.context, command);
+    const std::string_view id(command);
+    if (id == "fullscreen") {
+      // Release a transient edge or divider before changing screen geometry.
+      const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+      view_->ResetReveal();
+      if (lifetime.expired() || !CanShortcutRoute(key, command))
+        return false;
+    }
     const auto window = native_ ? native_.AppWindow() : primary_app_window_;
     if (winui::PerformShortcutWindow(window, command))
       return true;
-    const std::string_view id(command);
     if (id.starts_with("settings/"))
       return settings_.SelectCommandSection(id.substr(9));
+    // WinUI can remember its last focused control while the page owns input.
+    if (id == "dismissFeature" && OwnsIslandFocus(key.window) &&
+        view_->DismissFocusedDownloadHover())
+      return true;
     return view_->PerformBrowserShortcut(command);
   }
   bool AdmitPinnedShortcuts(HWND owner,
@@ -3146,6 +3157,19 @@ class AvenWindow {
   bool ShowFind(bool focus) { return view_->ShowFind(focus); }
   void HideFind() { view_->HideFind(); }
   void UpdateFind(int total, int active) { view_->UpdateFind(total, active); }
+  uint64_t Recent(const RecentDownloads& update) {
+    return view_ && primary_ready_ && !primary_close_queued_ &&
+                   !regular_close_queued_
+               ? view_->Recent(update)
+               : 0;
+  }
+
+  void DownloadStarted(POINT origin) {
+    if (view_ && primary_ready_ && !primary_close_queued_ &&
+        !regular_close_queued_)
+      view_->DownloadStarted(origin);
+  }
+
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     if (view_ && primary_ready_ && !primary_close_queued_ &&
         !regular_close_queued_)
@@ -3636,14 +3660,8 @@ class AvenWindow {
           return owns && IsWindowVisible(owner) && !settings_.open() &&
                  !unload_dialog_;
         },
-        [this, owner] {
-          if (!island_ || !site_)
-            return false;
-          const HWND site =
-              Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
-          return site && GetParent(site) == owner && IsIslandTabFocused(site);
-        },
-        create_with_icon, first_icon_length);
+        [this, owner] { return OwnsIslandFocus(owner); }, create_with_icon,
+        first_icon_length);
   }
 
   bool BindPinnedSpaceEditor(HWND owner,
@@ -4203,6 +4221,13 @@ class AvenWindow {
            GetForegroundWindow() == owner && CanRestorePageFocus(owner);
   }
 
+  bool OwnsIslandFocus(HWND owner) const {
+    if (!island_ || !site_)
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    return site && GetParent(site) == owner && IsIslandTabFocused(site);
+  }
+
   bool IsIslandTabFocused(HWND site) const {
     const HWND focus = GetFocus();
     if (!site || !focus || (focus != site && !IsChild(site, focus)) ||
@@ -4286,6 +4311,11 @@ class AvenWindow {
     view_callbacks_.context = this;
     view_callbacks_.action = [](void* context, Action action, size_t index) {
       auto& host = *static_cast<AvenWindow*>(context);
+      // Full secondary windows share the primary title controls. Preserve
+      // their ordinary page or selected split-pane focus path.
+      if (action == Action::kDismiss && index == kRegularSidebarFocusArgument &&
+          host.IsRegularSecondary())
+        index = 0;
       host.callbacks_.action(host.callbacks_.context, action, index);
     };
     view_callbacks_.resolve = [](void* context, const wchar_t* text,
@@ -4711,8 +4741,12 @@ class AvenWindow {
     }
     // A rapid return must not restore an in-flight sidebar reveal, even if
     // this window handed activation to its own Downloads popup.
-    if (view_)
+    if (view_) {
+      // Timers skip samples while an owned popup has the foreground. Drop
+      // the deadline now even if activation returns before the next tick.
+      view_->HoldSidebarReveal();
       view_->InterruptSelectedTabReveal();
+    }
     if (lifetime.expired() || library_popup_)
       return;
     const auto queue =
@@ -4849,13 +4883,17 @@ class AvenWindow {
           break;
         case WM_ENABLE:
           if (wparam && self->hwnd_ == hwnd && self->primary_lifetime_ &&
-              self->primary_ready_ && !self->IsRegularSecondary() &&
+              self->primary_ready_ &&
+              (!self->IsRegularSecondary() ||
+               (self->full_regular_window_ &&
+                self->OwnsPinnedRegularChildFooter(
+                    self->callbacks_.context))) &&
               !self->primary_close_queued_ && !self->regular_close_queued_ &&
               self->view_ && self->island_ && self->site_ &&
               IsWindowEnabled(hwnd) && IsWindowVisible(hwnd) &&
               !IsIconic(hwnd)) {
-            // Recheck page presentation when a native modal re-enables its
-            // owner.
+            // Navigation can dismiss capture while Save disables the owner.
+            // Re-evaluate the current page, never the parked preview.
             self->Resize();
           }
           break;
@@ -9596,6 +9634,58 @@ extern "C" __declspec(dllexport) bool AvenSyncPrivateWindowTabs1(
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
     return false;
+  }
+}
+
+extern "C" __declspec(dllexport) uint64_t
+AvenUpdateRecentDownloads1(HWND owner,
+                           uint64_t private_generation,
+                           const aven::RecentDownloads* update) {
+  if (!owner || !update || update->count > 12 ||
+      (update->count && !update->rows) ||
+      GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+    return 0;
+  try {
+    if (private_generation) {
+      if (const auto target =
+              aven::FindPrivateWindow({owner, private_generation}))
+        return target->Recent(*update);
+    } else if (aven::window && aven::window->hwnd() == owner) {
+      return aven::window->Recent(*update);
+    } else {
+      for (const auto& [handle, target] : aven::regular_windows)
+        if (target->hwnd() == owner)
+          return target->Recent(*update);
+    }
+  } catch (...) {
+    // A retired window cannot validate a file presentation.
+  }
+  return 0;
+}
+
+extern "C" __declspec(dllexport) void AvenWindowDownloadStarted1(
+    HWND owner,
+    uint64_t private_generation,
+    POINT origin) {
+  if (!owner ||
+      GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+    return;
+  try {
+    if (private_generation) {
+      if (const auto target =
+              aven::FindPrivateWindow({owner, private_generation}))
+        target->DownloadStarted(origin);
+    } else if (aven::window && aven::window->hwnd() == owner) {
+      aven::window->DownloadStarted(origin);
+    } else {
+      for (const auto& [handle, target] : aven::regular_windows)
+        if (target->hwnd() == owner) {
+          target->DownloadStarted(origin);
+          break;
+        }
+    }
+  } catch (...) {
+    // A retiring UI must not affect the download.
   }
 }
 

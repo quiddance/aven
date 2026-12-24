@@ -289,7 +289,7 @@ int main() {
         view = (WINUI / "AvenView.h").read_text()
         private = (WINUI / "PrivateSplitSurface.h").read_text()
         present = PEER.method(view, "void PresentSidebar(")
-        hide = present[present.index("if (changed && !shown)") : present.index("if (changed && !shown && root_")]
+        hide = PEER.method(present, "if (changed && !shown)")
         self.compile_run(
             r"""
 #include <algorithm>
@@ -437,6 +437,8 @@ INTERRUPT
 };
 struct RegularView {
   Sidebar& spaces_;
+  Button sidebar_toggle_{};
+  bool SidebarOrDividerFocused() const { return true; }
   void InterruptSidebarGestures() {}
   REGULAR_INTERRUPT
   void Present(bool changed, bool shown) { HIDE }
@@ -526,6 +528,7 @@ int main() {
     owner.Present(true, false);
     owner.Present(true, true); // Reopen before WinUI disables the old controls.
     assert(!test.reveal_scroll_ && !*timer.running);
+    assert(owner.sidebar_toggle_.p->focused == 1);
   }
 
   for (int reason = 0; reason < 10; ++reason) {

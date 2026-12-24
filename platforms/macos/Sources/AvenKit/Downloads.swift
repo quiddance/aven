@@ -62,6 +62,7 @@ public final class DownloadStore: ObservableObject {
     private var watchedDirectories = Set<String>()
     private var activation: NSObjectProtocol?
     private var excludedProfiles = Set<UUID>()
+    public var allPaused: Bool { DownloadActivity(active).allPaused }
     public var overallProgress: Double? { DownloadRecord.overallProgress(active) }
     public init(databaseURL: URL?, monitorFiles: Bool = true) {
         do { index = try DownloadCatalog(url: databaseURL) }

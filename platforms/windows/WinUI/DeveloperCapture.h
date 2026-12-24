@@ -92,6 +92,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
       check();
   }
 
+  void Invalidate() { Cancel(); }
+
   void Reposition() {
     if (popup_ && preview_shell_ && (!shield_.Place() || !PlacePreview()))
       Cancel();

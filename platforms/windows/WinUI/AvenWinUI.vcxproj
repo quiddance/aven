@@ -36,7 +36,7 @@
     </ClCompile>
     <Link>
       <ModuleDefinitionFile>$(MSBuildProjectDirectory)\AvenWinUI-private-tabs-ordinals.def</ModuleDefinitionFile>
-      <AdditionalDependencies>windowsapp.lib;runtimeobject.lib;comctl32.lib;Shcore.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowsapp.lib;runtimeobject.lib;comctl32.lib;Shcore.lib;ole32.lib;gdi32.lib;shell32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <Target Name="CopyAvenAppIcon" AfterTargets="Build">
@@ -86,6 +86,8 @@
     <ClInclude Include="DeviceCaptureList.h" />
     <ClInclude Include="SidebarPlayback.h" />
     <ClInclude Include="..\chromium\device_capture_bridge.h" />
+    <ClInclude Include="DownloadArtwork.h" />
+    <ClInclude Include="DownloadFlight.h" />
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />
