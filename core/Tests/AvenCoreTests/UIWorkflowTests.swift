@@ -98,7 +98,9 @@ final class UIWorkflowTests: XCTestCase {
             workspace.spaces[0].tabs = [original]
             XCTAssertNotNil(workspace.duplicateTab(original.id, websiteProfile: nil))
             XCTAssertEqual(workspace.spaces[0].tabs.last?.url.absoluteString, address)
-            XCTAssertEqual(workspace.spaces[0].tabs.first, original)
+            var expected = original
+            expected.connectionID = try XCTUnwrap(workspace.spaces[0].tabs.last?.connectionID)
+            XCTAssertEqual(workspace.spaces[0].tabs.first, expected)
         }
     }
 

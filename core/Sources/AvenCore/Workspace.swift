@@ -21,6 +21,8 @@ public struct AvenProfile: Codable, Identifiable, Equatable, Sendable {
 
 public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
+    // Visual relationship only. Back navigation uses BrowserSession's live opener.
+    package var connectionID: UUID?
     public var url: URL {
         didSet {
             if url != oldValue { pickedLocalFile = nil }
