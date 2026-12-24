@@ -1218,6 +1218,11 @@ EDITING
 struct View {
   Field root_;
   Surface spaces_, command_bar_, find_bar_, recent_tabs_, quick_view_, page_actions_, space_editor_;
+  struct Capture {
+    bool parked = false;
+    bool CanDismiss() const { return !parked; }
+  };
+  Capture* developer_capture_ = nullptr;
   Library library_;
   bool application_quit_key_ = false, browser_shortcut_routing_ = true;
   bool pinned_space_editor_ = true, focused_popup = false;
@@ -1260,6 +1265,14 @@ struct Rename {
 int main() {
   View view;
   FolderPreview rename{{11}}, icon{{12}};
+  View::Capture capture;
+  view.developer_capture_ = &capture;
+  assert(view.HasCompetingCommandSurface() && view.CanBrowserShortcut("dismissFeature"));
+  assert(!view.CanBrowserShortcut("selectAll") && !view.CanBrowserShortcut("closeTab"));
+  assert(!view.CanBrowserShortcut("dismissFeature", true));
+  capture.parked = true;
+  assert(!view.CanBrowserShortcut("dismissFeature"));
+  view.developer_capture_ = nullptr;
   assert(view.CanBrowserShortcut("dismissFeature"));
   for (auto* field : {&view.page_actions_, &view.spaces_, &view.space_editor_}) {
     field->ime = true;

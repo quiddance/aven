@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <charconv>
@@ -58,6 +59,16 @@
 #include "aven_desktop/aven_prompt_bridge.h"
 #include "aven_desktop/page_tools.h"
 #include "aven_desktop/reader_article.h"
+#include "aven_desktop/page_screenshot.h"
+#include "base/files/important_file_writer.h"
+#include "base/strings/string_view_util.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkRRect.h"
+#include "third_party/skia/include/core/SkShader.h"
+#include "third_party/skia/include/core/SkTileMode.h"
+#include "third_party/skia/include/effects/SkGradient.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
 #include "aven_desktop/device_capture_bridge.h"
@@ -3575,6 +3586,9 @@ class WindowsWindow final : public Desktop,
     publish_developer_mode_ = reinterpret_cast<PublishDeveloperMode>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kPublishDeveloperModeSymbol));
+    publish_developer_capture_ = reinterpret_cast<PublishDeveloperCapture>(
+        base::GetFunctionPointerFromNativeLibrary(
+            library, kPublishDeveloperCaptureSymbol));
     can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanReloadSidebarSymbol));
@@ -4327,6 +4341,16 @@ class WindowsWindow final : public Desktop,
       return true;
     const bool prompt_visible =
         web_prompt_.id() || LocalFormSession::IsPresenting(*this);
+    if (!prompt_visible && capture_ && message.message == WM_KEYDOWN &&
+        message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
+        OwnsPinnedLibraryForeground() &&
+        GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
+      if (capture_->output.drawsNothing())
+        EndDeveloperCapture(nullptr, true);
+      else
+        PresentCapture(CaptureEvent::kDismiss);
+      return true;
+    }
     if (!prompt_visible && CancelTabWindowDragForEscape(message))
       return true;
     if (reader_ && reader_->showing && !pinned_page_action_target_ &&
@@ -4783,6 +4807,10 @@ class WindowsWindow final : public Desktop,
 
   void Update() override {
     const auto resize_window = weak_factory_.GetWeakPtr();
+    if (capture_ && !CurrentCapture(capture_->serial))
+      EndDeveloperCapture();
+    if (!resize_window)
+      return;
     ValidateWebPrompt();
     if (!resize_window)
       return;
@@ -7873,6 +7901,7 @@ class WindowsWindow final : public Desktop,
 
 #include "aven_desktop/integrations_native.h"
 #include "aven_desktop/developer_toolbar.h"
+#include "aven_desktop/developer_capture.h"
 #include "aven_desktop/shortcut_native.h"
 #include "aven_desktop/application_quit_native.h"
 
@@ -11748,6 +11777,10 @@ class WindowsWindow final : public Desktop,
       if (!window)
         return;
     }
+    if (capture_ && !CurrentCapture(capture_->serial))
+      EndDeveloperCapture();
+    if (!window)
+      return;
     LayoutReader();
     if (!window || resizing || pinned_split_resize_)
       return;
@@ -21126,7 +21159,10 @@ class WindowsWindow final : public Desktop,
       else
         meeting_focus_->navigation = navigation->GetNavigationId();
     }
-    InvalidatePinnedPageActions();
+    const auto window = weak_factory_.GetWeakPtr();
+    EndDeveloperCapture();
+    if (window)
+      InvalidatePinnedPageActions();
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
@@ -25786,6 +25822,7 @@ class WindowsWindow final : public Desktop,
     CancelPinnedSplitDrop(0, false);
     pinned_split_motion_.Stop();
     pinned_split_slot_ = nullptr;
+    capture_.reset();
     for (auto& pane : panes_)
       pane = {};
     board_ = nullptr;
@@ -26077,6 +26114,7 @@ class WindowsWindow final : public Desktop,
   CanUsePageHistory can_use_page_history_ = nullptr;
   CanReloadSidebar can_reload_sidebar_ = nullptr;
   PublishDeveloperMode publish_developer_mode_ = nullptr;
+  PublishDeveloperCapture publish_developer_capture_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;
   std::map<uintptr_t, base::WeakPtr<content::WebContents>> sidebar_tabs_;

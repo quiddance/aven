@@ -2511,6 +2511,17 @@ class AvenWindow {
     view_->SetBrowserShortcutLabels(std::move(labels));
     return true;
   }
+  bool ShowDeveloperCapture(ShortcutRouteKey key, const CaptureDisplay& data) {
+    if (key.scope || key.generation || key.parent ||
+        !OwnsPinnedTabFocus(key.context, key.window) || !view_)
+      return false;
+    if (data.event != CaptureEvent::kClose &&
+        (primary_close_queued_ || regular_close_queued_ || unload_dialog_ ||
+         settings_.open()))
+      return false;
+    return view_->ShowDeveloperCapture(key, data);
+  }
+
   bool SetDeveloperMode(ShortcutRouteKey key,
                         uint64_t ticket,
                         bool enabled,
@@ -9228,6 +9239,17 @@ extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
     return;
   }
   target->ConfirmUnload(is_reload, context, resolved, page_origin);
+}
+
+extern "C" __declspec(dllexport) bool AvenDeveloperCapture1(
+    aven::ShortcutRouteKey key,
+    const aven::CaptureDisplay& data) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(key.window, key.context);
+    return target && target->ShowDeveloperCapture(key, data);
+  } catch (...) {
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) bool AvenSetDeveloperMode1(

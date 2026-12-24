@@ -4,6 +4,7 @@
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
+#include "aven_embedder/page_screenshot.h"
 #include "aven_embedder/sidebar_playback.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
@@ -1597,99 +1598,37 @@ class PageDelegate : public content::WebContentsObserver,
 - (void)copyRegion:(NSRect)region
            preview:(BOOL)preview
         completion:(void (^)(NSImage*))completion {
-  auto screenshots_disabled = [](const PrefService* prefs) {
-    return prefs && prefs->FindPreference(prefs::kDisableScreenshots) &&
-           prefs->GetBoolean(prefs::kDisableScreenshots);
-  };
   if (NSIsEmptyRect(self.screenshotViewport) ||
       !std::isfinite(NSMinX(region)) || !std::isfinite(NSMinY(region)) ||
       !std::isfinite(NSMaxX(region)) || !std::isfinite(NSMaxY(region)) ||
       NSIsEmptyRect(region) ||
-      !NSContainsRect(NSMakeRect(0, 0, 1, 1), region) ||
-      screenshots_disabled(g_browser_process->local_state()) ||
-      screenshots_disabled(
-          Profile::FromBrowserContext(_contents->GetBrowserContext())
-              ->GetPrefs())) {
+      !NSContainsRect(NSMakeRect(0, 0, 1, 1), region)) {
     completion(nil);
     return;
   }
-  auto* view = _contents->GetRenderWidgetHostView();
-  if (!view || !view->IsSurfaceAvailableForCopy()) {
-    completion(nil);
-    return;
-  }
-  const auto viewport = view->GetViewBounds().size();
-  gfx::Rect source = gfx::ToEnclosingRect(gfx::RectF(
-      region.origin.x * viewport.width(), region.origin.y * viewport.height(),
-      region.size.width * viewport.width(),
-      region.size.height * viewport.height()));
-  source.Intersect(gfx::Rect(viewport));
-  if (source.IsEmpty()) {
-    completion(nil);
-    return;
-  }
-  // Scale Gallery readback at the compositor. Full screenshots retain the
-  // normal device scale and capture limit.
-  const float limit =
-      preview ? std::min(480.f / source.width(), 320.f / source.height())
-              : 4096.f / std::max(source.width(), source.height());
-  const float scale = std::min(view->GetDeviceScaleFactor(), limit);
-  const auto document = _contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
-  view->CopyFromSurface(
-      source, gfx::ScaleToCeiledSize(source.size(), scale), base::Seconds(3),
-      base::BindPostTaskToCurrentDefault(base::BindOnce(^(
-          const content::CopyFromSurfaceResult& result) {
-        if (!document.AsRenderFrameHostIfValid() || !result ||
-            result->bitmap.drawsNothing()) {
-          completion(nil);
-          return;
-        }
-        completion(gfx::Image::CreateFrom1xBitmap(result->bitmap).AsNSImage());
-      })));
+  aven::screenshot::CopySurface(
+      *_contents,
+      {region.origin.x, region.origin.y, region.size.width, region.size.height},
+      preview, base::BindOnce(^(SkBitmap bitmap) {
+        completion(bitmap.drawsNothing()
+                       ? nil
+                       : gfx::Image::CreateFrom1xBitmap(bitmap).AsNSImage());
+      }));
 }
 - (void)screenshotElementAtPoint:(NSPoint)point
                       completion:(void (^)(NSValue*))completion {
-  if (NSIsEmptyRect(self.screenshotViewport) ||
-      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-      !(point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)) {
+  if (NSIsEmptyRect(self.screenshotViewport)) {
     completion(nil);
     return;
   }
-  auto* frame = _contents->GetPrimaryMainFrame();
-  const auto document = frame->GetWeakDocumentPtr();
-  const auto script = base::StringPrintf(R"JS(
-    (() => {
-      const w = innerWidth, h = innerHeight;
-      const node = document.elementFromPoint(%f * w, %f * h);
-      if (!node || node === document.body || node === document.documentElement)
-        return null;
-      const r = node.getBoundingClientRect();
-      const left = Math.max(0, r.left), top = Math.max(0, r.top);
-      const width = Math.min(w, r.right) - left;
-      const height = Math.min(h, r.bottom) - top;
-      return width > 0 && height > 0
-          ? [left / w, top / h, width / w, height / h] : null;
-    })()
-    )JS",
-                                         point.x, point.y);
-  frame->ExecuteJavaScriptInIsolatedWorld(
-      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value value) {
-        const auto* rect = value.GetIfList();
-        if (!document.AsRenderFrameHostIfValid() || !rect ||
-            rect->size() != 4 ||
-            !std::ranges::all_of(*rect, [](const base::Value& component) {
-              const auto number = component.GetIfDouble();
-              return number && *number >= 0 && *number <= 1;
-            })) {
-          completion(nil);
-          return;
-        }
-        completion([NSValue valueWithRect:NSMakeRect((*rect)[0].GetDouble(),
-                                                     (*rect)[1].GetDouble(),
-                                                     (*rect)[2].GetDouble(),
-                                                     (*rect)[3].GetDouble())]);
-      }),
-      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  aven::screenshot::ProbeElement(
+      *_contents, point.x, point.y,
+      base::BindOnce(^(aven::screenshot::Element rect) {
+        completion(rect[2] > 0 && rect[3] > 0
+                       ? [NSValue valueWithRect:NSMakeRect(rect[0], rect[1],
+                                                           rect[2], rect[3])]
+                       : nil);
+      }));
 }
 - (void)showPendingDevToolsPanel:(content::WebContents*)tools {
   if (!tools || _pendingDevToolsPanel.empty())

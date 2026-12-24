@@ -26,6 +26,7 @@
 #include "IconPicker.h"
 #include "CommandBar.h"
 #include "CommandScrim.h"
+#include "DeveloperCapture.h"
 #include "DeviceCaptureList.h"
 #include "SidebarPlayback.h"
 #include "DownloadViews.h"
@@ -67,6 +68,20 @@ class AvenView {
             this,
             [](void* context) {
               static_cast<AvenView*>(context)->ClosePinnedCreateMenu(true);
+            }),
+        capture_shield_(
+            native,
+            this,
+            [](void* context) {
+              if (auto current =
+                      static_cast<AvenView*>(context)->developer_capture_)
+                current->Dismiss();
+            },
+            0.01,
+            [](void* context, bool released) {
+              if (auto current =
+                      static_cast<AvenView*>(context)->developer_capture_)
+                current->FinishOutsideInput(released);
             }),
         address_(background_.style()),
         title_bar_(background_.style()),
@@ -636,6 +651,8 @@ class AvenView {
   }
 
   ~AvenView() {
+    if (auto current = std::move(developer_capture_))
+      current->Close();
     spaces_.FolderDismiss();
     sidebar_motion_lifetime_.reset();
     sidebar_animations_changed_.revoke();
@@ -706,6 +723,52 @@ class AvenView {
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
   }
+  void RefreshTitleAvailability() {
+    title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
+                          library_.blocks_page());
+  }
+
+  bool ShowDeveloperCapture(ShortcutRouteKey key, const CaptureDisplay& data) {
+    auto current = developer_capture_;
+    if (current && !current->Matches(key, data.serial))
+      return false;
+    if (data.event == CaptureEvent::kClose) {
+      const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+      developer_capture_.reset();
+      if (current) {
+        current->Close();
+        if (!life.expired())
+          RefreshTitleAvailability();
+      }
+      return true;
+    }
+    if (!data.act || !data.serial || application_quit_key_)
+      return false;
+    if (!current) {
+      if ((data.event != CaptureEvent::kSelect &&
+           data.event != CaptureEvent::kPreview) ||
+          !CanShowRecentTabs() || recent_tabs_.open() ||
+          library_.blocks_page() || page_actions_.open() || !root_.IsLoaded() ||
+          !root_.XamlRoot() || GetForegroundWindow() != native_ ||
+          capture_shield_.input_pending())
+        return false;
+      const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+      if (spaces_.FolderYieldsToClick())
+        spaces_.FolderDismiss();
+      if (life.expired())
+        return false;
+      downloads_.Close();
+      if (life.expired() || developer_capture_ || !BatchSurfaceAvailable())
+        return false;
+      current = developer_capture_ =
+          std::make_shared<DeveloperCapture>(key, data, root_, capture_shield_);
+      RefreshTitleAvailability();
+      if (life.expired() || developer_capture_ != current)
+        return false;
+    }
+    return current->Receive(data);
+  }
+
   void SetDeveloperMode(bool enabled,
                         std::function<void()> toggle,
                         std::function<void()> source) {
@@ -754,6 +817,9 @@ class AvenView {
         GetCapture() || command_bar_.composing() || find_bar_.composing() ||
         library_.composing())
       return false;
+    if (developer_capture_)
+      return !editor_popup && command == "dismissFeature" &&
+             !unload_prompt_presented_ && developer_capture_->CanDismiss();
     // Only Space navigation can leave a focused sidebar draft. Core chooses
     // the destination and the native selectSpace path flushes before switching.
     const bool space_navigation =
@@ -838,6 +904,10 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
+      if (auto current = developer_capture_) {
+        current->Dismiss();
+        return true;
+      }
       if (library_.CancelSpacesDrag() || library_.CancelReturn() ||
           spaces_.CancelSpaceSwipe())
         return true;
@@ -2270,6 +2340,8 @@ class AvenView {
   }
 
   void Deactivate(bool left_owner = false) {
+    if (auto current = developer_capture_)
+      current->OnOwnerDeactivated();
     if (application_quit_key_)
       return;
     split_resize_.Hide();
@@ -3186,6 +3258,8 @@ class AvenView {
     space_editor_.Reposition();
     quick_view_.Reposition();
     recent_tabs_.Reposition();
+    if (auto current = developer_capture_)
+      current->Reposition();
   }
 
   void CloseCommandOverlay() {
@@ -4278,8 +4352,8 @@ class AvenView {
 
   bool HasCompetingCommandSurface(bool allow_current_quick_view = false,
                                   bool allow_space_editor = false) const {
-    return unload_prompt_presented_ || naming_presented_ ||
-           editing_presented_ ||
+    return developer_capture_ || unload_prompt_presented_ ||
+           naming_presented_ || editing_presented_ ||
            (!allow_space_editor && library_.SpacesModalPresented()) ||
            (!allow_current_quick_view && quick_view_.presented());
   }
@@ -4435,8 +4509,7 @@ class AvenView {
                                              : Visibility::Collapsed);
     const double top = title_height_ + (status_reserved ? 24 : 0);
     spaces_.Root().Margin({0, top - title_height_, 0, 0});
-    title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
-                          library_.blocks_page());
+    RefreshTitleAvailability();
     drawer_preview_.Margin({0, top, 0, 0});
     const bool dock = !library_.open() && (pinned || store_.sidebar_revealed());
     library_.SetEditorDock(dock ? SidebarWidth() : 0, left);
@@ -4645,6 +4718,8 @@ class AvenView {
   Border footer_;
   Button footer_new_tab_{nullptr};
   CommandScrim pinned_create_page_shield_;
+  CommandScrim capture_shield_;
+  std::shared_ptr<DeveloperCapture> developer_capture_;
   bool pinned_create_page_visible_ = false;
   FrameworkElement::Unloaded_revoker pinned_create_unloaded_;
   std::string pinned_create_space_;

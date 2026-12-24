@@ -35,6 +35,7 @@ typealias DownloadPresentation = AvenCore.DownloadPresentation
 typealias TabMediaCommand = AvenCore.TabMediaCommand
 typealias TabMediaPresentation = AvenCore.TabMediaPresentation
 typealias CaptureRequest = AvenCore.CaptureRequest
+typealias CaptureGeometry = AvenCore.CaptureGeometry
 typealias TranslationRequest = AvenCore.TranslationRequest
 typealias BrowserStartup = AvenCore.BrowserStartup
 typealias OnboardingProgress = AvenCore.OnboardingProgress

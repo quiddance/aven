@@ -54,6 +54,33 @@ final class BrowserPaneTests: XCTestCase {
     }
 
     @MainActor
+    func testCaptureRejectsStaleRegionsAndUnavailableDeveloperModeBeforeReadback() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.navigate("http://localhost/capture")
+        let tab = try XCTUnwrap(store.selectedTab)
+        let page = QuickViewTestPage(tab.id.uuidString)
+        page.url = tab.url
+        store.pages[tab.id] = page
+        let capture = DeveloperCapture()
+        capture.selectRegion(store: store)
+        XCTAssertTrue(store.selectingScreenshotRegion)
+        capture.capture(page: page, bounds: CGRect(x: 0, y: 0.9, width: 1, height: 0.5), store: store)
+        page.load(try XCTUnwrap(URL(string: "http://localhost/next")))
+        capture.capture(page: page, bounds: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), store: store)
+        XCTAssertTrue(page.screenshotRegions.isEmpty)
+        capture.cancel()
+        store.selectingScreenshotRegion = false
+        store.performCommand(.developerMode)
+        capture.selectRegion(store: store)
+        capture.capture(page: page, store: store)
+        XCTAssertFalse(store.selectingScreenshotRegion)
+        XCTAssertTrue(page.screenshotRegions.isEmpty)
+    }
+
+    @MainActor
     func testCaptureResultsStayWithTheirPaneAndRejectOldDismissals() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
