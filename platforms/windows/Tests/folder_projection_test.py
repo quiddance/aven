@@ -11,6 +11,29 @@ SPEC.loader.exec_module(PEER)
 
 
 class FolderProjectionTests(unittest.TestCase):
+    def test_search_field_stays_at_its_unfiltered_position(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        source = r"""
+#include <algorithm>
+#include <cassert>
+struct Panel {
+  double unfiltered_height_ = 0;
+  PLACE
+};
+int main() {
+  Panel panel;
+  assert(panel.PlacementHeight(193, false) == 193);
+  assert(panel.PlacementHeight(102, true) == 193);
+  assert(panel.PlacementHeight(101, true) == 193);
+  // A sibling with fewer pins starts from its own height.
+  assert(panel.PlacementHeight(101, false) == 101);
+  // A larger empty message must still fit in the viewport.
+  assert(panel.PlacementHeight(112, true) == 112);
+}
+"""
+        source = source.replace("PLACE", PEER.method(preview, "double PlacementHeight("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_counts_edit_trim_and_motion_only_for_changed_children(self):
         sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
         preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
@@ -185,7 +208,11 @@ struct Preview {
     return id == current.id ? &current : id == other.id ? &other : nullptr;
   }
   int closes = 0, opens = 0;
-  void Open(const Source&) { ++opens; }
+  void Open(const Source& source) { ++opens; folder_ = source.id; }
+  bool FinishDismissal() { closing_ = false; phase_ = Phase::kIdle; return true; }
+  std::string hovered_header_;
+  bool active_drag_ = false, press_ = false, dwell_ = false, pending_drop_ = false;
+  bool querying_ = false, refreshing_ = false, composing_ = false;
   void Close(bool) { ++closes; }
   FINISH
   void Abort(bool) { scheduled = "aborted"; }
@@ -212,19 +239,32 @@ struct Preview {
 
 int main() {
   Preview preview;
+  preview.hovered_header_ = "a";
   preview.Hover({"a", true}, false);
   assert(preview.scheduled == "a" && preview.delay == 180 && !preview.opening);
   preview.Hover({"b", false}, true);
   preview.Hover({"b", false}, false);
   assert(preview.stops == 1 && preview.scheduled == "a" && preview.delay == 180 && !preview.opening);
   preview.Hover({"c", true}, true);
-  assert(preview.stops == 2 && preview.scheduled == "c" && preview.delay == 450 && preview.opening);
+  assert(preview.stops == 2 && preview.scheduled.empty() && preview.opens == 1 && preview.folder_ == "c");
+  preview.Hover({"a", true}, false);
+  assert(preview.scheduled.empty());
   preview.Hover({"c", true}, false);
-  assert(preview.scheduled == "a" && preview.delay == 180 && !preview.opening);
+  assert(preview.scheduled == "c" && preview.delay == 180 && !preview.opening);
   preview.Hover({"a", true}, true);
   assert(preview.scheduled.empty());
-  preview.header_ticket_ = 5;
+  assert(preview.opens == 2 && preview.folder_ == "a");
+  preview.closing_ = true;
+  preview.Hover({"c", true}, true);
+  assert(!preview.closing_ && preview.phase_ == Preview::Phase::kIdle);
+  assert(preview.scheduled == "c" && preview.delay == 450 && preview.opening);
   preview.Hover({"c", true}, false);
+  assert(preview.scheduled.empty());
+  preview.phase_ = Preview::Phase::kPreview;
+  preview.opens = 0;
+  preview.header_ticket_ = 5;
+  preview.Hover({"a", true}, true);
+  preview.Hover({"a", true}, false);
   assert(preview.scheduled == "aborted");
   preview.FinishHover("missing", 3, 4, true);
   preview.other.collapsed = false;
@@ -270,7 +310,9 @@ int main() {
   assert(!preview.OwnsPopup(presenter));
 }
 """
-        source = source.replace("HOVER", PEER.BASE.method(preview, "void Hover("))
+        source = source.replace(
+            "HOVER", PEER.method(preview, "void ScheduleExit(") + "\n" + PEER.BASE.method(preview, "void Hover(")
+        )
         source = source.replace("FINISH", PEER.method(preview, "void FinishHover("))
         source = source.replace("OWNS", PEER.method(preview, "bool OwnsPopup("))
         source = source.replace("PICKER_OPEN", PEER.method(picker, "bool EmojiPopupOpen("))
@@ -500,6 +542,456 @@ int main() {
         source = source.replace("VALIDATE", sidebar[first:end])
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_navigation_filters_disabled_rows_and_returns_focus_to_search(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        fixture = r"""
+#include <algorithm>
+#include <cassert>
+#include <map>
+#include <string>
+#include <vector>
+namespace Windows::System { enum class VirtualKey { Down, Up, Enter }; }
+using Key = Windows::System::VirtualKey;
+enum class FocusState { Unfocused, Keyboard };
+int focus = 0, revealed = -1;
+struct Button {
+  int id;
+  bool enabled = true;
+  explicit operator bool() const { return id > 0; }
+  bool operator==(const Button&) const = default;
+  bool IsEnabled() const { return enabled; }
+  bool IsLoaded() const { return true; }
+  bool Focus(FocusState) const { focus = id; return true; }
+  void StartBringIntoView() const { revealed = id; }
+};
+struct Preview {
+  bool ready = true;
+  bool Ready() { return ready; }
+  std::vector<std::string> matches_{"a","b","c"};
+  struct Visual { Button button; };
+  std::map<std::string, Visual> visuals_{{"a",{{1,false}}},{"b",{{2}}},{"c",{{3}}}};
+  Visual FocusedResult() { return {{focus}}; }
+  struct Input {
+    auto FocusState() const { return focus ? ::FocusState::Unfocused : ::FocusState::Keyboard; }
+    void Focus(::FocusState) const {focus=0;}
+  } input_;
+  std::string chosen;
+  void Choose(const std::string& id) { chosen = id; }
+  NAV
+};
+int main() {
+  Preview p;
+  p.Navigate(Key::Enter); assert(p.chosen == "b");
+  p.Navigate(Key::Down); assert(focus == 2 && revealed == 2);
+  p.Navigate(Key::Down); p.Navigate(Key::Down); assert(focus == 3 && revealed == 3);
+  p.Navigate(Key::Enter); assert(p.chosen == "c");
+  p.Navigate(Key::Up); p.Navigate(Key::Up); assert(!focus);
+  p.Navigate(Key::Up); assert(focus == 3);
+  p.matches_ = {"a","b"};
+  p.chosen.clear(); p.Navigate(Key::Enter); assert(p.chosen.empty());
+  focus = 0;
+  p.ready = false; p.Navigate(Key::Down); assert(!focus);
+  p.ready = true; p.matches_.clear();
+  p.Navigate(Key::Down); p.Navigate(Key::Enter); assert(!focus && p.chosen.empty());
+}
+"""
+        fixture = fixture.replace("NAV", PEER.method(preview, "void Navigate("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_pinned_reorder_and_commit_allow_only_owned_dwell_and_escape_outside_focus(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        view = (WINDOWS / "WinUI/AvenView.h").read_text()
+        sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
+        source = r"""
+#include <cassert>
+#include <functional>
+#include <memory>
+#include <vector>
+using HWND = int;
+using DWORD = unsigned;
+struct hresult_error {};
+constexpr int WM_KEYDOWN = 1, VK_ESCAPE = 27, WM_KEYFIRST = 1, WM_KEYLAST = 7;
+constexpr int GWL_STYLE=0, WS_CHILD=1, GA_ROOTOWNER=2;
+struct MSG {int message, wParam; HWND hwnd=9;};
+HWND GetParent(HWND viewport){return viewport == 8 ? 7 : 0;}
+DWORD GetCurrentThreadId(){return 4;}
+DWORD GetCurrentProcessId(){return 5;}
+DWORD GetWindowThreadProcessId(HWND window, DWORD* process) {
+ if(process)*process=GetCurrentProcessId();
+ return window==14 ? 0 : GetCurrentThreadId();
+}
+int GetWindowLongPtrW(HWND,int){return WS_CHILD;}
+bool IsChild(HWND owner, HWND target) {return (owner==7 || owner==8) && target==9;}
+int GetAncestor(HWND window,int){return window==13 ? 7 : window;}
+int GetFocus(){return 9;}
+int foreground = 7;
+int GetForegroundWindow(){return foreground;}
+bool IsWindowEnabled(int owner){return owner == 7;}
+struct ToolTip {};
+struct UIElement {
+ int id;
+ explicit operator bool()const{return id!=0;}
+ template<typename T>bool try_as()const{return id==2;}
+};
+struct Popup { UIElement element; UIElement Child()const{return element;} };
+namespace Media::VisualTreeHelper{
+ std::vector<Popup> popups;
+ const auto& GetOpenPopupsForXamlRoot(int){return popups;}
+}
+struct Preview {
+ enum class Phase { kPreview };
+ Phase phase_ = Phase::kPreview;
+ bool active_drag_=true, dwell_=true, intent_=false, menu_=false, session_=true;
+ bool press_=false, pending_drop_=false;
+ struct {bool IsOpen()const{return true;}} popup_;
+ void Abort(bool){press_=pending_drop_=false;}
+ DWELL
+ CANCEL
+};
+struct OrdinaryTabReorderCallbacks {bool move = true;};
+struct View {
+ struct {int XamlRoot()const{return 1;}} root_;
+ struct Surface {
+  bool open()const{return false;}
+  bool covers_page()const{return false;}
+  bool presented()const{return false;}
+  bool media_open()const{return false;}
+  bool blocks_page()const{return false;}
+  bool FolderEditing()const{return false;}
+  bool OwnsPopup(UIElement)const{return false;}
+  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
+  bool OwnsSpaceEditorPopup(UIElement)const{return false;}
+  bool OwnsReader(UIElement)const{return false;}
+  bool TabMenuOwnsPopup(UIElement)const{return false;}
+  bool FolderOwnsPopup(UIElement child)const{return child.id==11;}
+  bool FolderOwnsFocusedPopup(HWND window)const{return window==13;}
+  bool InlineTabRenameActive()const{return false;}
+  bool composing()const{return false;}
+  bool pinned()const{return true;}
+  bool sidebar_visible()const{return true;}
+  bool sidebar_revealed()const{return false;}
+  int command_surface()const{return 0;}
+  std::function<bool()> reorder;
+  void BindPinnedOrdinaryTabReorder(OrdinaryTabReorderCallbacks, std::function<bool()> test,
+                                    std::function<int()>){reorder=test;}
+  bool private_mode_=false;
+  struct Drag {bool canceled=false;} drag;
+  Drag* drag_=&drag;
+  Preview preview;
+  Preview* folder_preview_=&preview;
+  HELD
+  ESCAPE
+ } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_,store_,background_,find_bar_;
+ bool blocked=false,find_open_=false;
+ int native_=7;
+ bool (*owns_form_popup_)(int,int,UIElement)=nullptr;
+ bool HasCompetingCommandSurface(bool,bool)const{return blocked;}
+ void InstallSidebarDragEscape(){}
+ SURFACE
+ AVAILABLE
+ REORDER
+ KEY
+ bool Commit(int owner, std::function<bool()> owns_menu) const COMMIT
+ void FolderObserveOutside(const MSG&){}
+};
+struct Window {
+ View* view_;
+ explicit Window(View* view):view_(view){}
+ bool pinned_pretranslate_=true,pinned_browser_owner_=true,primary_ready_=true,site_=true;
+ bool regular_callbacks_armed_=true,regular_close_queued_=false;
+ struct {void* context=nullptr;} callbacks_;
+ HWND hwnd_=7;
+ std::shared_ptr<int> primary_lifetime_=std::make_shared<int>(0);
+ bool IsRegularSecondary()const{return false;}
+ bool OwnsPinnedRegularRegistration(HWND owner, void*){return owner==hwnd_ && regular_callbacks_armed_;}
+ ROUTE
+};
+int main(){
+ View v;
+ auto owns = [] {return true;};
+ v.BindPinnedOrdinaryTabReorder(7, {}, owns);
+ auto& p = v.spaces_.preview;
+ auto& popups = Media::VisualTreeHelper::popups;
+ popups={{{11}}};
+ assert(!v.BrowsingSurfaceAvailable(true,false) && v.spaces_.reorder() && v.Commit(7,owns));
+ popups.push_back({{12}}); assert(!v.spaces_.reorder() && !v.Commit(7,owns)); popups.pop_back();
+ p.intent_=true;assert(!v.spaces_.reorder() && !v.Commit(7,owns));p.intent_=false;
+ p.dwell_=false;assert(!v.spaces_.reorder() && !v.Commit(7,owns));
+ p.press_=true;
+ MSG escape{WM_KEYDOWN,VK_ESCAPE};
+ assert(!v.EscapeMemberDrag(8,escape) && p.press_);
+ foreground=9; assert(!v.EscapeMemberDrag(7,escape) && p.press_);
+ foreground=7;
+ Window window(&v);
+ window.regular_callbacks_armed_=false;
+ assert(!window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && p.press_);
+ window.regular_callbacks_armed_=true;
+ escape.hwnd=14;
+ assert(!window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && p.press_);
+ escape.hwnd=9;
+ assert(window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && !p.press_);
+ assert(!v.EscapeMemberDrag(7,escape));
+ p.pending_drop_=true;
+ assert(!v.EscapeMemberDrag(7,{WM_KEYDOWN,12}) && p.pending_drop_);
+ assert(window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && !p.pending_drop_);
+}
+"""
+        for marker, text, signature in (
+            ("DWELL", preview, "bool DwellPresented("),
+            ("CANCEL", preview, "bool EscapeMemberDrag("),
+            ("HELD", sidebar, "bool FolderDwellPresented("),
+            ("ESCAPE", sidebar, "bool EscapeMemberDrag("),
+            ("SURFACE", view, "bool BrowsingSurfaceAvailable("),
+            ("AVAILABLE", view, "bool SidebarDragSurfaceAvailable("),
+            ("REORDER", view, "void BindPinnedOrdinaryTabReorder("),
+            ("KEY", view, "bool EscapeMemberDrag("),
+        ):
+            source = source.replace(" " + marker + "\n", PEER.method(text, signature) + "\n")
+        start = view.index("const auto available =", view.index("void BindPinnedSidebarPlacement("))
+        first, end = PEER.braces(view, start)
+        source = source.replace("COMMIT", view[first:end])
+        window = (WINDOWS / "WinUI/window.cpp").read_text()
+        start = window.index("bool PreTranslatePinnedMessage(")
+        end = window.index("if (!primary_close_queued_", start)
+        source = source.replace("ROUTE", window[start:end] + "return false; }")
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_captured_dwell_uses_one_timer_and_restores_crossing_grace(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        fixture = r"""
+#include <cassert>
+#include <cmath>
+#include <optional>
+#include <string>
+namespace Windows::Foundation { struct Point {float X, Y;}; }
+namespace Input {
+struct PointerRoutedEventArgs {
+  Windows::Foundation::Point sample;
+  auto GetCurrentPoint(int) const { return *this; }
+  auto Position() const { return sample; }
+};
+}
+struct Preview {
+  struct Source { std::string id; int ticket; bool collapsed = true; };
+  enum class Phase { kIdle, kPreview };
+  Phase phase_ = Phase::kIdle;
+  bool prepare_drop_ = true, active_drag_ = true, expired_dwell_ = false;
+  bool closing_ = false, pending_drop_ = false, dwell_ = false;
+  struct Timer { bool running = false; bool IsRunning() const {return running;} };
+  struct ActiveTimer : Timer { explicit operator bool() const {return true;} } timer_;
+  Timer& timer = timer_;
+  std::string dwell_header_, visible;
+  int dwell_ticket_ = 0, delay = 0, starts = 0, opens = 0;
+  void StopHover() {timer.running=false;}
+  void Schedule(const Source&, int ms, bool open) {assert(open); delay=ms; timer.running=true; ++starts;}
+  void ScheduleExit() {timer.running=true; delay=180; ++starts;}
+  bool Showing(const std::string& id) {return visible == id;}
+  void Open(const Source& source) {visible=source.id; dwell_=true; phase_=Phase::kPreview; ++opens;}
+  struct Guard { bool expired() const {return false;} };
+  Guard Weak() const { return {}; }
+  Guard Binding() const { return {}; }
+  int intent_ = 0, session_ = 7, panel_ = 1;
+  struct { double HorizontalOffset() const {return 20;} double VerticalOffset() const {return 40;} } popup_;
+  void Abort(bool) { closing_ = dwell_ = false; phase_ = Phase::kIdle; }
+  bool active() const {return phase_ != Phase::kIdle;}
+  FINISH
+  DWELL
+  MOVED
+  POINT
+};
+int main() {
+  Preview p;
+  Preview::Source a{"a",1}, b{"b",2};
+  p.Dwell(a); p.Dwell(a); assert(p.delay == 450 && p.starts == 1);
+  ++a.ticket; p.Dwell(a); assert(p.starts == 2);
+  p.Dwell({}); assert(!p.timer.running);
+  p.Dwell(a); p.Open(a); p.Dwell(b);
+  assert(p.opens == 2 && p.visible == "b" && !p.timer.running);
+  p.Dwell({}); p.Dwell({}); assert(p.delay == 180 && p.starts == 4);
+  p.Dwell(b); assert(!p.timer.running && p.opens == 2);
+  p.Dwell({}); p.closing_ = true; p.Dwell(a);
+  assert(!p.closing_ && p.starts == 6 && p.delay == 450 && p.dwell_header_ == "a");
+  p.expired_dwell_ = true; p.Dwell(b); assert(p.opens == 2);
+  auto sample = p.MemberPoint({{-8, 15}});
+  assert(sample.X == 12 && sample.Y == 55);
+  assert(!p.Moved({0,0},{4,0}) && p.Moved({0,0},{3,4}));
+}
+"""
+        fixture = fixture.replace("FINISH", PEER.method(preview, "bool FinishDismissal("))
+        fixture = fixture.replace("POINT", PEER.method(preview, "Windows::Foundation::Point MemberPoint("))
+        fixture = fixture.replace("DWELL", PEER.method(preview, "void Dwell("))
+        fixture = fixture.replace("MOVED", PEER.method(preview, "static bool Moved("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_queued_drop_requires_released_capture_and_same_session(self):
+        preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
+        fixture = r"""
+#include <cassert>
+#include <functional>
+#include <utility>
+int capture = 0;
+int GetCapture() { return capture; }
+using Drop = int;
+std::function<void()> tick;
+struct WeakRef { bool expired() const { return false; } };
+struct Queue {
+  explicit operator bool() const {return true;}
+  bool TryEnqueue(std::function<void()> fn) const {tick = std::move(fn); return true;}
+};
+struct Preview {
+  int canceled=0;
+  struct { Queue DispatcherQueue() {return {};} } panel_;
+  struct {
+    int context = 2;
+    int* canceled;
+    void cancel(int, int, int intent, bool) const {assert(intent==8); ++*canceled;}
+  } api_{2,&canceled};
+  bool pending_drop_ = false, active_drag_ = false, press_ = false;
+  int serial_ = 2, session_ = 3, intent_ = 0, owner_ = 4;
+  int prepares = 0, closes = 0, aborts = 0;
+  WeakRef Weak() const {return {};}
+  WeakRef Binding() const {return {};}
+  void StopHover() {}
+  void ClearLine() {}
+  void Close(bool) { ++closes; }
+  void Abort(bool) { ++aborts; }
+  int CheckDrop(int drop, bool prepare) {
+    assert(prepare && pending_drop_);
+    if (drop==8) { ++serial_; pending_drop_=false; }
+    ++prepares;
+    return drop;
+  }
+  QUEUE
+};
+int main() {
+  Preview p;
+  p.QueueDrop(1); ++p.serial_; tick();
+  assert(!p.prepares && !p.closes && !p.aborts);
+  p.QueueDrop(2); ++p.session_; tick();
+  assert(!p.prepares && !p.closes && p.aborts == 1);
+  p.QueueDrop(3); capture = 1; tick();
+  assert(!p.prepares && !p.closes && p.aborts == 2);
+  capture = 0; p.QueueDrop(4); p.active_drag_ = true; tick();
+  assert(!p.prepares && !p.closes && p.aborts == 3);
+  p.active_drag_ = false; p.QueueDrop(5); p.press_ = true; tick();
+  assert(!p.prepares && !p.closes && p.aborts == 4);
+  p.press_ = false; p.QueueDrop(0); tick();
+  assert(p.prepares == 1 && !p.closes && p.aborts == 5);
+  p.QueueDrop(8); tick(); assert(!p.closes && p.canceled==1);
+  capture = 1; p.active_drag_ = true; p.QueueDrop(7);
+  capture = 0; p.active_drag_ = false; tick(); tick();
+  assert(p.intent_ == 7 && p.prepares == 3 && p.closes == 1 && !p.session_);
+}
+"""
+        fixture = fixture.replace("QUEUE", PEER.method(preview, "void QueueDrop("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_authenticated_popup_can_only_preview_a_move(self):
+        desktop = (WINDOWS.parent / "desktop/chromium/desktop.cc").read_text()
+        source = r"""
+#include <cassert>
+#include <optional>
+#include <string>
+namespace base {
+template<typename> struct RepeatingCallback {
+  bool active=false, current=false;
+  explicit operator bool() const {return active;}
+  bool Run() const {return current;}
+};
+}
+enum class SidebarDropMode { kPlace };
+struct Desktop {
+  bool foreground=false;
+  std::string active_space_id_="s";
+  bool SupportsTabPlacement() const {return true;}
+  bool CanTraversePageFocus() const {return true;}
+  bool RegularWindowHasForeground() const {return foreground;}
+  PROFILE
+  return "profile";
+  }
+  PLACE
+    return current.has_value();
+  }
+};
+int main() {
+  Desktop d;
+  auto test=[&](bool commit, bool active, bool current) {
+    return d.PlaceSidebarTabBeside("s","t","profile","","",false,false,commit,nullptr,SidebarDropMode::kPlace,{active,current});
+  };
+  assert(!test(false,false,false) && !test(false,true,false));
+  assert(test(false,true,true) && !test(true,true,true) && !test(true,false,false));
+  d.foreground=true;
+  assert(test(true,false,false) && !test(true,true,true));
+}
+"""
+        start = desktop.index("std::optional<std::string> Desktop::TabPlacementProfile(")
+        end = desktop.index("const auto space =", start)
+        source = source.replace("PROFILE", desktop[start:end].replace("Desktop::", ""))
+        start = desktop.index("bool Desktop::PlaceSidebarTabBeside(")
+        end = desktop.index("if (!current", start)
+        placement = desktop[start:end].replace("Desktop::", "")
+        for name in ("anchor", "anchor_profile", "profile", "after", "folder_header", "error", "mode"):
+            placement = placement.replace(" " + name + ",", ",")
+        source = source.replace("PLACE", placement)
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_hidden_pin_requires_current_session_and_visible_anchor(self):
+        native = (WINDOWS / "chromium/window.cc").read_text()
+        fixture = r"""
+#include <cassert>
+#include <map>
+#include <string>
+namespace base {template<class> using RepeatingCallback = bool;}
+enum class SidebarDropMode { kPlace };
+enum class SidebarRowKind { kPin, kFolder };
+struct Target { int ticket = 3; SidebarRowKind kind = SidebarRowKind::kPin;
+  bool Matches(const Target& other) const { return other.kind == kind; } };
+struct Visible { Target target; std::string profile="p"; };
+struct FolderDrop { std::string row="row"; Visible visible; bool incoming = true, after = true; int generation = 7; };
+struct SidebarFolderSelection {
+  struct { bool collapsed=true, managed=false, manager=false; std::string space="s"; } folder;
+  struct { std::string id="hidden",profile="p"; } member;
+};
+struct Native {
+  struct {std::map<std::string,Target> targets{{"row",{}}}; std::string space="s";} pinned_sidebar_;
+  int pinned_drag_generation_ = 7, pinned_drag_revision_ = 8, pinned_reorder_generation_ = 8;
+  bool current=true;
+  int writes=0;
+  bool CurrentPinnedDragTarget(const Visible&) {return current;}
+  bool PlaceSidebarTabBeside(std::string space, std::string id, std::string profile,
+      std::string anchor, std::string, bool after, bool header, bool commit, std::u16string*, SidebarDropMode mode, bool preview) {
+    assert(mode==SidebarDropMode::kPlace);
+    assert(!preview || !commit);
+    assert(space=="s" && profile=="p" && id!=anchor && after!=header);
+    assert(id==(header?"hidden":"row") && anchor==(header?"row":"hidden"));
+    if(commit) ++writes;
+    return true;
+  }
+  PLACE
+};
+int main(){
+  Native n; FolderDrop d; SidebarFolderSelection t;
+  assert(n.PlaceFolderDrop(t,d,false) && !n.writes);
+  assert(n.PlaceFolderDrop(t,d,true) && n.writes==1);
+  t.folder.managed=true; assert(!n.PlaceFolderDrop(t,d,true)); t.folder.managed=false;
+  t.folder.collapsed=false; assert(!n.PlaceFolderDrop(t,d,true)); t.folder.collapsed=true;
+  ++n.pinned_drag_generation_; assert(!n.PlaceFolderDrop(t,d,true)); --n.pinned_drag_generation_;
+  ++n.pinned_reorder_generation_; assert(!n.PlaceFolderDrop(t,d,true));
+  d.incoming=false; d.after=false;
+  d.visible.target.kind=SidebarRowKind::kFolder;
+  assert(!n.PlaceFolderDrop(t,d,true));
+  n.pinned_sidebar_.targets["row"].kind=SidebarRowKind::kFolder;
+  n.current=false; assert(!n.PlaceFolderDrop(t,d,true)); n.current=true;
+  assert(n.PlaceFolderDrop(t,d,true) && n.writes==2);
+  ++d.visible.target.ticket; assert(!n.PlaceFolderDrop(t,d,true));
+  n.pinned_sidebar_.targets.clear(); assert(!n.PlaceFolderDrop(t,d,true) && n.writes==2);
+}
+"""
+        start = native.index("bool PlaceFolderDrop(")
+        _, end = PEER.braces(native, native.index(") {", start))
+        fixture = fixture.replace("PLACE", native[start:end])
+        PEER.BASE.LinksSettingsTests.compile_run(self, fixture)
+
     def test_escape_cancels_prepared_member_before_closed(self):
         preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
         sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
@@ -540,6 +1032,7 @@ struct Preview {
   struct { void Stop() {} } motion_;
   struct { void revoke() {} } closed_;
   bool closing_ = false, composing_ = false, querying_ = false, refreshing_ = false, restore_ = false;
+  bool press_ = false, pending_drop_ = false, dwell_ = false;
   int serial_ = 1, owner_ = 42, session_ = 7, intent_ = 0;
   int commits = 0, cancels = 0;
   struct Api {

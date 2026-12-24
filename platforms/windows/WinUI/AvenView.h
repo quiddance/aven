@@ -844,9 +844,7 @@ class AvenView {
         space_editor_.Close();
       else if (page_actions_.open())
         page_actions_.Escape();
-      else if (spaces_.DismissFolderPreview())
-        return true;
-      else if (spaces_.CancelDrag())
+      else if (spaces_.CancelDrag() || spaces_.DismissFolderPreview())
         return true;
       else if (!find_open_ && spaces_.DeselectTabs())
         return true;
@@ -1410,7 +1408,7 @@ class AvenView {
     const auto available = [this, owner, owns_menu] {
       return owns_menu() && GetForegroundWindow() == owner &&
              !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
-             BrowsingFocusAvailable(true) &&
+             SidebarDragSurfaceAvailable() &&
              (store_.sidebar_visible() || store_.sidebar_revealed());
     };
     spaces_.BindPinnedSidebarPlacement(
@@ -1483,6 +1481,11 @@ class AvenView {
     }
     return true;
   }
+  bool BindFolderDrop(HWND owner,
+                      void* context,
+                      PreparePinnedFolderDrop prepare) {
+    return spaces_.BindFolderDrop(owner, context, prepare);
+  }
   bool BindFolder(HWND owner, const PinnedFolderCallbacks& callbacks) {
     return spaces_.BindFolder(owner, callbacks,
                               [this, owner](bool interactive) {
@@ -1503,6 +1506,15 @@ class AvenView {
   }
   bool FolderOwnsFocusedPopup(HWND foreground) const {
     return spaces_.FolderOwnsFocusedPopup(foreground);
+  }
+  bool EscapeMemberDrag(HWND owner, const MSG& message) {
+    if (message.message != WM_KEYDOWN || message.wParam != VK_ESCAPE ||
+        owner != native_ || !owner || !IsWindowEnabled(owner))
+      return false;
+    const auto foreground = GetForegroundWindow();
+    return (foreground == owner ||
+            spaces_.FolderOwnsFocusedPopup(foreground)) &&
+           spaces_.EscapeMemberDrag();
   }
   void FolderObserveOutside(const MSG& message) {
     spaces_.FolderObserveOutside(message);
@@ -1677,6 +1689,12 @@ class AvenView {
     foreign_tab_cue_.Visibility(Visibility::Visible);
   }
 
+  bool SidebarDragSurfaceAvailable() const {
+    // Only the folder panel opened by this gesture can coexist with it.
+    return BrowsingSurfaceAvailable(true, false,
+                                    spaces_.FolderDwellPresented());
+  }
+
   void BindPinnedOrdinaryTabReorder(HWND owner,
                                     OrdinaryTabReorderCallbacks callbacks,
                                     std::function<bool()> owns_sidebar) {
@@ -1687,7 +1705,7 @@ class AvenView {
                  spaces_.pinned() &&
                  (store_.sidebar_visible() || store_.sidebar_revealed()) &&
                  !spaces_.InlineTabRenameActive() &&
-                 BrowsingFocusAvailable(true);
+                 SidebarDragSurfaceAvailable();
         },
         [this] { return background_.command_surface(); });
     if (callbacks.move)

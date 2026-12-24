@@ -45,6 +45,19 @@ class FolderPreview {
     TextBlock title{nullptr};
     bool collapsed = false;
   };
+  struct Drop {
+    std::string member, row;
+    uint64_t ticket;
+    bool incoming, after;
+    bool operator==(const Drop&) const = default;
+  };
+  using Target = std::function<std::optional<Drop>(const std::string&,
+                                                   Windows::Foundation::Point)>;
+  using Cue = std::function<void(const std::optional<Drop>&)>;
+  void SetTargets(Target target, Cue cue) {
+    target_ = std::move(target);
+    cue_ = std::move(cue);
+  }
   using Lookup = std::function<std::optional<Source>(std::string_view)>;
   using Available = std::function<bool(bool interactive)>;
   using Status = std::function<void(const wchar_t*)>;
@@ -83,8 +96,8 @@ class FolderPreview {
     panel_.PointerExited([this, life = Weak()](auto&&, auto&&) {
       if (!life.expired()) {
         in_panel_ = false;
-        if (phase_ == Phase::kPreview)
-          Close(true);
+        if (phase_ == Phase::kPreview && !press_ && !dwell_ && !closing_)
+          ScheduleExit();
       }
     });
     panel_.PreviewKeyDown(
@@ -95,6 +108,18 @@ class FolderPreview {
               DismissPreview())
             args.Handled(true);
         });
+    panel_.PreviewKeyDown(
+        [this, life = Weak()](auto&&, const KeyRoutedEventArgs& args) {
+          using Key = Windows::System::VirtualKey;
+          if (life.expired() || composing_ || closing_ || press_ || dwell_ ||
+              pending_drop_ || phase_ != Phase::kPreview || args.Handled())
+            return;
+          if (args.Key() == Key::Up || args.Key() == Key::Down ||
+              args.Key() == Key::Enter) {
+            args.Handled(true);
+            Navigate(args.Key());
+          }
+        });
     panel_.KeyDown(
         [this, life = Weak()](auto&&, const KeyRoutedEventArgs& args) {
           if (life.expired() || composing_)
@@ -102,10 +127,6 @@ class FolderPreview {
           if (args.Key() == Windows::System::VirtualKey::Escape) {
             if (DismissPreview())
               args.Handled(true);
-          } else if (args.Key() == Windows::System::VirtualKey::Enter &&
-                     !matches_.empty()) {
-            Choose(matches_.front());
-            args.Handled(true);
           }
         });
     Grid header;
@@ -180,6 +201,7 @@ class FolderPreview {
       return false;
     binding_.reset();
     api_ = {};
+    prepare_drop_ = nullptr;
     available_ = {};
     owner_ = nullptr;
     if (all) {
@@ -191,6 +213,12 @@ class FolderPreview {
     return true;
   }
 
+  bool BindDrop(HWND owner, void* context, PreparePinnedFolderDrop prepare) {
+    if (!bound() || owner != owner_ || context != api_.context || !prepare)
+      return false;
+    prepare_drop_ = prepare;
+    return true;
+  }
   bool bound() const { return binding_ != nullptr; }
   bool editing() const {
     return phase_ == Phase::kRename || phase_ == Phase::kIcon;
@@ -202,8 +230,9 @@ class FolderPreview {
   }
   bool active() const { return phase_ != Phase::kIdle; }
   bool CanYieldToClick() const {
-    return phase_ == Phase::kPreview && !menu_ && !intent_ && !querying_ &&
-           !refreshing_ && !composing_ && root_ &&
+    return phase_ == Phase::kPreview && !menu_ && !intent_ && !press_ &&
+           !pending_drop_ && !dwell_ && !querying_ && !refreshing_ &&
+           !composing_ && root_ &&
            (closing_ || !Within(Input::FocusManager::GetFocusedElement(root_)
                                     .try_as<DependencyObject>(),
                                 panel_)) &&
@@ -217,7 +246,7 @@ class FolderPreview {
              .handles_escape)
       return false;
     // The member selection is still provisional until this popup closes.
-    if (intent_)
+    if (intent_ || press_ || pending_drop_ || dwell_)
       Abort(false);
     else if (!closing_)
       Close(true);
@@ -225,7 +254,8 @@ class FolderPreview {
   }
   bool CanYieldToSwipe() const {
     return phase_ == Phase::kPreview && !menu_ && !intent_ && !closing_ &&
-           !composing_ && !in_panel_ && input_ && input_.Text().empty();
+           !press_ && !pending_drop_ && !dwell_ && !composing_ && !in_panel_ &&
+           input_ && input_.Text().empty();
   }
   bool OwnsPopup(const UIElement& child) const {
     if (popup_ && popup_.IsOpen() && child == panel_)
@@ -274,25 +304,14 @@ class FolderPreview {
            CanPresent(folder_, header_ticket_, session) && available_(true);
   }
 
-  void Hover(const Source& source, bool inside) {
-    // An expanded neighbour must not cancel a collapsed header's close.
-    if (!source.collapsed || !bound() || editing() || phase_ == Phase::kMenu ||
-        intent_)
-      return;
-    StopHover();
-    if (inside) {
-      if (phase_ == Phase::kPreview && folder_ == source.id && !closing_)
-        return;
-      Schedule(source, 450, true);
-    } else if (phase_ == Phase::kPreview && !closing_ && !in_panel_) {
-      // Crossing a second header briefly cancels its pending open. Close
-      // the still-visible preview against its own current anchor instead.
-      const auto current = source_(folder_);
-      if (current && current->collapsed && current->ticket == header_ticket_ &&
-          current->button == anchor_.get())
-        Schedule(*current, 180, false);
-      else
-        Abort(false);
+  void ScheduleExit() {
+    const auto current = source_(folder_);
+    if (current && current->collapsed && current->ticket == header_ticket_ &&
+        current->button == anchor_.get()) {
+      StopHover();
+      Schedule(*current, 180, false);
+    } else {
+      Abort(false);
     }
   }
 
@@ -319,6 +338,144 @@ class FolderPreview {
     }
     if (Query(source, Phase::kMenu))
       Rename();
+  }
+
+  bool FinishDismissal() {
+    if (!closing_)
+      return true;
+    if (intent_ || !session_)
+      return false;
+    const auto life = Weak();
+    const auto binding = Binding();
+    Abort(false);
+    return !life.expired() && !binding.expired() && !active();
+  }
+
+  void Hover(const Source& source, bool inside) {
+    if (!bound() || !source.collapsed || active_drag_ || press_ || dwell_ ||
+        pending_drop_ || editing() || phase_ == Phase::kMenu || intent_ ||
+        querying_ || refreshing_ ||
+        (closing_ && (!inside || !FinishDismissal())))
+      return;
+    if (!inside) {
+      // Exit from a previous header must not close its successor.
+      if (source.id != hovered_header_)
+        return;
+      hovered_header_.clear();
+      if (phase_ == Phase::kPreview && !in_panel_)
+        ScheduleExit();
+      else
+        StopHover();
+      return;
+    }
+    StopHover();
+    hovered_header_ = source.id;
+    if (phase_ == Phase::kPreview) {
+      if (folder_ != source.id && !composing_)
+        Open(source);
+    } else {
+      Schedule(source, 450, true);
+    }
+  }
+
+  void BeginDrag() {
+    StopHover();
+    expired_dwell_ = false;
+    active_drag_ = true;
+    if (phase_ == Phase::kPreview)
+      Abort(false);
+  }
+
+  bool ExpiredDwell() const { return active_drag_ && expired_dwell_; }
+  bool DwellPresented() const {
+    return active_drag_ && dwell_ && !intent_ && !menu_ && session_ &&
+           phase_ == Phase::kPreview && popup_.IsOpen();
+  }
+  bool EscapeMemberDrag() {
+    if (!press_ && !pending_drop_)
+      return false;
+    Abort(false);
+    return true;
+  }
+
+  void EndDrag() {
+    if (!active_drag_)
+      return;
+    active_drag_ = false;
+    StopHover();
+    dwell_header_.clear();
+    if (dwell_ && !pending_drop_)
+      Abort(false);
+  }
+
+  // Capture is held by the source row. Enter/exit events on the header
+  // cannot stand in for the validated cue under that pointer.
+  void Dwell(const std::optional<Source>& source) {
+    if (!prepare_drop_ || !active_drag_ || expired_dwell_ || pending_drop_ ||
+        (closing_ && (!source || !source->collapsed || !FinishDismissal())))
+      return;
+    if (source && source->collapsed) {
+      if (dwell_header_ == source->id && dwell_ticket_ == source->ticket)
+        return;
+      StopHover();
+      dwell_header_ = source->id;
+      dwell_ticket_ = source->ticket;
+      if (dwell_ && Showing(source->id))
+        return;
+      if (dwell_ && phase_ == Phase::kPreview)
+        Open(*source);
+      else
+        Schedule(*source, 450, true);
+      return;
+    }
+    if (dwell_header_.empty() && (!dwell_ || (timer_ && timer_.IsRunning())))
+      return;
+    dwell_header_.clear();
+    StopHover();
+    if (dwell_)
+      ScheduleExit();
+  }
+
+  bool OverPreview(Windows::Foundation::Point point,
+                   const std::string& row,
+                   uint64_t ticket,
+                   bool release) {
+    if (!dwell_ || !active_drag_ || !popup_.IsOpen())
+      return false;
+    const auto local = PanelPoint(point);
+    if (!local) {
+      ClearLine();
+      return false;
+    }
+    StopHover();
+    if (closing_ || !session_)
+      return true;
+    const auto target = InsertionAt(*local, row, ticket);
+    if (release) {
+      // Deferred release may arrive after capture is gone. Compare against
+      // the painted line now and revalidate after the drag has retired.
+      if (target && shown_drop_ == target)
+        QueueDrop(*target);
+      return true;
+    }
+    const auto life = Weak();
+    const auto serial = serial_;
+    const auto session = session_;
+    const bool allowed = target && CheckDrop(*target, false);
+    if (life.expired() || serial != serial_ || session != session_ ||
+        !active_drag_ || !dwell_ || closing_)
+      return true;
+    if (shown_drop_ != target || !allowed) {
+      ClearLine();
+      if (allowed) {
+        shown_drop_ = target;
+        auto button = visuals_.at(target->member).button;
+        button.BorderBrush(style_.accent());
+        button.BorderThickness(target->after ? Thickness{0, 0, 0, 2}
+                                             : Thickness{0, 2, 0, 0});
+      }
+    }
+    return true;
   }
 
   void HeaderMenu(const Source& source) {
@@ -508,7 +665,7 @@ class FolderPreview {
                std::span<const PinnedFolderRow> display) {
     if (!old || !replacement || old != session_ || old == replacement ||
         phase_ != Phase::kPreview || closing_ || intent_ || querying_ ||
-        refreshing_)
+        refreshing_ || press_ || pending_drop_)
       return false;
     const auto serial = serial_;
     const auto weak = Weak();
@@ -524,6 +681,7 @@ class FolderPreview {
     // Native is visiting: no availability, validation or action callback here.
     const auto previous = data_;
     const auto offset = pending_scroll_.value_or(list_.VerticalOffset());
+    ClearLine();
     data_ = std::make_shared<Snapshot>(std::move(copied));
     session_ = replacement;
     try {
@@ -722,17 +880,55 @@ class FolderPreview {
            session == session_ && valid;
   }
 
-  bool Ready() const { return CanInvoke(session_) && ValidSession(); }
+  bool Ready() const {
+    return !pending_drop_ && !press_ && !dwell_ && CanInvoke(session_) &&
+           ValidSession();
+  }
 
   void Open(const Source& source) {
     const auto previous_life = Weak();
     const auto previous_binding = Binding();
-    Abort(false);
+    const bool reuse = Showing(folder_) && popup_.IsOpen() && !intent_ &&
+                       source.button.XamlRoot() == root_;
+    if (reuse) {
+      // Each manager column can hold multiple sessions. Explicitly release
+      // the old one, while retaining the mounted panel across the swap.
+      const auto previous_serial = serial_;
+      StopHover();
+      closed_.revoke();
+      source_unloaded_.revoke();
+      scroll_layout_.revoke();
+      pending_scroll_.reset();
+      const auto old = std::exchange(session_, 0);
+      if (old)
+        api_.cancel(api_.context, owner_, old, false);
+      if (previous_life.expired() || previous_binding.expired() ||
+          previous_serial != serial_)
+        return;
+      in_panel_ = false;
+      SettleMotion();
+      FocusSearchIfCurrent(FocusedResult());
+      if (previous_life.expired() || previous_binding.expired() ||
+          previous_serial != serial_)
+        return;
+      if (!popup_.IsOpen() || !source.button.XamlRoot()) {
+        Abort(false);
+        return;
+      }
+    } else if (active()) {
+      Abort(false);
+    }
     if (previous_life.expired() || previous_binding.expired())
       return;
-    if (!source.collapsed || !Query(source, Phase::kPreview))
+    if (!source.collapsed || !Query(source, Phase::kPreview)) {
+      if (reuse && !previous_life.expired() && !previous_binding.expired() &&
+          !active() && popup_.IsOpen())
+        popup_.IsOpen(false);
       return;
-    if (!(data_->rows.front().flags & kPinnedFolderCollapsed)) {
+    }
+    dwell_ = active_drag_;
+    if (!(data_->rows.front().flags & kPinnedFolderCollapsed) ||
+        (dwell_ && (data_->rows.front().flags & kPinnedFolderManaged))) {
       Abort(false);
       return;
     }
@@ -741,6 +937,7 @@ class FolderPreview {
       return;
     }
     ++visual_generation_;
+    ClearLine();
     WatchComposition(input_, Phase::kPreview);
     const auto weak = Weak();
     const auto binding = Binding();
@@ -751,8 +948,12 @@ class FolderPreview {
     UpdateRows();
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
-    popup_.XamlRoot(root_);
-    motion_.Prepare(panel_, offset_);
+    if (!reuse) {
+      popup_.XamlRoot(root_);
+      motion_.Prepare(panel_, offset_);
+    }
+    panel_.IsHitTestVisible(!dwell_);
+    RestoreScrollAfterLayout(0);
     Name(panel_, hstring(L"Folder " + data_->rows[0].title));
     // Hover does not take the page's caret. A deliberate click or Tab can
     // still put focus in search or on a member.
@@ -764,7 +965,8 @@ class FolderPreview {
     Place();
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
-    popup_.IsOpen(true);
+    if (!reuse)
+      popup_.IsOpen(true);
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
     changed_();
@@ -774,7 +976,18 @@ class FolderPreview {
       Abort(false);
       return;
     }
-    motion_.Play(panel_, offset_, true, [] {});
+    if (!reuse)
+      motion_.Play(panel_, offset_, true, [] {});
+  }
+
+  // Shrinking the filtered list must not recenter the search field out
+  // from under a stationary pointer and start the hover dismissal timer.
+  // Reserve the unfiltered height for positioning only. The panel still
+  // sizes to the results and the shared fitter handles viewport changes.
+  double PlacementHeight(double measured, bool filtering) {
+    if (!filtering)
+      unfiltered_height_ = measured;
+    return std::max(measured, unfiltered_height_);
   }
 
   void Place() {
@@ -800,7 +1013,9 @@ class FolderPreview {
                       static_cast<float>(limit->height)});
       if (weak.expired() || serial != serial_)
         return;
-      const auto frame = fit(limit->width, panel_.DesiredSize().Height);
+      const auto frame = fit(
+          limit->width,
+          PlacementHeight(panel_.DesiredSize().Height, !input_.Text().empty()));
       if (!frame) {
         Abort(false);
         return;
@@ -938,6 +1153,42 @@ class FolderPreview {
                ? focused.as<Control>()
                : input_.as<Control>();
   }
+  void Navigate(Windows::System::VirtualKey key) {
+    using Key = Windows::System::VirtualKey;
+    if (!Ready())
+      return;
+    const auto current = FocusedResult().button;
+    if (!current && input_.FocusState() == FocusState::Unfocused)
+      return;
+    std::vector<std::string> enabled;
+    for (const auto& id : matches_) {
+      const auto& button = visuals_.at(id).button;
+      if (button.IsEnabled())
+        enabled.push_back(id);
+    }
+    const auto position = std::ranges::find_if(enabled, [&](const auto& id) {
+      return visuals_.at(id).button == current;
+    });
+    if (enabled.empty() || (current && position == enabled.end()))
+      return;
+    if (key == Key::Enter) {
+      const auto id = current ? *position : enabled.front();
+      Choose(id);
+      return;
+    }
+    if (key == Key::Up && position == enabled.begin()) {
+      input_.Focus(FocusState::Keyboard);
+      return;
+    }
+    if (key == Key::Down && current && position + 1 == enabled.end())
+      return;
+    const auto& id = key == Key::Up ? *(position - 1)
+                     : current      ? *(position + 1)
+                                    : enabled.front();
+    const auto button = visuals_.at(id).button;
+    if (button.Focus(FocusState::Keyboard) && button.IsLoaded())
+      button.StartBringIntoView();
+  }
   void FocusSearchIfCurrent(const FocusedMember& focused) {
     const auto foreground = GetForegroundWindow();
     if (foreground != owner_ && !OwnsFocusedPopup(foreground))
@@ -1024,6 +1275,7 @@ class FolderPreview {
         Grid::SetColumn(text, 1);
         visual.label.Children().Append(text);
         visual.button.Content(visual.label);
+        BindMemberPointer(visual.label, row.id);
         visual.button.Click([this, life = Weak(), id = row.id,
                              button = make_weak(visual.button)](auto&&,
                                                                 auto&&) {
@@ -1120,6 +1372,253 @@ class FolderPreview {
     // anchor before mounting, and only live previews need repositioning.
     if (popup_.IsOpen())
       Place();
+  }
+
+  struct MemberPress {
+    std::string id;
+    uint32_t pointer;
+    Windows::Foundation::Point origin;
+    uint64_t session;
+    weak_ref<Grid> source;
+    bool dragging = false;
+  };
+
+  static bool Moved(Windows::Foundation::Point from,
+                    Windows::Foundation::Point to) {
+    return std::hypot(to.X - from.X, to.Y - from.Y) >= 5;
+  }
+  Windows::Foundation::Point MemberPoint(
+      const Input::PointerRoutedEventArgs& args) const {
+    auto point = args.GetCurrentPoint(panel_).Position();
+    point.X += static_cast<float>(popup_.HorizontalOffset());
+    point.Y += static_cast<float>(popup_.VerticalOffset());
+    return point;
+  }
+
+  std::optional<Windows::Foundation::Point> PanelPoint(
+      Windows::Foundation::Point point) const {
+    point.X -= static_cast<float>(popup_.HorizontalOffset());
+    point.Y -= static_cast<float>(popup_.VerticalOffset());
+    if (point.X < 0 || point.X >= panel_.ActualWidth() || point.Y < 0 ||
+        point.Y >= panel_.ActualHeight())
+      return std::nullopt;
+    return point;
+  }
+
+  std::optional<Drop> InsertionAt(Windows::Foundation::Point point,
+                                  const std::string& row,
+                                  uint64_t ticket) const {
+    const auto bounds = [&](const FrameworkElement& element) {
+      return element.TransformToVisual(panel_).TransformBounds(
+          {0, 0, static_cast<float>(element.ActualWidth()),
+           static_cast<float>(element.ActualHeight())});
+    };
+    const auto clip = bounds(list_);
+    if (point.Y < clip.Y || point.Y >= clip.Y + clip.Height)
+      return std::nullopt;
+    for (const auto& id : matches_) {
+      const auto& button = visuals_.at(id).button;
+      const auto frame = bounds(button);
+      if (button.IsEnabled() && point.X >= frame.X &&
+          point.X < frame.X + frame.Width && point.Y >= frame.Y &&
+          point.Y < frame.Y + frame.Height)
+        return Drop{id, row, ticket, true,
+                    point.Y >= frame.Y + frame.Height / 2};
+    }
+    return std::nullopt;
+  }
+
+  void ClearLine() {
+    const auto previous = std::exchange(shown_drop_, std::nullopt);
+    if (!previous)
+      return;
+    if (previous->incoming) {
+      const auto row = visuals_.find(previous->member);
+      if (row != visuals_.end()) {
+        row->second.button.BorderThickness({});
+        row->second.button.BorderBrush(style_.clear());
+      }
+    } else if (cue_) {
+      cue_(std::nullopt);
+    }
+  }
+
+  uint64_t CheckDrop(const Drop& drop, bool prepare) const {
+    if (!prepare_drop_ || !session_ || !data_ || intent_ || refreshing_ ||
+        querying_ || composing_ || closing_ || phase_ != Phase::kPreview ||
+        data_->rows.empty() ||
+        !(data_->rows.front().flags & kPinnedFolderCollapsed) ||
+        (data_->rows.front().flags & kPinnedFolderManaged) ||
+        std::ranges::find(matches_, drop.member) == matches_.end())
+      return 0;
+    return prepare_drop_(api_.context, owner_, session_, drop.member.c_str(),
+                         drop.row.c_str(), drop.ticket, drop.incoming,
+                         drop.after, prepare);
+  }
+
+  void QueueDrop(Drop drop) {
+    StopHover();
+    const auto weak = Weak();
+    pending_drop_ = true;
+    const auto queue = panel_.DispatcherQueue();
+    if (!queue || !queue.TryEnqueue([this, weak, serial = serial_,
+                                     session = session_, drop] {
+          if (weak.expired() || serial != serial_ || !pending_drop_)
+            return;
+          // Keep Escape armed during native validation, which can reenter
+          // this presentation or publish a different folder session.
+          const auto api = api_;
+          const auto owner = owner_;
+          const auto binding = Binding();
+          const auto intent =
+              session == session_ && !GetCapture() && !press_ && !active_drag_
+                  ? CheckDrop(drop, true)
+                  : 0;
+          if (weak.expired() || binding.expired())
+            return;
+          if (serial != serial_ || session != session_ || !pending_drop_) {
+            if (serial == serial_ && pending_drop_) {
+              pending_drop_ = false;
+              Abort(false);
+            }
+            if (intent && !binding.expired())
+              api.cancel(api.context, owner, intent, false);
+            return;
+          }
+          pending_drop_ = false;
+          if (!intent) {
+            Abort(false);
+            return;
+          }
+          ClearLine();
+          intent_ = intent;
+          session_ = 0;
+          Close(false);
+        }))
+      Abort(false);
+  }
+
+  void ClearPress() {
+    const auto old = std::exchange(press_, std::nullopt);
+    if (!old)
+      return;
+    ClearLine();
+    if (const auto source = old->source.get()) {
+      source.Opacity(1);
+      source.ReleasePointerCaptures();
+    }
+  }
+
+  void BindMemberPointer(const Grid& label, const std::string& id) {
+    if (!prepare_drop_ || !target_ ||
+        (data_->rows.front().flags & kPinnedFolderManaged))
+      return;
+    label.Background(style_.clear());
+    label.PointerPressed([this, life = Weak(), id](
+                             const auto& sender,
+                             const Input::PointerRoutedEventArgs& args) {
+      if (life.expired() || press_ || composing_ || closing_ || active_drag_ ||
+          pending_drop_ || querying_ || refreshing_ ||
+          phase_ != Phase::kPreview || intent_ || !session_ ||
+          args.Pointer().PointerDeviceType() !=
+              Microsoft::UI::Input::PointerDeviceType::Mouse)
+        return;
+      const auto source = sender.template as<Grid>();
+      const auto found = visuals_.find(id);
+      const auto serial = serial_;
+      const auto session = session_;
+      const auto point = MemberPoint(args);
+      if (found == visuals_.end() || found->second.label != source ||
+          !args.GetCurrentPoint(source).Properties().IsLeftButtonPressed() ||
+          !source.CapturePointer(args.Pointer()))
+        return;
+      if (life.expired() || serial != serial_ || session != session_ ||
+          closing_) {
+        source.ReleasePointerCapture(args.Pointer());
+        return;
+      }
+      StopHover();
+      press_ = MemberPress{id, args.Pointer().PointerId(), point, session_,
+                           make_weak(source)};
+      args.Handled(true);
+    });
+    label.PointerMoved([this, life = Weak()](
+                           auto&&, const Input::PointerRoutedEventArgs& args) {
+      if (life.expired() || !press_ ||
+          press_->pointer != args.Pointer().PointerId())
+        return;
+      args.Handled(true);
+      const auto point = MemberPoint(args);
+      const auto source = press_->source.get();
+      if (!source ||
+          !args.GetCurrentPoint(source).Properties().IsLeftButtonPressed()) {
+        Abort(false);
+        return;
+      }
+      if (!press_->dragging) {
+        if (!Moved(press_->origin, point))
+          return;
+        press_->dragging = true;
+        source.Opacity(.35);
+      }
+      const auto serial = serial_;
+      const auto drop = Outgoing(point);
+      const bool valid = drop && CheckDrop(*drop, false);
+      if (life.expired() || serial != serial_ || !press_)
+        return;
+      ClearLine();
+      if (valid) {
+        shown_drop_ = drop;
+        cue_(drop);
+      }
+    });
+    label.PointerReleased(
+        [this, life = Weak()](auto&&,
+                              const Input::PointerRoutedEventArgs& args) {
+          if (life.expired() || !press_ ||
+              press_->pointer != args.Pointer().PointerId())
+            return;
+          args.Handled(true);
+          const auto point = MemberPoint(args);
+          const auto press = *press_;
+          const auto source = press.source.get();
+          const auto serial = serial_;
+          const bool current =
+              source && press.session == session_ && !closing_ &&
+              !args.GetCurrentPoint(source).Properties().IsLeftButtonPressed();
+          const auto drop =
+              current && press.dragging ? Outgoing(point) : std::nullopt;
+          const bool move = drop && drop == shown_drop_;
+          const auto local = current ? args.GetCurrentPoint(source).Position()
+                                     : Windows::Foundation::Point{};
+          const bool click = current && !press.dragging && local.X >= 0 &&
+                             local.X < source.ActualWidth() && local.Y >= 0 &&
+                             local.Y < source.ActualHeight() &&
+                             !Moved(press.origin, point) && PanelPoint(point);
+          ClearPress();
+          if (life.expired() || serial != serial_)
+            return;
+          if (move)
+            QueueDrop(*drop);
+          else if (click)
+            Choose(press.id);
+          else
+            Abort(false);
+        });
+    const auto cancel = [this, life = Weak()](
+                            auto&&, const Input::PointerRoutedEventArgs& args) {
+      if (!life.expired() && press_ &&
+          press_->pointer == args.Pointer().PointerId())
+        Abort(false);
+    };
+    label.PointerCanceled(cancel);
+    label.PointerCaptureLost(cancel);
+  }
+
+  std::optional<Drop> Outgoing(Windows::Foundation::Point point) const {
+    if (PanelPoint(point))
+      return std::nullopt;
+    return target_(press_->id, point);
   }
 
   void Choose(const std::string& id) {
@@ -1417,6 +1916,7 @@ class FolderPreview {
 
   void Close(bool restore) {
     StopHover();
+    ClearPress();
     if (phase_ != Phase::kPreview || closing_)
       return;
     closing_ = true;
@@ -1490,6 +1990,12 @@ class FolderPreview {
   void Reset() {
     ++serial_;
     created_loaded_.revoke();
+    pending_drop_ = false;
+    if (active_drag_ && dwell_ && !closing_)
+      expired_dwell_ = true;
+    dwell_ = false;
+    ClearPress();
+    ClearLine();
     source_unloaded_.revoke();
     composition_started_.revoke();
     composition_ended_.revoke();
@@ -1500,6 +2006,7 @@ class FolderPreview {
     querying_ = refreshing_ = closing_ = committing_ = composing_ = false;
     restore_ = in_panel_ = placing_ = false;
     folder_.clear();
+    hovered_header_.clear();
     anchor_ = {};
     root_ = nullptr;
     if (rename_) {
@@ -1541,11 +2048,20 @@ class FolderPreview {
   Available available_;
   HWND owner_ = nullptr;
   PinnedFolderCallbacks api_{};
+  PreparePinnedFolderDrop prepare_drop_ = nullptr;
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0), binding_;
   Phase phase_ = Phase::kIdle;
   uint64_t serial_ = 0, session_ = 0, intent_ = 0, header_ticket_ = 0;
   uint64_t visual_generation_ = 0, hover_serial_ = 0;
-  std::string folder_;
+  std::string folder_, hovered_header_;
+  bool active_drag_ = false, dwell_ = false, pending_drop_ = false;
+  bool expired_dwell_ = false;
+  std::string dwell_header_;
+  uint64_t dwell_ticket_ = 0;
+  std::optional<Drop> shown_drop_;
+  std::optional<MemberPress> press_;
+  Target target_;
+  Cue cue_;
   weak_ref<Button> anchor_;
   FrameworkElement::Unloaded_revoker source_unloaded_;
   FrameworkElement::Loaded_revoker created_loaded_;
@@ -1580,6 +2096,7 @@ class FolderPreview {
   Windows::UI::Color surface_color_{};
   ElementTheme theme_ = ElementTheme::Default;
   double width_ = 0, height_ = 0;
+  double unfiltered_height_ = 0;
   bool left_ = true, updating_ = false, querying_ = false, refreshing_ = false;
   bool placing_ = false;
   bool closing_ = false, restore_ = false, composing_ = false,

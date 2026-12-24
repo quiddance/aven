@@ -19727,17 +19727,23 @@ std::u16string Desktop::ReorderOrdinarySidebarTab(
   return error;
 }
 
-bool Desktop::PlaceSidebarTabBeside(const std::string& space,
-                                    const std::string& id,
-                                    const std::string& profile,
-                                    const std::string& anchor,
-                                    const std::string& anchor_profile,
-                                    bool after,
-                                    bool folder_header,
-                                    bool commit,
-                                    std::u16string* error,
-                                    SidebarDropMode mode) {
-  const auto current = TabPlacementProfile(space, id);
+bool Desktop::PlaceSidebarTabBeside(
+    const std::string& space,
+    const std::string& id,
+    const std::string& profile,
+    const std::string& anchor,
+    const std::string& anchor_profile,
+    bool after,
+    bool folder_header,
+    bool commit,
+    std::u16string* error,
+    SidebarDropMode mode,
+    base::RepeatingCallback<bool()> preview_current) {
+  // A focused, owned folder popup may request a read-only placement check.
+  // A real move must pass the usual foreground gate after the popup closes.
+  if (commit && preview_current)
+    return false;
+  const auto current = TabPlacementProfile(space, id, preview_current);
   if (!current || *current != profile)
     return false;
   if (folder_header) {
@@ -19746,14 +19752,15 @@ bool Desktop::PlaceSidebarTabBeside(const std::string& space,
     // A managed folder can anchor a root edge without accepting members.
     // Core validates that anchor against the current interleaved pin order.
     if (mode != SidebarDropMode::kFolderEdge) {
-      const auto folders = SidebarPlacementFolders(space, id);
+      const auto folders =
+          swift_workspace_->PlacementFolders(space, regular_window_.get());
       if (!folders || std::ranges::none_of(*folders, [&](const auto& folder) {
             return folder.first == anchor;
           }))
         return false;
     }
   } else {
-    const auto target = TabPlacementProfile(space, anchor);
+    const auto target = TabPlacementProfile(space, anchor, preview_current);
     if (!target || *target != anchor_profile)
       return false;
   }
@@ -19786,10 +19793,12 @@ Desktop::SidebarPlacementFolders(const std::string& space,
 
 std::optional<std::string> Desktop::TabPlacementProfile(
     const std::string& space_id,
-    const std::string& id) const {
+    const std::string& id,
+    base::RepeatingCallback<bool()> preview_current) const {
   if (!SupportsTabPlacement() || space_id.empty() || id.empty() ||
       space_id != active_space_id_ || !CanTraversePageFocus() ||
-      !RegularWindowHasForeground())
+      (!RegularWindowHasForeground() &&
+       (!preview_current || !preview_current.Run())))
     return std::nullopt;
   const auto space = swift_workspace_->Space(space_id, regular_window_.get());
   const auto tab = std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);

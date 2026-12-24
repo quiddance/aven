@@ -159,6 +159,11 @@ class SidebarSpaces {
             QueueScrollRefresh();
           }
         });
+    folder_preview_->SetTargets(
+        [this](const std::string& id, Windows::Foundation::Point point) {
+          return PreviewMemberTarget(id, point);
+        },
+        [this](const auto& target) { ShowMemberCue(target); });
     group_template_ = Markup::XamlReader::Load(
                           LR"(
 <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -622,6 +627,11 @@ class SidebarSpaces {
     }
   }
 
+  bool BindFolderDrop(HWND owner,
+                      void* context,
+                      PreparePinnedFolderDrop prepare) {
+    return folder_preview_->BindDrop(owner, context, prepare);
+  }
   bool BindFolder(HWND owner,
                   const PinnedFolderCallbacks& callbacks,
                   FolderPreview::Available available) {
@@ -655,6 +665,12 @@ class SidebarSpaces {
     return contains(contains, menu.Items());
   }
 
+  bool FolderDwellPresented() const {
+    return drag_ && !drag_->canceled && folder_preview_->DwellPresented();
+  }
+  bool EscapeMemberDrag() {
+    return !private_mode_ && folder_preview_->EscapeMemberDrag();
+  }
   bool FolderOwnsPopup(const UIElement& child) const {
     return folder_preview_->OwnsPopup(child);
   }
@@ -7489,6 +7505,84 @@ class SidebarSpaces {
     preview_.Opacity(0);
   }
 
+  std::optional<FolderPreview::Drop> PreviewMemberTarget(
+      const std::string& member,
+      Windows::Foundation::Point point) const {
+    if (drag_ || !pinned() || private_mode_ || inline_rename_ ||
+        !viewport_.IsLoaded() || controls_.size() != last_.size())
+      return std::nullopt;
+    point = viewport_.XamlRoot()
+                .Content()
+                .as<UIElement>()
+                .TransformToVisual(viewport_)
+                .TransformPoint(point);
+    const auto inside = [point](Windows::Foundation::Rect frame) {
+      return point.X >= frame.X && point.X < frame.X + frame.Width &&
+             point.Y >= frame.Y && point.Y < frame.Y + frame.Height;
+    };
+    const auto scrolling = DragListBounds(scroll_);
+    for (size_t i = 0; i < last_.size(); ++i) {
+      const auto& row = last_[i];
+      const auto& root = controls_[i].root;
+      const bool header = row.kind == SidebarRowKind::kFolder;
+      const bool tile = row.kind == SidebarRowKind::kEssential;
+      if (row.id == member || !root || !root.IsLoaded() || !row.ticket ||
+          (!tile && !inside(scrolling)) || (!header && !Draggable(row)))
+        continue;
+      const auto bounds = RowBounds(root);
+      if (!inside(bounds))
+        continue;
+      const bool after = tile ? point.X >= bounds.X + bounds.Width / 2
+                              : point.Y >= bounds.Y + bounds.Height / 2;
+      return FolderPreview::Drop{member, row.id, row.ticket, false,
+                                 !header && after};
+    }
+    return std::nullopt;
+  }
+
+  void ShowMemberCue(const std::optional<FolderPreview::Drop>& target) {
+    if (drag_)
+      return;
+    drag_overlay_.Visibility(Visibility::Collapsed);
+    if (!target)
+      return;
+    const auto row = std::ranges::find(last_, target->row, &Row::id);
+    if (row == last_.end() || row->ticket != target->ticket)
+      return;
+    const auto frame = RowBounds(controls_[row - last_.begin()].root);
+    const bool header = row->kind == SidebarRowKind::kFolder;
+    const bool tile = row->kind == SidebarRowKind::kEssential;
+    insertion_.Width(tile ? 2 : frame.Width);
+    insertion_.Height(tile || header ? frame.Height : 2);
+    insertion_.CornerRadius(Radius(header ? 10 : 0));
+    insertion_.BorderThickness(header ? Thickness{2, 2, 2, 2} : Thickness{});
+    insertion_.BorderBrush(style_.drop_border());
+    insertion_.Background(header ? style_.drop_fill() : style_.accent());
+    Canvas::SetLeft(insertion_,
+                    frame.X + (tile && target->after ? frame.Width - 2 : 0));
+    Canvas::SetTop(insertion_,
+                   frame.Y + (!tile && target->after ? frame.Height - 2 : 0));
+    insertion_.Visibility(Visibility::Visible);
+    essential_slot_.Visibility(Visibility::Collapsed);
+    preview_.Visibility(Visibility::Collapsed);
+    drag_overlay_.Visibility(Visibility::Visible);
+  }
+
+  bool OverFolderPreview(Windows::Foundation::Point point, bool release) {
+    if (!drag_ || drag_->batch_epoch || drag_->split_source ||
+        !folder_preview_ || !folder_preview_->active())
+      return false;
+    const auto source = DragSourceRow();
+    if (!source)
+      return false;
+    const auto root = viewport_.XamlRoot();
+    return root &&
+           folder_preview_->OverPreview(
+               viewport_.TransformToVisual(root.Content().as<UIElement>())
+                   .TransformPoint(point),
+               source->id, source->ticket, release);
+  }
+
   void PresentDragCue(const std::optional<DropIntent>& drop) {
     const auto drag_trace_lifetime = std::weak_ptr<int>(lifetime_);
     const auto drag_trace = [this, drag_trace_lifetime](unsigned stage,
@@ -7506,6 +7600,14 @@ class SidebarSpaces {
                 (drop->split_join || DragCueChangesPlacement(*drop))
             ? &*drop
             : nullptr;
+    if (drag_ && !drag_->batch_epoch && !drag_->split_source) {
+      const bool header = cue && cue->area &&
+                          cue->operation == PinnedTabPlacement::kFolderFirst;
+      folder_preview_->Dwell(header ? FolderSource(cue->anchor) : std::nullopt);
+      if (drag_trace_lifetime.expired() || !DragActive() ||
+          drag_->serial != serial)
+        return;
+    }
     PresentSplitJoin(cue);
     drag_trace(226, cue && cue->tile);
     essential_slot_.Visibility(cue && cue->tile ? Visibility::Visible
@@ -7816,6 +7918,11 @@ class SidebarSpaces {
         ContinueDragAt(drag_->location);
         return;
       }
+      if (OverFolderPreview(drag_->location, false)) {
+        if (!lifetime.expired() && DragActive() && drag_->serial == serial)
+          StopDragScroll();
+        return;
+      }
       if (PreviewWindowDrag(false)) {
         if (!lifetime.expired() && DragActive() && drag_->serial == serial)
           PresentDragGhost(drag_->location, std::nullopt);
@@ -7861,10 +7968,13 @@ class SidebarSpaces {
     // A real loss while still held must disarm the transfer before a later
     // up event, even if the dispatcher has not drained its queue.
     if (drag_->started && !private_mode_ && !drag_->split_source &&
-        !drag_->batch_epoch && drag_->source_kind == SidebarRowKind::kRegular &&
-        window_drag_callbacks_.preview &&
+        !drag_->batch_epoch &&
         args.GetCurrentPoint(viewport_).Properties().IsLeftButtonPressed()) {
-      InvalidateTabWindowDrag(drag_->serial, /*capture_lost=*/true);
+      const auto serial = drag_->serial;
+      const auto life = std::weak_ptr<int>(lifetime_);
+      CancelDrag();
+      if (!life.expired() && drag_ && drag_->serial == serial)
+        EndDrag();
       return;
     }
     // Button can release its own capture during the routed release event.
@@ -7927,7 +8037,12 @@ class SidebarSpaces {
       if (!drag_trace_lifetime.expired())
         TraceSidebarPublish(stage, kind);
     };
+    const auto serial = drag_->serial;
     drag_->started = true;
+    folder_preview_->BeginDrag();
+    if (drag_trace_lifetime.expired() || !DragActive() ||
+        drag_->serial != serial)
+      return;
     SidebarRowTransitions(rows_, false);
     SidebarRowTransitions(essentials_, false);
     drag_trace(203);
@@ -7979,8 +8094,30 @@ class SidebarSpaces {
       CancelDrag();
       return;
     }
+    if (OverFolderPreview(point, false)) {
+      if (lifetime.expired() || !DragActive() || drag_->serial != serial)
+        return;
+      StopDragScroll();
+      std::optional<DropIntent> no_tile;
+      PreviewEssentials(no_tile);
+      if (lifetime.expired() || !DragActive() || drag_->serial != serial)
+        return;
+      if (drag_->split_ticket && split_drop_.cancel) {
+        drag_->split_ticket = 0;
+        split_drop_.cancel(serial);
+        if (lifetime.expired() || !DragActive() || drag_->serial != serial)
+          return;
+      }
+      insertion_.Visibility(Visibility::Collapsed);
+      essential_slot_.Visibility(Visibility::Collapsed);
+      HideSplitJoin();
+      PresentDragGhost(point, std::nullopt);
+      return;
+    }
     UpdateDragScroll(point);
     if (PreviewWindowDrag(false)) {
+      if (!lifetime.expired() && DragActive() && drag_->serial == serial)
+        folder_preview_->Dwell(std::nullopt);
       if (!lifetime.expired() && DragActive() && drag_->serial == serial)
         PresentDragGhost(point, std::nullopt);
       return;
@@ -8152,6 +8289,11 @@ class SidebarSpaces {
   }
 
   void FinishDragAt(Windows::Foundation::Point point, bool deferred) {
+    if (folder_preview_->ExpiredDwell()) {
+      CancelDrag();
+      EndDrag();
+      return;
+    }
     if ((!drag_->started && !drag_->threshold_crossed) || drag_->canceled) {
       EndDrag();
       return;
@@ -8188,6 +8330,11 @@ class SidebarSpaces {
     if (!ProjectDragRows()) {
       CancelDrag();
       EndDrag();
+      return;
+    }
+    if (OverFolderPreview(point, true)) {
+      if (!lifetime.expired() && drag_ && drag_->serial == serial)
+        EndDrag();
       return;
     }
     if (PreviewWindowDrag(true)) {
@@ -8483,6 +8630,10 @@ class SidebarSpaces {
     }
     drag_->shifted.clear();
     drag_->targets.clear();
+    if (folder_preview_)
+      folder_preview_->EndDrag();
+    if (lifetime.expired() || !drag_ || drag_->serial != serial)
+      return;
     drag_overlay_.Visibility(Visibility::Collapsed);
     essential_slot_.Visibility(Visibility::Collapsed);
     if (!keep_preview) {

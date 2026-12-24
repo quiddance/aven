@@ -430,22 +430,26 @@ class Desktop : public content::WebContentsDelegate {
       base::WeakPtr<content::WebContents> page,
       base::WeakPtr<content::WebContents> anchor,
       bool after);
-  bool PlaceSidebarTabBeside(const std::string& space,
-                             const std::string& id,
-                             const std::string& profile,
-                             const std::string& anchor,
-                             const std::string& anchor_profile,
-                             bool after,
-                             bool folder_header,
-                             bool commit,
-                             std::u16string* error = nullptr,
-                             SidebarDropMode mode = SidebarDropMode::kPlace);
+  bool PlaceSidebarTabBeside(
+      const std::string& space,
+      const std::string& id,
+      const std::string& profile,
+      const std::string& anchor,
+      const std::string& anchor_profile,
+      bool after,
+      bool folder_header,
+      bool commit,
+      std::u16string* error = nullptr,
+      SidebarDropMode mode = SidebarDropMode::kPlace,
+      base::RepeatingCallback<bool()> preview_current = {});
   bool SupportsTabPlacement() const;
   std::optional<std::vector<std::pair<std::string, std::u16string>>>
   SidebarPlacementFolders(const std::string& space,
                           const std::string& id) const;
-  std::optional<std::string> TabPlacementProfile(const std::string& space,
-                                                 const std::string& id) const;
+  std::optional<std::string> TabPlacementProfile(
+      const std::string& space,
+      const std::string& id,
+      base::RepeatingCallback<bool()> preview_current = {}) const;
   bool PlaceSidebarTab(const std::string& space,
                        const std::string& id,
                        const std::string& profile,
