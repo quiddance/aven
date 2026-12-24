@@ -4104,7 +4104,9 @@ class AvenView {
       callbacks_.dismiss_find(callbacks_.context);
     CancelReveal();
     if (library_.SpacesManagerBound()) {
-      library_.EditSidebarSpace(spaces_, anchor, entry);
+      library_.EditSidebarSpace(
+          spaces_, anchor, entry,
+          !store_.sidebar_visible() && !store_.sidebar_revealed());
       return;
     }
     space_editor_.Open(anchor, entry);

@@ -849,6 +849,9 @@ class Desktop : public content::WebContentsDelegate {
   bool PrivateSpaceBusy() const;
   base::WeakPtr<Desktop> PrivateSpaceOwner() { return weak_.GetWeakPtr(); }
   void CancelPrivateSpaceOpen();
+#if BUILDFLAG(IS_WIN)
+  void CancelManagerSpaceChange(std::optional<uint64_t> draft_token);
+#endif
 #if BUILDFLAG(IS_LINUX)
   void OpenPrivateSpace(std::string space,
                         std::u16string name,

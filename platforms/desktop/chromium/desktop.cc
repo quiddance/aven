@@ -13883,11 +13883,13 @@ bool Desktop::StartSpaceChangeRenderers(
   LoadWorkspaceProfiles(
       {request->target},
       base::BindOnce(
-          [](base::WeakPtr<Desktop> owner, std::string error) {
-            if (owner)
+          [](base::WeakPtr<Desktop> owner,
+             std::weak_ptr<SpaceProfileChange> expected, std::string error) {
+            const auto pending = expected.lock();
+            if (owner && pending && owner->space_profile_change_ == pending)
               owner->AdvanceSpaceProfileChange(std::move(error), true);
           },
-          weak_.GetWeakPtr()));
+          weak_.GetWeakPtr(), std::weak_ptr<SpaceProfileChange>(request)));
   return true;
 }
 
@@ -14913,6 +14915,22 @@ bool Desktop::PrivateSpaceBusy() const {
            return entry.second.sealing;
          });
 }
+
+#if BUILDFLAG(IS_WIN)
+void Desktop::CancelManagerSpaceChange(std::optional<uint64_t> draft_token) {
+  // Profile loading can continue after the durable save. Only the initiator
+  // can withdraw an uncommitted plan, never another window's replacement.
+  const auto pending = space_profile_change_;
+  if (!pending || pending->initiator.get() != this || !pending->manager ||
+      pending->change.has_value() != draft_token.has_value())
+    return;
+  if (draft_token &&
+      (pending->change->operation != AVEN_SPACE_CHANGE_CREATE_DRAFT ||
+       pending->change->token != *draft_token))
+    return;
+  CancelSpaceProfileChange({});
+}
+#endif
 
 void Desktop::CancelPrivateSpaceOpen() {
   auto* root = primary_ ? primary_.get() : this;

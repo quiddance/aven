@@ -185,10 +185,13 @@ class SpacesManager {
   }
   void EditSidebarSpace(const SidebarSpaces& sidebar,
                         const Button& anchor,
-                        SpaceEditor::Entry entry) {
+                        SpaceEditor::Entry entry,
+                        bool hidden_sidebar) {
+    // A hidden sidebar disables its entire subtree until the editor opens.
+    // EditSpace still checks the selected Space, permission and live ticket.
     if (!bound() || busy_ || drag_ || dialog_ || !anchor ||
         anchor != sidebar.SpaceEditorAnchor() || !anchor.IsLoaded() ||
-        !anchor.IsEnabled() || !anchor.XamlRoot() ||
+        (!hidden_sidebar && !anchor.IsEnabled()) || !anchor.XamlRoot() ||
         anchor.Visibility() != Visibility::Visible ||
         GetForegroundWindow() != owner_ || !IsWindowEnabled(owner_))
       return;

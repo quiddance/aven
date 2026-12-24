@@ -412,9 +412,10 @@ class LibraryView {
   }
   void EditSidebarSpace(const SidebarSpaces& sidebar,
                         const Button& anchor,
-                        SpaceEditor::Entry entry) {
+                        SpaceEditor::Entry entry,
+                        bool hidden_sidebar) {
     if (!open_)
-      spaces_manager_.EditSidebarSpace(sidebar, anchor, entry);
+      spaces_manager_.EditSidebarSpace(sidebar, anchor, entry, hidden_sidebar);
   }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,

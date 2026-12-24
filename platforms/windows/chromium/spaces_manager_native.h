@@ -29,6 +29,7 @@ struct NativeSpacesState {
   std::optional<SpaceAuthentication> authentication;
   std::optional<SpaceChange> change;
   bool remove_request = false;
+  bool creating_profile = false;
   struct AuthenticationOptions {
     SpaceAuthentication identity;
     uint64_t serial = 0;
@@ -1199,6 +1200,12 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
     return true;
   if (native_spaces_.publishing)
     return false;
+  // Set Profile saves a new profile before asking to reopen its tabs. The
+  // original projection is now stale, but its form still owns cancellation.
+  if (!command && request.action == SpacesManagerAction::kCancelRequest &&
+      NativeSpacesCreationPending())
+    return native_spaces_.busy && request.request &&
+           request.request == native_spaces_.request;
   if (command && (!CanTraversePageFocus() || !OwnsPinnedLibraryForeground() ||
                   !spaces_manager_api_->can_invoke(
                       host_, PinnedLibraryContext(), request.request)))
@@ -1277,8 +1284,14 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       SecureZeroMemory(confirmation->data(), confirmation->size());
     return valid;
   }
-  if (request.action == SpacesManagerAction::kCancelRequest)
-    return CancelNativeSpacesRequest(request.request);
+  if (request.action == SpacesManagerAction::kCancelRequest) {
+    if (!CancelNativeSpacesRequest(request.request))
+      return false;
+    // Cancellation can synchronously invoke the retired completion. Publish
+    // only after the request and its busy state have both been cleared.
+    PublishNativeSpaces();
+    return true;
+  }
   std::u16string text;
   const bool secret_text =
       request.action == SpacesManagerAction::kUnlockSpace ||
@@ -1467,9 +1480,11 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
             },
             weak));
   }
+  if (native_spaces_.busy || native_spaces_.selection_pending)
+    return false;
   if (request.action == SpacesManagerAction::kCreateSpaceDraft &&
-      (!request.request || native_spaces_.busy || native_spaces_.change ||
-       native_spaces_.authentication || native_spaces_.selection_pending))
+      (!request.request || native_spaces_.change ||
+       native_spaces_.authentication))
     return false;
   if (request.action == SpacesManagerAction::kMoveTab ||
       request.action == SpacesManagerAction::kCheckMoveTab ||
@@ -1504,6 +1519,9 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       return true;
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = request.request;
+    // Profile loading can outlive the transaction. A late transfer must
+    // never replace a newer form's result or take over its Cancel token.
+    const auto generation = ++native_spaces_.generation;
     const bool creating =
         request.action == SpacesManagerAction::kCreateSpaceDraft;
     if (creating) {
@@ -1518,9 +1536,10 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     const bool accepted = CommitSpaceChange(
         std::move(*prepared.first), false,
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, uint64_t request,
-               bool creating, bool committed, std::u16string error) {
-              if (!owner)
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t generation,
+               uint64_t request, bool creating, bool committed,
+               std::u16string error) {
+              if (!owner || owner->native_spaces_.generation != generation)
                 return;
               if (creating) {
                 if (owner->native_spaces_.request != request)
@@ -1533,8 +1552,10 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
               owner->native_spaces_.error = base::UTF16ToWide(error);
               owner->Update();
             },
-            weak, serial, creating));
-    if (!accepted && weak && creating && native_spaces_.request == serial)
+            weak, generation, serial, creating));
+    if (!accepted && weak && creating &&
+        native_spaces_.generation == generation &&
+        native_spaces_.request == serial)
       CancelNativeSpacesRequest(serial);
     return accepted;
   }
@@ -1723,6 +1744,7 @@ bool RunNativeSelection(const SpacesManagerRequest& request,
         },
         weak, native_spaces_.opening);
   }
+  ++native_spaces_.generation;
   native_spaces_.selection_pending = true;
   const bool accepted = CommitSpaceChange(
       std::move(plan), false,
@@ -1745,15 +1767,32 @@ bool RunNativeSelection(const SpacesManagerRequest& request,
   return accepted;
 }
 
+bool NativeSpacesCreationPending() const {
+  return native_spaces_.creating_profile ||
+         (native_spaces_.change &&
+          native_spaces_.change->operation == AVEN_SPACE_CHANGE_CREATE_DRAFT);
+}
+
+void CancelNativeSpacesCreation() {
+  CancelManagerSpaceChange(native_spaces_.creating_profile
+                               ? std::nullopt
+                               : std::optional(native_spaces_.change->token));
+}
+
 bool CancelNativeSpacesRequest(uint64_t request) {
-  if (!request || request != native_spaces_.request)
+  if (!request || request != native_spaces_.request || !native_spaces_.busy)
     return false;
   ++native_spaces_.generation;
-  CancelPrivateSpaceOpen();
-  if (native_spaces_.change)
-    CancelSpaceChange(*native_spaces_.change);
-  else if (native_spaces_.authentication)
-    FinishSpaceAuthentication(native_spaces_.authentication->token, false);
+  if (NativeSpacesCreationPending()) {
+    CancelNativeSpacesCreation();
+    native_spaces_.creating_profile = false;
+  } else {
+    CancelPrivateSpaceOpen();
+    if (native_spaces_.change)
+      CancelSpaceChange(*native_spaces_.change);
+    else if (native_spaces_.authentication)
+      FinishSpaceAuthentication(native_spaces_.authentication->token, false);
+  }
   native_spaces_.change.reset();
   native_spaces_.authentication.reset();
   native_spaces_.busy = false;
@@ -1778,22 +1817,42 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
         base::WideToUTF16(std::wstring(units.begin(), units.end()));
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = request.request;
-    return AssignManagerSpaceProfile(
+    const bool creating = request.action == SpacesManagerAction::kCreateProfile;
+    if (creating && !serial)
+      return false;
+    const auto generation = ++native_spaces_.generation;
+    if (creating) {
+      native_spaces_.creating_profile = true;
+      native_spaces_.request = serial;
+      native_spaces_.busy = true;
+      native_spaces_.succeeded = false;
+      native_spaces_.error.clear();
+    }
+    const bool accepted = AssignManagerSpaceProfile(
         *native_spaces_.snapshot, space,
         request.action == SpacesManagerAction::kCreateProfile ? "" : target,
         request.action == SpacesManagerAction::kCreateProfile ? text : u"",
         icon,
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, uint64_t serial,
-               std::u16string error) {
-              if (!owner)
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t generation,
+               uint64_t serial, std::u16string error) {
+              if (!owner || owner->native_spaces_.generation != generation)
                 return;
+              owner->native_spaces_.creating_profile = false;
+              owner->native_spaces_.busy = false;
               owner->native_spaces_.request = serial;
               owner->native_spaces_.succeeded = error.empty();
               owner->native_spaces_.error = base::UTF16ToWide(error);
               owner->PublishNativeSpaces();
             },
-            weak, serial));
+            weak, generation, serial));
+    if (!accepted && weak && creating &&
+        native_spaces_.generation == generation) {
+      native_spaces_.creating_profile = false;
+      native_spaces_.busy = false;
+      native_spaces_.request = 0;
+    }
+    return accepted;
   }
   int operation = -1;
   switch (request.action) {
@@ -1886,9 +1945,10 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
   }
   const auto weak = weak_factory_.GetWeakPtr();
   const auto opening = native_spaces_.opening;
+  const auto generation = ++native_spaces_.generation;
   auto result =
       ApplySpacesManager(expected, operation, space, item, target, text);
-  if (!weak)
+  if (!weak || native_spaces_.generation != generation)
     return true;
   native_spaces_.request = request.request;
   native_spaces_.succeeded = result.second.empty();
@@ -2089,8 +2149,16 @@ bool InstallNativeSpaceStorage(const SpacesManagerRequest& request) {
   return true;
 }
 void LockNativeSpacesForSystem() {
-  if (native_spaces_.request)
+  if (NativeSpacesCreationPending()) {
+    // Unlike dialog dismissal, a lock leaves the form mounted. Keep its
+    // matching completion for either a refusal or an already saved creation.
+    const auto weak = weak_factory_.GetWeakPtr();
+    CancelNativeSpacesCreation();
+    if (!weak)
+      return;
+  } else if (native_spaces_.request) {
     CancelNativeSpacesRequest(native_spaces_.request);
+  }
   if (SupportsEncryptedSpaces())
     SealPrivateSpace({});
   else
@@ -2195,6 +2263,7 @@ bool BeginNativeSpacesAuthentication(const SpacesManagerRequest& request,
             ? (request.row ? request.row : "")
             : "");
     if (!prepared.first) {
+      ++native_spaces_.generation;
       native_spaces_.request = request.request;
       native_spaces_.error = base::UTF16ToWide(prepared.second);
       native_spaces_.succeeded = false;

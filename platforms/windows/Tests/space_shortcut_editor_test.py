@@ -25,7 +25,8 @@ struct Button {
   operator bool() const { return id != 0; }
   bool operator==(const Button&) const = default;
   bool IsLoaded() const { return true; }
-  bool IsEnabled() const { return true; }
+  bool enabled = true;
+  bool IsEnabled() const { return enabled; }
   bool XamlRoot() const { return true; }
   ::Visibility Visibility() const { return ::Visibility::Visible; }
 };
@@ -72,6 +73,11 @@ struct Library {
   LIBRARY_COMMAND
 };
 struct View {
+  struct {
+    bool visible = true, revealed = false;
+    bool sidebar_visible() const {return visible;}
+    bool sidebar_revealed() const {return revealed;}
+  } store_;
   int native_ = 9;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;
@@ -108,9 +114,18 @@ int main() {
   view.PerformBrowserShortcut("renameSpace");
   assert(manager.calls == 3 && !view.space_editor_.opens);
   front = 9;
+  view.spaces_.anchor.enabled = false;
+  view.PerformBrowserShortcut("renameSpace");
+  assert(manager.calls == 3);
+  view.store_.visible = false;
+  view.PerformBrowserShortcut("spaceTheme");
+  assert(manager.calls == 4 && manager.choice == Entry::kTheme);
+  view.store_.revealed = true;
+  view.PerformBrowserShortcut("renameSpace");
+  assert(manager.calls == 4);
   manager.available = false;
   view.PerformBrowserShortcut("spaceTheme");
-  assert(manager.calls == 3 && view.space_editor_.opens == 1);
+  assert(manager.calls == 4 && view.space_editor_.opens == 1);
 }
 """
         fixture = fixture.replace("MANAGER_COMMAND", peers.method(manager, "  void EditSidebarSpace("))
