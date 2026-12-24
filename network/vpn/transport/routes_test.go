@@ -8,11 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestServerRoutesAreValidatedAndUseMostSpecificNetwork(t *testing.T) {
@@ -30,7 +29,7 @@ func TestServerRoutesAreValidatedAndUseMostSpecificNetwork(t *testing.T) {
 			t.Errorf("route %s", host)
 		}
 	}
-	for _, value := range []string{"", "10.0.0.0", "10.0.0.0/255.0.255.0", "10.0.0.0/33", "::ffff:10.0.0.0/120", "fe80::1%en0/64", "10.0.0.0/8 extra"} {
+	for _, value := range []string{"", "10.0.0.0", "10.0.0.0/255.0.255.0", "10.0.0.0/33", "::ffff:10.0.0.0/120", "fe80::1%en0/64", "fe80::1%en0/ffff:ffff::", "fe80::1/ffff:ffff::%en0", "10.0.0.0/8 extra"} {
 		if _, err := ParseRoutes([]string{value}, nil); err == nil {
 			t.Errorf("accepted %q", value)
 		}
@@ -100,7 +99,7 @@ func TestSplitTCPUsesDirectOnlyForAllowedDestinationsAndRetiresConnections(t *te
 	if _, err := public.Write([]byte("after retirement")); err == nil {
 		t.Fatal("direct connection survived retirement")
 	}
-	if _, err := client.DialTCP(testContext(t), remote); err == nil {
+	if _, err := client.DialTCP(testContext(t), remote); !errors.Is(err, ErrClosed) {
 		t.Fatal("retired generation dialed directly")
 	}
 	full, _, _ := pair(t, false)
@@ -128,10 +127,8 @@ func testSplitUDP(t *testing.T, ipv4 bool) {
 	routes, _ := ParseRoutes([]string{"10.0.0.0/8", "fd77::/64"}, nil)
 	client, peer, _ := pairRouted(t, true, routes)
 	privateAddress, publicAddress, localAddress, network := "[fd77::1]:8123", "::1", "[::]:0", "udp6"
-	level, option := unix.IPPROTO_IPV6, unix.IPV6_TCLASS
 	if ipv4 {
 		privateAddress, publicAddress, localAddress, network = "10.98.0.1:8123", "127.0.0.1", "0.0.0.0:0", "udp4"
-		level, option = unix.IPPROTO_IP, unix.IP_TOS
 	}
 	private, err := peer.ListenUDP(netip.MustParseAddrPort(privateAddress))
 	if err != nil {
@@ -143,11 +140,7 @@ func testSplitUDP(t *testing.T, ipv4 bool) {
 		t.Fatal(err)
 	}
 	defer public.Close()
-	raw, _ := public.SyscallConn()
-	var optionErr error
-	if err := raw.Control(func(fd uintptr) { optionErr = unix.SetsockoptInt(int(fd), level, option, 0x28) }); err != nil || optionErr != nil {
-		t.Fatalf("TOS: %v %v", err, optionErr)
-	}
+	directClass := configureDirectPeer(t, public, ipv4)
 	local, err := client.ListenUDP(netip.MustParseAddrPort(localAddress))
 	if err != nil {
 		t.Fatal(err)
@@ -157,10 +150,12 @@ func testSplitUDP(t *testing.T, ipv4 bool) {
 	defer timer.Stop()
 	for _, direct := range []bool{false, true, false} {
 		address := private.LocalAddr()
+		class := byte(0x28)
 		if direct {
 			address = public.LocalAddr()
+			class = directClass
 		}
-		if _, err := local.WriteDatagram([]byte("request"), address, 0x28); err != nil {
+		if _, err := local.WriteDatagram([]byte("request"), address, class); err != nil {
 			t.Fatal(err)
 		}
 		buffer := make([]byte, 100)
@@ -182,7 +177,7 @@ func testSplitUDP(t *testing.T, ipv4 bool) {
 			}
 		}
 		n, _, tos, err := local.ReadDatagram(buffer)
-		if err != nil || tos != 0x28 || string(buffer[:n]) != "request" {
+		if err != nil || tos != class || string(buffer[:n]) != "request" {
 			t.Fatalf("direct=%v reply=%q tos=%x error=%v", direct, buffer[:n], tos, err)
 		}
 	}
@@ -192,5 +187,41 @@ func testSplitUDP(t *testing.T, ipv4 bool) {
 	}
 	if _, _, _, err := local.ReadDatagram(make([]byte, 10)); err == nil {
 		t.Fatal("retired UDP read succeeded")
+	}
+}
+
+// A host listener makes a direct retry observable even if no HTTP request is sent.
+func TestProtectedAddressNeverRetriesDirect(t *testing.T) {
+	host, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	endpoint := host.Addr().(*net.TCPAddr).AddrPort()
+	for name, exclude := range map[string]string{"more-specific-include": "127.0.0.0/8", "equal-prefix": "127.0.0.1/32"} {
+		t.Run(name, func(t *testing.T) {
+			routes, err := ParseRoutes([]string{"127.0.0.1/32"}, []string{exclude})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _, _ := pairRouted(t, false, routes)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+			if conn, err := s.DialTCP(ctx, endpoint); err == nil {
+				conn.Close()
+				t.Fatal("unexpected protected connection")
+			}
+			if err := host.SetDeadline(time.Now().Add(75 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := host.Accept()
+			if err == nil {
+				conn.Close()
+				t.Fatal("protected connection reached the direct host")
+			}
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

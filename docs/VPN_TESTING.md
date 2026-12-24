@@ -1,4 +1,4 @@
-# Space VPN regression fixture (macOS)
+# Space VPN regression fixtures
 
 Aven requirement, 7 December 2026: test a small VPN with a private origin and a
 public origin, VPN on/off, and both disconnected-traffic policies. Run browser
@@ -222,3 +222,63 @@ failure's cause is not established. Production helper/signatures were restored,
 the fixture trust anchor removed, and owned test actors retired. The current
 personal PID 68244 and its build/profile were unchanged. The update remains
 staged; no corporate VPN, visible UI or personal relaunch was tested.
+
+## Windows ARM64 helper — 17 December 2026
+
+From `network/vpn` on macOS, use the repository's shared build lock and the pinned Go toolchain with the dependencies already cached. Use a separate fixed test slot for each architecture. For x64, set `arch=amd64` and use `../../.local/windows-amd64-space-vpn-route`. Run each set only in its matching guest.
+
+```sh
+(
+  set -eu
+  arch=arm64
+  slot=../../.local/windows-space-vpn-route
+  mkdir -p "$slot"
+  for package in broker transport openconnect internal/helper; do
+    output="$slot/aven-vpn-${package##*/}.test.exe"
+    test ! -e "$output" && test ! -L "$output" || exit 1
+    GOTOOLCHAIN=local GOPROXY=off GOOS=windows GOARCH="$arch" CGO_ENABLED=0 \
+      go test -c -tags vpnfixtures -mod=readonly -trimpath -buildvcs=false \
+      -o "$output" "./$package"
+  done
+)
+```
+
+Make the four outputs available to the disposable Windows session and compare each SHA-256 digest with the host copy before execution. Run each with `'-test.v' '-test.timeout=75s' '-test.count=3'`. Each helper child is an instance of the same test binary, with only synthetic sign-in data. The tests use the Windows pipe adapter, the shared broker, a pair of userspace interfaces and loopback listeners. No corporate gateway, personal credentials, browser profile, system route or system DNS setting is required.
+
+The Windows 11 ARM64 run passed three consecutive iterations on 17 December. The [two-process checks](../network/vpn/internal/helper/channel_windows_test.go) used two Space UUIDs, identical interface addresses and the same generation number. Only the split Space reached the excluded TCP listener. The private TCP endpoint returned each Space's own marker. Stale generations failed. Retiring the split Space closed its direct and tunneled flows while the full Space continued exchanging data. A wrong Space closed the flow channel. One UDP binding sent tunneled, direct and tunneled packets in sequence. The synthetic resolver answered through the tunnel despite its explicit exclusion.
+
+[Routing tests](../network/vpn/transport/routes_test.go) cover IPv4 and IPv6, equal and nested prefixes, an unavailable protected destination with a direct listener, unsupported address families and retirement. [DNS checks](../network/vpn/transport/stack_test.go) observed UDP and TCP retry on the virtual resolver across full, outside-include and explicitly excluded policies. [Packet checks](../network/vpn/openconnect/packets_windows_test.go) cover message boundaries and cancellation. An initial fixture treated stack shutdown before parent cancellation as a failure. The check now accepts the broker's explicit closed-stack result and still rejects unexpected transport failures.
+
+Windows x64 was compile-only. The Mac host ran the tagged Go race suite and vet, including the existing authenticated OpenConnect split fixture. Its production helper refused startup without inherited channels. The Windows SDK used here had no OpenConnect provider library. Windows gateway authentication, route changes on actual reconnect, Chromium traffic attribution, disconnected blocking and release qualification remain open. A passing helper test cannot establish browser traffic protection.
+
+**Provenance.** The user's 17 December request for split tunneling and F64/Q05 supplied the behavior. Implementation sources were Aven `7a6ddbc3`, its [server route policy](SPACE_VPN.md#server-split-routing--7-december-2026), local test gateway and packet stack, the installed OpenConnect 9.21 public header's Windows caller-supplied handle declaration, Go 1.27.3 and the pinned `golang.org/x/sys/windows` interfaces. Local logs and hashes are under `.local/windows-space-vpn-route/`. The test data channel uses Aven's own protocol. No proprietary implementation material or new dependency was used.
+
+## QUI-132 recovery — 24 December 2026
+
+The Windows worktree based on Aven `0cf922cf` held the uncommitted helper changes.
+Recovery onto `4cc8b7df` preserved the move of the macOS setup tests into
+[`internal/helper`](../network/vpn/internal/helper/session_test.go). All 22 changed
+or added Go files matched the SHA-256 values in the 17 December qualification
+record. The macOS command-line helper and Windows adapter use the same
+[session implementation](../network/vpn/internal/helper/session.go).
+
+On macOS ARM64, Go 1.27.3 verified the cached modules offline. The four packages
+above passed untagged `go test -race -count=1` and `go vet`. Vet also covered
+`cmd/aven-vpn`. The host cross-compiled all four Windows ARM64 test programs
+with `vpnfixtures` and ran Windows-targeted vet. The recovery checks exclude
+the tagged macOS gateway tests, x64, production sign-in, browser integration
+and real network changes. Windows Connect remains unavailable.
+
+Windows 11 ARM64 build 26300 verified all four SHA-256 digests and launched
+each program from the host share with `-test.v -test.run=^Test -test.timeout=75s -test.count=3`.
+The guest recorded 18 helper, 45 transport and 3 packet test passes. Space
+isolation, split DNS and UDP, protected-address refusal, packet boundaries
+and cancellation, and DNS over TCP retry each passed three times.
+
+The standalone broker check covered compilation and launch only. Its
+[descriptor tests](../network/vpn/broker/control_test.go) require Unix, and
+the filter excluded the shared [`FuzzUDPRecords`](../network/vpn/broker/datagram_test.go)
+seeds. The Windows [helper tests](../network/vpn/internal/helper/channel_windows_test.go)
+exercised the shared broker through the pipe adapter. After the guest tests
+exited, the host removed the four verified executables and kept the checksums
+and test receipts.

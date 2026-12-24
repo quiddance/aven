@@ -26,7 +26,7 @@ func ParseRoutes(include, exclude []string) (Routes, error) {
 				host, mask, found := strings.Cut(value, "/")
 				address, addressErr := netip.ParseAddr(host)
 				netmask, maskErr := netip.ParseAddr(mask)
-				if !found || addressErr != nil || maskErr != nil || address.BitLen() != netmask.BitLen() {
+				if !found || addressErr != nil || maskErr != nil || address.Zone() != "" || netmask.Zone() != "" || address.BitLen() != netmask.BitLen() {
 					return nil, errors.New("invalid VPN route")
 				}
 				ones, bits := net.IPMask(netmask.AsSlice()).Size()
@@ -125,6 +125,10 @@ func (c *directConn) CloseWrite() error {
 }
 
 func (s *Stack) dialDirect(ctx context.Context, network string, remote netip.AddrPort) (net.Conn, error) {
+	// A post-retirement request must not initiate even a short-lived host dial.
+	if s.ctx.Err() != nil {
+		return nil, ErrClosed
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
