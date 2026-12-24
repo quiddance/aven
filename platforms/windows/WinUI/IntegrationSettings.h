@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_INTEGRATION_SETTINGS_H_
 
 #include <map>
+#include <optional>
 #include <winrt/Microsoft.UI.Dispatching.h>
 
 #include "IntegrationView.h"
@@ -24,13 +25,13 @@ class Panel {
   void RefreshStatus() {
     if (labels_.empty() || section_ != L"live")
       return;
-    auto request = Action(L"settings");
-    Put(request, L"space", space_);
-    Put(request, L"section", L"live");
-    for (const auto& row : Rows(query_(request), L"connections")) {
+    Object current;
+    if (!ReadSettings(current, /*refresh=*/true))
+      return;
+    for (const auto& row : Rows(current, L"connections")) {
       const auto label = labels_.find(Text(row, L"id"));
       if (label != labels_.end()) {
-        const auto text = Text(row, L"status");
+        const auto text = Status(row);
         label->second.Text(text);
         Automation::AutomationProperties::SetName(label->second, text);
       }
@@ -39,8 +40,21 @@ class Panel {
   StackPanel root() const { return root_; }
   bool dialog_open() const { return vpn_ && vpn_->dialog_open(); }
   bool Dismiss() { return vpn_ && vpn_->Dismiss(); }
+  bool PickerOpen() const { return picker_ && picker_.IsDropDownOpen(); }
+
+  void ShowLiveSpace(const hstring& space, const hstring& profile) {
+    live_space_ = LiveSpace{space, profile};
+    section_ = L"live";
+    space_ = space;
+    root_.Visibility(Visibility::Visible);
+    Reload();
+  }
 
   void Show(SettingsSection section) {
+    if (live_space_) {
+      live_space_.reset();
+      space_.clear();
+    }
     const auto next = section == SettingsSection::kPrivacy       ? L"vpn"
                       : section == SettingsSection::kLiveFolders ? L"live"
                       : section == SettingsSection::kEssentials  ? L"essential"
@@ -57,13 +71,15 @@ class Panel {
 
  private:
   void Reset() {
+    generation_.reset();
+    querying_ = false;
+    picker_ = nullptr;
     if (status_timer_) {
       status_timer_.Stop();
       status_timer_ = nullptr;
     }
     vpn_.reset();
     labels_.clear();
-    generation_.reset();
     generation_ = std::make_shared<int>(0);
     root_.Children().Clear();
     message_ = SettingsText(L"", 13, false, true);
@@ -85,18 +101,78 @@ class Panel {
       labels.Children().Append(SettingsText(detail.c_str(), 12, false, true));
     root_.Children().Append(labels);
   }
-  Button ButtonFor(const hstring& title, std::function<void()> run) {
-    return Click(
+  Button ButtonFor(const hstring& title,
+                   std::function<void()> run,
+                   const hstring& connection = {}) {
+    auto button = Click(
         title, [life = std::weak_ptr<int>(generation_), run = std::move(run)] {
           if (!life.expired())
             run();
         });
+    if (!connection.empty())
+      Automation::AutomationProperties::SetName(button,
+                                                title + L", " + connection);
+    return button;
+  }
+
+  void Unavailable(const hstring& error) {
+    Reset();
+    data_ = Object();
+    root_.Children().Append(message_);
+    Error(error.empty() ? hstring(L"This Space or profile is unavailable.")
+                        : error);
+  }
+
+  bool Dispatch(const Object& request, Object& result) {
+    if (querying_)
+      return false;
+    if (!query_ || (live_space_ && !live_space_->Matches(request))) {
+      Unavailable({});
+      return false;
+    }
+    // A write can synchronously rebuild Settings or close the owning dialog.
+    const auto life = std::weak_ptr<int>(generation_);
+    const auto query = query_;
+    querying_ = true;
+    result = query(request);
+    if (life.expired())
+      return false;
+    querying_ = false;
+    return true;
+  }
+
+  bool ReadSettings(Object& result, bool refresh) {
+    auto request = Action(L"settings");
+    Put(request, L"space", space_);
+    Put(request, L"section", section_);
+    if (live_space_)
+      Put(request, L"profile", live_space_->profile);
+    if (!Dispatch(request, result))
+      return false;
+    // Only the general Settings picker may recover to the selected Space.
+    if (!live_space_ && !refresh && result.HasKey(L"error") &&
+        !space_.empty()) {
+      space_.clear();
+      Put(request, L"space", L"");
+      if (!Dispatch(request, result))
+        return false;
+    }
+    if (result.HasKey(L"error") ||
+        (live_space_ && live_space_->Name(result).empty())) {
+      if (!refresh || live_space_)
+        Unavailable(Text(result, L"error"));
+      return false;
+    }
+    return true;
   }
 
   void Send(const Object& request, bool reload = true) {
-    const auto result = query_(request);
-    if (auto error = Text(result, L"error"); !error.empty()) {
-      Error(error);
+    Object result;
+    if (!Dispatch(request, result))
+      return;
+    if (auto error = Text(result, L"error");
+        !error.empty() || (section_ == L"live" && !Flag(result, L"changed"))) {
+      Error(error.empty() ? hstring(L"Couldn’t apply this change.") : error);
       return;
     }
     if (reload)
@@ -119,18 +195,13 @@ class Panel {
 
   void Reload(const hstring& focus = {}) {
     Reset();
-    auto request = Action(L"settings");
-    Put(request, L"space", space_);
-    Put(request, L"section", section_);
-    data_ = query_(request);
-    if (data_.HasKey(L"error") && !space_.empty()) {
-      space_.clear();
-      Put(request, L"space", L"");
-      data_ = query_(request);
-    }
-    if (data_.HasKey(L"error")) {
-      root_.Children().Append(SettingsText(Text(data_, L"error").c_str()));
+    Object result;
+    if (!ReadSettings(result, /*refresh=*/false))
       return;
+    data_ = result;
+    if (live_space_) {
+      Put(data_, L"space", live_space_->space);
+      Put(data_, L"profile", live_space_->profile);
     }
     space_ = Text(data_, L"space");
     if (section_ == L"vpn") {
@@ -144,34 +215,43 @@ class Panel {
       vpn_->Show(root_, focus);
       return;
     }
-    const auto scope = Rows(data_, L"spaces");
+    Context();
+    root_.Children().Append(message_);
+    if (section_ == L"live")
+      Live();
+    else
+      Essentials();
+  }
+
+  void Context() {
     Section(L"Space", section_ == L"live"
                           ? L"Connections and refresh preferences are shared "
                             L"by Spaces using the same profile."
                           : L"Preview preferences belong to this Space. "
                             L"Previews use its current signed-in profile.");
     Form context;
-    auto picker = context.Select(L"Space", L"space", scope, space_);
+    if (live_space_) {
+      AppendSettingsRow(context.rows, L"Space",
+                        SettingsText(live_space_->Name(data_).c_str()));
+    } else {
+      const auto scope = Rows(data_, L"spaces");
+      auto picker = context.Select(L"Space", L"space", scope, space_);
+      picker.SelectionChanged([this, life = std::weak_ptr<int>(generation_),
+                               scope](const auto& sender, auto&&) {
+        if (life.expired())
+          return;
+        const auto index =
+            static_cast<size_t>(sender.template as<ComboBox>().SelectedIndex());
+        if (index < scope.size()) {
+          space_ = Text(scope[index], L"id");
+          Reload();
+        }
+      });
+    }
     AppendSettingsRow(
         context.rows, L"Browsing profile",
         SettingsText(Text(data_, L"name").c_str(), 14, false, true));
-    picker.SelectionChanged([this, life = std::weak_ptr<int>(generation_),
-                             scope](const auto& sender, auto&&) {
-      if (life.expired())
-        return;
-      const auto index =
-          static_cast<size_t>(sender.template as<ComboBox>().SelectedIndex());
-      if (index < scope.size()) {
-        space_ = Text(scope[index], L"id");
-        Reload();
-      }
-    });
     root_.Children().Append(SettingsCard(context.rows));
-    root_.Children().Append(message_);
-    if (section_ == L"live")
-      Live();
-    else
-      Essentials();
   }
 
   void Preferences(bool live) {
@@ -189,7 +269,7 @@ class Panel {
     if (!live)
       form.Toggle(L"Show a badge for available items", L"badges",
                   Flag(data_, L"badges"));
-    form.Interval(data_);
+    picker_ = form.Interval(data_);
     root_.Children().Append(SettingsCard(form.rows));
     root_.Children().Append(ButtonFor(L"Save preferences", [this, form, live] {
       auto request = Scoped(
@@ -199,43 +279,60 @@ class Panel {
     }));
   }
 
+  static hstring Status(const Object& entry) {
+    if (Flag(entry, L"paused"))
+      return L"Paused";
+    if (!Flag(entry, L"attached"))
+      return L"Available to add";
+    const auto text = Text(entry, L"status");
+    return text.empty() ? hstring(L"Added to this Space") : text;
+  }
+
+  static hstring ConnectionLabel(const Object& entry) {
+    const auto label = Text(entry, L"label");
+    return label.empty() ? Text(entry, L"service") : label;
+  }
+
   void Live() {
     Preferences(true);
     Section(L"Connections");
     const auto entries = Rows(data_, L"connections");
-    for (auto item : Rows(data_, L"services")) {
-      auto service = Text(item, L"id");
-      auto it = std::find_if(
-          entries.begin(), entries.end(),
-          [&](const Object& row) { return Text(row, L"service") == service; });
+    for (const auto& item : Rows(data_, L"services")) {
+      const auto service = Text(item, L"id");
       StackPanel rows;
-      if (it == entries.end()) {
-        auto add = Action(L"liveSave");
-        Put(add, L"service", service);
-        AppendSettingsRow(
-            rows, service.c_str(),
-            ButtonFor(L"Connect", [this, add] { EditLive(add); }));
-      } else {
-        auto entry = *it;
+      bool available = false;
+      for (const auto& entry : entries) {
+        if (Text(entry, L"service") != service)
+          continue;
+        available = true;
+        const auto label = ConnectionLabel(entry);
+        const auto connection = label == service ? hstring() : label;
         auto bar = Bar();
         const bool paused = Flag(entry, L"paused");
         const bool attached = Flag(entry, L"attached");
         if (!attached || !paused)
           bar.Children().Append(ButtonFor(
-              attached ? L"Refresh" : L"Add to Space", [this, entry, attached] {
+              attached ? L"Refresh" : L"Add to Space",
+              [this, entry, attached] {
                 Send(Scoped(data_, attached ? L"refresh" : L"addExisting",
                             entry));
-              }));
-        bar.Children().Append(
-            ButtonFor(L"Manage", [this, entry] { EditLive(entry); }));
-        AppendSettingsRow(rows, service.c_str(), bar);
-        auto detail =
-            SettingsText(paused ? L"Paused" : Text(entry, L"status").c_str(),
-                         12, false, true);
+              },
+              connection));
+        bar.Children().Append(ButtonFor(
+            L"Manage", [this, entry] { EditLive(entry); }, connection));
+        AppendSettingsRow(rows, label.c_str(), bar);
+        auto detail = SettingsText(Status(entry).c_str(), 12, false, true);
         detail.Margin({16, 0, 16, 10});
         rows.Children().Append(detail);
         if (!paused && attached)
           labels_.emplace(Text(entry, L"id"), detail);
+      }
+      if (!available) {
+        auto add = Action(L"liveSave");
+        Put(add, L"service", service);
+        AppendSettingsRow(
+            rows, service.c_str(),
+            ButtonFor(L"Connect", [this, add] { EditLive(add); }));
       }
       root_.Children().Append(SettingsCard(rows));
     }
@@ -254,13 +351,16 @@ class Panel {
 
   void EditLive(const Object& item) {
     Reset();
+    if (live_space_)
+      Context();
     const auto service = Text(item, L"service");
     const bool add = Text(item, L"id").empty();
-    Section(service, service == L"Feeds"
-                         ? L"Enter one RSS or Atom address per line."
-                         : L"Use this profile’s website session, or turn it "
-                           L"off to use a personal access token. Tokens stay "
-                           L"in Windows Credential Manager.");
+    Section(ConnectionLabel(item),
+            service == L"Feeds"
+                ? L"Enter one RSS or Atom address per line."
+                : L"Use this profile’s website session, or turn it "
+                  L"off to use a personal access token. Tokens stay "
+                  L"in Windows Credential Manager.");
     if (!add) {
       auto bar = Bar();
       bar.Children().Append(
@@ -316,8 +416,8 @@ class Panel {
                   add || Flag(item, L"assigned"));
       form.Toggle(L"Created by me", L"authored",
                   add || Flag(item, L"authored"));
-      form.Toggle(L"Mentions", L"mentions", add || Flag(item, L"mentions"));
       if (service == L"GitHub" || service == L"GitLab") {
+        form.Toggle(L"Mentions", L"mentions", add || Flag(item, L"mentions"));
         form.Toggle(L"Review requests", L"reviews",
                     add || Flag(item, L"reviews"));
         form.Toggle(L"Issues", L"issues", add || Flag(item, L"issues"));
@@ -325,8 +425,9 @@ class Panel {
                     add || Flag(item, L"pulls"));
       }
       if (service == L"GitHub")
-        form.Select(L"Activity period", L"period", Rows(data_, L"periods"),
-                    Text(item, L"period"));
+        picker_ = form.Select(
+            L"Activity period", L"period", Rows(data_, L"periods"),
+            add ? Text(data_, L"defaultPeriod") : Text(item, L"period"));
     }
     Editor(form, Scoped(data_, L"liveSave", item));
   }
@@ -388,6 +489,9 @@ class Panel {
   StackPanel root_;
   TextBlock message_{nullptr};
   std::shared_ptr<int> generation_;
+  std::optional<LiveSpace> live_space_;
+  ComboBox picker_{nullptr};
+  bool querying_ = false;
   Object data_;
   hstring section_;
   hstring space_;

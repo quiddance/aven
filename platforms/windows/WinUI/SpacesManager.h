@@ -13,6 +13,7 @@
 
 #include "AvenPrompt.h"
 #include "../chromium/spaces_manager_bridge.h"
+#include "IntegrationSettings.h"
 #include "SidebarSpaces.h"
 
 namespace aven::winui {
@@ -674,6 +675,15 @@ class SpacesManager {
     return result;
   }
 
+  void BindIntegrations(integrations::Query query) {
+    integration_binding_ = std::make_shared<int>(0);
+    integrations_ = std::move(query);
+    const auto life = std::weak_ptr<int>(lifetime_);
+    RetireInvalidLiveMenu();
+    if (!life.expired() && integration_current_)
+      DismissForms();
+  }
+
   void Bind(HWND owner,
             void* context,
             SpacesManagerCallback action,
@@ -734,6 +744,9 @@ class SpacesManager {
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
+    RetireInvalidLiveMenu();
+    if (live_at_entry && life.expired())
+      return;
     FinishDrag(false);
     ResetFormState();
     if ((live_at_entry && life.expired()) || generation != form_generation_ ||
@@ -936,6 +949,10 @@ class SpacesManager {
       return std::ranges::find(order, entry.first) == order.end();
     });
     ordered_ = std::move(order);
+    const auto updated_binding = std::weak_ptr<int>(menu_binding_);
+    RetireInvalidLiveMenu();
+    if (updated_binding.expired())
+      return false;
     ResizeFolderPreviews();
     for (const auto& id : ordered_) {
       auto& column = *entries_.at(id);
@@ -976,9 +993,12 @@ class SpacesManager {
         dialog_.Hide();
       }
     }
-    if (dialog_ && guarded_form_ticket_ && !active_request_) {
+    if (dialog_ && (guarded_form_ticket_ || integration_current_) &&
+        !active_request_) {
       const auto current = entries_.find(form_space_);
-      if (current == entries_.end() || !RefreshFormTicket(*current->second)) {
+      if (current == entries_.end() ||
+          (integration_current_ ? !integration_current_()
+                                : !RefreshFormTicket(*current->second))) {
         const auto life = std::weak_ptr<int>(lifetime_);
         const auto dialog = dialog_;
         ResetFormState();
@@ -1874,6 +1894,94 @@ class SpacesManager {
     return item;
   }
 
+  // Ticket changes invalidate a pending menu choice, but normal refreshes
+  // must not discard a draft for the same Space, profile and window.
+  std::function<bool()> IntegrationScope(const Column& column) const {
+    return [this, life = std::weak_ptr<int>(lifetime_),
+            binding = std::weak_ptr<int>(menu_binding_),
+            query = std::weak_ptr<int>(integration_binding_),
+            source = std::weak_ptr<int>(column.menu_lifetime), id = column.id,
+            profile = column.profile_id,
+            protected_space = column.protected_space] {
+      if (life.expired() || binding.expired() || query.expired() ||
+          source.expired() || !bound() || !integrations_ || profile.empty() ||
+          id.empty())
+        return false;
+      const auto found = entries_.find(id);
+      return found != entries_.end() && found->second->ticket &&
+             source.lock() == found->second->menu_lifetime &&
+             found->second->profile_id == profile && !found->second->locked &&
+             found->second->protected_space == protected_space;
+    };
+  }
+
+  void RetireInvalidLiveMenu() {
+    if (!live_menu_current_ || live_menu_current_())
+      return;
+    const auto submenu = open_live_menu_.get();
+    open_live_menu_ = {};
+    live_menu_current_ = {};
+    if (submenu) {
+      submenu.IsEnabled(false);
+      submenu.Items().Clear();
+    }
+  }
+
+  void ShowLiveFolders(const std::string& id,
+                       const weak_ref<Button>& origin,
+                       const std::function<bool()>& valid,
+                       const hstring& error = {}) {
+    if (!valid() || ModalPresented() || busy_ || drag_)
+      return;
+    const auto anchor = origin.get();
+    const auto xaml = anchor ? anchor.XamlRoot() : nullptr;
+    if (!xaml || !anchor.IsLoaded())
+      return;
+    ScrollViewer scroller;
+    scroller.MaxHeight(std::max(140.0, xaml.Size().Height - 200.0));
+    std::shared_ptr<integrations::Panel> panel;
+    if (error.empty()) {
+      panel = std::make_shared<integrations::Panel>(integrations_);
+      panel->ShowLiveSpace(to_hstring(id),
+                           to_hstring(entries_.at(id)->profile_id));
+      if (!valid() || ModalPresented())
+        return;
+      scroller.Content(panel->root());
+    } else {
+      scroller.Content(Caption(error.c_str()));
+    }
+    form_space_ = id;
+    integration_current_ = valid;
+    form_picker_open_ = [panel] { return panel && panel->PickerOpen(); };
+    ShowForm(
+        L"Live Folders", scroller, L"", [] { return false; }, std::nullopt,
+        ContentDialogButton::Close);
+    if (!valid())
+      return;
+    if (!dialog_) {
+      ResetFormState();
+      return;
+    }
+    SetFormWidth(std::clamp(xaml.Size().Width - 48.0, 280.0, 520.0));
+    dialog_.CloseButtonText(L"Done");
+    dialog_.Closed(
+        [this, valid, origin, generation = form_generation_](auto&&, auto&&) {
+          if (!valid() || generation != form_generation_)
+            return;
+          root_.DispatcherQueue().TryEnqueue(
+              Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+              [this, valid, origin, generation] {
+                if (!valid() || generation != form_generation_ ||
+                    ModalPresented() || GetForegroundWindow() != owner_)
+                  return;
+                const auto button = origin.get();
+                if (button && button.IsLoaded() && button.IsEnabled() &&
+                    VisibleInTree(button))
+                  button.Focus(FocusState::Programmatic);
+              });
+        });
+  }
+
   MenuFlyout SpaceMenu(const std::string& id,
                        const Button& anchor = nullptr,
                        std::function<bool()> current = {}) {
@@ -2000,6 +2108,74 @@ class SpacesManager {
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"New Folder…", SpacesManagerAction::kCreateFolder,
            [this, id] { CreateForm(SpacesManagerAction::kCreateFolder, id); });
+    MenuFlyoutSubItem live;
+    live.Text(L"Live Folders");
+    live.IsEnabled(false);
+    menu.Items().Append(live);
+    menu.Opening([this, id, eligible, live, pending, make_item,
+                  button = make_weak(anchor ? anchor : column.more)](auto&&,
+                                                                     auto&&) {
+      live.Items().Clear();
+      live.IsEnabled(false);
+      if (!eligible())
+        return;
+      const auto valid = IntegrationScope(*entries_.at(id));
+      if (!valid() || busy_ || drag_ || ModalPresented())
+        return;
+      const auto profile = to_hstring(entries_.at(id)->profile_id);
+      auto request = integrations::Action(L"settings");
+      integrations::Put(request, L"space", to_hstring(id));
+      integrations::Put(request, L"profile", profile);
+      integrations::Put(request, L"section", L"live");
+      const auto query = integrations_;
+      const auto data = query(request);
+      if (!eligible() || !valid())
+        return;
+      open_live_menu_ = make_weak(live);
+      live_menu_current_ = valid;
+      live.IsEnabled(true);
+      const integrations::LiveSpace scope{to_hstring(id), profile};
+      if (!data.HasKey(L"error") && !scope.Name(data).empty()) {
+        for (const auto& row : integrations::Rows(data, L"connections")) {
+          const auto action = integrations::Scoped(data, L"addExisting", row);
+          auto service = integrations::Text(row, L"label");
+          if (service.empty())
+            service = integrations::Text(row, L"service");
+          const bool attached = integrations::Flag(row, L"attached");
+          auto item = make_item(
+              service.c_str(), !attached,
+              [this, id, button, valid, action, pending] {
+                *pending = [this, id, button, valid, action] {
+                  if (!valid() || busy_ || drag_ || ModalPresented())
+                    return;
+                  const auto send = integrations_;
+                  const auto result = send(action);
+                  if (valid() && !integrations::Flag(result, L"changed")) {
+                    const auto error = integrations::Text(result, L"error");
+                    ShowLiveFolders(id, button, valid,
+                                    error.empty()
+                                        ? hstring(L"Couldn’t add this folder.")
+                                        : error);
+                  }
+                };
+              });
+          if (attached) {
+            item.Icon(SymbolIcon(Symbol::Accept));
+            Automation::AutomationProperties::SetName(item,
+                                                      service + L", added");
+          }
+          live.Items().Append(item);
+        }
+      }
+      if (live.Items().Size())
+        live.Items().Append(MenuFlyoutSeparator());
+      live.Items().Append(make_item(L"Live Folder Settings…", true,
+                                    [this, id, button, valid, pending] {
+                                      *pending = [this, id, button, valid] {
+                                        ShowLiveFolders(id, button, valid);
+                                      };
+                                    }));
+    });
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"New Space…", SpacesManagerAction::kCreateSpace,
            [this, id, pending] { *pending = [this, id] { NewSpace(id); }; });
@@ -4170,6 +4346,7 @@ class SpacesManager {
     form_picker_open_ = {};
     form_composing_ = false;
     guarded_form_ticket_ = 0;
+    integration_current_ = {};
     creation_target_.reset();
     form_auth_fields_ = {};
     form_body_ = {};
@@ -4505,6 +4682,10 @@ class SpacesManager {
   bool submitting_form_ = false;
   std::weak_ptr<uint64_t> dispatch_scope_;
   bool chosen_menu_scope_ = false;
+  integrations::Query integrations_;
+  std::shared_ptr<int> integration_binding_;
+  std::function<bool()> integration_current_, live_menu_current_;
+  weak_ref<MenuFlyoutSubItem> open_live_menu_;
   std::function<bool()> form_valid_, form_picker_open_;
   std::function<void()> form_auth_fields_;
   weak_ref<ComboBox> form_method_;

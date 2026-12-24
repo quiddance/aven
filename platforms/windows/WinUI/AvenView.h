@@ -53,6 +53,7 @@ namespace aven::winui {
 class AvenView {
  public:
   void BindIntegrations(integrations::Query query) {
+    library_.BindIntegrations(query);
     spaces_.BindIntegrations(std::move(query));
   }
 

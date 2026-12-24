@@ -202,14 +202,15 @@ struct LiveFolderConnectionEditor: View {
         return value
     }
     private var valid: Bool {
-        guard configuration.isValid,
-            service == .feeds || (useWebsite && !LiveFolderWebsiteQuery.queries(for: configuration).isEmpty)
-                || (folder != nil && folder?.live?.site == configuration.site && folder?.live?.sessionURL == nil)
-                || !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            service != .feeds || configuration.feeds.count == feeds.split(whereSeparator: \.isNewline).count
+        let draft = configuration
+        guard draft.canRefresh else { return false }
+        if service == .feeds { return draft.feeds.count == feeds.split(whereSeparator: \.isNewline).count }
+        if useWebsite { return draft.sessionURL != nil }
+        guard
+            (folder != nil && folder?.live?.site == draft.site && folder?.live?.sessionURL == nil)
+                || !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return false }
-        if !useWebsite, service == .jira, configuration.site?.host?.hasSuffix(".atlassian.net") == true, !secret.isEmpty
-        {
+        if service == .jira, draft.site?.host?.hasSuffix(".atlassian.net") == true, !secret.isEmpty {
             return !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         return true
@@ -275,7 +276,7 @@ struct LiveFolderConnectionEditor: View {
                             Picker(
                                 "Last updated",
                                 selection: Binding(
-                                    get: { source.activityPeriod ?? .month },
+                                    get: { source.effectiveActivityPeriod },
                                     set: { source.activityPeriod = $0 }
                                 )
                             ) {

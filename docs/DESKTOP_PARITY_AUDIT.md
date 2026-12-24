@@ -408,7 +408,7 @@ Paths below are the current owning sources reviewed for this audit. A source ent
 
 - [Mac Live Folder settings](../platforms/macos/Sources/AvenUI/LiveFolderSettings.swift), [Dynamic Essential settings](../platforms/macos/Sources/AvenUI/DynamicEssentialSettings.swift), [dynamic preview](../platforms/macos/Sources/AvenUI/DynamicEssentialPreview.swift).
 - [Shared Live Folders](../core/Sources/AvenCore/LiveFolders.swift), [website extraction](../core/Sources/AvenCore/LiveFolderWebsite.swift), [API integration](../core/Sources/AvenCore/LiveFolderAPI.swift), [Dynamic Essentials](../core/Sources/AvenCore/DynamicEssentials.swift).
-- Shared service definitions are not evidence of Windows/Linux auth/configuration/preview/refresh UI.
+- Windows [Space Settings and Live Folders](UI_BEHAVIOR.md#live-folders-in-windows-space-settings-24-december-2026) use the invoked Space and its profile. Real provider authentication and assistive technology require separate checks. Linux delivery remains unverified.
 
 ### S12 — splits
 

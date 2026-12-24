@@ -91,6 +91,15 @@ void SmartEffects(const std::string& response) {
                                        : std::string()));
 }
 
+// Keep retention separate from discovery. A UUID alone cannot authorize a
+// page read, and another window's URLs and profiles stay out of the request.
+base::ListValue OpenIntegrationTabs() const {
+  base::ListValue open;
+  for (const auto& id : MountedWorkspaceTabIDs())
+    open.Append(id.AsLowercaseString());
+  return open;
+}
+
 void FinishSmartRead(std::string ticket, std::string snapshot) {
   if (ticket.empty() || smart_ticket_ != ticket)
     return;
@@ -127,6 +136,8 @@ void FinishSmartRead(std::string ticket, std::string snapshot) {
   VLOG(2) << "Aven service read ended, snapshot="
           << request.contains("snapshot");
   StopSmartRead();
+  // A tab can open in another window while the reader waits for the site.
+  request.Set("open", OpenIntegrationTabs());
   if (const auto json = base::WriteJson(request)) {
     if (const auto reply = IntegrationRequest(*json))
       SmartEffects(*reply);
@@ -212,6 +223,7 @@ void PollIntegrations() {
   }
   request.Set("op", "poll");
   request.Set("pages", std::move(pages));
+  request.Set("open", OpenIntegrationTabs());
   const auto encoded = base::WriteJson(request);
   if (!encoded)
     return;
