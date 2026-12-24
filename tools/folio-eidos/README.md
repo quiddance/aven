@@ -2,6 +2,33 @@
 
 The macOS editor mounts independent Eidos controls and an Eidos GPU canvas in each pane. It uses the [shared design direction](../../docs/FOLIO_DESIGN.md) and the same [canvas session](../../platforms/macos/Sources/AvenUI/FolioCanvas.swift) as the SwiftUI fallback. The browser owns document lifetime, tabs, splits and local storage.
 
+## Standalone macOS build
+
+Start in a fresh Aven checkout on macOS with Xcode selected, Swift 6.2 or newer, Git, Python 3.14 and rustup. The first build needs network access for public sources and the locked Cargo dependencies. No sibling checkouts, signing identity or Chromium tree are needed to build and test the editor.
+
+```sh
+rustup toolchain install 1.96.0 --profile minimal
+python3.14 tools/folio_build.py --prepare
+python3.14 tools/folio_build.py
+python3.14 tools/folio_build.py --test
+```
+
+The optional preparation step fetches detached Canvas, Eidos and Custos checkouts under `.local/folio-sdk`. [The build tool](../folio_build.py) verifies the [exact commits and Rust version](pins.json). It stops on a different revision or local changes. Move an outdated checkout aside after checking for work you want to keep, then rerun preparation. Keep the SDK variable private to the build tool. The normal sibling workflow below remains available.
+
+The default command builds the native Canvas library, Eidos toolbar and host, Custos, then optimized AvenUI and CustosGuardian under `.local/folio-sdk/swift`. This is a developer build of the local editor. It does not install or launch a browser, enable sharing or Orbit, or change release settings. The test command builds the debug editor and runs five windowless tests. The Native Folio editor CI job uses this command and fails if a required test is absent or skipped.
+
+### Chromium validation
+
+Use an independently staged, signed test app containing the matching native products and bridge. Verify its signature, identity, runtime version and isolation from the installed app before running the following command with the candidate path and exact Chromium version. Never point it at a personal browser.
+
+```sh
+python3.14 tools/smoke.py "$CANDIDATE_APP" "$CHROMIUM_VERSION" --folio-only --headless
+```
+
+[The runner](../smoke.py) requires hidden-window support and a Folio marker before launch. It checks the reported Chromium version and the complete set of editor results from [the native fixture](../../platforms/macos/Sources/AvenUI/EngineSmokeFolio.swift). A successful library build alone does not qualify a browser for distribution.
+
+Build provenance, 23 December 2026. [QUI-202](https://linear.app/quiddance/issue/QUI-202) specifies a standalone developer build. Aven `07d103cc` discovered optional sibling sources and generated libraries. The standalone path uses the pinned public Quiddance repositories, the checked-in Cargo locks and the existing Aven native build helpers. Local checks covered Apple silicon. Intel and the repository's Chromium 159 runtime remain unverified.
+
 ## Build and compare
 
 Place `eidos` and `aven-canvas` beside the browser checkout. Use the matching Eidos host and Rust sources from the same revision. With Xcode, Swift 6.2 or later, Python 3.14 and Rust installed, run these commands from the browser root.

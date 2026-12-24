@@ -639,14 +639,14 @@ def main(
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
+    if folio_only and not headless:
+        raise RuntimeError("Folio checks require hidden mode; no app was launched.")
     if module_settings_only and (
         not headless or b"aven-local-headless-modules-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
     ):
         raise RuntimeError("Module checks require the hidden example build; no app was launched.")
     if headless:
-        require_headless_app(app)
-        if folio_only and b"folio-rich-text" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
-            raise RuntimeError("This build cannot run hidden Folio checks; no app was launched.")
+        require_headless_app(app, folio_only=folio_only)
         if pdf_only and b"aven-local-headless-pdf-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
             raise RuntimeError("This build cannot run hidden PDF checks; no app was launched.")
         if (
@@ -1246,11 +1246,18 @@ trap '/bin/rm -rf "$work"' EXIT
 /usr/bin/ditto "$source_dir" "$work"
 cd "$work"
 /usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" {mode}
-""".format(mode="--headless" if "--module-settings-only" in smoke_args else "--headed")
+""".format(mode=guest_mode(smoke_args))
             return subprocess.run(
                 [tart, "exec", vm, "/bin/sh", "-c", guest_script, "aven-smoke", guest_source, app.name, *smoke_args],
                 check=False,
             ).returncode
+
+
+HIDDEN_ONLY = {"--module-settings-only", "--folio-only"}
+
+
+def guest_mode(args):
+    return "--headless" if HIDDEN_ONLY.intersection(args) else "--headed"
 
 
 LOCAL_HEADLESS_SUITES = {
@@ -1263,12 +1270,16 @@ LOCAL_HEADLESS_SUITES = {
 }
 
 
-def require_headless_app(app):
+def require_headless_app(app, *, folio_only=False):
     library = Path(app) / "Contents/Frameworks/AvenUI.dylib"
-    if b"aven-local-headless-v1" not in library.read_bytes():
+    contents = library.read_bytes()
+    if b"aven-local-headless-v1" not in contents:
         raise RuntimeError(
             "This app predates local headless testing. Rebuild it or use AVEN_SMOKE_VM; no app was launched."
         )
+    # Older debug builds expose the short test name. Optimized Swift can inline it.
+    if folio_only and b"aven-local-headless-folio-v1" not in contents and b"folio-rich-text" not in contents:
+        raise RuntimeError("This build cannot run hidden Folio checks; no app was launched.")
 
 
 def run_cli(args):
@@ -1281,8 +1292,8 @@ def run_cli(args):
     args = [arg for arg in args if arg not in {"--headed", "--headless"}]
     suites = {arg for arg in args[2:] if arg.endswith("-only")}
     local_headless = len(args[2:]) == 1 and suites <= LOCAL_HEADLESS_SUITES and bool(suites)
-    if "--module-settings-only" in suites and (headed or not local_headless):
-        raise ValueError("Run --module-settings-only by itself in hidden mode")
+    if HIDDEN_ONLY & suites and (headed or not local_headless):
+        raise ValueError("Run " + sorted(HIDDEN_ONLY & suites)[0] + " by itself in hidden mode")
     if not headed:
         if vm := os.environ.get("AVEN_SMOKE_VM"):
             return run_in_vm(vm, args[0], args[1:])

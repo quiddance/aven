@@ -71,7 +71,8 @@ def stage_swift_resources(bin_path, app):
     )
 
 
-CUSTOS_ROOT = ROOT.parent / "custos"
+FOLIO_SDK = Path(os.environ["AVEN_FOLIO_SDK"]) if os.environ.get("AVEN_FOLIO_SDK") else None
+CUSTOS_ROOT = (FOLIO_SDK or ROOT.parent) / "custos"
 
 
 def custos_inputs():
@@ -90,12 +91,12 @@ def canvas_root():
         if not root.is_absolute():
             raise ValueError("AVEN_CANVAS_PATH must point to an absolute canvas workspace")
         return root
-    sibling = ROOT.parent / "aven-canvas"
+    sibling = (FOLIO_SDK or ROOT.parent) / "aven-canvas"
     return sibling if (sibling / "render/src/folio.rs").is_file() else None
 
 
 def toolbar_inputs():
-    eidos = ROOT.parent / "eidos"
+    eidos = (FOLIO_SDK or ROOT.parent) / "eidos"
     if not (eidos / "crates/eidos/Cargo.toml").is_file():
         return {}
     sources = {}
@@ -171,11 +172,13 @@ def build_canvas():
         check=True,
     )
     if any(key.startswith("eidos/") for key in before):
-        folder = LOCAL / "folio-eidos"
+        folder = (FOLIO_SDK or LOCAL) / "folio-eidos"
         stamp = folder / "inputs.json"
         tools = {key: value for key, value in before.items() if key.startswith("eidos/")}
         tools["swift"] = subprocess.check_output(["swift", "--version"], text=True)
         tools["rust"] = subprocess.check_output(["rustc", "--version"], text=True)
+        if FOLIO_SDK:
+            tools["pins"] = digest(ROOT / "tools/folio-eidos/pins.json")
         data = json.dumps(tools, sort_keys=True)
         files = ("libEidosHost.a", "EidosHost.swiftmodule", "module.modulemap", "eidos_ui.h")
         if not (
@@ -190,6 +193,8 @@ def build_canvas():
 def build_custos():
     before = custos_inputs()
     command = ["cargo", "build", "--release", "--locked", "--offline"]
+    if FOLIO_SDK:
+        command.extend(["--target-dir", "target"])
     print("+", " ".join(command), flush=True)
     env = environment()
     env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"

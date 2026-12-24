@@ -152,6 +152,8 @@ Use `--arch x64` and the `x86_64-pc-windows-msvc` package for x64. Rust and both
 
 ### Preview the macOS interface
 
+For the local Folio editor, follow the [standalone build and test guide](tools/folio-eidos/README.md#standalone-macos-build). It pins the native dependencies and runs without sibling checkouts.
+
 The preview opens the native interface without downloading Chromium.
 
 ```sh

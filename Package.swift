@@ -94,11 +94,19 @@ if downloadsEnabled {
         uiFlags += moduleFlags
         uiLinker.append(.unsafeFlags(["-L\(bundle)", "-lEidosHost"]))
     }
-    let siblingCanvas = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("aven-canvas")
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let sdk = ProcessInfo.processInfo.environment["AVEN_FOLIO_SDK"].map { URL(fileURLWithPath: $0) }
+    let dependencies = sdk ?? root.deletingLastPathComponent()
+    let siblingCanvas = dependencies.appendingPathComponent("aven-canvas")
     let hasCanvas = FileManager.default.fileExists(
         atPath: siblingCanvas.appendingPathComponent("render/src/folio.rs").path)
     let canvasPath = ProcessInfo.processInfo.environment["AVEN_CANVAS_PATH"] ?? (hasCanvas ? siblingCanvas.path : nil)
+    if sdk != nil {
+        precondition(
+            hasCanvas && canvasPath == siblingCanvas.path && moduleFlags.isEmpty
+                && ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] == nil,
+            "Use tools/folio_build.py to build the local-only Folio editor")
+    }
     if let canvas = canvasPath {
         precondition(canvas.hasPrefix("/"), "Use an absolute canvas path")
         targets.append(.systemLibrary(name: "CAvenFolio", path: "\(macOS)/Sources/CAvenFolio"))
@@ -108,16 +116,17 @@ if downloadsEnabled {
         packageDependencies.append(.package(name: "EidosCanvas", path: canvasHost.path))
         uiDependencies.append(.product(name: "EidosCanvas", package: "EidosCanvas"))
         uiFlags.append(.define("AVEN_FOLIO"))
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let host = root.appendingPathComponent(".local/folio-eidos/host").path
+        let host = (sdk ?? root.appendingPathComponent(".local")).appendingPathComponent("folio-eidos/host").path
         // A linked account bundle owns its Eidos runtime. Use the native Folio toolbar in that build.
         if moduleFlags.isEmpty,
             FileManager.default.fileExists(
-                atPath: root.deletingLastPathComponent().appendingPathComponent("eidos/crates/eidos/Cargo.toml").path),
+                atPath: dependencies.appendingPathComponent("eidos/crates/eidos/Cargo.toml").path),
             FileManager.default.fileExists(atPath: "\(host)/libEidosHost.a")
         {
             uiFlags += [.define("AVEN_FOLIO_EIDOS"), .unsafeFlags(["-I" + host])]
             uiLinker.append(.unsafeFlags(["-Xlinker", "\(host)/libEidosHost.a"]))
+        } else if sdk != nil {
+            fatalError("Missing the pinned Eidos host. Run tools/folio_build.py.")
         }
         canvasLinker = [
             .unsafeFlags(["-Xlinker", "\(canvas)/target/release/libcanvas_render_native.a"]),
@@ -141,7 +150,7 @@ if downloadsEnabled {
         uiLinker.append(.unsafeFlags(["-L", "\(sdk)/target/release", "-ltessera"]))
         uiFlags.append(.define("AVEN_TESSERA"))
     }
-    packageDependencies.append(.package(path: "../custos"))
+    packageDependencies.append(.package(path: dependencies.appendingPathComponent("custos").path))
     products += [
         .library(name: "AvenKit", targets: ["AvenKit"]),
         .library(name: "AvenUI", type: .dynamic, targets: ["AvenUI"]),

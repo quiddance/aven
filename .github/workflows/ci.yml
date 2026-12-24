@@ -80,6 +80,28 @@ jobs:
           export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
           python3 tools/ci_swift.py
 
+  folio:
+    name: Native Folio editor
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).folio
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      AVEN_DISABLE_DIAGNOSTICS: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Install the pinned Rust toolchain
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("tools/folio-eidos/pins.json"))["rust"])')
+          rustup toolchain install "$version" --profile minimal
+      - name: Build and exercise the local editor with Eidos
+        run: python3 tools/folio_build.py --test
+
   updater:
     needs: plan
     if: fromJSON(needs.plan.outputs.jobs).updater
@@ -168,7 +190,7 @@ jobs:
 
   required:
     name: Aven required checks
-    needs: [plan, core, vpn, mac, updater, native, adblock, tooling]
+    needs: [plan, core, vpn, mac, folio, updater, native, adblock, tooling]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
