@@ -1279,6 +1279,56 @@ int32_t aven_core_workspace_visit_spaces_manager_with_pages(
 // unavailable addresses and 0 or 1 for the effective visibility.
 int32_t aven_core_developer_mode(const char* address, int32_t setting);
 
+// Create a ticket for the selected, displayed web pane. Tab and profile are
+// UUIDs, page is a nonzero live page identity and url is the committed URL.
+// Supply the current pane again before consuming asynchronous results. Destroy
+// each successful ticket once, after its last use.
+void* aven_core_capture_create(const char* tab,
+                               uint64_t page,
+                               const char* profile,
+                               const char* url,
+                               int32_t developer,
+                               int32_t library,
+                               int32_t reader);
+int32_t aven_core_capture_matches(const void* ticket,
+                                  const char* tab,
+                                  uint64_t page,
+                                  const char* profile,
+                                  const char* url,
+                                  int32_t developer,
+                                  int32_t library,
+                                  int32_t reader);
+void aven_core_capture_destroy(void* ticket);
+
+// Unit coordinates use the visible web viewport's top-left origin.
+int32_t aven_core_capture_valid_point(double x, double y);
+int32_t aven_core_capture_valid_rect(double x,
+                                     double y,
+                                     double width,
+                                     double height);
+// Pointer inputs are local DIPs. Finite endpoints clamp to the viewport.
+// Returns 1 on success, 0 on failure.
+int32_t aven_core_capture_point(double width,
+                                double height,
+                                double x,
+                                double y,
+                                double* unit_x,
+                                double* unit_y);
+// Pass dragging = 1 once this gesture has begun dragging. Returns -1 on
+// failure, 0 for a click, 1 for a drag too small to capture, 2 for a valid
+// drag. Only positive results write the normalized rectangle.
+int32_t aven_core_capture_drag(double width,
+                               double height,
+                               double start_x,
+                               double start_y,
+                               double end_x,
+                               double end_y,
+                               int32_t dragging,
+                               double* unit_x,
+                               double* unit_y,
+                               double* unit_width,
+                               double* unit_height);
+
 // Optional paired projections. Both borrow the same type of live-page
 // predicate synchronously, without retaining the host or changing disclosure.
 // The sidebar visitor emits ordinary workspace rows with open folder pins.

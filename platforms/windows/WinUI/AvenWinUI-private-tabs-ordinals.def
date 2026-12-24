@@ -135,3 +135,4 @@ EXPORTS
     AvenSetDeveloperMode1 @149
     AvenWindowDownloadStarted1 @150
     AvenUpdateRecentDownloads1 @151
+    AvenDeveloperCapture1 @152

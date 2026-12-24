@@ -26,6 +26,7 @@
 #include "IconPicker.h"
 #include "CommandBar.h"
 #include "CommandScrim.h"
+#include "DeveloperCapture.h"
 #include "DeviceCaptureList.h"
 #include "SidebarPlayback.h"
 #include "DownloadViews.h"
@@ -68,6 +69,20 @@ class AvenView {
             this,
             [](void* context) {
               static_cast<AvenView*>(context)->ClosePinnedCreateMenu(true);
+            }),
+        capture_shield_(
+            native,
+            this,
+            [](void* context) {
+              if (auto current =
+                      static_cast<AvenView*>(context)->developer_capture_)
+                current->Dismiss();
+            },
+            0.01,
+            [](void* context, bool released) {
+              if (auto current =
+                      static_cast<AvenView*>(context)->developer_capture_)
+                current->FinishOutsideInput(released);
             }),
         address_(background_.style()),
         title_bar_(background_.style()),
@@ -673,6 +688,8 @@ class AvenView {
   }
 
   ~AvenView() {
+    if (auto current = std::move(developer_capture_))
+      current->Close();
     spaces_.FolderDismiss();
     sidebar_motion_lifetime_.reset();
     sidebar_animations_changed_.revoke();
@@ -743,6 +760,59 @@ class AvenView {
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
   }
+  void RefreshTitleAvailability() {
+    title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
+                          library_.blocks_page());
+  }
+
+  bool CanStartDeveloperCapture() const {
+    // Find owns a persistent popup. Do not park a preview over it or
+    // let a later close compete with its page layout.
+    return !developer_capture_ && !find_open_ && !find_bar_.composing() &&
+           PageFocusAvailable(true);
+  }
+
+  bool ShowDeveloperCapture(ShortcutRouteKey key, const CaptureDisplay& data) {
+    auto current = developer_capture_;
+    if (current && !current->Matches(key, data.serial))
+      return false;
+    if (data.event == CaptureEvent::kClose) {
+      const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+      developer_capture_.reset();
+      if (current) {
+        current->Close();
+        if (!life.expired() && !developer_capture_)
+          LayoutPage();
+      }
+      return true;
+    }
+    if (!data.act || !data.serial || application_quit_key_)
+      return false;
+    if (!current) {
+      if ((data.event != CaptureEvent::kSelect &&
+           data.event != CaptureEvent::kPreview) ||
+          !CanShowRecentTabs() || recent_tabs_.open() ||
+          library_.blocks_page() || page_actions_.open() || !root_.IsLoaded() ||
+          !root_.XamlRoot() || GetForegroundWindow() != native_ ||
+          capture_shield_.input_pending())
+        return false;
+      const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+      if (spaces_.FolderYieldsToClick())
+        spaces_.FolderDismiss();
+      if (life.expired())
+        return false;
+      downloads_.Close();
+      if (life.expired() || !CanStartDeveloperCapture())
+        return false;
+      current = developer_capture_ =
+          std::make_shared<DeveloperCapture>(key, data, root_, capture_shield_);
+      RefreshTitleAvailability();
+      if (life.expired() || developer_capture_ != current)
+        return false;
+    }
+    return current->Receive(data);
+  }
+
   void SetDeveloperMode(bool enabled,
                         std::function<void()> toggle,
                         std::function<void()> source) {
@@ -791,6 +861,9 @@ class AvenView {
         GetCapture() || command_bar_.composing() || find_bar_.composing() ||
         library_.composing())
       return false;
+    if (developer_capture_)
+      return !editor_popup && command == "dismissFeature" &&
+             !unload_prompt_presented_ && developer_capture_->CanDismiss();
     // Only Space navigation can leave a focused sidebar draft. Core chooses
     // the destination and the native selectSpace path flushes before switching.
     const bool space_navigation =
@@ -878,6 +951,10 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
+      if (auto current = developer_capture_) {
+        current->Dismiss();
+        return true;
+      }
       if (library_.CancelSpacesDrag() || library_.CancelReturn() ||
           spaces_.CancelSpaceSwipe())
         return true;
@@ -2316,6 +2393,8 @@ class AvenView {
   }
 
   void Deactivate(bool left_owner = false) {
+    if (auto current = developer_capture_)
+      current->OnOwnerDeactivated();
     if (application_quit_key_)
       return;
     split_resize_.Hide();
@@ -2428,7 +2507,7 @@ class AvenView {
   }
 
   bool ShowFind(bool focus) {
-    if (quick_view_.presented())
+    if (developer_capture_ || quick_view_.presented())
       return false;
     space_editor_.Close();
     downloads_.Close();
@@ -3248,6 +3327,8 @@ class AvenView {
     space_editor_.Reposition();
     quick_view_.Reposition();
     recent_tabs_.Reposition();
+    if (auto current = developer_capture_)
+      current->Reposition();
   }
 
   void CloseCommandOverlay() {
@@ -4410,8 +4491,8 @@ class AvenView {
 
   bool HasCompetingCommandSurface(bool allow_current_quick_view = false,
                                   bool allow_space_editor = false) const {
-    return unload_prompt_presented_ || naming_presented_ ||
-           editing_presented_ ||
+    return developer_capture_ || unload_prompt_presented_ ||
+           naming_presented_ || editing_presented_ ||
            (!allow_space_editor && library_.SpacesModalPresented()) ||
            (!allow_current_quick_view && quick_view_.presented());
   }
@@ -4574,6 +4655,27 @@ class AvenView {
     return true;
   }
 
+  // A title or loading update must not ask native presentation to readmit
+  // the page through its own screenshot popup or a parked Save dialog.
+  struct CaptureLayout {
+    double width, height, left, right, top, left_clip, right_clip;
+    UINT dpi;
+    bool operator==(const CaptureLayout&) const = default;
+  };
+
+  bool HoldCaptureLayout(CaptureLayout next, bool visible, bool same_source) {
+    if (auto current = developer_capture_) {
+      // Invalidation synchronously closes the surface and lays out the
+      // current page again. Never replay a saved rectangle after reentry.
+      if (!same_source || !visible || !next.width || !next.height ||
+          capture_layout_ != next)
+        current->Invalidate();
+      return true;
+    }
+    capture_layout_ = next;
+    return false;
+  }
+
   void LayoutPage(bool same_source = true) {
     const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     SetBrowsingInputBlocked(command_bar_.presented() ||
@@ -4613,8 +4715,7 @@ class AvenView {
                                              : Visibility::Collapsed);
     const double top = title_height_ + (status_reserved ? 24 : 0);
     spaces_.Root().Margin({0, top - title_height_, 0, 0});
-    title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
-                          library_.blocks_page());
+    RefreshTitleAvailability();
     drawer_preview_.Margin({0, top, 0, 0});
     const bool dock = !library_.open() && (pinned || store_.sidebar_revealed());
     library_.SetEditorDock(dock ? SidebarWidth() : 0, left);
@@ -4638,6 +4739,18 @@ class AvenView {
         (!command_bar_.presented() || command_bar_.covers_page()) &&
         !unload_prompt_presented_ && !naming_presented_ &&
         (!editing_presented_ || editing_covers_page_);
+    const double hidden_edge =
+        native_ && !library_.MediaPresented() ? frame.clip : 0;
+    const double left_clip =
+        std::max(left ? hidden_edge : 0, drawer_width_ - left_inset);
+    const double right_clip = left ? 0 : hidden_edge;
+    if (HoldCaptureLayout(
+            {width_, height_, left_inset, right_inset, top, left_clip,
+             right_clip, native_ ? GetDpiForWindow(native_) : 96u},
+            page_visible && !application_quit_key_ && !library_.open() &&
+                !command_bar_.presented(),
+            same_source))
+      return;
     if (!width_ || !height_) {
       sidebar_layout_pending_ = false;
       downloads_.SetPageBounds({}, page_visible);
@@ -4646,11 +4759,6 @@ class AvenView {
     }
     if (DeferSidebarLayout(page_visible, same_source))
       return;
-    const double hidden_edge =
-        native_ && !library_.MediaPresented() ? frame.clip : 0;
-    const double left_clip =
-        std::max(left ? hidden_edge : 0, drawer_width_ - left_inset);
-    const double right_clip = left ? 0 : hidden_edge;
     if (callbacks_.clip_page)
       callbacks_.clip_page(callbacks_.context, left_clip, right_clip);
     // Match the integer-DIP layout callback before its native scale.
@@ -4817,6 +4925,9 @@ class AvenView {
   Border footer_;
   Button footer_new_tab_{nullptr};
   CommandScrim pinned_create_page_shield_;
+  CommandScrim capture_shield_;
+  CaptureLayout capture_layout_{};
+  std::shared_ptr<DeveloperCapture> developer_capture_;
   bool pinned_create_page_visible_ = false;
   FrameworkElement::Unloaded_revoker pinned_create_unloaded_;
   std::string pinned_create_space_;

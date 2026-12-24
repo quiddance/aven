@@ -83,9 +83,9 @@ class NativeSelectionTests(unittest.TestCase):
 #define FROM_HERE 0
 enum {
   AVEN_WORKSPACE_SELECT_TAB = 3,
-  AVEN_WORKSPACE_PINNED = 4, AVEN_SPACE_CHANGE_DELETE = 1,
-  AVEN_SPACE_CHANGE_CLOSE_SELECTION = 10, AVEN_SPACE_CHANGE_MOVE_SELECTION = 11
+  AVEN_WORKSPACE_PINNED = 4
 };
+SPACE_OPERATIONS;
 namespace base {
 template<class T> struct WeakPtr {
   T* p;
@@ -225,6 +225,7 @@ struct Desktop {
   struct State {
     bool selection_pending = false, busy = false, succeeded = false;
     bool open = true;
+    uint64_t generation = 0;
     uint64_t opening = 1;
     uint64_t request = 0;
     std::wstring error;
@@ -512,6 +513,8 @@ int main() {
   }
 }
 """
+        bridge = (DESKTOP.parent / "prototype/aven_core_bridge.h").read_text()
+        peers = peers.replace("SPACE_OPERATIONS", method(bridge, "enum AvenCoreSpaceChangeOperation"))
         links_settings_test.LinksSettingsTests.compile_run(
             self, peers.replace("NATIVE_SELECTION", native_selection()) + main
         )

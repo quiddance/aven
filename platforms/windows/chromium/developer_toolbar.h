@@ -4,6 +4,8 @@ enum class DeveloperAction {
   kToggle,
   kLocation,
   kCopy,
+  kVisible,
+  kRegion,
   kConsole,
   kNetwork,
   kInspect,
@@ -27,7 +29,7 @@ struct DeveloperStrip {
   raw_ptr<views::View> root = nullptr;
   raw_ptr<DeveloperAddress> location = nullptr;
   raw_ptr<views::ScrollView> scroll = nullptr;
-  std::array<raw_ptr<views::ImageButton>, 7> buttons{};
+  std::array<raw_ptr<views::ImageButton>, 9> buttons{};
 };
 uint64_t next_developer_ticket_ = 0;
 
@@ -84,14 +86,13 @@ void MountDeveloperStrip(size_t index) {
   strip.scroll->SetBackgroundColor(ui::kColorSysSurface);
   auto* row = strip.scroll->SetContents(std::make_unique<views::View>());
   strip.buttons[1] = icon(*row, "link", u"Copy URL");
-  strip.buttons[2] = icon(*row, "terminal", u"Console");
-  strip.buttons[3] = icon(*row, "network", u"Network Inspector");
-  strip.buttons[4] = icon(*row, "scope", u"Inspect Element");
-  strip.buttons[5] = icon(*row, "speedometer", u"Performance");
-  strip.buttons[6] = icon(*row, "doc.text", u"Sources");
-  for (size_t i = 1; i < strip.buttons.size(); ++i)
-    strip.buttons[i]->SetBounds(kDeveloperTarget * (i - 1), 0, kDeveloperTarget,
-                                kDeveloperTarget);
+  strip.buttons[2] = icon(*row, "camera", u"Capture Visible Area");
+  strip.buttons[3] = icon(*row, "doc.viewfinder", u"Capture Region or Element");
+  strip.buttons[4] = icon(*row, "terminal", u"Console");
+  strip.buttons[5] = icon(*row, "network", u"Network Inspector");
+  strip.buttons[6] = icon(*row, "scope", u"Inspect Element");
+  strip.buttons[7] = icon(*row, "speedometer", u"Performance");
+  strip.buttons[8] = icon(*row, "doc.text", u"Sources");
 }
 
 int LayoutDeveloperStrip(size_t index) {
@@ -100,7 +101,7 @@ int LayoutDeveloperStrip(size_t index) {
   if (!strip.root || !strip.enabled)
     return 0;
   const int width = pane.frame->width();
-  const int actions = kDeveloperTarget * (strip.can_inspect ? 6 : 1);
+  const int actions = strip.scroll->contents()->GetPreferredSize().width();
   const bool narrow = width < 210 + actions;
   const int height = kDeveloperRow * (narrow ? 2 : 1);
   strip.root->SetBounds(0, 0, width, height);
@@ -169,14 +170,22 @@ void RefreshDeveloperStrip(size_t index) {
   strip.location->SetCallback(bind(DeveloperAction::kLocation));
   constexpr std::array commands{
       DeveloperAction::kToggle,  DeveloperAction::kCopy,
+      DeveloperAction::kVisible, DeveloperAction::kRegion,
       DeveloperAction::kConsole, DeveloperAction::kNetwork,
       DeveloperAction::kInspect, DeveloperAction::kPerformance,
       DeveloperAction::kSources};
+  int width = 0;
   for (size_t i = 0; i < commands.size(); ++i) {
     strip.buttons[i]->SetCallback(bind(commands[i]));
-    strip.buttons[i]->SetVisible(i < 2 || inspect);
+    const bool visible =
+        i < 2 || (i < 4 ? !!publish_developer_capture_ : inspect);
+    strip.buttons[i]->SetVisible(visible);
+    if (i && visible) {
+      strip.buttons[i]->SetBounds(width, 0, kDeveloperTarget, kDeveloperTarget);
+      width += kDeveloperTarget;
+    }
   }
-  const gfx::Size size(kDeveloperTarget * (inspect ? 6 : 1), kDeveloperTarget);
+  const gfx::Size size(width, kDeveloperTarget);
   strip.scroll->contents()->SetPreferredSize(size);
   strip.scroll->contents()->SetSize(size);
   strip.root->SetVisible(true);
@@ -233,11 +242,11 @@ void QueueDeveloperAction(size_t index,
 }
 
 bool DeveloperActionsAvailable() const {
-  return !pinned_close_queued_ && !command_open_ && !pinned_library_ &&
-         !pinned_quick_view_surface_ && !(reader_ && reader_->showing) &&
-         !pinned_permission_ && !pinned_password_ &&
-         !pinned_page_action_target_ && !web_prompt_.id() &&
-         !pinned_split_drop_ && !pinned_split_resize_ &&
+  return !capture_ && !pinned_close_queued_ && !command_open_ &&
+         !pinned_library_ && !pinned_quick_view_surface_ &&
+         !(reader_ && reader_->showing) && !pinned_permission_ &&
+         !pinned_password_ && !pinned_page_action_target_ &&
+         !web_prompt_.id() && !pinned_split_drop_ && !pinned_split_resize_ &&
          !pinned_split_motion_.IsRunning() && !pinned_recent_ &&
          !ShortcutRecording() && CanTraversePageFocus() && !GetCapture() &&
          GetForegroundWindow() == host_ && IsWindowEnabled(host_) &&
@@ -291,6 +300,12 @@ void InvokeDeveloperAction(size_t index,
     RunBrowserShortcut(*key, action == DeveloperAction::kLocation
                                  ? "openLocation"
                                  : "copyURL");
+    return;
+  }
+  if (action == DeveloperAction::kVisible ||
+      action == DeveloperAction::kRegion) {
+    BeginDeveloperCapture(*key, index, ticket, *page,
+                          action == DeveloperAction::kRegion);
     return;
   }
   if (!CanInspectPinnedPage(page.get()))

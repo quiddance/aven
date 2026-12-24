@@ -365,7 +365,7 @@ bool NativeMediaFixture() const {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(
       "aven-media-fixture-root");
 }
-base::FilePath NativeMediaFixtureRoot() const {
+static base::FilePath NativeMediaFixtureRoot() {
   const auto* command = base::CommandLine::ForCurrentProcess();
   const auto root = command->GetSwitchValuePath("aven-media-fixture-root");
   const auto profile = command->GetSwitchValuePath("user-data-dir");
