@@ -68,9 +68,13 @@ class IconPicker : public std::enable_shared_from_this<IconPicker> {
   TextBox emoji;
   std::function<void()> changed;
 
+  bool EmojiPopupOpen() const {
+    return emoji_flyout_ && emoji_flyout_.IsOpen();
+  }
+
   bool OwnsEmojiPopup(const UIElement& child) const {
-    if (!child || !emoji_flyout_ || !emoji_flyout_.IsOpen() ||
-        !view.IsLoaded() || child.XamlRoot() != view.XamlRoot())
+    if (!child || !EmojiPopupOpen() || !view.IsLoaded() ||
+        child.XamlRoot() != view.XamlRoot())
       return false;
     const auto presenter = child.try_as<FlyoutPresenter>();
     return presenter && emoji_panel_ && presenter.Content() == emoji_panel_ &&

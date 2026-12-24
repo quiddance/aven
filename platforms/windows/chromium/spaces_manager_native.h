@@ -456,6 +456,66 @@ static uint64_t NativeSpacesFaviconTicket(
   return 0;
 }
 
+// Only editable fields can conflict with an in-progress edit. Effective
+// defaults are derived at display time and are never written by this draft.
+static bool SameNativeSpaceStyle(const SpaceEditorDraft& before,
+                                 const SpaceEditorDraft& after) {
+  const auto& a = before.backdrop;
+  const auto& b = after.backdrop;
+  return before.id == after.id && before.name == after.name &&
+         before.symbol == after.symbol && before.opacity == after.opacity &&
+         before.grain == after.grain && a.dark == b.dark && a.tint == b.tint &&
+         a.gradient.has_value() == b.gradient.has_value() &&
+         (!a.gradient || (a.gradient->hues == b.gradient->hues &&
+                          a.gradient->third == b.gradient->third &&
+                          a.gradient->saturation == b.gradient->saturation &&
+                          before.gradient_spread == after.gradient_spread));
+}
+
+bool NativeSpaceEditorCurrent(const SpacesManagerSnapshot& next) const {
+  const auto& state = native_spaces_;
+  if (!state.editor || !state.editor_ticket || !state.snapshot ||
+      state.editor_space.empty() || state.editor_profile.empty() ||
+      !PrivateSpaceStatus(state.editor_space).empty())
+    return false;
+  const auto& previous = state.snapshot->columns;
+  const auto before = std::ranges::find(previous, state.editor_space,
+                                        &SpacesManagerSnapshot::Column::id);
+  const auto after = std::ranges::find(next.columns, state.editor_space,
+                                       &SpacesManagerSnapshot::Column::id);
+  if (before == previous.end() || after == next.columns.end() ||
+      !before->style || !after->style ||
+      before->style->id != state.editor_space ||
+      after->style->id != state.editor_space ||
+      before->profile != state.editor_profile ||
+      after->profile != state.editor_profile || (before->flags & 16) ||
+      (after->flags & 16) || ((before->flags ^ after->flags) & (8 | 128)) ||
+      before->protection != after->protection)
+    return false;
+  // Core may normalize a successful edit (for example by trimming a name).
+  // Only that synchronous acknowledgement may change the saved base.
+  return state.editor_commit ||
+         SameNativeSpaceStyle(*before->style, *after->style);
+}
+
+void RefreshNativeSpacesTickets(const SpacesManagerSnapshot& next) {
+  auto& state = native_spaces_;
+  if (!state.snapshot || !SameNativeSpacesRows(*state.snapshot, next))
+    state.tickets.clear();
+  if (state.editor) {
+    if (NativeSpaceEditorCurrent(next)) {
+      // Issue a fresh ticket after rotation. Never retain the old ticket for
+      // other commands on the same column, including protection requests.
+      state.editor_ticket = NativeSpacesTicket(state.editor_space);
+    } else {
+      state.tickets.erase({state.editor_space, {}});
+      state.editor.reset();
+      state.editor_ticket = 0;
+    }
+  }
+  state.editor_commit = false;
+}
+
 void PublishNativeSpaces() {
   if (!native_spaces_.bound || native_spaces_.publishing || !host_)
     return;
@@ -470,35 +530,7 @@ void PublishNativeSpaces() {
   auto snapshot = ReadSpacesManager();
   if (!snapshot)
     return;
-  if (!native_spaces_.snapshot ||
-      !SameNativeSpacesRows(*native_spaces_.snapshot, *snapshot)) {
-    native_spaces_.tickets.clear();
-    // A live-only change does not invalidate an unrelated Space style draft.
-    if (native_spaces_.editor && native_spaces_.editor_ticket)
-      native_spaces_.tickets[{native_spaces_.editor_space, {}}] =
-          native_spaces_.editor_ticket;
-  }
-  if (!native_spaces_.snapshot ||
-      native_spaces_.snapshot->revision != snapshot->revision ||
-      native_spaces_.snapshot->rows_revision != snapshot->rows_revision) {
-    native_spaces_.tickets.clear();
-    if (native_spaces_.editor_commit) {
-      const auto column =
-          std::ranges::find(snapshot->columns, native_spaces_.editor_space,
-                            &SpacesManagerSnapshot::Column::id);
-      if (column != snapshot->columns.end() && !(column->flags & 16) &&
-          column->profile == native_spaces_.editor_profile)
-        native_spaces_.editor_ticket = NativeSpacesTicket(column->id);
-      else
-        native_spaces_.editor.reset();
-      native_spaces_.editor_commit = false;
-    } else if (native_spaces_.editor) {
-      // Only this editor's successful commit advances its authority. External
-      // data/access changes leave the displayed draft unable to save.
-      native_spaces_.editor.reset();
-      native_spaces_.editor_ticket = 0;
-    }
-  }
+  RefreshNativeSpacesTickets(*snapshot);
   native_spaces_.snapshot = std::move(snapshot);
   const auto& data = *native_spaces_.snapshot;
   struct Labels {
@@ -571,6 +603,16 @@ void PublishNativeSpaces() {
             SpacesManagerCapability(SpacesManagerAction::kRemoveProtection);
     }
     if (!locked) {
+      if (native_spaces_.editor && native_spaces_.editor_ticket &&
+          native_spaces_.editor_space == source.id)
+        column_capabilities |= kSpacesEditorCurrent;
+      if (source.flags & (1 << 8)) {
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kCopySpaceLinks);
+        if (native_spaces_.share)
+          column_capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kShareSpaceLinks);
+      }
       if (native_spaces_.selection_bound && (source.flags & 1)) {
         for (auto action : {SpacesManagerAction::kCheckSelection,
                             SpacesManagerAction::kMoveSelection,
@@ -1138,10 +1180,9 @@ void CloseNativeSpaces(bool restore_focus, bool keep_shell = false) {
 bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
                                 bool command) const {
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
-      native_spaces_.publishing ||
       static_cast<uint32_t>(request.action) >
           static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
-      (request.action > SpacesManagerAction::kReadAuthentication &&
+      (request.action > SpacesManagerAction::kCreateSpaceDraft &&
        request.action < SpacesManagerAction::kCheckSelection) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
@@ -1150,6 +1191,13 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
       request.text_count > 32768 || request.argument_count > 32768 ||
       (request.text_count && !request.text) ||
       (request.argument_count && !request.argument))
+    return false;
+  // Publishing refreshes the dialog's Create button. These pure checks
+  // examine only the supplied text and grant no workspace authority.
+  if (!command && (request.action == SpacesManagerAction::kValidateName ||
+                   request.action == SpacesManagerAction::kValidateSecret))
+    return true;
+  if (native_spaces_.publishing)
     return false;
   if (command && (!CanTraversePageFocus() || !OwnsPinnedLibraryForeground() ||
                   !spaces_manager_api_->can_invoke(
@@ -1165,13 +1213,13 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
       current->revision != native_spaces_.snapshot->revision ||
       current->rows_revision != native_spaces_.snapshot->rows_revision)
     return false;
-  if (!NativeSpacesOwner() || !native_spaces_.editor ||
+  if (!NativeSpacesOwner() || native_spaces_.editor_commit ||
+      !NativeSpaceEditorCurrent(*current) ||
       ticket != native_spaces_.editor_ticket || !edit.id ||
       native_spaces_.editor_space != edit.id || !edit.name || !edit.symbol ||
       !edit.tint ||
       (edit.gradient_count != 0 && edit.gradient_count != 2 &&
        edit.gradient_count != 3) ||
-      !OwnsPinnedLibraryForeground() ||
       !spaces_manager_api_->can_invoke(host_, PinnedLibraryContext(), 0))
     return false;
   auto draft = *native_spaces_.editor;
@@ -1195,7 +1243,15 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
     return false;
   native_spaces_.editor = std::move(draft);
   native_spaces_.editor_commit = true;
+  const auto owner = weak_factory_.GetWeakPtr();
+  if (native_spaces_.editor_space != Sidebar().space_id) {
+    SpaceChanged();
+    if (!owner)
+      return true;
+  }
   Update();
+  if (owner)
+    native_spaces_.editor_commit = false;
   return true;
 }
 
@@ -1261,6 +1317,42 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (!ticket_matches)
     return false;
+  if (request.action == SpacesManagerAction::kCopySpaceLinks ||
+      request.action == SpacesManagerAction::kShareSpaceLinks) {
+    if (!row.empty() || !target.empty() || (column->flags & (8 | 16)) ||
+        !(column->flags & (1 << 8)) || !IsWorkspaceSpaceAccessible(space) ||
+        !PrivateSpaceStatus(space).empty())
+      return false;
+    const auto result =
+        ApplySpacesManager(snapshot, AVEN_SPACES_WEB_LINKS, space, {}, {}, {});
+    if (!result.second.empty() || result.first.empty())
+      return false;
+    const auto weak = weak_factory_.GetWeakPtr();
+    if (request.action == SpacesManagerAction::kCopySpaceLinks) {
+      ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+          .WriteText(base::UTF8ToUTF16(result.first));
+      if (weak && show_pinned_toast_)
+        show_pinned_toast_(host_, PinnedLibraryContext(), L"Space links copied",
+                           PinnedToastSymbol::kLink);
+      return true;
+    }
+    const bool shown =
+        native_spaces_.share &&
+        native_spaces_.share->Share(base::UTF8ToWide(result.first),
+                                    base::UTF16ToWide(column->name), true);
+    if (weak && !shown && show_pinned_toast_)
+      show_pinned_toast_(host_, PinnedLibraryContext(),
+                         L"Windows sharing is unavailable. Try again.",
+                         PinnedToastSymbol::kLink);
+    return shown;
+  }
+  if (request.action == SpacesManagerAction::kExportSpace &&
+      (!row.empty() || space == target || !(column->flags & 64) ||
+       !IsWorkspaceSpaceAccessible(space) ||
+       !IsWorkspaceSpaceAccessible(target) ||
+       !PrivateSpaceStatus(space).empty() ||
+       !PrivateSpaceStatus(target).empty()))
+    return false;
   if (request.action == SpacesManagerAction::kCheckSelection ||
       request.action == SpacesManagerAction::kMoveSelection ||
       request.action == SpacesManagerAction::kCloseSelection) {
@@ -1281,7 +1373,9 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     return true;
   }
   if (request.action == SpacesManagerAction::kEditSpace) {
-    if ((column->flags & 16) || !column->style)
+    if ((column->flags & 16) || !column->style || !row.empty() ||
+        !target.empty() || !PrivateSpaceStatus(space).empty() ||
+        !IsWorkspaceSpaceAccessible(space))
       return false;
     native_spaces_.editor = column->style;
     native_spaces_.editor_space = space;
@@ -1373,23 +1467,34 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
             },
             weak));
   }
+  if (request.action == SpacesManagerAction::kCreateSpaceDraft &&
+      (!request.request || native_spaces_.busy || native_spaces_.change ||
+       native_spaces_.authentication || native_spaces_.selection_pending))
+    return false;
   if (request.action == SpacesManagerAction::kMoveTab ||
       request.action == SpacesManagerAction::kCheckMoveTab ||
       request.action == SpacesManagerAction::kGroupTabs ||
-      (request.action == SpacesManagerAction::kCreateSpace &&
+      ((request.action == SpacesManagerAction::kCreateSpace ||
+        request.action == SpacesManagerAction::kCreateSpaceDraft) &&
        request.method == SpacesManagerProtectionMethod::kNone)) {
     int operation = AVEN_SPACE_CHANGE_TRANSFER;
     if (request.action == SpacesManagerAction::kCheckMoveTab)
       operation = AVEN_SPACE_CHANGE_CHECK_TRANSFER;
     else if (request.action == SpacesManagerAction::kCreateSpace)
       operation = AVEN_SPACE_CHANGE_CREATE_SPACE;
+    else if (request.action == SpacesManagerAction::kCreateSpaceDraft)
+      operation = AVEN_SPACE_CHANGE_CREATE_DRAFT;
     else if (request.action == SpacesManagerAction::kGroupTabs)
       operation = AVEN_SPACE_CHANGE_GROUP_TABS;
     else if (request.action == SpacesManagerAction::kMoveTab &&
              !native_spaces_.open)
       operation = AVEN_SPACE_CHANGE_MOVE_TO_SPACE;
     auto prepared = PrepareSpaceChange(
-        operation, operation == AVEN_SPACE_CHANGE_CREATE_SPACE ? "" : space,
+        operation,
+        operation == AVEN_SPACE_CHANGE_CREATE_SPACE ||
+                operation == AVEN_SPACE_CHANGE_CREATE_DRAFT
+            ? ""
+            : space,
         text, 0, row, target, request.folder ? request.folder : "",
         request.anchor ? request.anchor : "",
         static_cast<int32_t>(request.placement));
@@ -1399,19 +1504,39 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       return true;
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = request.request;
-    return CommitSpaceChange(
+    const bool creating =
+        request.action == SpacesManagerAction::kCreateSpaceDraft;
+    if (creating) {
+      // A transfer can pause for beforeunload. Keep Cancel tied to this
+      // exact uncommitted plan until Core accepts or retires it.
+      native_spaces_.request = serial;
+      native_spaces_.change = *prepared.first;
+      native_spaces_.busy = true;
+      native_spaces_.succeeded = false;
+      native_spaces_.error.clear();
+    }
+    const bool accepted = CommitSpaceChange(
         std::move(*prepared.first), false,
         base::BindOnce(
             [](base::WeakPtr<WindowsWindow> owner, uint64_t request,
-               bool committed, std::u16string error) {
+               bool creating, bool committed, std::u16string error) {
               if (!owner)
                 return;
+              if (creating) {
+                if (owner->native_spaces_.request != request)
+                  return;
+                owner->native_spaces_.busy = false;
+                owner->native_spaces_.change.reset();
+              }
               owner->native_spaces_.request = request;
               owner->native_spaces_.succeeded = committed;
               owner->native_spaces_.error = base::UTF16ToWide(error);
               owner->Update();
             },
-            weak, serial));
+            weak, serial, creating));
+    if (!accepted && weak && creating && native_spaces_.request == serial)
+      CancelNativeSpacesRequest(serial);
+    return accepted;
   }
   if (request.action == SpacesManagerAction::kReturnPinnedURL) {
     if (record == column->rows.end() || (column->flags & 16) ||
@@ -1791,6 +1916,12 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
         native_spaces_.error =
             L"The website rule was saved, but this tab could not change "
             L"profile. Try again.";
+    }
+    if (request.action == SpacesManagerAction::kMoveSpaceLeft ||
+        request.action == SpacesManagerAction::kMoveSpaceRight) {
+      SpaceChanged();
+      if (!weak)
+        return true;
     }
     if (operation == 12 || operation == 13 || operation == 17 ||
         operation == 19)

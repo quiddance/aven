@@ -16798,7 +16798,7 @@ std::pair<std::string, std::u16string> Desktop::ApplySpacesManager(
     return {{}, u"This Space is not available for editing."};
   auto result = swift_workspace_->ApplySpacesManager(
       expected, regular_window_.get(), operation, space, row, target, text);
-  if (!result.second.empty())
+  if (!result.second.empty() || operation == AVEN_SPACES_WEB_LINKS)
     return result;
   const auto weak = weak_.GetWeakPtr();
   NotifyOtherWindowOfWorkspaceChange();

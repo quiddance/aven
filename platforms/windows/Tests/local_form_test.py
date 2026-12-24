@@ -233,6 +233,7 @@ struct Peer{
  bool FolderOwnsPopup(UIElement child)const{return child.id==5;}
  bool TabMenuOwnsPopup(UIElement child)const{return child.id==6;}
  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
+ bool OwnsSpaceEditorPopup(UIElement child)const{return child.id==8;}
  bool covers_page()const{return false;}
  bool presented()const{return false;}
  bool open()const{return false;}
@@ -256,7 +257,7 @@ struct View{
  Peer store_,space_editor_;
  bool pinned_sidebar_pointer_=true,sidebar_motion_=false,resizing_=false,application_quit_key_=false;
  bool find_open_=false,has_page_=true;
- bool HasCompetingCommandSurface(bool)const{return false;}
+ bool HasCompetingCommandSurface(bool, bool)const{return false;}
  decltype(&OwnsLocalFormPopup) owns_form_popup_=&OwnsLocalFormPopup;
  METHODS
 };
@@ -281,6 +282,10 @@ int main(){
  active_prompts.clear();assert(!view.CanPresentRegularPages());
  popups.clear();assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
  assert(view.CanSwipeSpace());
+ popups.push_back({{8}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory()&&!view.CanSwipeSpace());
+ popups.push_back({{4}});
+ assert(!view.CanPresentRegularPages()); popups.clear();
  popups.push_back({{5}});
  assert(!view.CanUsePageHistory(true));
  view.spaces_.click=true;

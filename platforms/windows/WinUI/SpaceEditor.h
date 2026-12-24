@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Windows.System.h>
 
@@ -63,8 +65,9 @@ class SpaceEditor {
     panel_.BorderThickness({1, 1, 1, 1});
     panel_.TabFocusNavigation(KeyboardNavigationMode::Cycle);
     panel_.SizeChanged([this](auto&&, auto&&) { Place(); });
-    panel_.KeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
-      if (args.Key() == Windows::System::VirtualKey::Escape && !composing_) {
+    panel_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      if (args.Key() == Windows::System::VirtualKey::Escape && !composing_ &&
+          !PickerOpen()) {
         Close();
         args.Handled(true);
       }
@@ -88,6 +91,7 @@ class SpaceEditor {
 
   Grid Root() const { return overlay_; }
   bool presented() const { return open_; }
+  bool PickerOpen() const { return open_ && icon_picker_->EmojiPopupOpen(); }
   bool composing() const { return composing_; }
   bool autosave() const { return save_timer_ != nullptr; }
 
@@ -165,6 +169,8 @@ class SpaceEditor {
   }
 
   void Layout(double width, double height, double sidebar, bool left) {
+    if (width != width_ || height != height_)
+      StopSectionMotion();
     width_ = width;
     height_ = height;
     sidebar_ = sidebar;
@@ -187,7 +193,9 @@ class SpaceEditor {
 
   void Reposition() { scrim_.Place(); }
 
-  void Open(const Button& anchor) {
+  enum class Entry { kName, kIcon, kTheme };
+
+  void Open(const Button& anchor, Entry entry = Entry::kName) {
     if (open_ || !saved_ || !anchor.XamlRoot())
       return;
     const bool retrying = autosave() && dirty_;
@@ -198,35 +206,33 @@ class SpaceEditor {
       draft_ = *saved_;
     updating_ = true;
     name_.Text(draft_.name);
-    symbol_text_ =
-        std::ranges::find(kSpaceIcons, draft_.symbol,
-                          &SpaceIconOption::symbol) == kSpaceIcons.end()
-            ? hstring(draft_.symbol)
-            : hstring();
-    symbol_.Text(symbol_text_);
-    SetSection(false);
+    icon_picker_->Set(draft_.symbol);
+    SetSection(entry == Entry::kTheme);
     if (!retrying)
       ShowError(L"");
     Refresh(true);
     open_ = true;
     open_lifetime_ = std::make_shared<int>(0);
-    const auto focus_name =
-        [field = make_weak(name_), open = std::weak_ptr<int>(open_lifetime_),
+    const auto& target = entry == Entry::kTheme  ? tint_
+                         : entry == Entry::kIcon ? icon_picker_->emoji
+                                                 : name_;
+    const auto focus_field =
+        [field = make_weak(target), open = std::weak_ptr<int>(open_lifetime_),
          anchor = make_weak(anchor), owns_focus = owns_pinned_focus_] {
           if (open.expired() || (owns_focus && !owns_focus())) {
             return;
           }
-          if (const auto name = field.get()) {
+          if (const auto input = field.get()) {
             if (owns_focus) {
               const auto origin = anchor.get();
               if (!origin || !origin.XamlRoot() ||
-                  name.XamlRoot() != origin.XamlRoot()) {
+                  input.XamlRoot() != origin.XamlRoot()) {
                 return;
               }
-              name.UpdateLayout();
+              input.UpdateLayout();
             }
-            if (name.Focus(FocusState::Programmatic))
-              name.SelectAll();
+            if (input.Focus(FocusState::Programmatic))
+              input.SelectAll();
           }
         };
     if (retrying && ValidTint())
@@ -241,7 +247,23 @@ class SpaceEditor {
         Place();
         if (pinned_owner_) {
           popup_opened_ = popup_.Opened(
-              auto_revoke, [focus_name](auto&&, auto&&) { focus_name(); });
+              auto_revoke,
+              [focus_field, origin = make_weak(anchor)](auto&&, auto&&) {
+                focus_field();
+                // WinUI can finish returning menu focus after the first
+                // popup opens. Leave any subsequent user focus alone.
+                if (const auto button = origin.get()) {
+                  button.DispatcherQueue().TryEnqueue(
+                      Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+                      [focus_field, origin] {
+                        const auto source = origin.get();
+                        if (source && source.XamlRoot() &&
+                            Input::FocusManager::GetFocusedElement(
+                                source.XamlRoot()) == source)
+                          focus_field();
+                      });
+                }
+              });
         }
         popup_.IsOpen(true);
         if (popup_.IsConstrainedToRootBounds())
@@ -259,7 +281,7 @@ class SpaceEditor {
     using Microsoft::UI::Dispatching::DispatcherQueuePriority;
     if (!pinned_owner_ || !Floating())
       panel_.DispatcherQueue().TryEnqueue(DispatcherQueuePriority::Low,
-                                          focus_name);
+                                          focus_field);
   }
 
   bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
@@ -271,6 +293,7 @@ class SpaceEditor {
       if (composing_)
         return false;
       quit_key_ = key;
+      StopSectionMotion();
       StopTimer();
       quit_overlay_visible_ = overlay_.Visibility();
       quit_popup_visible_ = popup_ && popup_.IsOpen();
@@ -286,9 +309,21 @@ class SpaceEditor {
     quit_key_ = {};
     if (open_) {
       overlay_.Visibility(quit_overlay_visible_);
-      if (quit_popup_visible_ && popup_ && scrim_.Open(!autosave())) {
-        Place();
-        popup_.IsOpen(true);
+      if (quit_popup_visible_ && popup_) {
+        try {
+          if (scrim_.Open(!autosave())) {
+            Place();
+            popup_.IsOpen(true);
+          }
+        } catch (const hresult_error&) {
+          UseInline();
+        }
+        if (!popup_.IsOpen()) {
+          if (popup_.Child())
+            UseInline();
+          overlay_.Visibility(Visibility::Visible);
+          visibility_changed_(true, false);
+        }
       }
       if (dirty_)
         DraftChanged();
@@ -310,15 +345,7 @@ class SpaceEditor {
     auto next = draft_;
     if (open_) {
       next.name = name_.Text();
-      auto symbol = std::wstring(symbol_.Text());
-      if (symbol_text_ != symbol) {
-        if (first_icon_length_ && !symbol.empty()) {
-          const auto count = first_icon_length_(symbol.c_str());
-          if (count && count < symbol.size())
-            symbol.resize(count);
-        }
-        next.symbol = symbol.empty() ? L"circle.fill" : std::move(symbol);
-      }
+      next.symbol = CurrentSymbol();
       const auto tint = std::wstring(tint_.Text());
       if (!tint.empty() && !ParseSpaceTint(tint))
         return false;
@@ -368,6 +395,7 @@ class SpaceEditor {
     if (!open_)
       return;
     open_ = false;
+    StopSectionMotion();
     open_lifetime_.reset();
     popup_opened_.revoke();
     composing_ = false;
@@ -379,9 +407,12 @@ class SpaceEditor {
       return;
     if (saved_)
       preview_(saved_->Display());
+    const bool can_restore =
+        restore_focus && (!owns_pinned_focus_ || owns_pinned_focus_());
+    const auto origin = anchor_;
     visibility_changed_(false, false);
-    if (restore_focus && (!owns_pinned_focus_ || owns_pinned_focus_())) {
-      if (auto anchor = anchor_.get())
+    if (can_restore) {
+      if (auto anchor = origin.get(); anchor && anchor.IsLoaded())
         anchor.Focus(FocusState::Programmatic);
     }
   }
@@ -401,6 +432,12 @@ class SpaceEditor {
       display.name = name.c_str();
       display.symbol = symbol.c_str();
       display.tint = tint.c_str();
+      // The manager can remember a spread for the next gradient. A solid
+      // has zero gradient fields in Core, including its quit comparison.
+      if (!display.gradient_count) {
+        display.hue = display.spread = display.saturation = 0;
+        display.second_hue = display.third_hue = 0;
+      }
       return display;
     }
 
@@ -541,6 +578,7 @@ class SpaceEditor {
     body.Children().Append(theme_);
     scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    body.RenderTransform(section_offset_);
     scroll_.Content(body);
     Grid::SetRow(scroll_, 1);
     layout.Children().Append(scroll_);
@@ -603,6 +641,13 @@ class SpaceEditor {
     title.Children().Append(icon_preview_);
     name_ = Field(L"Name");
     WatchComposition(name_);
+    name_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
+      if (args.Key() != Windows::System::VirtualKey::Enter || !open_ ||
+          !autosave() || composing_ || PickerOpen() || quit_key_)
+        return;
+      args.Handled(true);
+      Finish(true);
+    });
     name_.TextChanged([this](auto&&, auto&&) {
       if (open_ && !updating_ && !composing_ && CollectName())
         DraftChanged();
@@ -613,34 +658,16 @@ class SpaceEditor {
     auto label = Label(L"Icon");
     label.Foreground(style_.secondary());
     identity_.Children().Append(label);
-    auto options = Tiles(static_cast<int>(kSpaceIcons.size()), 6);
-    for (size_t index = 0; index < kSpaceIcons.size(); ++index) {
-      const auto option = kSpaceIcons[index];
-      auto button = Choice(option.name);
-      button.Content(SpaceIcon(option.symbol, style_.primary(), 16));
-      button.Click([this, option](auto&&, auto&&) {
-        updating_ = true;
-        symbol_text_ = hstring();
-        symbol_.Text(symbol_text_);
-        updating_ = false;
-        draft_.symbol = option.symbol;
-        RefreshIdentity();
-        DraftChanged();
-      });
-      Tile(options, button, index, 6);
-      icon_buttons_[index] = button;
-    }
-    identity_.Children().Append(options);
-    symbol_ = Field(L"Custom symbol");
-    WatchComposition(symbol_);
-    symbol_.PlaceholderText(L"Emoji");
-    symbol_.TextChanged([this](auto&&, auto&&) {
+    icon_picker_ =
+        IconPicker::Create(L"circle.fill", L"Use Default", L"circle.fill");
+    WatchComposition(icon_picker_->emoji);
+    icon_picker_->changed = [this] {
       if (open_ && !updating_ && !composing_ && CollectSymbol()) {
         RefreshIdentity();
         DraftChanged();
       }
-    });
-    identity_.Children().Append(symbol_);
+    };
+    identity_.Children().Append(icon_picker_->view);
   }
 
   void BuildTheme() {
@@ -750,19 +777,88 @@ class SpaceEditor {
     UpdateSwatches();
   }
 
+  void StopSectionMotion() {
+    if (section_motion_) {
+      section_motion_.Stop();
+      section_motion_ = nullptr;
+    }
+  }
+
+  void AnimateSection(const StackPanel& incoming, bool theme, double height) {
+    using namespace Microsoft::UI::Xaml::Media::Animation;
+    if (height <= 0 || scroll_.ActualWidth() <= 0 || high_contrast_ ||
+        !SidebarAnimationsEnabled())
+      return;
+    // Measure the new body at the editor width. Only the viewport height
+    // changes, so Place() keeps the popup on its existing bottom edge.
+    incoming.Measure({static_cast<float>(scroll_.ActualWidth()),
+                      std::numeric_limits<float>::infinity()});
+    const double target =
+        std::min<double>(scroll_.MaxHeight(), incoming.DesiredSize().Height);
+    if (target <= 0)
+      return;
+    section_motion_ = Storyboard();
+    // Restore automatic height when finished. Later color and icon edits
+    // can resize their controls without a stale animation overriding them.
+    section_motion_.FillBehavior(FillBehavior::Stop);
+    const auto animate = [&](const DependencyObject& object,
+                             const wchar_t* property, double from, double to,
+                             bool layout = false) {
+      DoubleAnimationUsingKeyFrames change;
+      change.EnableDependentAnimation(layout);
+      LinearDoubleKeyFrame start;
+      start.Value(from);
+      start.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
+      SplineDoubleKeyFrame end;
+      end.Value(to);
+      end.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(240)));
+      KeySpline easing;
+      easing.ControlPoint1({0.22f, 1});
+      easing.ControlPoint2({0.36f, 1});
+      end.KeySpline(easing);
+      change.KeyFrames().Append(start);
+      change.KeyFrames().Append(end);
+      Storyboard::SetTarget(change, object);
+      Storyboard::SetTargetProperty(change, property);
+      section_motion_.Children().Append(change);
+    };
+    if (std::abs(target - height) > 0.5)
+      animate(scroll_, L"Height", height, target, true);
+    animate(section_offset_, L"X", theme ? 12 : -12, 0);
+    animate(incoming, L"Opacity", 0.55, 1);
+    section_motion_.Begin();
+  }
+
   void SetSection(bool theme) {
+    const auto& incoming = theme ? theme_ : identity_;
+    const bool switching =
+        open_ && incoming.Visibility() == Visibility::Collapsed;
+    if (switching && (composing_ || quit_key_))
+      return;
+    // Sample the displayed height before interrupting an earlier switch.
+    const double height = scroll_.ActualHeight();
+    StopSectionMotion();
+    if (switching) {
+      const auto& choice = theme ? theme_button_ : identity_button_;
+      if (choice.FocusState() == FocusState::Unfocused)
+        choice.Focus(FocusState::Programmatic);
+    }
     identity_.Visibility(theme ? Visibility::Collapsed : Visibility::Visible);
     theme_.Visibility(theme ? Visibility::Visible : Visibility::Collapsed);
     Select(identity_button_, !theme, style_);
     Select(theme_button_, theme, style_);
     scroll_.ChangeView(nullptr, 0.0, nullptr, true);
+    if (switching) {
+      try {
+        AnimateSection(incoming, theme, height);
+      } catch (const hresult_error&) {
+        StopSectionMotion();
+      }
+    }
   }
 
   void RefreshIdentity() {
     icon_preview_.Child(SpaceIcon(draft_.symbol, style_.primary(), 23));
-    for (size_t index = 0; index < kSpaceIcons.size(); ++index)
-      Select(icon_buttons_[index], draft_.symbol == kSpaceIcons[index].symbol,
-             style_);
   }
 
   void RefreshSelections() {
@@ -973,29 +1069,33 @@ class SpaceEditor {
     return true;
   }
 
+  static hstring IconValue(const IconPicker& picker,
+                           const FirstIconLength& first_icon_length) {
+    auto symbol = std::wstring(picker.Value());
+    if (!symbol.empty() && !IconPreset(symbol) && first_icon_length &&
+        symbol.find(L'\0') == std::wstring::npos) {
+      const auto count = first_icon_length(symbol.c_str());
+      if (count && count < symbol.size())
+        symbol.resize(count);
+    }
+    return hstring(symbol);
+  }
+
+  std::wstring CurrentSymbol() const {
+    // An imported custom symbol can contain more than one character.
+    if (icon_picker_->Value() == draft_.symbol)
+      return draft_.symbol;
+    const auto value = IconValue(*icon_picker_, first_icon_length_);
+    return value.empty() ? L"circle.fill" : std::wstring(value);
+  }
+
   bool CollectSymbol() {
-    auto text = symbol_.Text();
-    if (symbol_text_ == text)
+    auto symbol = CurrentSymbol();
+    if (icon_picker_->Value() != symbol)
+      icon_picker_->Set(symbol);
+    if (draft_.symbol == symbol)
       return false;
-    if (first_icon_length_ && !text.empty() &&
-        std::wstring_view(text).find(L'\0') == std::wstring_view::npos) {
-      const auto length = first_icon_length_(text.c_str());
-      if (length && length < text.size())
-        text = hstring(std::wstring_view(text).substr(0, length));
-    }
-    const auto previous = symbol_text_;
-    const bool changed = previous != text;
-    symbol_text_ = text;
-    try {
-      if (symbol_.Text() != text)
-        symbol_.Text(text);
-    } catch (const hresult_error&) {
-      symbol_text_ = previous;
-      throw;
-    }
-    if (!changed)
-      return false;
-    draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
+    draft_.symbol = std::move(symbol);
     return true;
   }
 
@@ -1153,16 +1253,18 @@ class SpaceEditor {
   Grid overlay_;
   Border inline_scrim_, panel_, icon_preview_, sample_;
   ScrollViewer scroll_;
+  TranslateTransform section_offset_;
+  Microsoft::UI::Xaml::Media::Animation::Storyboard section_motion_{nullptr};
   StackPanel identity_, theme_;
   StackPanel manual_actions_, error_actions_;
   TextBlock message_;
   Button identity_button_{nullptr}, theme_button_{nullptr};
   Button remove_color_{nullptr}, add_color_{nullptr};
-  std::array<Button, kSpaceIcons.size()> icon_buttons_;
+  std::shared_ptr<IconPicker> icon_picker_;
   std::array<Button, kTints.size()> tint_buttons_;
   std::array<Button, kGradients.size()> gradient_buttons_;
   std::array<Button, 3> appearance_buttons_;
-  TextBox name_{nullptr}, symbol_{nullptr}, tint_{nullptr};
+  TextBox name_{nullptr}, tint_{nullptr};
   Slider hue_{nullptr}, spread_{nullptr}, saturation_{nullptr},
       opacity_{nullptr};
   CheckBox custom_opacity_;
@@ -1177,7 +1279,6 @@ class SpaceEditor {
   std::chrono::steady_clock::time_point save_at_;
   std::optional<Draft> saved_;
   Draft draft_;
-  hstring symbol_text_;
   double width_ = 0, height_ = 0, sidebar_ = 0;
   double inherited_opacity_ = appearance::kDefaultBackgroundOpacity;
   bool received_inherited_opacity_ = false;

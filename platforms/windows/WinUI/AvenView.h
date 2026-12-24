@@ -136,7 +136,7 @@ class AvenView {
             [this](bool presented, bool covers_page) {
               editing_presented_ = presented;
               editing_covers_page_ = covers_page;
-              LayoutPage();
+              SpaceEditorLayoutChanged();
             }),
         quick_view_(background_.style(), native),
         recent_tabs_(background_.style(), native),
@@ -345,6 +345,9 @@ class AvenView {
     root_.Children().Append(drawer_preview_);
     root_.Children().Append(command_bar_.Root());
     root_.Children().Append(space_editor_.Root());
+    // A constrained popup falls back to an inline editor. The Library
+    // itself can be collapsed when the sidebar invoked it.
+    root_.Children().Append(library_.SpaceEditorHost());
     root_.Children().Append(toast_.Root());
     if (auto recent_root = recent_tabs_.Root())
       root_.Children().Append(recent_root);
@@ -710,21 +713,54 @@ class AvenView {
       return editor;
     return library_.FolderEditor();
   }
-  bool CanBrowserShortcut(std::string_view command) const {
+  bool FocusedSpaceEditorPopup() const {
+    const auto root = root_.XamlRoot();
+    if (!root)
+      return false;
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+      const auto child = popup.Child();
+      if (library_.OwnsSpaceEditorPopup(child) &&
+          ShortcutFocusedElement(child.try_as<FrameworkElement>()))
+        return true;
+    }
+    return false;
+  }
+  bool CanBrowserShortcut(std::string_view command,
+                          bool editor_popup = false) const {
     if (command_bar_.presented() &&
         (command == "zoomIn" || command == "zoomOut" || command == "resetZoom"))
       return false;
     if (command == "dismissFeature" &&
-        (ShortcutMenuOpen(root_) || page_actions_.composing() ||
+        (ShortcutMenuOpen(root_) || library_.SpacesPickerOpen() ||
+         space_editor_.PickerOpen() || page_actions_.composing() ||
          spaces_.FolderComposing() || space_editor_.composing()))
       return false;
     if (application_quit_key_)
       return false;
     if (!browser_shortcut_routing_ || !native_ || !root_.IsLoaded() ||
-        GetForegroundWindow() != native_ || !IsWindowVisible(native_) ||
-        !IsWindowEnabled(native_) || GetCapture() || command_bar_.composing() ||
-        find_bar_.composing() || library_.composing())
+        (!editor_popup && GetForegroundWindow() != native_) ||
+        !IsWindowVisible(native_) || !IsWindowEnabled(native_) ||
+        GetCapture() || command_bar_.composing() || find_bar_.composing() ||
+        library_.composing())
       return false;
+    // Only Space navigation can leave a focused sidebar draft. Core chooses
+    // the destination and the native selectSpace path flushes before switching.
+    const bool space_navigation =
+        command == "nextSpace" || command == "previousSpace" ||
+        (command.size() == 6 && command.starts_with("space") &&
+         command.back() >= '1' && command.back() <= '9');
+    if (editor_popup || (space_navigation && library_.SidebarEditorPresented()))
+      return space_navigation && pinned_space_editor_ &&
+             library_.SidebarEditorPresented() &&
+             library_.SpaceAutosavePresented() &&
+             !library_.SpacesPickerOpen() && !FolderEditor() &&
+             !spaces_.InlineTabRenameActive() &&
+             !library_.InlineTabRenameActive() && !recent_tabs_.open() &&
+             !command_bar_.presented() && !page_actions_.open() &&
+             !HasCompetingCommandSurface(false, true) &&
+             !ShortcutMenuOpen(root_) && library_.CanInvokeSpacesManager(0) &&
+             (!editor_popup || FocusedSpaceEditorPopup());
     // Let WinUI route Escape to the inline field or the dialog. A folder
     // edit is not a competing surface for its own validation callbacks.
     if (const auto editor = FolderEditor())
@@ -742,10 +778,9 @@ class AvenView {
       return false;
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
-         command == "previousTab" || command == "nextSpace" ||
-         command == "previousSpace" || command == "renameSpace" ||
-         command.starts_with("space") || command.starts_with("tab") ||
-         command == "lastTab"))
+         command == "previousTab" || space_navigation ||
+         command == "renameSpace" || command.starts_with("space") ||
+         command.starts_with("tab") || command == "lastTab"))
       return false;
     return true;
   }
@@ -796,6 +831,8 @@ class AvenView {
       if (library_.CancelSpacesDrag() || library_.CancelReturn() ||
           spaces_.CancelSpaceSwipe())
         return true;
+      if (library_.SpacesModalPresented())
+        return library_.DismissSpacesModal();
       if (quick_view_.presented())
         quick_view_.Close();
       else if (command_bar_.presented())
@@ -855,7 +892,10 @@ class AvenView {
     }
     if (command == "renameSpace" || command == "spaceTheme" ||
         command == "spaceIcon") {
-      OpenSpaceEditor(spaces_.SpaceEditorAnchor());
+      const auto entry = command == "spaceTheme"  ? SpaceEditor::Entry::kTheme
+                         : command == "spaceIcon" ? SpaceEditor::Entry::kIcon
+                                                  : SpaceEditor::Entry::kName;
+      OpenSpaceEditor(spaces_.SpaceEditorAnchor(), entry);
       return true;
     }
     return false;
@@ -886,7 +926,7 @@ class AvenView {
     command_bar_.ApplyTheme(background_.command_surface());
     find_bar_.ApplyTheme(background_.command_surface());
     downloads_.ApplyTheme(background_.command_surface(), background_.surface());
-    library_.ApplyTheme(background_.command_surface());
+    library_.ApplyTheme(background_.command_surface(), root_.ActualTheme());
     space_editor_.ApplyTheme(background_.command_surface(),
                              root_.RequestedTheme());
     quick_view_.ApplyTheme(background_.command_surface(),
@@ -1128,7 +1168,8 @@ class AvenView {
                                     /*allow_current_find=*/false,
                                     /*allow_current_library=*/false,
                                     /*allow_current_form=*/true,
-                                    /*allow_current_tab_menu=*/true);
+                                    /*allow_current_tab_menu=*/true,
+                                    /*allow_space_editor=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -1854,7 +1895,7 @@ class AvenView {
         native_, context, action, save,
         [this, lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
           if (!lifetime.expired())
-            LayoutPage();
+            SpaceEditorLayoutChanged();
         });
   }
   bool SpacesManagerBound() const { return library_.SpacesManagerBound(); }
@@ -2214,7 +2255,7 @@ class AvenView {
       ClosePinnedCreateMenu();
       spaces_.CancelInlineTabRename();
       page_actions_.Retire();
-      space_editor_.Deactivate();
+      DeactivateSpaceEditor();
       downloads_.Close();
     } else {
       page_actions_.OnOwnerDeactivated();
@@ -2919,6 +2960,7 @@ class AvenView {
         return lifetime.expired() ? 0 : first_icon_length(bound_context, text);
       };
     }
+    library_.SetFirstIconLength(icon_length);
     space_editor_.SetFirstIconLength(std::move(icon_length));
     pinned_create_can_use_ = std::move(can_use);
     const auto* label = query ? L"Create New" : L"New Tab";
@@ -3045,13 +3087,19 @@ class AvenView {
     }
   }
 
-  bool FinishSpaceEdit() { return space_editor_.Finish(false); }
-
-  bool SpaceAutosavePresented() const {
-    return space_editor_.autosave() && space_editor_.presented();
+  bool FinishSpaceEdit() {
+    return library_.FinishSpaceEdit() && space_editor_.Finish(false);
   }
 
-  void DeactivateSpaceEditor() { space_editor_.Deactivate(); }
+  bool SpaceAutosavePresented() const {
+    return library_.SpaceAutosavePresented() ||
+           (space_editor_.autosave() && space_editor_.presented());
+  }
+
+  void DeactivateSpaceEditor() {
+    library_.DeactivateSpaceEditor();
+    space_editor_.Deactivate();
+  }
 
   void ShowWorkspaceStatus(const wchar_t* message) {
     spaces_.ShowStatus(message);
@@ -3120,9 +3168,9 @@ class AvenView {
   }
 
   void ToggleSidebar() {
-    if (library_.open() || command_bar_.presented() || quick_view_.presented() ||
-        recent_tabs_.open() || restoring_pinned_sidebar_ ||
-        (pinned_space_editor_ && editing_presented_))
+    if (library_.open() || command_bar_.presented() ||
+        quick_view_.presented() || recent_tabs_.open() ||
+        restoring_pinned_sidebar_ || SidebarEditorOpen())
       return;
     if (pinned_sidebar_save_ &&
         !RequestPinnedSidebarPreference(PinnedSidebarPreference::kVisible,
@@ -3159,9 +3207,8 @@ class AvenView {
       spaces_.CancelDrag();
       spaces_.CancelInlineTabRename();
       page_actions_.Retire();
-      if (space_editor_.autosave())
-        space_editor_.Deactivate();
-      else
+      DeactivateSpaceEditor();
+      if (!space_editor_.autosave())
         space_editor_.Close();
       downloads_.Close();
       ClosePinnedCreateMenu();
@@ -3169,6 +3216,28 @@ class AvenView {
     unload_prompt_presented_ = presented;
     if (presented && pinned_sidebar_pointer_)
       ResetReveal();
+    LayoutPage();
+  }
+
+  bool SidebarEditorOpen() const {
+    return editing_presented_ || library_.SidebarEditorPresented();
+  }
+
+  void SpaceEditorLayoutChanged() {
+    // Transfer a temporary reveal from the pointer to the editor. Never
+    // write a pin preference, including when an autosave refreshes the UI.
+    const bool hold = !store_.sidebar_visible() && SidebarEditorOpen();
+    if (std::exchange(editor_holds_sidebar_, hold) != hold) {
+      CancelReveal();
+      if (hold && store_.sidebar_revealed() && !sidebar_motion_ &&
+          library_.SidebarEditorPresented()) {
+        LayoutPage();
+        return;
+      }
+      store_.SetSidebarRevealed(hold);
+      Resize(width_, height_, caption_inset_);
+      return;
+    }
     LayoutPage();
   }
 
@@ -3180,7 +3249,7 @@ class AvenView {
     spaces_.CancelMotion();
     spaces_.CancelDrag();
     CancelReveal();
-    if (store_.sidebar_revealed()) {
+    if (store_.sidebar_revealed() && !SidebarEditorOpen()) {
       store_.SetSidebarRevealed(false);
       Resize(width_, height_, caption_inset_);
     }
@@ -3270,7 +3339,7 @@ class AvenView {
         return;
       return_pointer_.reset();
     }
-    if (!callbacks_.clip_page ||
+    if (SidebarEditorOpen() || !callbacks_.clip_page ||
         (!pinned_sidebar_pointer_ &&
          (command_bar_.presented() || unload_prompt_presented_ ||
           naming_presented_ || editing_presented_))) {
@@ -4017,7 +4086,8 @@ class AvenView {
     return button;
   }
 
-  void OpenSpaceEditor(const Button& anchor) {
+  void OpenSpaceEditor(const Button& anchor,
+                       SpaceEditor::Entry entry = SpaceEditor::Entry::kName) {
     if (!callbacks_.workspace_action && !spaces_.pinned())
       return;
     if (command_bar_.presented() || unload_prompt_presented_ ||
@@ -4033,7 +4103,11 @@ class AvenView {
     if (callbacks_.dismiss_find)
       callbacks_.dismiss_find(callbacks_.context);
     CancelReveal();
-    space_editor_.Open(anchor);
+    if (library_.SpacesManagerBound()) {
+      library_.EditSidebarSpace(spaces_, anchor, entry);
+      return;
+    }
+    space_editor_.Open(anchor, entry);
   }
 
   MenuFlyout MakeSpaceSettingsMenu(const Button& anchor,
@@ -4167,9 +4241,11 @@ class AvenView {
     return menu;
   }
 
-  bool HasCompetingCommandSurface(bool allow_current_quick_view = false) const {
+  bool HasCompetingCommandSurface(bool allow_current_quick_view = false,
+                                  bool allow_space_editor = false) const {
     return unload_prompt_presented_ || naming_presented_ ||
            editing_presented_ ||
+           (!allow_space_editor && library_.SpacesModalPresented()) ||
            (!allow_current_quick_view && quick_view_.presented());
   }
 
@@ -4207,12 +4283,14 @@ class AvenView {
                                 bool allow_current_find = false,
                                 bool allow_current_library = false,
                                 bool allow_current_form = false,
-                                bool allow_current_tab_menu = false) const {
+                                bool allow_current_tab_menu = false,
+                                bool allow_space_editor = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
     if (!root || (command_bar_.presented() && !command_popup) ||
-        HasCompetingCommandSurface(allow_current_quick_view) ||
+        HasCompetingCommandSurface(allow_current_quick_view,
+                                   allow_space_editor) ||
         recent_tabs_.open() ||
         (library_.blocks_page() && !allow_current_library &&
          !(allow_current_media_preview && library_.media_open())) ||
@@ -4228,6 +4306,7 @@ class AvenView {
           (allow_current_find && find_open_ && find_bar_.OwnsPopup(child)) ||
           (allow_reader && page_actions_.OwnsReader(child)) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
+          (allow_space_editor && library_.OwnsSpaceEditorPopup(child)) ||
           (allow_current_form && owns_form_popup_ &&
            owns_form_popup_(native_, root, child)) ||
           (allow_current_tab_menu && spaces_.TabMenuOwnsPopup(child)) ||
@@ -4293,7 +4372,7 @@ class AvenView {
     const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     SetBrowsingInputBlocked(command_bar_.presented() ||
                             command_bar_.covers_page() || library_.open() ||
-                            space_editor_.presented() || recent_tabs_.open());
+                            SidebarEditorOpen() || recent_tabs_.open());
     if (life.expired())
       return;
     if (sidebar_closing_inset_ &&
@@ -4324,6 +4403,8 @@ class AvenView {
     title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
                           library_.blocks_page());
     drawer_preview_.Margin({0, top, 0, 0});
+    const bool dock = !library_.open() && (pinned || store_.sidebar_revealed());
+    library_.SetEditorDock(dock ? SidebarWidth() : 0, left);
     library_.Layout(width_, top);
     const auto [left_inset, right_inset] =
         library_.PageInsets(left ? inset : 0, left ? 0 : inset);
@@ -4435,10 +4516,11 @@ class AvenView {
                navigation == SidebarNavigation::kNumberedSpace);
           const bool flush_space_editor =
               space_shortcut && pinned_space_editor_ &&
-              space_editor_.autosave() && space_editor_.presented();
+              SpaceAutosavePresented() && !library_.open();
           if (FolderEditor() || command_bar_.composing() ||
               unload_prompt_presented_ || naming_presented_ ||
-              (editing_presented_ && !flush_space_editor) ||
+              (SidebarEditorOpen() && !flush_space_editor) ||
+              library_.composing() ||
               (flush_space_editor && space_editor_.composing()) ||
               recent_tabs_.open())
             return;
@@ -4503,6 +4585,7 @@ class AvenView {
   bool menu_workspace_ = false;
   bool naming_presented_ = false;
   bool editing_presented_ = false;
+  bool editor_holds_sidebar_ = false;
   bool editing_covers_page_ = false;
   desktop::AvenStore store_;
   bool sidebar_drag_escape_installed_ = false;

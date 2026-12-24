@@ -86,6 +86,78 @@ import XCTest
             }
         }
 
+        func testLockedColumnOmitsBothMoveActionsButNeighborsMayPassIt() throws {
+            try withWorkspace { url, original in
+                let locked = original.spaces[0]
+                let profile = AvenProfile(name: "Regular")
+                let first = AvenSpace(name: "First", profileID: profile.id)
+                let last = AvenSpace(name: "Last", profileID: profile.id)
+                var fixture = original
+                fixture.profiles.append(profile)
+                fixture.spaces = [first, locked, last]
+                try JSONEncoder().encode(fixture).write(to: url)
+                let owner = try DesktopWorkspace(path: url.path, supportsProtection: true)
+                try owner.enableProtection()
+
+                final class Capture {
+                    var flags: [UInt32] = []
+                }
+                let captured = Capture()
+                var revision: UInt64 = 0
+                var rows: UInt64 = 0
+                let result = visitDesktopSpacesManager(
+                    Unmanaged.passUnretained(owner).toOpaque(), nil, Unmanaged.passUnretained(captured).toOpaque(),
+                    { context, _, _, _, _, _, _, flags, _ in
+                        Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().flags.append(flags)
+                    }, { _, _, _, _, _, _, _, _, _, _, _, _, _, _ in }, { _, _, _, _, _ in },
+                    { _, _, _, _, _, _, _ in }, &revision, &rows)
+                XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
+                XCTAssertEqual(captured.flags.map { $0 & (2 | 4 | 16) }, [4, 16, 2])
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .moveLeft, space: last.id,
+                    row: nil, target: nil, text: "")
+                XCTAssertEqual(owner.rawSnapshot?.spaces, [first, last, locked])
+                XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, original.selectedSpaceID)
+                XCTAssertFalse(owner.spaceIsAccessible(locked.id))
+            }
+        }
+
+        func testLockedSpaceCannotMoveAndUnlockDoesNotGrantSharingOrProfileReuse() throws {
+            try withWorkspace { url, original in
+                var fixture = original
+                let other = AvenProfile(name: "Regular")
+                fixture.profiles.append(other)
+                fixture.spaces.append(AvenSpace(name: "Reading", profileID: other.id))
+                try JSONEncoder().encode(fixture).write(to: url)
+                let owner = try DesktopWorkspace(path: url.path, supportsProtection: true)
+                try owner.enableProtection()
+                let space = fixture.spaces[0]
+                let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+                XCTAssertThrowsError(
+                    try owner.applySpacesManager(
+                        in: nil, revision: owner.revision, rows: rows, operation: .moveRight, space: space.id,
+                        row: nil, target: nil, text: "")
+                ) { XCTAssertEqual($0 as? WorkspaceStatus, .unsupported) }
+
+                let request = try owner.beginSpaceAuthentication(in: nil, space: space.id)
+                try owner.finishSpaceAuthentication(in: nil, token: request.token, authenticated: true)
+                XCTAssertTrue(owner.profileIsAccessible(space.profileID))
+                XCTAssertThrowsError(
+                    try owner.prepareSpaceChange(
+                        in: nil, operation: .createSpace, space: nil, name: "Other", method: nil,
+                        target: space.profileID))
+                var status: Int32 = -1
+                let current = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+                let result = applyDesktopSpacesManager(
+                    Unmanaged.passUnretained(owner).toOpaque(), nil, owner.revision, current,
+                    23, space.id.uuidString, nil, nil, nil, 0, &status, nil)
+                defer { disposeString(result) }
+                XCTAssertNil(result)
+                XCTAssertEqual(status, WorkspaceStatus.invalid.rawValue)
+                XCTAssertEqual(owner.rawSnapshot, fixture)
+            }
+        }
+
         func testDirectMutationOfLockedContentFailsWithoutPersisting() throws {
             try withWorkspace { url, original in
                 let bytes = try Data(contentsOf: url)

@@ -170,6 +170,7 @@ struct VisualTreeHelper {
 };
 struct Picker {
   UIElement view{1}, emoji{2}, emoji_flyout_{3, 4, 1, true}, emoji_panel_{4};
+  PICKER_OPEN
   EMOJI
 };
 struct Preview {
@@ -272,6 +273,7 @@ int main() {
         source = source.replace("HOVER", PEER.BASE.method(preview, "void Hover("))
         source = source.replace("FINISH", PEER.method(preview, "void FinishHover("))
         source = source.replace("OWNS", PEER.method(preview, "bool OwnsPopup("))
+        source = source.replace("PICKER_OPEN", PEER.method(picker, "bool EmojiPopupOpen("))
         source = source.replace("EMOJI", PEER.method(picker, "bool OwnsEmojiPopup("))
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
@@ -307,6 +309,9 @@ struct Manager {
     bool IsLoaded() const { return loaded; }
     Root Size() const { return *this; }
   } root_;
+  struct Anchor { Root get() const { return {0, 0}; } } sidebar_editor_anchor_;
+  double editor_sidebar_ = 0;
+  bool editor_left_ = true;
   struct Dialog {
     explicit operator bool() const { return false; }
     bool operator==(const Dialog&) const = default;
@@ -577,10 +582,16 @@ struct Sidebar {
   SIDEBAR_ESCAPE
 };
 struct Manager {
+  bool picker = false;
+  bool PickerOpen() const { return picker; }
   bool CancelDrag() const { return false; }
-  bool dialog_ = false;
+  bool dialog_ = false, form_composing_ = false;
   void DismissForms() { assert(false); }
-  struct Editor { bool presented() const { return false; } void Close() {} };
+  struct Editor {
+    bool presented() const { return false; }
+    bool composing() const { return false; }
+    void Close() {}
+  };
   Editor* editor_ = nullptr;
   struct Column { bool locked, folder_bound; Sidebar* sidebar; };
   struct Entry { int id; Column* column; };
@@ -607,6 +618,9 @@ int main() {
       Manager manager;
       Manager::Column column{false, true, &sidebar};
       manager.entries_[0] = {1, &column};
+      manager.picker = true;
+      assert(manager.DismissModal() && p.intent_ == 9 && !p.cancels);
+      manager.picker = false;
       assert(manager.DismissModal());
     }
     assert(!p.intent_ && p.cancels == 1 && !p.commits);
@@ -661,6 +675,9 @@ struct Surface {
   bool open() const { return opened; }
   bool presented() const { return opened; }
   bool composing() const { return ime; }
+  bool picker = false;
+  bool PickerOpen() const { return picker; }
+  bool SpacesPickerOpen() const { return picker; }
   bool FolderComposing() const { return ime; }
   bool renaming = false;
   bool InlineTabRenameActive() const { return renaming; }
@@ -675,6 +692,7 @@ struct Library : Surface {
   LibrarySection section_ = LibrarySection::kSpaces;
   bool composing_ = false;
   struct Manager : Surface {
+    bool form_composing_ = false;
     Surface* editor_ = nullptr;
     struct Column { bool locked, folder_bound; Surface* sidebar; };
     struct Entry { int id; Column* column; };
@@ -685,6 +703,11 @@ struct Library : Surface {
     MANAGER_COMPOSING
   } spaces_manager_;
   LIBRARY_RENAME
+  bool SpacesModalPresented() const { return spaces_manager_.editor_ != nullptr; }
+  bool focused = true, autosave = true;
+  bool SidebarEditorPresented() const { return !opened && spaces_manager_.editor_; }
+  bool SpaceAutosavePresented() const { return autosave; }
+  bool CanInvokeSpacesManager(int request) const { return !request && focused; }
   LIBRARY_COMPOSING
   LIBRARY_EDITOR
   void Dismiss() { opened = false; }
@@ -694,7 +717,8 @@ int GetForegroundWindow() { return 1; }
 bool IsWindowVisible(int) { return true; }
 bool IsWindowEnabled(int) { return true; }
 bool GetCapture() { return false; }
-bool ShortcutMenuOpen(Field) { return false; }
+bool menu = false;
+bool ShortcutMenuOpen(Field) { return menu; }
 bool ShortcutHasTextFocus(Field field) { return field.id != 0; }
 EDITING
 struct View {
@@ -702,6 +726,8 @@ struct View {
   Surface spaces_, command_bar_, find_bar_, recent_tabs_, quick_view_, page_actions_, space_editor_;
   Library library_;
   bool application_quit_key_ = false, browser_shortcut_routing_ = true;
+  bool pinned_space_editor_ = true, focused_popup = false;
+  bool FocusedSpaceEditorPopup() const { return focused_popup; }
   bool unload_prompt_presented_ = false, naming_presented_ = false, editing_presented_ = false;
   int native_ = 1, selected = 0;
   bool PerformShortcutEditing(Field field, std::string_view command) {
@@ -764,6 +790,11 @@ int main() {
   assert(view.CanBrowserShortcut("selectAll"));
   manager.sidebar.renaming = false;
   manager.editor_ = &editor;
+  view.library_.picker = true;
+  assert(!view.CanBrowserShortcut("dismissFeature"));
+  view.library_.picker = false;
+  assert(!view.CanBrowserShortcut("newTab") && view.CanBrowserShortcut("dismissFeature"));
+  assert(view.CanBrowserShortcut("closeTab") && view.CanBrowserShortcut("selectAll"));
   for (auto* field : {&editor, &manager.sidebar}) {
     field->ime = true;
     Args composing;
@@ -771,7 +802,38 @@ int main() {
     assert(!composing.handled && view.library_.open() && !view.CanBrowserShortcut("dismissFeature"));
     field->ime = false;
   }
+  assert(!view.CanBrowserShortcut("nextSpace"));  // Manager card.
+  view.library_.opened = false;
+  view.root_.id = 21;  // Inline Name field.
+  for (auto command : {"nextSpace", "previousSpace", "space1", "space9"}) {
+    assert(view.CanBrowserShortcut(command));
+    assert(!view.CanBrowserShortcut(command, true));
+    view.focused_popup = true;
+    assert(view.CanBrowserShortcut(command, true));
+    view.focused_popup = false;
+  }
+  view.focused_popup = true;
+  for (auto command : {"newTab", "nextTab", "spaceTheme", "spaceIcon", "space0", "space10", "quit"}) {
+    assert(!view.CanBrowserShortcut(command));
+    assert(!view.CanBrowserShortcut(command, true));
+  }
+  for (auto* guard : {&menu, &view.library_.picker, &editor.ime, &view.command_bar_.opened,
+                      &view.recent_tabs_.opened, &view.quick_view_.opened, &view.page_actions_.opened,
+                      &view.unload_prompt_presented_, &view.application_quit_key_}) {
+    *guard = true;
+    assert(!view.CanBrowserShortcut("nextSpace") && !view.CanBrowserShortcut("nextSpace", true));
+    *guard = false;
+  }
+  for (auto* guard : {&view.library_.focused, &view.library_.autosave, &view.pinned_space_editor_}) {
+    *guard = false;
+    assert(!view.CanBrowserShortcut("previousSpace"));
+    *guard = true;
+  }
   manager.editor_ = nullptr;
+  assert(!view.CanBrowserShortcut("nextSpace"));  // Unrelated text field.
+  assert(!view.CanBrowserShortcut("nextSpace", true));
+  view.root_.id = 0;
+  view.library_.opened = true;
   view.library_.spaces_manager_.editor = &icon;
   Args args;
   view.library_.Escape(args);

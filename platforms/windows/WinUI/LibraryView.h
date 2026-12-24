@@ -98,7 +98,8 @@ class LibraryView {
     KeyboardAccelerator escape;
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
-      if (!open() || composing() || FolderEditor() || InlineTabRenameActive())
+      if (!open() || composing() || FolderEditor() || InlineTabRenameActive() ||
+          SpacesPickerOpen())
         return;
       args.Handled(true);
       Dismiss();
@@ -225,8 +226,28 @@ class LibraryView {
 
   Grid Root() const { return root_; }
   bool composing() const {
-    return open() && (composing_ || (section_ == LibrarySection::kSpaces &&
-                                     spaces_manager_.EditorComposing()));
+    return (open() && composing_) || spaces_manager_.EditorComposing();
+  }
+
+  bool SidebarEditorPresented() const {
+    return !open_ && spaces_manager_.SidebarEditorPresented();
+  }
+  bool SpacesPickerOpen() const { return spaces_manager_.PickerOpen(); }
+  bool SpacesModalPresented() const { return spaces_manager_.ModalPresented(); }
+  bool FinishSpaceEdit() { return spaces_manager_.FinishSpaceEdit(); }
+  bool SpaceAutosavePresented() const {
+    return spaces_manager_.SpaceAutosavePresented();
+  }
+  void DeactivateSpaceEditor() { spaces_manager_.DeactivateSpaceEditor(); }
+  Grid SpaceEditorHost() const { return space_editor_host_; }
+  bool OwnsSpaceEditorPopup(const UIElement& child) const {
+    return spaces_manager_.OwnsSpaceEditorPopup(child);
+  }
+  void SetEditorDock(double width, bool left) {
+    spaces_manager_.SetEditorDock(width, left);
+  }
+  void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
+    spaces_manager_.SetFirstIconLength(length);
   }
 
   bool open() const { return open_; }
@@ -251,7 +272,8 @@ class LibraryView {
     return open_ && section_ == LibrarySection::kMedia && media_panel_.bound();
   }
   bool takeover() const {
-    return media_close_accepted_ || (open_ && !media_open());
+    return media_close_accepted_ || (open_ && !media_open()) ||
+           spaces_manager_.InlineEditorPresented();
   }
   bool MediaPresented() const {
     return presented() && section_ == LibrarySection::kMedia &&
@@ -388,6 +410,12 @@ class LibraryView {
     spaces_manager_.AppendTabActions(menu, anchor, id, pane, {},
                                      std::move(current));
   }
+  void EditSidebarSpace(const SidebarSpaces& sidebar,
+                        const Button& anchor,
+                        SpaceEditor::Entry entry) {
+    if (!open_)
+      spaces_manager_.EditSidebarSpace(sidebar, anchor, entry);
+  }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,
                                 std::function<bool()> current) {
@@ -422,7 +450,8 @@ class LibraryView {
                          SpacesManagerCallback action,
                          SpacesManagerCommitStyle save,
                          std::function<void()> layout = {}) {
-    spaces_manager_.Bind(owner, context, action, save, std::move(layout));
+    spaces_manager_.Bind(owner, context, action, save, std::move(layout),
+                         space_editor_host_);
     spaces_manager_.SetManageSpaces([this] {
       if (rail_action_)
         rail_action_(rail_context_, LibrarySection::kSpaces);
@@ -466,10 +495,15 @@ class LibraryView {
   }
 
   bool MediaPanelBound() const { return media_panel_.bound(); }
-  void ApplyTheme(Windows::UI::Color surface) {
+  void ApplyTheme(Windows::UI::Color surface,
+                  ElementTheme theme = ElementTheme::Default) {
+    spaces_manager_.ApplyTheme(surface, theme);
     media_panel_.ApplyTheme(surface);
   }
-  void RepositionPreview() { media_panel_.RepositionPreview(); }
+  void RepositionPreview() {
+    spaces_manager_.RepositionSpaceEditor();
+    media_panel_.RepositionPreview();
+  }
   void UpdateMediaPanel(const MediaPanelRow* rows,
                         size_t count,
                         bool loading,
@@ -3079,6 +3113,7 @@ class LibraryView {
   bool media_close_accepted_ = false;
   unsigned media_preparing_ = 0;
   Grid root_, surface_, panel_, section_panel_;
+  Grid space_editor_host_;
   Grid spaces_parent_{nullptr}, media_parent_{nullptr};
   ContentControl input_, outgoing_{nullptr};
   HWND focus_owner_ = nullptr;

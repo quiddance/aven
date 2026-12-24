@@ -294,8 +294,8 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         # Explicit physical focus setup; this also toggles this heading's pin disclosure.
         Feature-Click $heading
         SE-Key ContextMenu $anchor
-        $entry=Wait-For 'enabled owned Edit Space entry, requiring UI69 for a full child' {
-            $item=Feature-One ('Edit Space'+[char]0x2026) $featureMenuItem
+        $entry=Wait-For 'enabled owned Rename Space entry, requiring UI69 for a full child' {
+            $item=Feature-One ('Rename Space'+[char]0x2026) $featureMenuItem
             if($item -and $item.Current.IsEnabled){$item}
         }
         Feature-Click $entry
@@ -392,6 +392,25 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $edit=SE-Open $personalSpace.id
         SE-Key Escape $edit.id
         SE-Closed $edit.anchor -AutomaticFocus
+        foreach($route in @(
+            @{item='Rename Space';field='Name'},
+            @{item='Change Space Icon';field='Emoji'},
+            @{item='Edit Theme Color';field='Custom Solid Color'}
+        )) {
+            SE-Key ContextMenu $edit.anchor
+            $item=Wait-For ('direct Space command '+$route.item) {
+                $entry=Feature-One ($route.item+[char]0x2026) $featureMenuItem
+                if($entry -and $entry.Current.IsEnabled){$entry}
+            }
+            Feature-Click $item
+            $target=Wait-For ('automatic editor focus on '+$route.field) {
+                $field=SE-Control $route.field $featureEdit
+                $focus=Feature-Focus
+                if($field -and $focus -and $focus.id -ceq ($field.GetRuntimeId()-join ',')){$field}
+            }
+            SE-Key Escape ($target.GetRuntimeId()-join ',')
+            SE-Closed $edit.anchor -AutomaticFocus
+        }
         $null=SE-Here 'primary'
         SE-Done 'primary_editor'
 
@@ -458,9 +477,9 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $edit=SE-Open $workSpace.id;$se.capability_observed=$true
         SE-Type $edit.field 'Child Identity'
         Wait-For 'child-specific name autosaved without changing other selections' {(SE-Space $workSpace.id).name -ceq 'Child Identity'}|Out-Null
-        SE-Press 'Leaf' $featureButton
+        Feature-Click (SE-Control 'Leaf' $featureButton)
         Wait-For 'named child symbol autosaved' {(SE-Space $workSpace.id).symbol -ceq 'leaf.fill'}|Out-Null
-        $symbol=SE-TabTo 'Custom symbol' $featureEdit
+        $symbol=SE-TabTo 'Emoji' $featureEdit
         $leaf=[char]::ConvertFromUtf32(0x1F33F)
         $symbols=@(
             ([char]::ConvertFromUtf32(0x1F469)+[char]0x200D+[char]::ConvertFromUtf32(0x1F4BB)),
@@ -475,7 +494,22 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         SE-Done 'identity'
 
         SE-Phase 'theme_opacity'
-        SE-Press 'Theme' $featureButton
+        foreach($section in @('Theme','Identity','Theme')) {
+            SE-Press $section $featureButton
+            Wait-For ('only the selected Space editor section is active: '+$section) {
+                $choice=SE-Control $section $featureButton
+                $focus=Feature-Focus
+                $name=SE-Control 'Name' $featureEdit
+                $color=SE-Control 'Custom Solid Color' $featureEdit
+                $choice -and $choice.Current.ItemStatus -eq 'Selected' -and
+                    $focus -and $focus.id -ceq ($choice.GetRuntimeId()-join ',') -and
+                    $(if($section -eq 'Theme') {
+                        $color -and !$name
+                    } else {
+                        $name -and !$color -and (Field-Value $name) -ceq 'Child Identity'
+                    })
+            } | Out-Null
+        }
         SE-Press 'Dark' $featureButton
         Wait-For 'child Dark appearance saved' {(SE-Space $workSpace.id).theme.appearance -ceq 'dark'}|Out-Null
         SE-Press 'Blue' $featureButton

@@ -613,6 +613,17 @@ bool SidebarReloadCurrent(const SidebarReloadInput& source) {
          GetFocus() == source.input;
 }
 
+// This route is available only to the native input queue. The WinUI owner
+// verifies the popup class and the focused editor before a binding can run.
+std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(HWND input) {
+  if (!input || input != GetFocus() || input == host_ ||
+      IsChild(host_, input) || GetAncestor(input, GA_ROOTOWNER) != host_ ||
+      !shortcut_regular_bound_ || !pinned_space_editor_bound_ ||
+      !pinned_settings_shortcut_icon_ || !IsPinnedRegularOwner())
+    return std::nullopt;
+  return ShortcutRouteKey{host_, input, PinnedSettingsContext(), 0, 0};
+}
+
 bool ReplaceSelectedPin(const std::string& selected, const GURL& address) {
   const auto weak = weak_factory_.GetWeakPtr();
   const auto space = Sidebar().space_id;
@@ -645,6 +656,10 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                         uint64_t share_token = 0,
                         const MSG* native_input = nullptr) {
   if (ApplicationQuitPending() || archive_confirmation_)
+    return false;
+  const bool editor_popup = key.scope == 0 && key.parent;
+  if (editor_popup &&
+      (!native_input || key.parent != native_input->hwnd || command == "quit"))
     return false;
   if (command == "quit")
     return RequestScopedApplicationQuit(key);
@@ -717,7 +732,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            : std::nullopt;
   if (!weak || !plan)
     return false;
-  const auto current = CurrentShortcutRoute();
+  const auto current = editor_popup ? EditorPopupShortcutRoute(key.parent)
+                                    : CurrentShortcutRoute();
   if (!weak || current != std::optional(key))
     return false;
   const auto current_selected = ShortcutSelected(key);
@@ -731,6 +747,11 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
   if (!kind || !id || !value || !first || !flag)
     return false;
   if (*kind == "none")
+    return false;
+  if (editor_popup &&
+      (*kind != "selectSpace" || !pinned_settings_shortcut_icon_ ||
+       !pinned_settings_shortcut_icon_->can_route(key, command.c_str()) ||
+       !weak))
     return false;
   if (sidebar_reload || (key.scope == 1 && command == "reload")) {
     const auto* planned = plan->FindString("command");
@@ -967,11 +988,19 @@ bool PreTranslateBrowserShortcut(const MSG& message,
       (message.message == WM_ACTIVATE && LOWORD(message.wParam) == WA_INACTIVE))
     shortcut_composing_ = false;
   const auto weak = weak_factory_.GetWeakPtr();
-  const auto route = CurrentShortcutRoute();
-  if (!weak || !route || pinned_recent_)
+  auto route = CurrentShortcutRoute();
+  if (!weak || pinned_recent_)
     return false;
-  if (message.hwnd != route->window && !IsChild(route->window, message.hwnd))
-    return false;
+  const bool editor_popup = !route || (message.hwnd != route->window &&
+                                       !IsChild(route->window, message.hwnd));
+  if (editor_popup) {
+    if (from_renderer || (route && route->scope != 0) ||
+        (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN))
+      return false;
+    route = EditorPopupShortcutRoute(message.hwnd);
+    if (!weak || !route)
+      return false;
+  }
   if (message.message == WM_IME_STARTCOMPOSITION)
     shortcut_composing_ = true;
   if (message.message == WM_IME_ENDCOMPOSITION)
@@ -998,6 +1027,11 @@ bool PreTranslateBrowserShortcut(const MSG& message,
     if (!MatchesDesktopShortcut(base::UTF8ToUTF16(binding.key),
                                 binding.modifiers, message))
       continue;
+    if (editor_popup && (!pinned_settings_shortcut_icon_ ||
+                         !pinned_settings_shortcut_icon_->can_route(
+                             *route, binding.command.c_str()) ||
+                         !weak))
+      return false;
     if (!(message.lParam & (1L << 30)) ||
         IsBrowserShortcutEditing(binding.command) ||
         binding.command == "zoomIn" || binding.command == "zoomOut")
@@ -1009,7 +1043,7 @@ bool PreTranslateBrowserShortcut(const MSG& message,
   }
   // Escape still belongs to native menus and dialogs when no browser action
   // handles it.
-  if (native_cancel)
+  if (native_cancel || editor_popup)
     return false;
   const auto defaults = BrowserShortcuts(scope + 4);
   if (!defaults || !weak)

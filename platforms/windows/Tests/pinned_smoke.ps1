@@ -7049,7 +7049,7 @@ with ExitStack() as stack:
 
         $editorDigest = Saved-Workspace -Digest
         $proof.settings_ellipsis = Click-PinSetting 'Space Settings' ([Windows.Automation.ControlType]::Button)
-        $proof.settings_editor = Click-PinSetting ('Edit Space' + [char]0x2026)
+        $proof.settings_editor = Click-PinSetting ('Rename Space' + [char]0x2026)
         $editorFocus = Wait-For 'the visible Space editor automatically focuses its real Name field' {
             $current = Read-OwnedKeyboardFocus $owner
             if ($current -and $current.element.Current.ProcessId -eq $browserPid -and
@@ -8526,7 +8526,7 @@ with ExitStack() as stack:
 
         function Open-PinnedSpaceEditor {
             $heading = Press-SidebarButton $owner $name -OpenMenu
-            Press-EditorControl ('Edit Space' + [char]0x2026) ([Windows.Automation.ControlType]::MenuItem) -UseEnter
+            Press-EditorControl ('Rename Space' + [char]0x2026) ([Windows.Automation.ControlType]::MenuItem) -UseEnter
             Wait-For 'the owned Name field with the saved Space name selected' {
                 $focus = Read-OwnedKeyboardFocus $owner
                 if (!$focus -or $focus.element.Current.ProcessId -ne $script:browser.Id -or

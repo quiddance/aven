@@ -200,7 +200,10 @@ int main(){
         source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
         start = source.index("static bool IsQuickViewTabShortcut(")
         helper = source[start : source.index("\n}", start) + 2]
-        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const CHROME_MSG& message)") :]
+        start = source.index("std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(")
+        popup = source[start : source.index("\n}", start) + 2]
+        dispatch = source[source.index("bool PreTranslateBrowserShortcut(const CHROME_MSG& message)") :]
+        method = "\n".join((helper, popup, dispatch))
         peer = (
             WINDOWS_PEER
             + r"""
@@ -222,7 +225,17 @@ inline MSG* ChromeToWindowsType(CHROME_MSG* native){return &native->input;}
 #include "ACTUAL_KEYS"
 namespace windows=aven::windows;
 namespace base {inline std::u16string UTF8ToUTF16(const std::string& text){return {text.begin(),text.end()};}}
-struct Route {HWND window=reinterpret_cast<HWND>(1);int32_t scope=0;};
+struct Route {
+  HWND window=reinterpret_cast<HWND>(1), parent=nullptr;
+  void* context=nullptr;
+  int generation=0;
+  int32_t scope=0;
+};
+using ShortcutRouteKey = Route;
+constexpr int GA_ROOTOWNER=3;
+HWND focus = reinterpret_cast<HWND>(5), root_owner = reinterpret_cast<HWND>(1);
+HWND GetFocus(){return focus;}
+HWND GetAncestor(HWND, int mode){assert(mode==GA_ROOTOWNER);return root_owner;}
 struct Binding {std::string command,key;uint64_t modifiers;};
 class WindowsWindow {
  public:
@@ -231,6 +244,15 @@ class WindowsWindow {
   struct Factory {WindowsWindow* owner;Weak GetWeakPtr(){return {owner->life};}} weak_factory_{this};
   bool pinned_recent_=false,shortcut_composing_=false,composition=false,admitted=true,retire=false;
   std::optional<Route> route=Route{};
+  HWND host_=reinterpret_cast<HWND>(1);
+  bool shortcut_regular_bound_=true, pinned_space_editor_bound_=true;
+  WindowsWindow* pinned_settings_shortcut_icon_=this;
+  bool IsPinnedRegularOwner()const{return true;}
+  void* PinnedSettingsContext(){return this;}
+  bool can_route(Route input,std::string_view command)const{
+    return input.window==host_ && input.parent==focus && input.context==this &&
+           command=="nextSpace" && admitted;
+  }
   std::vector<Binding> effective{{"reload","k",aven::windows::kShortcutControl}},
       defaults{{"reload","r",aven::windows::kShortcutControl}};
   std::vector<int32_t> scopes;
@@ -299,6 +321,22 @@ int main(){
   assert(owner.PreTranslateBrowserShortcut(key('K')));
   keyboard[VK_RMENU]=0x80;assert(!owner.PreTranslateBrowserShortcut(key('K')));keyboard[VK_RMENU]=0;
   owner.pinned_recent_=true;assert(!owner.PreTranslateBrowserShortcut(key('K')));owner.pinned_recent_=false;
+  WindowsWindow popup;
+  auto input=key('K');input.hwnd=focus;
+  assert(!popup.PreTranslateBrowserShortcut(input));  // Reload stays with the popup.
+  popup.effective={{"nextSpace","k",aven::windows::kShortcutControl}};
+  assert(popup.PreTranslateBrowserShortcut(input) && popup.native && popup.effects.size()==1);
+  assert(!popup.PreTranslateBrowserShortcut(CHROME_MSG{input}));
+  popup.route.reset();
+  assert(popup.PreTranslateBrowserShortcut(input) && popup.effects.size()==2);
+  popup.admitted=false;
+  assert(!popup.PreTranslateBrowserShortcut(input));
+  popup.admitted=true;
+  root_owner=reinterpret_cast<HWND>(9);
+  assert(!popup.PreTranslateBrowserShortcut(input));
+  root_owner=popup.host_;
+  popup.pinned_space_editor_bound_=false;
+  assert(!popup.PreTranslateBrowserShortcut(input) && popup.effects.size()==2);
   auto sibling=key('K');sibling.hwnd=reinterpret_cast<HWND>(9);
   assert(!owner.PreTranslateBrowserShortcut(sibling));
   owner.route->scope=7;owner.effective={{"quit","k",aven::windows::kShortcutControl},{"reload","r",aven::windows::kShortcutControl}};
