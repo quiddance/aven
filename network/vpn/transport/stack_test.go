@@ -285,7 +285,17 @@ func dnsReply(query []byte, truncated bool) []byte {
 }
 
 func TestDNSTravelsInsideVPNIncludingTCPRetry(t *testing.T) {
-	client, server, packets := pair(t, false)
+	for name, routes := range map[string]Routes{
+		"full":                         {},
+		"resolver-outside-includes":    {Include: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}},
+		"explicitly-excluded-resolver": {Exclude: []netip.Prefix{netip.MustParsePrefix("10.98.0.1/32")}},
+	} {
+		t.Run(name, func(t *testing.T) { testTunnelDNS(t, routes) })
+	}
+}
+
+func testTunnelDNS(t *testing.T, routes Routes) {
+	client, server, packets := pairRouted(t, false, routes)
 	endpoint := netip.MustParseAddrPort("10.98.0.1:53")
 	udp, err := server.ListenUDP(endpoint)
 	if err != nil {

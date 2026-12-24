@@ -15,6 +15,14 @@ Windows **Privacy → Space VPN** lists saved connections and one Configure acti
 
 Verification uses IntegrationSettingsTests, VPNConfigurationTests, VPNCredentialsTests and Go broker and transport checks. Corporate authentication and Windows tunnel behavior are unverified.
 
+## Windows helper and split routing — 17 December 2026
+
+The installed Windows browser still uses the normal network. Its VPN assignments are inactive. The [Windows helper checks](VPN_TESTING.md#windows-arm64-helper--17-december-2026) exercise the shared transport with a test provider. Windows still needs a production gateway provider, sign-in, and acknowledgement from Chromium for each Space before enabling Connect or disconnected blocking.
+
+The Mac entry point and Windows helper adapter share [setup and authentication](../network/vpn/internal/helper/session.go) and [connection validation](../network/vpn/openconnect/config.go). A provider supplies the route table after authentication. Browser flow requests cannot choose their own routes. The most specific IP prefix wins, with ties going through the tunnel. In a family with includes, destinations outside those prefixes go direct. Without includes, traffic stays tunneled except for explicit exclusions. The VPN interface and supplied DNS servers always stay on the tunnel. An unsupported address family or failed tunneled connection cannot trigger a direct retry. This is IP split routing. Split-domain DNS remains unsupported.
+
+A Windows helper serves a single Space and generation. Its [inherited channels](../network/vpn/internal/helper/channel_windows.go) accept connected pipe handles from the parent. The [packet channel](../network/vpn/openconnect/packets_windows.go) uses one message per IP packet. It leaves the machine's network configuration alone. The provider must retire the generation when its authenticated policy changes, as the existing Mac reconnect handler does. The Windows packet and control channels have been tested without linking a Windows OpenConnect library.
+
 ## Mac development integration
 
 The helper, native TCP/UDP/resolver adapters, trusted browser broker, Mac

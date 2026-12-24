@@ -109,7 +109,7 @@ func Start() (*Server, error) {
 			s.mu.Lock()
 			split := s.split
 			s.mu.Unlock()
-			if reply := dnsReply(buffer[:n], split); reply != nil {
+			if reply := DNSReply(buffer[:n], split); reply != nil {
 				dns.WriteTo(reply, from)
 			}
 		}
@@ -318,7 +318,8 @@ func (s *Server) tunnel(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func dnsReply(query []byte, split bool) []byte {
+// DNSReply serves only the two synthetic names used by Aven tunnel tests.
+func DNSReply(query []byte, split bool) []byte {
 	if len(query) < 17 || binary.BigEndian.Uint16(query[4:6]) != 1 {
 		return nil
 	}

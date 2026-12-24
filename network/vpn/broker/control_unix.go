@@ -23,7 +23,7 @@ func Serve(ctx context.Context, control *net.UnixConn, tunnel *transport.Stack, 
 				return nil, nil, err
 			}
 			files, rightsErr := receivedFiles(oob[:oobn])
-			data, frameErr := readFrame(control, maxRequest)
+			data, frameErr := ReadRequest(control)
 			if frameErr != nil || n != 1 || marker[0] != Version || rightsErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(files) != 1 {
 				for _, file := range files {
 					file.Close()
