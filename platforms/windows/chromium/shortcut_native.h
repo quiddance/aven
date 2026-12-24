@@ -613,6 +613,33 @@ bool SidebarReloadCurrent(const SidebarReloadInput& source) {
          GetFocus() == source.input;
 }
 
+bool ReplaceSelectedPin(const std::string& selected, const GURL& address) {
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto space = Sidebar().space_id;
+  const auto snapshot = ReadSpacesManager();
+  if (!weak || !snapshot || !IsWorkspaceSpaceAccessible(space))
+    return false;
+  const auto column = std::ranges::find(snapshot->columns, space,
+                                        &SpacesManagerSnapshot::Column::id);
+  if (column == snapshot->columns.end() || (column->flags & 16))
+    return false;
+  const auto row = std::ranges::find(column->rows, selected,
+                                     &SpacesManagerSnapshot::Row::id);
+  if (row == column->rows.end() || !(row->flags & AVEN_WORKSPACE_SELECTED) ||
+      !(row->flags & AVEN_WORKSPACE_REPLACE_PINNED_URL) ||
+      GURL(row->url) != address || !CanUseManagerPage(*row))
+    return false;
+  const auto result = ApplySpacesManager(
+      *snapshot, AVEN_SPACES_REPLACE_PINNED_URL, space, selected, {}, {});
+  if (weak) {
+    if (result.second.empty())
+      Update();
+    else
+      ShowRegularWindowWarning(u"Replace Pinned URL", result.second);
+  }
+  return true;
+}
+
 bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
                         uint64_t share_token = 0,
@@ -835,6 +862,31 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                          PinnedToastSymbol::kLink);
     }
     return true;
+  }
+  if (*kind == "tabAction" &&
+      (command == "muteTab" || command == "replacePin")) {
+    if (!page || !frame || selected.empty() || (flags & 1) || library != -1 ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        ShortcutPage(key).get() != page.get() || !weak || !page ||
+        page->GetPrimaryMainFrame() != document.AsRenderFrameHostIfValid())
+      return false;
+    if (command == "muteTab") {
+      if (key.scope == 1) {
+        page->SetAudioMuted(!page->IsAudioMuted());
+        return true;
+      }
+      return key.scope == 0 &&
+             SetRegularPageMuted(page.get(), !page->IsAudioMuted());
+    }
+    if (key.scope != 0)
+      return false;
+    const auto* address = plan->FindString("address");
+    const auto target = CurrentPinnedPanelTarget();
+    if (!weak || !address || !target || !page ||
+        target->page.get() != page.get() ||
+        target->url != page->GetVisibleURL() || target->url != GURL(*address))
+      return false;
+    return ReplaceSelectedPin(selected, target->url);
   }
   if (*kind == "tabAction" && command == "pinTab" && key.scope == 0) {
     const auto row =

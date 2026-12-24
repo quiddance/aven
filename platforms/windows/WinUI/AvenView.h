@@ -158,11 +158,11 @@ class AvenView {
         Input::KeyboardAcceleratorPlacementMode::Hidden);
     spaces_.BindClearAvailability(
         [this] { return CanInvokePinnedReturn(native_); });
-    spaces_.BindWebsiteProfileMenu(
+    spaces_.BindTabActionsMenu(
         [this](const MenuFlyout& menu, const Button& anchor,
                const std::string& id, std::optional<size_t> pane) {
-          library_.AppendWebsiteProfile(menu, anchor, id, pane, [this] {
-            return CanInvokeWebsiteProfile();
+          library_.AppendTabActions(menu, anchor, id, pane, [this] {
+            return CanInvokeSidebarTabAction();
           });
         });
     using namespace Microsoft::UI::Xaml::Input;
@@ -732,10 +732,13 @@ class AvenView {
              ShortcutHasTextFocus(editor->EditField());
     if (IsShortcutEditing(command))
       return true;
+    // An inline title field owns Escape. Keep text editing available and
+    // let WinUI deliver cancellation to the field before browser dismissal.
+    if (spaces_.InlineTabRenameActive() || library_.InlineTabRenameActive())
+      return false;
     if (command == "dismissFeature" || command == "closeTab")
       return !unload_prompt_presented_ && !naming_presented_;
-    if (HasCompetingCommandSurface() || spaces_.InlineTabRenameActive() ||
-        recent_tabs_.open())
+    if (HasCompetingCommandSurface() || recent_tabs_.open())
       return false;
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
@@ -1124,7 +1127,8 @@ class AvenView {
                                     /*allow_reader=*/false,
                                     /*allow_current_find=*/false,
                                     /*allow_current_library=*/false,
-                                    /*allow_current_form=*/true);
+                                    /*allow_current_form=*/true,
+                                    /*allow_current_tab_menu=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -1462,7 +1466,7 @@ class AvenView {
     spaces_.FolderObserveOutside(message);
   }
 
-  bool CanInvokeWebsiteProfile() const {
+  bool CanInvokeSidebarTabAction() const {
     // Dismissing the menu can reveal the hovered pane's own control strip.
     // Keep it distinct from a competing menu or a live divider gesture.
     return native_ && GetForegroundWindow() == native_ &&
@@ -4202,7 +4206,8 @@ class AvenView {
                                 bool allow_reader = false,
                                 bool allow_current_find = false,
                                 bool allow_current_library = false,
-                                bool allow_current_form = false) const {
+                                bool allow_current_form = false,
+                                bool allow_current_tab_menu = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -4225,6 +4230,7 @@ class AvenView {
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
           (allow_current_form && owns_form_popup_ &&
            owns_form_popup_(native_, root, child)) ||
+          (allow_current_tab_menu && spaces_.TabMenuOwnsPopup(child)) ||
           (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||
           (command_popup && command_bar_.OwnsPopup(child)) ||
           (allow_current_media_preview &&

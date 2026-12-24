@@ -17,6 +17,88 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class ShortcutDispatchTest(unittest.TestCase):
+    def test_replace_pin_rechecks_selection_destination_and_eligibility(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        start = source.index("bool ReplaceSelectedPin(")
+        methods = source[start : source.index("bool RunBrowserShortcut(", start)]
+        harness = r"""
+#include <algorithm>
+#include <cassert>
+#include <optional>
+#include <string>
+#include <vector>
+
+using GURL = std::u16string;
+enum { AVEN_WORKSPACE_SELECTED = 1, AVEN_WORKSPACE_REPLACE_PINNED_URL = 1024,
+       AVEN_SPACES_REPLACE_PINNED_URL = 10 };
+struct SpacesManagerSnapshot {
+  struct Row {std::string id; unsigned flags; GURL url;};
+  struct Column {std::string id; unsigned flags; std::vector<Row> rows;};
+  std::vector<Column> columns;
+};
+struct Host {
+  bool accessible=true, current=true;
+  int saves=0, updates=0;
+  std::string space_id="work";
+  SpacesManagerSnapshot state;
+  struct {bool GetWeakPtr(){return true;}} weak_factory_;
+  Host& Sidebar(){return *this;}
+  auto ReadSpacesManager(){return std::optional(state);}
+  bool IsWorkspaceSpaceAccessible(const std::string&){return accessible;}
+  bool CanUseManagerPage(const SpacesManagerSnapshot::Row&){return current;}
+  void ShowRegularWindowWarning(const char16_t*,const std::u16string&){assert(false);}
+  void Update(){++updates;}
+  std::pair<std::string,std::u16string> ApplySpacesManager(const SpacesManagerSnapshot&,int op,
+      const std::string& space,const std::string& tab,const std::string&,const std::u16string&){
+    assert(space=="work" && tab=="selected" && op==AVEN_SPACES_REPLACE_PINNED_URL);
+    ++saves;
+    return {};
+  }
+METHODS
+};
+int main(){
+  Host host;
+  const GURL address=u"https://example.test/new?q=1#part";
+  constexpr int allowed=AVEN_WORKSPACE_SELECTED|AVEN_WORKSPACE_REPLACE_PINNED_URL;
+  host.state.columns.push_back({"work",0,{{"selected",allowed,address}}});
+  auto& column=host.state.columns.front();
+  auto replace=[&]{return host.ReplaceSelectedPin("selected",address);};
+  assert(!host.ReplaceSelectedPin("selected",u"https://example.test/old"));
+  column.flags=16;assert(!replace());
+  column.flags=0;host.accessible=false;assert(!replace());
+  host.accessible=true;
+  column.rows.front().flags=AVEN_WORKSPACE_SELECTED;
+  assert(!replace());
+  column.rows.front().flags=AVEN_WORKSPACE_REPLACE_PINNED_URL;
+  assert(!replace() && !host.saves);
+  column.rows.front().flags=allowed;
+  host.current=false;assert(!replace() && !host.saves);
+  host.current=true;assert(replace() && host.saves==1 && host.updates==1);
+}
+""".replace("METHODS", methods)
+        with tempfile.TemporaryDirectory(prefix="aven-tab-actions-") as temporary:
+            exe = str(Path(temporary) / "test")
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++23",
+                    "-Wall",
+                    "-Werror",
+                    "-fsanitize=address,undefined",
+                    "-x",
+                    "c++",
+                    "-",
+                    "-o",
+                    exe,
+                ],
+                input=harness,
+                text=True,
+                check=True,
+            )
+            subprocess.run([exe], check=True)
+
     def test_paste_as_tab_rechecks_owner_and_document_after_clipboard_read(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)

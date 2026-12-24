@@ -4983,10 +4983,11 @@ class WindowsWindow final : public Desktop,
         return;
       auto* page = target->second.page ? target->second.page.get()
                                        : target->second.pin_page.get();
-      // Split IDs are presentation keys, not Core tab UUIDs. Their current
-      // target authenticates the underlying page, whose TabState owns that
-      // UUID.
-      auto data = split ? (page ? TabFavicon(page) : SidebarFaviconData{})
+      // A split pane's presentation key is not its Core tab ID. Use the
+      // verified pane mapping even if another window owns the page or it
+      // sleeps.
+      auto data = split ? ManagerSidebarFavicon(pinned_sidebar_.space,
+                                                target->second.split_tab)
                         : SidebarFavicon(id, page);
       auto custom = base::UTF16ToWide(data.custom_icon);
       images.push_back({id, 0, ticket, std::move(custom), std::move(data)});
@@ -5065,6 +5066,10 @@ class WindowsWindow final : public Desktop,
     bool local = true;
     bool pin_away = false;
     std::string split_tab = {};
+
+    bool NeedsCommandRefresh() const {
+      return (pin_away && !return_ticket) || (pin_page && !pin_action);
+    }
 
     bool SameReturn(const PinnedTarget& other) const {
       if (pin_return != other.pin_return ||
@@ -19326,9 +19331,8 @@ class WindowsWindow final : public Desktop,
     if (display.is_private)
       return tools;
     const auto& title = page->GetTitle();
-    display.can_share =
-        native_spaces_.share && target.url.spec().size() <= 32768 &&
-        title.size() <= 32768 && title.find(u'\0') == std::u16string::npos;
+    display.can_share = native_spaces_.share &&
+                        windows::CanSharePageText(target.url.spec(), title);
     const auto core = GetContentBlockingCore();
     if (!core || !core->visit_page)
       return tools;
@@ -19431,8 +19435,12 @@ class WindowsWindow final : public Desktop,
     if (!page)
       return;
     if (action == PageAction::kMute || action == PageAction::kUnmute) {
-      if (page->IsAudioMuted() || page->IsCurrentlyAudible())
-        page->SetAudioMuted(action == PageAction::kMute);
+      if (page->IsAudioMuted() || page->IsCurrentlyAudible()) {
+        if (is_private)
+          page->SetAudioMuted(action == PageAction::kMute);
+        else
+          SetRegularPageMuted(page, action == PageAction::kMute);
+      }
       if (weak) {
         if (is_private)
           UpdatePrivatePageActions();
@@ -24227,7 +24235,7 @@ class WindowsWindow final : public Desktop,
 
   void SubmitInput() {
     if (destination_.url.is_valid())
-      Submit(destination_.url, new_tab_);
+      Submit(destination_.url, new_tab_ || destination_.opens_new_tab);
   }
 
   bool PrepareCommandRows(const wchar_t* query, int move, bool clear_provider) {
@@ -25195,6 +25203,17 @@ class WindowsWindow final : public Desktop,
           } else {
             active()->Focus();
           }
+        }
+        // A fast navigation can finish while the command bar still owns
+        // input. Live pins and Essentials can then lack a close action,
+        // which would invalidate even the first selection after dismissal.
+        if (window && (primary_command || child_command) &&
+            std::ranges::any_of(pinned_sidebar_.targets, [](const auto& row) {
+              return row.second.NeedsCommandRefresh();
+            })) {
+          bool complete = false;
+          const auto groups = GetSplitGroups(&complete);
+          PublishPinnedSidebar(groups, complete);
         }
         if (window)
           UpdatePinnedPageActions();

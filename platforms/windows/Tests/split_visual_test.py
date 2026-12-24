@@ -289,6 +289,7 @@ struct View {
   bool OwnsPopup(UIElement)const{return false;}
   bool OwnsMediaPreviewPopup(UIElement)const{return false;}
   bool OwnsReader(UIElement)const{return false;}
+  bool TabMenuOwnsPopup(UIElement)const{return false;}
   bool FolderOwnsPopup(UIElement)const{return false;}
  } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_;
  bool blocked=false,find_open_=true;

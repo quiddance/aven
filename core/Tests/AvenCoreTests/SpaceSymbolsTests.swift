@@ -4,6 +4,23 @@ import XCTest
 @testable import AvenCore
 
 final class SpaceSymbolsTests: XCTestCase {
+    func testTabIconsRoundTripSharedPresetsAndLegacyCharacters() throws {
+        var workspace = Workspace()
+        let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/")))
+        workspace.spaces[0].tabs = [tab]
+        for symbol in SpaceSymbols.presets.map(\.symbol) + ["🌿", "👩🏽‍💻", "X"] {
+            XCTAssertTrue(workspace.setTabIcon(tab.id, icon: symbol), symbol)
+            try workspace.validate()
+            let restored = try WorkspaceSnapshot.decode(
+                WorkspaceSnapshot.encode(workspace, includeSessionHistory: true)
+            ).workspace
+            XCTAssertEqual(restored.spaces[0].tabs.first?.icon, symbol)
+        }
+        XCTAssertFalse(workspace.setTabIcon(tab.id, icon: "unknown.symbol"))
+        XCTAssertTrue(workspace.setTabIcon(tab.id, icon: nil))
+        XCTAssertEqual(workspace.spaces[0].tabs.first, tab)
+    }
+
     func testNamedSourceIconsUseSharedPresetsAndKeepEmoji() {
         XCTAssertEqual(SpaceSymbols.presets.count, 84)
         let symbols = Set(SpaceSymbols.presets.map(\.symbol))

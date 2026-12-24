@@ -406,8 +406,7 @@ bool PerformPlayback(uint64_t token, PlaybackCommand command) {
       case Cmd::kUnmute:
         if (page->IsAudioMuted() == (command == Cmd::kMute))
           return false;
-        page->SetAudioMuted(command == Cmd::kMute);
-        return true;
+        return SetRegularPageMuted(page, command == Cmd::kMute);
       case Cmd::kDismiss: {
         const auto advance = PlaybackDismissal();
         if (!advance)

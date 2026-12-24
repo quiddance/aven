@@ -62,6 +62,8 @@ struct WebContents : TabState {
     during_creation();
     return std::make_unique<WebContents>();
   }
+  bool muted = false;
+  void SetAudioMuted(bool value) { muted = value; }
   Ref<WebContents> GetWeakPtr() { return {this}; }
   NavigationController navigation;
   auto& GetController() { return navigation; }
@@ -70,7 +72,7 @@ struct WebContents : TabState {
 struct WorkspaceSpace {
   struct Tab {
     std::string id = "replacement", title = "Page", url = "https://page.test/", profile_id = "chosen";
-    bool pending_web_navigation = true, selected = false;
+    bool pending_web_navigation = true, selected = false, muted = false;
   };
   std::string space_id = "shared";
   std::vector<Tab> tabs{Tab{}};
@@ -102,7 +104,7 @@ struct Desktop {
   std::unique_ptr<WorkspaceSpace> regular_window_ = std::make_unique<WorkspaceSpace>();
   std::string active_space_id_ = "shared";
   bool accessible = true, activated = false;
-  int updates = 0;
+  int updates = 0, projection_updates = 0;
   std::vector<std::unique_ptr<Page>> tabs_;
   static inline int focused = 0;
   static inline std::array<Ref<Desktop>, 2> owners;
@@ -110,17 +112,22 @@ struct Desktop {
   Profile* LoadedProfile(std::string) { return &profile; }
   auto RegularWindowOwners() { return owners; }
   std::optional<int> RegularPageHost(std::string, const auto&, bool) { return focused; }
-  bool OwnsBackgroundLinkTarget(const BackgroundLink&) { return tabs_.empty(); }
+  bool OwnsBackgroundLinkTarget(const BackgroundLink&, bool* muted = nullptr) {
+    if (muted) *muted = regular_window_->tabs.front().muted;
+    return tabs_.empty();
+  }
   bool IsWorkspaceSpaceAccessible(std::string) { return accessible; }
   bool IsWorkspaceProfileAccessible(std::string) { return accessible; }
   void FinishSavedRegularTabSelection(WorkspaceSpace, std::string, std::string) { assert(false); }
   void ShowRegularWindowWarning(std::u16string, std::u16string) { assert(false); }
   void Add(std::unique_ptr<Page> page, bool activate, std::string id, std::string space, bool) {
     assert(id == "replacement" && space == "shared");
+    assert(page->muted == regular_window_->tabs.front().muted);
     activated = activate;
     tabs_.push_back(std::move(page));
   }
   void Update() { ++updates; }
+  void QueueFolderProjectionUpdate() { ++projection_updates; }
   Page* FinishBackgroundLink(std::unique_ptr<BackgroundLink>, std::string);
 };
 ACTUAL_METHOD
@@ -133,9 +140,12 @@ int main() {
       content::WebContents::during_creation = [&] {
         Desktop::focused = final;
         windows[final].regular_window_->tabs.front().selected = selected;
+        windows[final].regular_window_->tabs.front().muted = !selected;
         windows[final].accessible = accessible;
       };
-      auto* page = windows[0].FinishBackgroundLink(std::make_unique<BackgroundLink>(), {});
+      auto request = std::make_unique<BackgroundLink>();
+      request->target_tab.muted = selected;
+      auto* page = windows[0].FinishBackgroundLink(std::move(request), {});
       assert(windows[1 - final].tabs_.empty() && !windows[1 - final].updates);
       auto& destination = windows[final];
       if (!accessible) {
@@ -144,6 +154,7 @@ int main() {
       }
       assert(page && destination.tabs_.size() == 1 && destination.tabs_.front().get() == page);
       assert(destination.activated == selected && destination.updates == 1);
+      assert(page->muted == !selected && destination.projection_updates == 1);
       assert(page->pending_web_navigation && page->navigation.loads == 1);
     }
 }

@@ -26,7 +26,7 @@ struct TabFavicon: View {
             if tab.folioID != nil {
                 Image(avenSymbol: "doc.text", size: size - 2)
             } else if let icon = tab.icon {
-                Text(icon).font(.system(size: size))
+                SpaceIcon(symbol: icon).font(.system(size: size))
             } else if let image = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:)) {
                 Image(nsImage: image).resizable().scaledToFit()
             } else { Image(avenSymbol: "globe", size: size - 2).foregroundStyle(.secondary) }
