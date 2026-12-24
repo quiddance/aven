@@ -39,7 +39,9 @@ class SplitCommitCleanupTests(unittest.TestCase):
         board = source[board_start : source.index("\n          });", board_start)]
         placement_start = source.index("          drag_->committing = true;\n          bool committed = false;")
         placement = source[
-            placement_start : source.index("\n          if (split_transaction || !committed", placement_start)
+            placement_start : source.index(
+                "\n          if (lifetime.expired() || split_transaction || !committed", placement_start
+            )
         ]
 
         def peer(name, old=False):
@@ -68,6 +70,7 @@ class SplitCommitCleanupTests(unittest.TestCase):
   commit_pinned_placement_=[this](uint64_t){++other_commits;marker_seen|=drag_&&drag_->split_committing;return on_other_commit?on_other_commit():true;};
   window_drag_callbacks_.cancel=[this](void*,int,uint64_t){++window_cancels;if(auto call=std::exchange(on_window_cancel,{}))call();};
  }
+ void StopDragScroll(){}
  void HideGhost(){++ghost_hides;}
  bool CurrentDragSourceControl(){if(on_eligibility)on_eligibility();return eligible;}
 """

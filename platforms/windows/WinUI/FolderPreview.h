@@ -296,6 +296,31 @@ class FolderPreview {
     }
   }
 
+  void RenameCreated(const Source& source) {
+    if (active() || !bound())
+      return;
+    // A newly projected header can arrive before the XAML island has
+    // attached it. Query the current ticket after the button is loaded.
+    if (!source.button.IsLoaded()) {
+      created_loaded_ = source.button.Loaded(
+          auto_revoke,
+          [this, weak = Weak(), binding = Binding(), id = source.id,
+           ticket = source.ticket, button = make_weak(source.button),
+           serial = serial_](auto&&, auto&&) {
+            if (weak.expired() || binding.expired() || serial != serial_)
+              return;
+            created_loaded_.revoke();
+            const auto current = source_(id);
+            if (current && current->ticket == ticket &&
+                current->button == button.get() && !current->collapsed)
+              RenameCreated(*current);
+          });
+      return;
+    }
+    if (Query(source, Phase::kMenu))
+      Rename();
+  }
+
   void HeaderMenu(const Source& source) {
     if (!bound() || editing())
       return;
@@ -1464,6 +1489,7 @@ class FolderPreview {
   }
   void Reset() {
     ++serial_;
+    created_loaded_.revoke();
     source_unloaded_.revoke();
     composition_started_.revoke();
     composition_ended_.revoke();
@@ -1522,6 +1548,7 @@ class FolderPreview {
   std::string folder_;
   weak_ref<Button> anchor_;
   FrameworkElement::Unloaded_revoker source_unloaded_;
+  FrameworkElement::Loaded_revoker created_loaded_;
   XamlRoot root_{nullptr};
   std::shared_ptr<const Snapshot> data_ = std::make_shared<Snapshot>();
   std::map<std::string, RowVisual> visuals_;

@@ -407,6 +407,7 @@ enum AvenCoreSpaceChangeOperation {
   // As CREATE_SPACE, with a JSON name field containing name, symbol and
   // optional profileName/profileIcon when no target profile was selected.
   AVEN_SPACE_CHANGE_CREATE_DRAFT = 12,
+  AVEN_SPACE_CHANGE_CHECK_GROUP_TABS = 13,
 };
 // Pure window-local selection. Supply non-null UTF-8 strings and
 // comma-separated UUIDs. Prefix hidden rows in ordered_csv with '-' to preserve
@@ -820,14 +821,21 @@ enum AvenCoreRegularSidebarAction {
   AVEN_REGULAR_SIDEBAR_PLACE_BEFORE = 4,
   AVEN_REGULAR_SIDEBAR_PLACE_AFTER = 5,
   AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST = 6,
+  AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN = 7,
+  AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER = 8,
+  AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER = 9,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE = 260,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER = 261,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_FOLDER_FIRST = 262,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_GROUP_WITH_PIN = 263,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE_FOLDER = 264,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER_FOLDER = 265,
 };
 // Pins: item/anchor null or empty. Folder: item UUID, anchor null or empty.
 // Reorder: distinct ordinary item/anchor UUIDs in the expected Space, with the
 // same pending/conflict/no-op/save-failure policy as the old primary reorder.
-// Place uses the anchor tab's current section; folder-first takes a folder
+// Folder-first inserts inside a folder. Before/after-folder place a loose
+// pin beside it. All three take a folder UUID. Other placements use a tab
 // UUID. Validate counterparts perform the same checks without saving or
 // changing state. A self-anchor validates the source and is an unchanged
 // placement. An error string, when returned, uses aven_core_dispose_string.

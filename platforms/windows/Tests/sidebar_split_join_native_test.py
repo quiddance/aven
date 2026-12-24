@@ -107,6 +107,7 @@ int main(){
             for signature in (
                 "static std::optional<SidebarTabPlacement> SidebarPlacement(",
                 "const PinnedTarget* PinnedSplitPlacementAnchor(",
+                "static SidebarDropMode DropMode(",
                 "uint64_t PreparePinnedPlacement(",
                 "bool CommitPinnedPlacement(",
                 "std::optional<PinnedDragTarget> CapturePinnedDragTarget(",
@@ -140,7 +141,8 @@ struct Page {explicit Page(std::string value):id(std::move(value)){}std::string 
 namespace content {using WebContents=Page;}
 enum class SidebarRowKind{kRegular,kPin,kFolderTab,kEssential,kFolder,kSplit};
 enum class PinnedSidebarAction{kSelect,kToggleFolder};
-enum class PinnedTabPlacement{kPins,kEssentials,kFolder,kTabs,kBefore,kAfter,kFolderFirst};
+enum class PinnedTabPlacement{kPins,kEssentials,kFolder,kTabs,kBefore,kAfter,kFolderFirst,kGroupWithPin=12,kBeforeFolder,kAfterFolder};
+enum class SidebarDropMode{kPlace,kGroupWithPin,kFolderEdge};
 enum class SidebarTabPlacement{kPins,kEssentials,kFolder,kTabs};
 enum class SidebarDragPageState{kUnavailable,kPlaceholder,kLive};
 struct PinnedTarget {
@@ -178,7 +180,8 @@ struct Owner {
  std::optional<PinnedProjection>ProjectPinnedSidebar(const std::vector<int>&,bool complete){return complete?std::optional(fresh):std::nullopt;}
  std::string SidebarPageTabID(Page*page)const{return page?page->id:"";}
  SidebarDragPageState GetSidebarDragPageState(Page*page)const{return !page||page->state==0?SidebarDragPageState::kUnavailable:page->state==1?SidebarDragPageState::kPlaceholder:SidebarDragPageState::kLive;}
- bool PlaceSidebarTabBeside(const std::string&,const std::string&id,const std::string&profile,const std::string&anchor,const std::string&anchor_profile,bool after,bool folder,bool commit,std::u16string* =nullptr){calls.push_back({id,anchor,profile,anchor_profile,after,folder,commit});return true;}
+ SidebarDropMode expected=SidebarDropMode::kPlace;
+ bool PlaceSidebarTabBeside(const std::string&,const std::string&id,const std::string&profile,const std::string&anchor,const std::string&anchor_profile,bool after,bool folder,bool commit,std::u16string* =nullptr,SidebarDropMode mode=SidebarDropMode::kPlace){assert(mode==expected);calls.push_back({id,anchor,profile,anchor_profile,after,folder,commit});return true;}
  bool PlaceSidebarTab(const std::string&,const std::string&,const std::string&,SidebarTabPlacement,const std::string&,bool,std::u16string* =nullptr){return false;}
  void ShowRegularWindowWarning(const char16_t*,std::u16string){}
 ACTUAL
@@ -204,6 +207,21 @@ int main(){
  stale([](Owner&o){++o.pinned_reorder_generation_;});
  stale([](Owner&o){o.ReorderFresh();});
  Owner no_source;assert(!no_source.PreparePinnedPlacement(1,"A",0,PinnedTabPlacement::kBefore,"source"));
+ assert(Owner::DropMode(PinnedTabPlacement::kBeforeFolder)==SidebarDropMode::kFolderEdge);
+ assert(Owner::DropMode(PinnedTabPlacement::kAfterFolder)==SidebarDropMode::kFolderEdge);
+ assert(Owner::DropMode(PinnedTabPlacement::kGroupWithPin)==SidebarDropMode::kGroupWithPin);
+ for(bool stale:{false,true}){
+  Owner o;o.expected=SidebarDropMode::kGroupWithPin;
+  PinnedTarget pin;pin.page=&o.a;pin.ticket=24;pin.kind=SidebarRowKind::kPin;
+  o.pinned_sidebar_.targets["A"]=pin;o.fresh.targets["A"]=pin;
+  o.pinned_drag_targets_["A"]=*o.CapturePinnedDragTarget(pin,"anchor-profile");
+  auto ticket=o.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kGroupWithPin,"A");
+  assert(ticket&&o.calls.size()==1&&!o.calls.front().commit&&!o.calls.front().folder);
+  if(stale)++o.a.frame.epoch;
+  assert(o.CommitPinnedPlacement(1,ticket)!=stale);
+  assert(o.calls.size()==(stale?1u:3u)&&o.calls.back().commit!=stale);
+ }
+ Owner group;assert(!group.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kGroupWithPin,"A"));
  Owner folder;assert(!folder.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kFolderFirst,"A"));
 }
 """.replace("MATCHES", matches)
@@ -263,12 +281,16 @@ HWND parent_window=nullptr;
 HWND GetParent(HWND){return parent_window;}
 bool IsWindowVisible(HWND){return true;}
 bool ScreenToClient(HWND,POINT*){return true;}
+struct RECT {int left,top,right,bottom;};
+bool GetClientRect(HWND,RECT* rect){*rect={0,0,1500,1000};return true;}
+bool PtInRect(const RECT* r,POINT p){return p.x>=0&&p.x<r->right&&p.y>=0&&p.y<r->bottom;}
 int same_thread_capture,foreign_thread_capture;
 HWND os_capture=nullptr;int thread_queries=0;
 HWND GetCapture(){return os_capture;}
 unsigned GetCurrentThreadId(){return 7;}
 unsigned GetWindowThreadProcessId(HWND capture,void*){++thread_queries;return capture==&foreign_thread_capture?8:7;}
 namespace base {
+int ClampFloor(double value){return static_cast<int>(__builtin_floor(value));}
 int ClampRound(double value){return static_cast<int>(value);}
 template<class T>struct WeakPtr {
  T*p=nullptr;std::weak_ptr<int>life;bool checked=false;
@@ -307,7 +329,13 @@ struct Owner;using WindowsWindow=Owner;
 struct Factory{Owner*p;std::shared_ptr<int>life=std::make_shared<int>(0);base::WeakPtr<Owner>GetWeakPtr(){return {p,life};}};
 struct Workspace{int Space(const std::string&,int*){return 1;}};
 struct Owner {
- HWND host_=this;bool pinned_split_drop_bound_=true,logical_capture=true,source_current=true,intent_current=true,released_state=false;
+ HWND host_=this;struct Shape {
+  int left, right;
+  bool Contains(int x, int y) const { return x >= left && x < right && y >= 0 && y < 600; }
+ };
+ std::optional<Shape> sidebar_page_shape_;
+ UINT sidebar_page_shape_dpi_ = 96;
+ bool pinned_split_drop_bound_=true,logical_capture=true,source_current=true,intent_current=true,released_state=false;
  std::unique_ptr<Board>board_=std::make_unique<Board>();std::unique_ptr<Renderer>renderer_=std::make_unique<Renderer>();
  Api api_;Api*pinned_split_drop_api_=&api_,*pinned_split_api_=&api_;Factory weak_factory_{this},weak_{this};
  std::optional<PinnedSplitDrop>pinned_split_drop_;uint64_t pinned_split_ticket_=0;

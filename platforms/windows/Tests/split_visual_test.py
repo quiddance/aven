@@ -146,11 +146,15 @@ int main(){
                 "struct PlacementIntent {",
                 "struct DropArea {",
                 "struct DropIntent {",
+                "struct DragInput {",
             )
         )
         actual = "\n".join(
             PEER.method(sidebar, marker)
             for marker in (
+                "static int FollowerDelay(",
+                "void UpdateDragAlt(",
+                "void RememberDragInput(",
                 "static std::optional<size_t> SidebarSplitJoinPosition(",
                 "const Row* DragSourceRow(",
                 "std::optional<DropIntent> ResolveDrop(",
@@ -172,7 +176,9 @@ int main(){
 #include <vector>
 namespace Windows::Foundation { struct Point { float X=0,Y=0; }; struct Rect { float X=0,Y=0,Width=0,Height=0; }; }
 enum class SidebarRowKind {kSpace,kEssential,kRegular,kPin,kFolder,kFolderTab,kSplit,kNewTab};
-enum class PinnedTabPlacement {kBefore,kAfter,kFolderFirst,kEssentials,kPins,kTabs,kFolder};
+enum class PinnedTabPlacement {kBefore,kAfter,kFolderFirst,kEssentials,kPins,kTabs,kFolder,kBeforeFolder,kAfterFolder,kGroupWithPin};
+constexpr int VK_MENU=18;
+int GetKeyState(int key){assert(key==VK_MENU);return 0;}
 enum class PinnedSplitSidebarPlacement {kJoinBeforeFirst=7};
 struct SplitDragSource {std::string key,profile;uint64_t ticket;};
 struct Viewport {float ActualWidth()const{return 300;}float ActualHeight()const{return 500;}};
@@ -186,8 +192,14 @@ std::string batch_space_="desk";uint64_t batch_generation_=42;
 bool InBatch(const std::string&id)const{return id=="source";}
 bool retire_batch=false;
 bool SendBatch(const BatchDestination&target,bool check){if(retire_batch)drag_.reset();return check&&target.space=="desk";}
-struct Drag {uint64_t batch_epoch=0;std::string split_tab,id="source";uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
+struct Drag {uint64_t batch_epoch=0;std::string split_tab,id="source";
+ bool alt=false;uint32_t pointer=33;std::optional<DragInput>pending_input;Windows::Foundation::Point location{10,38};uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
 struct Actions {std::function<std::optional<SplitDragSource>(const std::string&,uint64_t)>source;std::function<uint64_t(const std::string&,uint64_t,int32_t,const std::string&,uint64_t,bool)>sidebar;}split_drop_;
+bool captured=true;
+int CurrentDragSourceControl()const{return 2;}
+bool HasDragPointerCapture(int control,uint32_t p)const{return captured&&p==33&&control==2;}
+void ProcessDragInput(DragInput input){RememberDragInput(input);}
+struct Folders {bool available=true;bool bound()const{return available;}} folders,*folder_preview_=&folders;
 Viewport viewport_;int scroll_=0;bool private_mode_=false;std::optional<Drag>drag_{std::in_place};std::vector<Row>last_;std::shared_ptr<int>lifetime_=std::make_shared<int>(0);
 std::function<uint64_t(const std::string&,uint64_t,PinnedTabPlacement,const std::string&)>prepare_pinned_placement_;
 bool pinned()const{return true;}Windows::Foundation::Rect DragListBounds(int)const{return {0,0,300,500};}
@@ -209,8 +221,59 @@ int main(){
  s.last_[0].kind=Kind::kFolder;s.last_[1].kind=Kind::kFolderTab;
  s.last_.push_back(s.last_[1]);s.last_.back().id="inside";
  auto folder=*group;folder.operation=Place::kFolderFirst;
- assert(s.BatchDrop(folder)->before=="inside");
- s.last_.pop_back();s.last_[0].kind=s.last_[1].kind=Kind::kRegular;
+ assert(s.BatchDrop(folder)->before=="target");
+ assert(resolve(10,21)->operation==Place::kBeforeFolder);
+ assert(resolve(10,38)->operation==Place::kFolderFirst && resolve(10,38)->area);
+ assert(resolve(10,56)->operation==Place::kFolderFirst && !resolve(10,56)->area && resolve(10,56)->bounds.X==16);
+ s.last_[2].kind=Kind::kPin;
+ s.drag_->targets[1]={16,60,284,37};
+ auto out=resolve(50,99);
+ assert(out&&out->operation==Place::kAfterFolder&&out->anchor=="target"&&out->bounds.X==0);
+ assert(!resolve(50,90));
+ s.drag_->targets[1]={16,-40,284,37};
+ s.drag_->targets.push_back({0,0,300,37});
+ s.drag_->batch_epoch=0;
+ assert(resolve(50,9)->operation==Place::kGroupWithPin);
+ assert(s.ResolveDrop({50,9},true)->split_join==0);
+ s.drag_->batch_epoch=42;
+ s.drag_->targets.pop_back();
+ s.drag_->targets[1]={};
+ s.last_.pop_back();s.last_[1].kind=Kind::kRegular;
+ assert(resolve(10,56)->operation==Place::kAfterFolder);
+ s.last_[0].kind=Kind::kPin;
+ assert(resolve(10,38)->operation==Place::kBefore && !resolve(10,38)->area);
+ s.drag_->batch_epoch=0;
+ assert(resolve(10,21)->operation==Place::kBefore&&!resolve(10,21)->area);
+ assert(resolve(10,38)->operation==Place::kGroupWithPin&&resolve(10,38)->area);
+ assert(resolve(10,56)->operation==Place::kAfter&&!resolve(10,56)->area);
+ assert(s.ResolveDrop({10,38},true)->split_join==0);
+ assert(s.ResolveDrop({200,38},true)->split_join==1);
+ s.folders.available=false;assert(!resolve(10,38));s.folders.available=true;
+ assert(s.FollowerDelay(0)==0&&s.FollowerDelay(2)==40&&s.FollowerDelay(7)==140&&s.FollowerDelay(11)==140);
+ s.captured=false;s.UpdateDragAlt(true);assert(!s.drag_->pending_input);s.captured=true;
+ auto heldInput=[&]{auto input=*s.drag_->pending_input;return s.ResolveDrop(input.point,input.alt);};
+ s.UpdateDragAlt(true);assert(heldInput()->split_join==0);
+ s.UpdateDragAlt(false);assert(heldInput()->operation==Place::kGroupWithPin);
+ s.RememberDragInput({{200,38},false,false});
+ s.UpdateDragAlt(true);assert(heldInput()->split_join==1);
+ s.RememberDragInput({{200,38},true,true});s.drag_->released=true;
+ s.UpdateDragAlt(false);s.RememberDragInput({{10,38},false,false});
+ assert(s.drag_->pending_input->release&&heldInput()->split_join==1);
+ s.drag_->released=false;s.drag_->pending_input.reset();
+ s.last_[1].kind=Kind::kPin;
+ s.drag_->areas.push_back({Place::kPins,{0,80,300,12},1,true});
+ s.drag_->placements.push_back({Place::kPins,{},99});
+ auto tail=resolve(10,85);
+ assert(tail&&tail->operation==Place::kAfter&&tail->anchor=="target"&&!tail->ticket);
+ s.last_[0].kind=Kind::kFolder;
+ std::swap(s.last_[0],s.last_[1]);
+ tail=resolve(10,85);
+ assert(tail&&tail->operation==Place::kAfterFolder&&tail->anchor=="target"&&!tail->ticket&&tail->after);
+ std::swap(s.last_[0],s.last_[1]);
+ s.last_[1].kind=Kind::kRegular;
+ s.drag_->areas.clear();s.drag_->placements.clear();
+ s.drag_->batch_epoch=42;
+ s.last_[0].kind=Kind::kRegular;
  ++s.batch_generation_;
  assert(!s.PrepareDrop(group));
  s.drag_->batch_epoch=0;

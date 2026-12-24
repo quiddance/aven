@@ -3122,6 +3122,8 @@ struct SidebarSpacesTest {
     for (size_t i : {size_t{1}, size_t{2}, size_t{4}, size_t{5}})
       Check(sidebar.Draggable(sidebar.last_[i]),
             "A qualified same-Space tab kind cannot drag");
+    Check(!sidebar.Draggable(sidebar.last_[3]),
+          "A folder header was admitted as a moving tab");
     auto unavailable = sidebar.last_[1];
     unavailable.profile_id.clear();
     Check(!sidebar.Draggable(unavailable),
@@ -3271,10 +3273,17 @@ struct SidebarSpacesTest {
     cue.anchor = "folder-a";
     Check(!sidebar.DragCueChangesPlacement(cue),
           "An unchanged first folder child still shows a cue");
+    sidebar.drag_->batch_epoch = 1;
+    Check(sidebar.DragCueChangesPlacement(cue),
+          "The grabbed member suppressed a mixed batch cue");
+    sidebar.drag_->batch_epoch = 0;
     sidebar.drag_->id = "pin-a";
-    cue.operation = PinnedTabPlacement::kPins;
+    cue.operation = PinnedTabPlacement::kBeforeFolder;
     Check(!sidebar.DragCueChangesPlacement(cue),
-          "Following folder blocks changed the last loose Pin append cue");
+          "A pin already beside its folder gained a cue");
+    cue.operation = PinnedTabPlacement::kPins;
+    Check(sidebar.DragCueChangesPlacement(cue),
+          "Appending after the last folder was mistaken for a no-op");
     cue.operation = PinnedTabPlacement::kTabs;
     Check(sidebar.DragCueChangesPlacement(cue),
           "A real Pin-to-Tabs transfer was mistaken for a no-op");
@@ -3522,10 +3531,9 @@ struct SidebarSpacesTest {
                                                  slot_index) &&
                 sidebar.rows_.Children().IndexOf(sidebar.controls_[1].button,
                                                  folder_index) &&
-                slot_index < folder_index &&
+                slot_index > folder_index + 1 &&
                 sidebar.last_.size() == std::size(folder_only),
-            "Root-Pins append region is missing, follows folders or changes "
-            "model rows");
+            "Root-Pins append region must follow the whole folder block");
       // Give the real ScrollViewer an extent without resizing its outer owner.
       sidebar.list_content_.MinHeight(800);
       sidebar.Root().UpdateLayout();
@@ -3604,7 +3612,7 @@ struct SidebarSpacesTest {
                 root_pin->operation == PinnedTabPlacement::kPins &&
                 root_pin->ticket == 90 && root_pin->bounds.Height == 2 &&
                 root_pin->bounds.Y == end.Y + end.Height / 2 - 1,
-            "The actual pre-folder root-Pins end region lost its semantic "
+            "The actual post-folder root-Pins end region lost its semantic "
             "insertion target");
       const auto folder = sidebar.RowBounds(sidebar.controls_[1].button);
       const auto folder_drop = sidebar.ResolveDrop(
@@ -3742,11 +3750,12 @@ struct SidebarSpacesTest {
                 sidebar.TabClickBlocked("ordinary-a"),
             "Busy layout did not retain only the latest real-point request");
       sidebar.drag_->released = true;
-      sidebar.ProcessDragInput({{50, 60}, true});
+      sidebar.ProcessDragInput({{50, 60}, true, true});
       sidebar.ProcessDragInput({{70, 80}, false});
-      sidebar.RememberDragInput({90, 100}, true);
+      sidebar.RememberDragInput({{90, 100}, true, false});
       Check(sidebar.drag_->pending_input &&
                 sidebar.drag_->pending_input->release &&
+                sidebar.drag_->pending_input->alt &&
                 sidebar.drag_->pending_input->point.X == 50 &&
                 sidebar.drag_->pending_input->point.Y == 60 &&
                 sidebar.drag_->generation == 71 && sidebar.drag_->serial == 9 &&
@@ -3877,6 +3886,16 @@ struct SidebarSpacesTest {
                 {},   {},   {}, false,
                 true, true, 95, PinnedTabPlacement::kEssentials};
         sidebar.PreviewEssentials(destination);
+        for (size_t index = 0; count < 12 && index < count; ++index) {
+          const auto& shifts = sidebar.drag_->shifted;
+          const auto shifted =
+              std::ranges::find(shifts, sidebar.controls_[index + 1].root,
+                                &SidebarSpaces::DragShift::element);
+          Check(
+              shifted != shifts.end() &&
+                  shifted->delay == std::min(140, static_cast<int>(index) * 20),
+              "An Essential follower lost its capped stagger");
+        }
         const size_t total = count == 12 ? 12 : count + 1;
         const size_t columns = std::min(total, size_t{4});
         const float height =
@@ -3910,6 +3929,27 @@ struct SidebarSpacesTest {
                                  8))) < 0.1 &&
                   destination->bounds.Y == grid.Y + slot / columns * 60,
               "The next Essential did not reserve the expected column/row");
+        if (count == 4 || count == 8) {
+          const auto check_shift = [&](float expected) {
+            for (const auto& element :
+                 {heading_element,
+                  sidebar.list_viewport_.as<FrameworkElement>()}) {
+              const auto& shifts = sidebar.drag_->shifted;
+              const auto shift = std::ranges::find(
+                  shifts, element, &SidebarSpaces::DragShift::element);
+              Check(shift != shifts.end() && shift->layout_shift_y == expected,
+                    "The heading and list lost their shared grid offset");
+            }
+          };
+          check_shift(60);
+          std::optional<SidebarSpaces::DropIntent> outside;
+          sidebar.PreviewEssentials(outside);
+          check_shift(0);
+          sidebar.PreviewEssentials(destination);
+          check_shift(60);
+          if (count == 8)
+            sidebar.CancelDrag();
+        }
         sidebar.EndDrag(count != 4 && count != 12);
         if (count == 11)
           sidebar.StopReturningMotion();
@@ -10704,6 +10744,28 @@ struct SidebarSpacesTest {
           Check(manager.drop_ &&
                     manager.drop_->placement == SpacesManagerPlacement::kPins,
                 "Previous Tabs target swallowed the Pins area");
+          if (source_index == 2) {
+            const auto pin = manager.Bounds(controls(SidebarRowKind::kPin));
+            manager.drag_->groupable = true;
+            Check(!manager.ResolveDrop(center(pin)),
+                  "An unavailable folder editor offered a center drop");
+            column.folder_bound = true;
+            const auto above = manager.ResolveDrop({pin.X + 10, pin.Y + 1});
+            manager.drop_ = above;
+            manager.PreviewDrop();
+            manager.Root().UpdateLayout();
+            Check(!manager.drop_placeholder_.Parent() &&
+                      manager.Bounds(controls(SidebarRowKind::kPin)) == pin,
+                  "An edge placeholder displaced the pin center");
+            const auto group = manager.ResolveDrop(center(pin));
+            const auto below =
+                manager.ResolveDrop({pin.X + 10, pin.Y + pin.Height - 1});
+            Check(above && !above->group && above->bounds.Height == 2 &&
+                      group && group->group && group->anchor == above->anchor &&
+                      below && !below->group && below->bounds.Height == 2,
+                  "A manager pin lost its edge, group, edge targets");
+            column.folder_bound = false;
+          }
           manager.drop_ = manager.ResolveDrop(source_index ? pins : tabs);
           const auto placement = manager.drop_->placement;
           manager.PreviewDrop();

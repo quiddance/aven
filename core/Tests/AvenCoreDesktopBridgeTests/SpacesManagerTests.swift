@@ -377,6 +377,67 @@ final class DesktopSpacesManagerTests: XCTestCase {
         }
     }
 
+    func testRepeatedDropPreviewsPreserveThePendingSpaceDraft() throws {
+        try withWorkspace { owner, original in
+            let source = original.spaces[1]
+            let moving = source.tabs[0]
+            let destination = original.spaces[0]
+            let pin = AvenTab(url: try XCTUnwrap(URL(string: "https://manager.example.test/pin")), pinned: true)
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs = [pin]
+                workspace.spaces[0].selectedTabID = pin.id
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            let revision = owner.revision
+            // Exercise the wire values alongside Creation's operation 12.
+            let checkTransfer: Int32 = 9
+            let checkGroupTabs: Int32 = 13
+            func preview(_ operation: Int32, anchor: UUID, expected: WorkspaceStatus) {
+                let name = operation == checkGroupTabs ? "New Folder" : ""
+                var ticket: UInt64 = 0
+                let status = changeDesktopSpace(
+                    Unmanaged.passUnretained(owner).toOpaque(), nil, 0, operation, source.id.uuidString,
+                    name, UInt64(name.utf8.count), 0, moving.id.uuidString, destination.id.uuidString,
+                    nil, anchor.uuidString, 2, &ticket, 0, nil,
+                    { _, _, _, _, _, _, _, _, _, _ in XCTFail("A drop preview emitted a transaction") }, nil)
+                XCTAssertEqual(status, expected.rawValue)
+                XCTAssertEqual(ticket, 0)
+            }
+
+            let json = #"{"name":"Reading","symbol":"bookmark.fill"}"#
+            for phase: Int32 in [2, 1] {
+                let draft = Creation()
+                XCTAssertEqual(
+                    draft.send(
+                        owner, phase: 0, json: json, target: source.profileID.uuidString, row: moving.id.uuidString),
+                    WorkspaceStatus.ok.rawValue)
+                let token = draft.ticket
+                XCTAssertNotEqual(token, 0)
+                for _ in 0..<2 {
+                    for operation in [checkGroupTabs, checkTransfer] {
+                        preview(operation, anchor: pin.id, expected: .ok)
+                        preview(operation, anchor: moving.id, expected: .invalid)
+                        XCTAssertEqual(owner.nextSpaceProfileToken, token)
+                        XCTAssertEqual(owner.spaceProfilePlans[owner.primaryWindowID]?.token, token)
+                        XCTAssertEqual(owner.revision, revision)
+                        XCTAssertEqual(owner.rawSnapshot, before)
+                    }
+                }
+                XCTAssertEqual(draft.send(owner, phase: phase), WorkspaceStatus.ok.rawValue)
+                XCTAssertEqual(draft.ticket, 0)
+                XCTAssertTrue(owner.spaceProfilePlans.isEmpty)
+                if phase == 2 {
+                    XCTAssertEqual(owner.rawSnapshot, before)
+                } else {
+                    let saved = try XCTUnwrap(owner.rawSnapshot)
+                    XCTAssertEqual(saved.spaces.last?.id.uuidString, draft.space)
+                    XCTAssertEqual(saved.spaces.last?.tabs.map(\.id), [moving.id])
+                    XCTAssertEqual(saved.spaces[0].pinnedItems, [.tab(pin.id)])
+                }
+            }
+        }
+    }
+
     func testCreateDraftRejectsAmbiguousOrMalformedInputsBeforeReserving() throws {
         try withWorkspace { owner, original in
             let target = original.profiles[0].id.uuidString

@@ -421,8 +421,8 @@ struct Sidebar{
  void HideDrag(bool=true,bool=false){HideGhost();}
  void TraceSidebarPublish(int,unsigned,double){}
  void StopReturningMotion(){}void RefreshClear(bool){}void QueueScrollRefresh(){}
- struct InputState{int point;bool release;};
- void ProcessDragInput(InputState input){
+ struct DragInput{int point;bool release;};
+ void ProcessDragInput(DragInput input){
   assert(input.release&&drag_->released&&drag_->canceled);EndDrag();
  }
  void Click(){if(!TabClickBlocked("inactive"))active="inactive";}

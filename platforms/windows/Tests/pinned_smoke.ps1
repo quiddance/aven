@@ -5533,9 +5533,9 @@ with ExitStack() as stack:
             $region = Reorder-Region @('End of Pins', 'Pins drop area') $RegionId
             $point = Reorder-Point $region.bounds
             $folderBounds = $folder.Current.BoundingRectangle
-            if ($region.bounds.Top -ge $folderBounds.Top -or $point[1] -ge $folderBounds.Top -or
+            if ($folderBounds.IsEmpty -or $point[1] -le $folderBounds.Bottom -or
                 !$region.bounds.Contains([Windows.Point]::new($point[0], $point[1]))) {
-                throw 'The actual root-Pins append region is not before its folder.'
+                throw 'The actual root-Pins append point is not below its folder.'
             }
             if ($Held) { Assert-HeldReorderPoint $point } else { Assert-ReorderPoint $point }
             [ordered]@{ point = $point; dpi = $dpi; region = $region; folder_id = $FolderId; folder_bounds = $folderBounds }
@@ -5954,7 +5954,7 @@ with ExitStack() as stack:
         }
         $placement = $demonstration
 
-        function Read-DemonstrationState([string]$A, [string]$B, [string[]]$Order) {
+        function Read-DemonstrationState([string]$A, [string]$B, [string[]]$Order, [switch]$InitialState) {
             $saved = Saved-Workspace
             $expected = $demoBaseline | ConvertFrom-Json
             $expectedSpace = $expected.spaces | Where-Object { $_.id -ceq $work.id }
@@ -5969,6 +5969,18 @@ with ExitStack() as stack:
                 if ($change.placement -ceq 'essentials') { $entry | Add-Member NoteProperty essential $true }
             }
             $expectedSpace.tabs = @(foreach ($id in $Order) { $expectedSpace.tabs | Where-Object { $_.id -ceq $id } })
+            if (!$InitialState) {
+                # The first root drop makes the previously implicit order explicit.
+                # Removing B later prunes only its own entry.
+                $roots = @(
+                    [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.pin.id}}
+                    [pscustomobject]@{folder=[pscustomobject]@{_0=$seed.folder.id}}
+                )
+                if ($B -ceq 'pins') {
+                    $roots += [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.draft.id}}
+                }
+                $expectedSpace | Add-Member NoteProperty pinnedOrder $roots -Force
+            }
             if (!(Test-SameWorkspaceValue $saved $expected)) { return }
             $aName = if ($A -ceq 'essentials') { 'Essential Reorder First' } else { 'Reorder First' }
             $bName = if ($B -ceq 'essentials') { 'Essential Work Draft' } else { $draftRow }
@@ -6062,7 +6074,7 @@ with ExitStack() as stack:
                 $Gesture
             }
         }
-        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState tabs tabs $demoStartOrder }
+        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState tabs tabs $demoStartOrder -InitialState }
         if ($CaptureMotion) {
             if ($placementOnly) {
                 & $recordFocused 'demo-selected-b-pins' { Invoke-PlacementDrag $draftRow 'End of Pins' 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] }
@@ -6257,7 +6269,7 @@ with ExitStack() as stack:
         $placementOrder = @($seed.last.id, $seed.draft.id, $seed.first.id, $seed.pin.id)
         $placement = [ordered]@{ tab = $seed.pin.id; folder = $seed.folder.id
             original_order = $finalOrder; placement_order = $placementOrder; captures = [ordered]@{}
-            root_pins_restoration = 'pointer; named root-Pins append region before the folder' }
+            root_pins_restoration = 'pointer; named root-Pins append region after the folder' }
         $proof.placement = $placement
 
         function Read-PlacementState([bool]$Essential, [string]$Folder = '') {
@@ -6274,11 +6286,16 @@ with ExitStack() as stack:
             $expected = $placementBaseline | ConvertFrom-Json
             $expectedSpace = $expected.spaces | Where-Object { $_.id -ceq $work.id }
             $expectedSpace.tabs = @(foreach ($id in $placementOrder) { $expectedSpace.tabs | Where-Object { $_.id -ceq $id } })
+            $roots = @([pscustomobject]@{folder=[pscustomobject]@{_0=$seed.folder.id}})
+            if (!$Essential -and !$Folder) {
+                $roots += [pscustomobject]@{tab=[pscustomobject]@{_0=$seed.pin.id}}
+            }
+            $expectedSpace | Add-Member NoteProperty pinnedOrder $roots -Force
             foreach ($copy in @($saved, $expected)) {
                 $item = ($copy.spaces | Where-Object { $_.id -ceq $work.id }).tabs | Where-Object { $_.id -ceq $seed.pin.id }
                 $item.PSObject.Properties.Remove('essential'); $item.PSObject.Properties.Remove('folderID')
             }
-            if (($saved | ConvertTo-Json -Depth 100 -Compress) -cne ($expected | ConvertTo-Json -Depth 100 -Compress)) {
+            if (!(Test-SameWorkspaceValue $saved $expected)) {
                 throw 'Same-Space placement changed saved data beyond the intended pin order, Essential flag and folder.'
             }
             $state = Fixture-State
@@ -6324,9 +6341,9 @@ with ExitStack() as stack:
         Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-folder-essential'
         $placement.folder_essential = Wait-For 'the inactive folder pin dragged back to Essentials' { Read-PlacementState $true }
         Invoke-PlacementDrag 'Essential Reorder Pin' 'End of Pins' 'placement-pins-end' -PinsEnd
-        $placement.restored_pin = Wait-For 'the same inactive Essential pointer-dropped into root Pins before its folder' { Read-PlacementState $false }
+        $placement.restored_pin = Wait-For 'the same inactive Essential pointer-dropped into root Pins after its folder' { Read-PlacementState $false }
         $placement.live = Assert-SidebarWorkPage $owner $page $token $requests
-        $report.checks.Add('Same-Space pointer drags moved the inactive pin through Essentials and its folder, then restored root Pins through the actual named append region before folders. Escape and denied save preserved bytes and the same live Work page. Real menu actions were also checked; held captures await visual review.')
+        $report.checks.Add('Same-Space pointer drags moved the inactive pin through Essentials and its folder, then restored root Pins through the actual named append region after folders. Escape and denied save preserved bytes and the same live Work page. Real menu actions were also checked; held captures await visual review.')
         $report.processes = @(Process-Roles)
         Close-PlacementRestart
         $proof.phase = 'complete'

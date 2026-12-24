@@ -4,7 +4,9 @@ import Foundation
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
     case moveToSpace = 8, checkTransfer = 9
-    case closeSelection = 10, moveSelection = 11
+    case closeSelection = 10, moveSelection = 11, checkGroupTabs = 13
+
+    var isPreview: Bool { self == .checkTransfer || self == .checkGroupTabs }
 
     var isSelection: Bool { self == .closeSelection || self == .moveSelection }
 }
@@ -23,14 +25,42 @@ private struct DesktopSpaceDraft: Decodable {
 }
 
 extension DesktopWorkspace {
+    // Stage the anchor in a copy. Both the sidebar and manager must complete
+    // the moving tab's transfer before publishing the new folder.
+    func stagePinGroup(
+        in workspace: Workspace, source: UUID, destination: UUID, moving: UUID, anchor: UUID, name: String
+    ) throws -> (workspace: Workspace, folder: UUID) {
+        guard let group = TabGrouping(moving: moving, beside: anchor, name: name, in: workspace),
+            group.sourceID == source, group.destinationID == destination,
+            let from = workspace.spaces.first(where: { $0.id == source }),
+            let to = workspace.spaces.first(where: { $0.id == destination }),
+            protectedAccess.isAccessible(from), protectedAccess.isAccessible(to),
+            from.split(containing: moving) == nil, to.split(containing: anchor) == nil,
+            let tab = from.tabs.first(where: { $0.id == moving }),
+            let pin = to.tabs.first(where: { $0.id == anchor }),
+            !tab.isEssential, tab.pendingWebNavigation != true, pin.pendingWebNavigation != true,
+            isDesktopPage(tab.url), canManageTab(moving, in: source, workspace: workspace),
+            canManageTab(anchor, in: destination, workspace: workspace)
+        else { throw WorkspaceStatus.invalid }
+        var staged = workspace
+        let folder = group.addFolder(to: &staged)
+        let transfer = TabTransfer(
+            tabID: anchor, destinationID: destination, placement: .folder(folder), before: nil, activate: false)
+        guard case .ready(let plan) = transfer.decide(in: staged, isPrivate: false, hasLivePage: false),
+            let result = plan.applying(to: staged, replacementID: anchor, hasLivePage: false)
+        else { throw WorkspaceStatus.invalid }
+        return (result, folder)
+    }
+
     func prepareSpaceChange(
         in window: UUID?, operation: DesktopSpaceChangeOperation, space requested: UUID?, name: String,
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
         placement: TabPlacement? = nil, before: UUID? = nil, symbol: String = "circle.fill",
         newProfile: AvenProfile? = nil
     ) throws -> SpaceProfilePlan {
-        let checking = operation == .checkTransfer
-        let operation: DesktopSpaceChangeOperation = checking ? .transfer : operation
+        let checking = operation.isPreview
+        let operation: DesktopSpaceChangeOperation =
+            operation == .checkTransfer ? .transfer : operation == .checkGroupTabs ? .groupTabs : operation
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
             operation.isSelection
@@ -79,28 +109,17 @@ extension DesktopWorkspace {
                 }
             }
         } else if operation == .groupTabs {
-            guard method == nil, let requested, let moving, let before,
-                let grouping = TabGrouping(moving: moving, beside: before, name: name, in: original),
-                grouping.sourceID == requested,
-                let source = original.spaces.first(where: { $0.id == requested }),
-                let destination = original.spaces.first(where: { $0.id == grouping.destinationID }),
-                protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination),
-                canManageTab(before, in: destination.id, workspace: original)
+            guard method == nil, let requested, let moving, let before, let target,
+                placement == .pins, let destination = original.spaces.first(where: { $0.id == target })
             else { throw WorkspaceStatus.invalid }
-            let folder = grouping.addFolder(to: &updated)
-            guard
-                case .ready(let anchorPlan) = TabTransfer(
-                    tabID: before, destinationID: destination.id,
-                    placement: .folder(folder), before: nil, activate: false
-                ).decide(in: updated, isPrivate: false, hasLivePage: false),
-                let result = anchorPlan.applying(to: updated, replacementID: before, hasLivePage: false)
-            else { throw WorkspaceStatus.invalid }
-            updated = result
+            let group = try stagePinGroup(
+                in: original, source: requested, destination: target, moving: moving, anchor: before, name: name)
+            updated = group.workspace
             space = destination.id
             profile = destination.profileID
             protection = nil
             purpose = nil
-            transferPlacement = .folder(folder)
+            transferPlacement = .folder(group.folder)
             transferBefore = nil
         } else if operation == .transfer || operation == .moveToSpace {
             guard method == nil, let requested, let target, let moving,
@@ -235,8 +254,8 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .checkTransfer,
-                .closeSelection, .moveSelection:
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .checkGroupTabs, .moveToSpace,
+                .checkTransfer, .closeSelection, .moveSelection:
                 throw WorkspaceStatus.invalid
             }
         }
@@ -304,6 +323,9 @@ extension DesktopWorkspace {
         plan.protection = protection
         plan.retiring = retiring
         plan.selection = selection
+        if operation == .groupTabs, let requested, let moving, let before {
+            plan.grouping = (requested, moving, before)
+        }
         plan.transferReplacement = transferReplacement
         if checking { return plan }
         spaceProfilePlans[sourceWindow] = plan
@@ -336,6 +358,15 @@ extension DesktopWorkspace {
         }
         guard let current = rawCommandSnapshot(in: window), current == plan.original else {
             throw WorkspaceStatus.invalid
+        }
+        if plan.operation == .groupTabs {
+            guard let group = plan.grouping,
+                let source = current.spaces.first(where: { $0.id == group.source }),
+                let destination = current.spaces.first(where: { $0.id == plan.space }),
+                protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination),
+                canManageTab(group.moving, in: group.source, workspace: current),
+                canManageTab(group.anchor, in: plan.space, workspace: current)
+            else { throw WorkspaceStatus.invalid }
         }
         try plan.selection?.validate(in: current, destination: plan.space, owner: self)
         if plan.protection != nil {
@@ -441,7 +472,7 @@ public func changeDesktopSpace(
                             : placement == 3 ? .folder(UUID(uuidString: rawFolder)!) : .tabs,
                 before: UUID(uuidString: rawAnchor), symbol: draft?.symbol ?? "circle.fill",
                 newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) })
-            if operation == .checkTransfer {
+            if operation.isPreview {
                 outcome(.ok, status: nil, error: error)
                 return WorkspaceStatus.ok.rawValue
             }

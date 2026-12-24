@@ -324,6 +324,7 @@ struct Manager {
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_{"one", "two", "three"};
   int form_generation_ = 0;
+  void CancelGroupFocus() {}
   void FinishDrag(bool) {}
   void ResetFormState() {}
   RESIZE

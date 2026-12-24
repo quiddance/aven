@@ -10478,6 +10478,9 @@ class WindowsWindow final : public Desktop,
       case PinnedTabPlacement::kBefore:
       case PinnedTabPlacement::kAfter:
       case PinnedTabPlacement::kFolderFirst:
+      case PinnedTabPlacement::kBeforeFolder:
+      case PinnedTabPlacement::kAfterFolder:
+      case PinnedTabPlacement::kGroupWithPin:
         return std::nullopt;
     }
     return std::nullopt;
@@ -10537,13 +10540,24 @@ class WindowsWindow final : public Desktop,
     return nullptr;
   }
 
+  static SidebarDropMode DropMode(PinnedTabPlacement placement) {
+    if (placement == PinnedTabPlacement::kGroupWithPin)
+      return SidebarDropMode::kGroupWithPin;
+    if (placement == PinnedTabPlacement::kBeforeFolder ||
+        placement == PinnedTabPlacement::kAfterFolder)
+      return SidebarDropMode::kFolderEdge;
+    return SidebarDropMode::kPlace;
+  }
+
   uint64_t PreparePinnedPlacement(HWND owner,
                                   const char* id,
                                   uint64_t row_ticket,
                                   PinnedTabPlacement placement,
                                   const char* folder) {
     const auto destination = SidebarPlacement(placement);
-    const bool anchored = placement == PinnedTabPlacement::kBefore ||
+    const auto mode = DropMode(placement);
+    const bool anchored = mode != SidebarDropMode::kPlace ||
+                          placement == PinnedTabPlacement::kBefore ||
                           placement == PinnedTabPlacement::kAfter ||
                           placement == PinnedTabPlacement::kFolderFirst;
     if (!pinned_placement_bound_ || owner != host_ || !id || !folder ||
@@ -10579,7 +10593,11 @@ class WindowsWindow final : public Desktop,
           !captured_source->second.target.Matches(row->second) ||
           !CurrentPinnedDragTarget(captured_source->second))
         return 0;
-      const bool folder_header = placement == PinnedTabPlacement::kFolderFirst;
+      const bool folder_header =
+          placement == PinnedTabPlacement::kFolderFirst ||
+          mode == SidebarDropMode::kFolderEdge;
+      const bool after = placement == PinnedTabPlacement::kAfter ||
+                         placement == PinnedTabPlacement::kAfterFolder;
       if (captured_anchor != pinned_drag_targets_.end()) {
         if (!CurrentPinnedDragTarget(captured_anchor->second))
           return 0;
@@ -10600,9 +10618,12 @@ class WindowsWindow final : public Desktop,
       }
       if (!anchor ||
           (anchor->target.kind == SidebarRowKind::kFolder) != folder_header ||
-          !PlaceSidebarTabBeside(
-              pinned_sidebar_.space, id, *profile, folder, anchor->profile,
-              placement == PinnedTabPlacement::kAfter, folder_header, false))
+          (mode == SidebarDropMode::kGroupWithPin &&
+           (anchor->target.kind != SidebarRowKind::kPin ||
+            row->second.kind == SidebarRowKind::kEssential)) ||
+          !PlaceSidebarTabBeside(pinned_sidebar_.space, id, *profile, folder,
+                                 anchor->profile, after, folder_header, false,
+                                 nullptr, mode))
         return 0;
       source = captured_source->second;
     } else {
@@ -10667,18 +10688,21 @@ class WindowsWindow final : public Desktop,
           target.drag_generation != pinned_drag_generation_ ||
           pinned_drag_revision_ != pinned_reorder_generation_)
         return false;
-      const bool folder_header = placement == PinnedTabPlacement::kFolderFirst;
+      const auto mode = DropMode(placement);
+      const bool folder_header =
+          placement == PinnedTabPlacement::kFolderFirst ||
+          mode == SidebarDropMode::kFolderEdge;
+      const bool after = placement == PinnedTabPlacement::kAfter ||
+                         placement == PinnedTabPlacement::kAfterFolder;
       pin = row->second.kind == SidebarRowKind::kRegular &&
             anchor->kind == SidebarRowKind::kPin;
       if (PlaceSidebarTabBeside(target.space, target.id, target.profile, folder,
-                                target.anchor->profile,
-                                placement == PinnedTabPlacement::kAfter,
-                                folder_header, false, &error)) {
+                                target.anchor->profile, after, folder_header,
+                                false, &error, mode)) {
         pinned_drag_targets_.clear();
         placed = PlaceSidebarTabBeside(target.space, target.id, target.profile,
-                                       folder, target.anchor->profile,
-                                       placement == PinnedTabPlacement::kAfter,
-                                       folder_header, true, &error);
+                                       folder, target.anchor->profile, after,
+                                       folder_header, true, &error, mode);
       }
     } else if (destination) {
       pinned_drag_targets_.clear();
@@ -13663,16 +13687,30 @@ class WindowsWindow final : public Desktop,
     }
     const HWND viewport = views::HWNDForWidget(renderer_.get());
     const UINT dpi = GetDpiForWindow(host_);
+    RECT client{};
     if (!dpi || GetDpiForWindow(viewport) != dpi ||
+        !GetClientRect(viewport, &client) ||
+        (sidebar_page_shape_ && sidebar_page_shape_dpi_ != dpi) ||
         GetParent(viewport) != host_ || !IsWindowVisible(viewport) ||
         !ScreenToClient(viewport, &screen))
       return refuse("viewport");
     const double scale = dpi / 96.0;
-    const auto plan = PreviewSplitDrop(
-        *tab,
-        gfx::Point(base::ClampRound(screen.x / scale),
-                   base::ClampRound(screen.y / scale)),
-        board_->GetLocalBounds(), ids, split_layout_, split_sizing_);
+    // A revealed sidebar clips the native page without resizing the board.
+    // Follow that clip through dismissal and use the normal off-board handoff.
+    // Reject outside physical pixels before rounding to logical coordinates.
+    const bool covered =
+        !PtInRect(&client, screen) ||
+        (sidebar_page_shape_ &&
+         !sidebar_page_shape_->Contains(base::ClampFloor(screen.x / scale),
+                                        base::ClampFloor(screen.y / scale)));
+    const auto plan =
+        covered
+            ? std::nullopt
+            : PreviewSplitDrop(*tab,
+                               gfx::Point(base::ClampRound(screen.x / scale),
+                                          base::ClampRound(screen.y / scale)),
+                               board_->GetLocalBounds(), ids, split_layout_,
+                               split_sizing_);
     if (!plan) {
       if (!row_ticket && pinned_split_drop_ &&
           pinned_split_drop_->serial == serial) {
