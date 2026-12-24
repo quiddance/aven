@@ -16,6 +16,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.System.h>
 
+#include "AvenPrompt.h"
 #include "../../desktop/prototype/aven_store.h"
 #include "../chromium/pinned_create_new_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
@@ -713,7 +714,9 @@ class AvenView {
     if (command_bar_.presented() &&
         (command == "zoomIn" || command == "zoomOut" || command == "resetZoom"))
       return false;
-    if (command == "dismissFeature" && ShortcutMenuOpen(root_))
+    if (command == "dismissFeature" &&
+        (ShortcutMenuOpen(root_) || page_actions_.composing() ||
+         spaces_.FolderComposing() || space_editor_.composing()))
       return false;
     if (application_quit_key_)
       return false;
@@ -800,6 +803,8 @@ class AvenView {
         space_editor_.Close();
       else if (page_actions_.open())
         page_actions_.Escape();
+      else if (spaces_.DismissFolderPreview())
+        return true;
       else if (spaces_.CancelDrag())
         return true;
       else if (!find_open_ && spaces_.DeselectTabs())
@@ -1031,6 +1036,11 @@ class AvenView {
   bool OpenPageActions() {
     if (!CanShowRecentTabs() || recent_tabs_.open() || library_.blocks_page())
       return false;
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    if (spaces_.FolderYieldsToClick())
+      spaces_.FolderDismiss();
+    if (life.expired() || !CanShowRecentTabs())
+      return false;
     downloads_.Close();
     ResetReveal();
     return page_actions_.Open();
@@ -1050,13 +1060,14 @@ class AvenView {
   bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
            has_page_ &&
-           BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
-                                    /*allow_current_quick_view=*/false,
-                                    /*allow_current_folder=*/false,
-                                    /*allow_current_command=*/false,
-                                    /*allow_current_media_preview=*/false,
-                                    /*allow_current_page_actions=*/false,
-                                    /*allow_reader=*/opening_page_actions);
+           BrowsingSurfaceAvailable(
+               /*allow_tooltips=*/true, /*allow_current_quick_view=*/false,
+               /*allow_current_folder=*/opening_page_actions &&
+                   spaces_.FolderYieldsToClick(),
+               /*allow_current_command=*/false,
+               /*allow_current_media_preview=*/false,
+               /*allow_current_page_actions=*/false,
+               /*allow_reader=*/opening_page_actions);
   }
 
   bool CanActivateToastTab() const {
@@ -3796,6 +3807,7 @@ class AvenView {
     dialog.Title(box_value(kind == PinnedCreateKind::kFolder ? L"New Folder"
                            : new_space                       ? L"New Space"
                                                              : L"New Profile"));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kNormal, true);
     TextBox input;
     Name(input, L"Name");
     input.Header(box_value(L"Name"));

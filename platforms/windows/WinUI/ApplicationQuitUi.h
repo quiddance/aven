@@ -9,7 +9,7 @@ struct ApplicationQuitDialog
         dialog(content),
         owner(window),
         root(xaml_root),
-        scrim(window, nullptr, [](void*) {}) {}
+        scrim(window, nullptr, [](void*) {}, 0.42) {}
   ~ApplicationQuitDialog() { Close(); }
 
   void Place() {
@@ -31,7 +31,7 @@ struct ApplicationQuitDialog
     if (auto content = root.Content().try_as<FrameworkElement>())
       panel.RequestedTheme(content.ActualTheme());
     // Leave transparent room for ContentDialog's larger shadow to fade.
-    panel.Padding({64, 64, 64, 64});
+    panel.Padding({16, 16, 16, 16});
     panel.Children().Append(dialog);
     popup.Child(panel);
     const auto weak = weak_from_this();

@@ -23,8 +23,11 @@
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Windows.System.h>
 
+#include "AvenPrompt.h"
 #include "../chromium/pinned_folder_bridge.h"
 #include "IconPicker.h"
+#include "PopoverMotion.h"
+#include "PopoverPolicy.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
 
@@ -84,16 +87,21 @@ class FolderPreview {
           Close(true);
       }
     });
+    panel_.PreviewKeyDown(
+        [this, life = Weak()](auto&&, const KeyRoutedEventArgs& args) {
+          if (life.expired() || !closing_)
+            return;
+          if (args.Key() != Windows::System::VirtualKey::Escape ||
+              DismissPreview())
+            args.Handled(true);
+        });
     panel_.KeyDown(
         [this, life = Weak()](auto&&, const KeyRoutedEventArgs& args) {
           if (life.expired() || composing_)
             return;
           if (args.Key() == Windows::System::VirtualKey::Escape) {
-            if (intent_ || closing_)
-              Abort(false);
-            else
-              Close(true);
-            args.Handled(true);
+            if (DismissPreview())
+              args.Handled(true);
           } else if (args.Key() == Windows::System::VirtualKey::Enter &&
                      !matches_.empty()) {
             Choose(matches_.front());
@@ -193,6 +201,28 @@ class FolderPreview {
     return phase_ == Phase::kRename ? rename_ : icon_input_;
   }
   bool active() const { return phase_ != Phase::kIdle; }
+  bool CanYieldToClick() const {
+    return phase_ == Phase::kPreview && !menu_ && !intent_ && !querying_ &&
+           !refreshing_ && !composing_ && root_ &&
+           (closing_ || !Within(Input::FocusManager::GetFocusedElement(root_)
+                                    .try_as<DependencyObject>(),
+                                panel_)) &&
+           ResolvePopover(PopoverKind::kClick, PopoverKind::kHover)
+               .takes_precedence;
+  }
+  bool composing() const { return composing_; }
+  bool DismissPreview() {
+    if (phase_ != Phase::kPreview || menu_ ||
+        !ResolvePopover(PopoverKind::kHover, PopoverKind::kNone, composing_)
+             .handles_escape)
+      return false;
+    // The member selection is still provisional until this popup closes.
+    if (intent_)
+      Abort(false);
+    else if (!closing_)
+      Close(true);
+    return true;
+  }
   bool CanYieldToSwipe() const {
     return phase_ == Phase::kPreview && !menu_ && !intent_ && !closing_ &&
            !composing_ && !in_panel_ && input_ && input_.Text().empty();
@@ -379,7 +409,7 @@ class FolderPreview {
       Place();
   }
   void SettleMotion() {
-    StopMotion();
+    motion_.Stop();
     if (closing_)
       FinishClose();
     else {
@@ -697,22 +727,18 @@ class FolderPreview {
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
     popup_.XamlRoot(root_);
-    panel_.IsHitTestVisible(true);
-    RestoreAccessibility();
+    motion_.Prepare(panel_, offset_);
     Name(panel_, hstring(L"Folder " + data_->rows[0].title));
-    panel_.Opacity(SidebarAnimationsEnabled() ? 0.4 : 1);
-    offset_.Y(SidebarAnimationsEnabled() ? 5 : 0);
-    opened_ = popup_.Opened(auto_revoke, [this, weak, binding, serial](auto&&,
-                                                                       auto&&) {
-      if (!weak.expired() && !binding.expired() && serial == serial_ && Ready())
-        input_.Focus(FocusState::Programmatic);
-    });
+    // Hover does not take the page's caret. A deliberate click or Tab can
+    // still put focus in search or on a member.
     closed_ = popup_.Closed(
         auto_revoke, [this, weak, binding, serial](auto&&, auto&&) {
           if (!weak.expired() && !binding.expired() && serial == serial_)
             OnClosed();
         });
     Place();
+    if (weak.expired() || binding.expired() || serial != serial_)
+      return;
     popup_.IsOpen(true);
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
@@ -723,40 +749,45 @@ class FolderPreview {
       Abort(false);
       return;
     }
-    Fade(true);
+    motion_.Play(panel_, offset_, true, [] {});
   }
 
   void Place() {
-    const auto anchor = anchor_.get();
-    if (placing_ || !anchor || !root_ || width_ <= 24 || height_ <= 24)
+    if (placing_ || phase_ != Phase::kPreview || closing_ || querying_)
       return;
     const auto weak = Weak();
     const auto serial = serial_;
     placing_ = true;
-    const auto bounds =
-        anchor.TransformToVisual(root_.Content().as<UIElement>())
-            .TransformBounds({0, 0, static_cast<float>(anchor.ActualWidth()),
-                              static_cast<float>(anchor.ActualHeight())});
-    const double width = std::min(240.0, width_ - 24);
-    panel_.Width(width);
-    panel_.MaxHeight(height_ - 24);
-    panel_.Measure(
-        {static_cast<float>(width), static_cast<float>(height_ - 24)});
-    if (weak.expired() || serial != serial_)
-      return;
-    const double height = std::min(
-        static_cast<double>(panel_.DesiredSize().Height), height_ - 24);
-    const double left = bounds.X - 12 - 8;
-    const double right = width_ - 12 - bounds.X - bounds.Width - 8;
-    const bool place_right = left_ ? !(right < width && left > right)
-                                   : (left < width && right > left);
-    const double x =
-        place_right ? bounds.X + bounds.Width + 8 : bounds.X - 8 - width;
-    const double y = bounds.Y + bounds.Height / 2 - height / 2;
-    popup_.HorizontalOffset(std::clamp(x, 12.0, width_ - 12 - width));
-    popup_.VerticalOffset(std::clamp(y, 12.0, height_ - 12 - height));
-    if (!weak.expired() && serial == serial_)
-      placing_ = false;
+    try {
+      const auto fit = [&](double width, double height) {
+        return FitPopover(
+            left_ ? PopoverEdge::kTrailing : PopoverEdge::kLeading,
+            anchor_.get(), root_, width_, height_, width, height);
+      };
+      const auto limit = fit(240, height_);
+      if (!limit) {
+        Abort(false);
+        return;
+      }
+      panel_.Width(limit->width);
+      panel_.MaxHeight(limit->height);
+      panel_.Measure({static_cast<float>(limit->width),
+                      static_cast<float>(limit->height)});
+      if (weak.expired() || serial != serial_)
+        return;
+      const auto frame = fit(limit->width, panel_.DesiredSize().Height);
+      if (!frame) {
+        Abort(false);
+        return;
+      }
+      popup_.HorizontalOffset(frame->x);
+      popup_.VerticalOffset(frame->y);
+      if (!weak.expired() && serial == serial_)
+        placing_ = false;
+    } catch (const hresult_error&) {
+      if (!weak.expired() && serial == serial_)
+        Abort(false);
+    }
   }
 
   bool PointInside(const FrameworkElement& element, POINT point) const {
@@ -1060,7 +1091,10 @@ class FolderPreview {
     empty_.Text(query.empty() ? L"This folder is empty" : L"No matching tabs");
     empty_.Visibility(matches_.empty() ? Visibility::Visible
                                        : Visibility::Collapsed);
-    Place();
+    // Data can refresh while detached. Open validates and positions the
+    // anchor before mounting, and only live previews need repositioning.
+    if (popup_.IsOpen())
+      Place();
   }
 
   void Choose(const std::string& id) {
@@ -1181,6 +1215,7 @@ class FolderPreview {
     dialog.XamlRoot(root_);
     dialog.RequestedTheme(theme_);
     dialog.Title(box_value(L"Change Icon"));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kNormal, true);
     dialog.PrimaryButtonText(L"Save");
     dialog.CloseButtonText(L"Cancel");
     dialog.DefaultButton(ContentDialogButton::Primary);
@@ -1355,40 +1390,6 @@ class FolderPreview {
         });
   }
 
-  struct Accessibility {
-    weak_ref<UIElement> element;
-    Automation::Peers::AccessibilityView view;
-    std::optional<bool> tab_stop;
-  };
-  void HideAccessibility(const DependencyObject& element) {
-    if (const auto ui = element.try_as<UIElement>()) {
-      const auto control = ui.try_as<Control>();
-      hidden_.push_back(
-          {make_weak(ui),
-           Automation::AutomationProperties::GetAccessibilityView(ui),
-           control ? std::optional(control.IsTabStop()) : std::nullopt});
-      Automation::AutomationProperties::SetAccessibilityView(
-          ui, Automation::Peers::AccessibilityView::Raw);
-      if (control)
-        control.IsTabStop(false);
-    }
-    const int count = VisualTreeHelper::GetChildrenCount(element);
-    for (int i = 0; i < count; ++i)
-      HideAccessibility(VisualTreeHelper::GetChild(element, i));
-  }
-  void RestoreAccessibility() {
-    for (const auto& original : hidden_) {
-      if (const auto element = original.element.get()) {
-        Automation::AutomationProperties::SetAccessibilityView(element,
-                                                               original.view);
-        if (original.tab_stop)
-          if (const auto control = element.try_as<Control>())
-            control.IsTabStop(*original.tab_stop);
-      }
-    }
-    hidden_.clear();
-  }
-
   void Close(bool restore) {
     StopHover();
     if (phase_ != Phase::kPreview || closing_)
@@ -1396,15 +1397,23 @@ class FolderPreview {
     closing_ = true;
     scroll_layout_.revoke();
     pending_scroll_.reset();
-    restore_ = restore;
+    // A passive hover never acquires the right to restore focus.
+    restore_ = restore && root_ &&
+               Within(Input::FocusManager::GetFocusedElement(root_)
+                          .try_as<DependencyObject>(),
+                      panel_);
     const auto weak = Weak();
     const auto binding = Binding();
     const auto serial = serial_;
     panel_.IsHitTestVisible(false);
-    HideAccessibility(panel_);
+    motion_.HideAccessibility(panel_);
     changed_();
     if (!weak.expired() && !binding.expired() && serial == serial_)
-      Fade(false);
+      motion_.Play(panel_, offset_, false, [this, weak, binding, serial] {
+        if (!weak.expired() && !binding.expired() && serial == serial_ &&
+            closing_)
+          FinishClose();
+      });
   }
   void FinishClose() {
     if (popup_.IsOpen())
@@ -1413,7 +1422,7 @@ class FolderPreview {
       Abort(false);
   }
   void OnClosed() {
-    StopMotion();
+    motion_.Stop();
     const auto api = api_;
     const auto owner = owner_;
     const auto token = intent_ ? intent_ : session_;
@@ -1431,13 +1440,12 @@ class FolderPreview {
   }
   void Abort(bool restore, bool notify = true) {
     StopHover();
-    StopMotion();
+    motion_.Stop();
     const auto api = api_;
     const auto owner = owner_;
     const auto token = intent_ ? intent_ : session_;
     notify = notify && !querying_ && !refreshing_;
     closed_.revoke();
-    opened_.revoke();
     if (menu_) {
       const auto menu = std::exchange(menu_, nullptr);
       ++serial_;
@@ -1487,7 +1495,7 @@ class FolderPreview {
     icon_error_ = nullptr;
     rename_host_ = {};
     rename_title_ = {};
-    RestoreAccessibility();
+    motion_.RestoreAccessibility();
     panel_.IsHitTestVisible(false);
     rows_.Children().Clear();
     visuals_.clear();
@@ -1500,89 +1508,6 @@ class FolderPreview {
     changed_();
   }
 
-  void StopMotion() {
-    ++motion_serial_;
-    if (motion_) {
-      motion_.Completed(completed_);
-      motion_.Stop();
-      motion_ = nullptr;
-    }
-  }
-  void Fade(bool showing) {
-    using namespace Microsoft::UI::Xaml::Media::Animation;
-    const double opacity = panel_.Opacity();
-    const double y = offset_.Y();
-    StopMotion();
-    panel_.Opacity(showing ? 1 : 0);
-    offset_.Y(showing ? 0 : 5);
-    if (!SidebarAnimationsEnabled()) {
-      if (!showing)
-        FinishClose();
-      return;
-    }
-    motion_ = Storyboard();
-    motion_.FillBehavior(FillBehavior::Stop);
-    const auto append = [&](const DependencyObject& target,
-                            const wchar_t* property, double from, double to) {
-      if (showing) {
-        DoubleAnimationUsingKeyFrames animation;
-        DiscreteDoubleKeyFrame start;
-        start.Value(from);
-        start.KeyTime(
-            KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
-        animation.KeyFrames().Append(start);
-        SplineDoubleKeyFrame end;
-        end.Value(to);
-        end.KeyTime(
-            KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(160)));
-        KeySpline curve;
-        curve.ControlPoint1({0.22, 1});
-        curve.ControlPoint2({0.36, 1});
-        end.KeySpline(curve);
-        animation.KeyFrames().Append(end);
-        Storyboard::SetTarget(animation, target);
-        Storyboard::SetTargetProperty(animation, property);
-        motion_.Children().Append(animation);
-      } else {
-        DoubleAnimation animation;
-        animation.From(
-            box_value(from).as<Windows::Foundation::IReference<double>>());
-        animation.To(
-            box_value(to).as<Windows::Foundation::IReference<double>>());
-        animation.Duration(
-            {std::chrono::milliseconds(120), DurationType::TimeSpan});
-        CubicEase ease;
-        ease.EasingMode(EasingMode::EaseOut);
-        animation.EasingFunction(ease);
-        Storyboard::SetTarget(animation, target);
-        Storyboard::SetTargetProperty(animation, property);
-        motion_.Children().Append(animation);
-      }
-    };
-    append(panel_, L"Opacity", opacity, showing ? 1 : 0);
-    append(offset_, L"Y", y, showing ? 0 : 5);
-    const auto weak = Weak();
-    const auto binding = Binding();
-    const auto serial = serial_;
-    const auto motion = motion_serial_;
-    completed_ = motion_.Completed(
-        [this, weak, binding, serial, motion, showing](auto&&, auto&&) {
-          if (weak.expired() || binding.expired() || serial != serial_ ||
-              motion != motion_serial_)
-            return;
-          StopMotion();
-          if (!showing)
-            FinishClose();
-        });
-    try {
-      motion_.Begin();
-    } catch (const hresult_error&) {
-      StopMotion();
-      if (!showing)
-        FinishClose();
-    }
-  }
-
   const SidebarStyle& style_;
   Lookup source_;
   Status status_;
@@ -1593,7 +1518,7 @@ class FolderPreview {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0), binding_;
   Phase phase_ = Phase::kIdle;
   uint64_t serial_ = 0, session_ = 0, intent_ = 0, header_ticket_ = 0;
-  uint64_t visual_generation_ = 0, hover_serial_ = 0, motion_serial_ = 0;
+  uint64_t visual_generation_ = 0, hover_serial_ = 0;
   std::string folder_;
   weak_ref<Button> anchor_;
   FrameworkElement::Unloaded_revoker source_unloaded_;
@@ -1603,7 +1528,6 @@ class FolderPreview {
   std::vector<std::string> matches_;
   SidebarIcons icons_;
   Controls::Primitives::Popup popup_;
-  Controls::Primitives::Popup::Opened_revoker opened_;
   Controls::Primitives::Popup::Closed_revoker closed_;
   Border panel_;
   SolidColorBrush outline_{nullptr};
@@ -1623,11 +1547,9 @@ class FolderPreview {
   weak_ref<Grid> rename_host_;
   weak_ref<TextBlock> rename_title_;
   ContentDialog dialog_{nullptr};
-  std::vector<Accessibility> hidden_;
+  PopoverMotion motion_;
   Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
   Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker timer_tick_;
-  Microsoft::UI::Xaml::Media::Animation::Storyboard motion_{nullptr};
-  event_token completed_{};
   Windows::UI::Color surface_color_{};
   ElementTheme theme_ = ElementTheme::Default;
   double width_ = 0, height_ = 0;

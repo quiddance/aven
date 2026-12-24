@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_GLANCE_WINDOW_H_
 #define AVEN_WINDOWS_WINUI_GLANCE_WINDOW_H_
 
+#include "AvenPrompt.h"
 #include "../../desktop/chromium/prepared_close.h"
 
 #include <algorithm>
@@ -190,6 +191,7 @@ class GlanceWindow : public std::enable_shared_from_this<GlanceWindow> {
     ContentDialog dialog;
     dialog.XamlRoot(root_.XamlRoot());
     dialog.Title(box_value(L"This page may have unsaved changes."));
+    winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
     dialog.PrimaryButtonText(reload ? L"Reload" : L"Leave Page");
     dialog.CloseButtonText(L"Stay on Page");
     dialog.DefaultButton(ContentDialogButton::Close);
@@ -914,6 +916,7 @@ class PinnedGlanceWindow
       ContentDialog dialog;
       dialog.XamlRoot(root_.XamlRoot());
       dialog.Title(box_value(L"This page may have unsaved changes."));
+      winui::AvenPrompt::Decorate(dialog, PromptKind::kDestructive);
       dialog.PrimaryButtonText(reload ? L"Reload" : L"Leave Page");
       dialog.CloseButtonText(L"Stay on Page");
       dialog.DefaultButton(ContentDialogButton::Close);

@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_WEB_PROMPT_H_
 #define AVEN_WINDOWS_WINUI_WEB_PROMPT_H_
 
+#include "AvenPrompt.h"
 #include "SidebarStyle.h"
 #include "../chromium/web_prompt_bridge.h"
 
@@ -15,6 +16,7 @@ struct WebPromptCard {
     const bool login = request.kind == WebPromptKind::kServer ||
                        request.kind == WebPromptKind::kProxy;
     const bool external = request.kind == WebPromptKind::kExternal;
+    const bool editor = login || request.kind == WebPromptKind::kText;
     const auto title = request.kind == WebPromptKind::kProxy
                            ? L"Sign in to this proxy"
                        : login    ? L"Sign in to this server"
@@ -40,7 +42,7 @@ struct WebPromptCard {
       }
       content.Children().Append(message);
     }
-    if (login || request.kind == WebPromptKind::kText) {
+    if (editor) {
       input = TextBox();
       const auto label = login ? L"Username" : L"Response";
       if (login) {
@@ -96,6 +98,9 @@ struct WebPromptCard {
       dialog.CloseButtonText(L"Cancel");
     dialog.DefaultButton(external ? ContentDialogButton::Close
                                   : ContentDialogButton::Primary);
+    AvenPrompt::Decorate(
+        dialog, external ? PromptKind::kPermission : PromptKind::kNormal,
+        editor);
   }
 };
 

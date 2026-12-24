@@ -193,7 +193,12 @@ int main(){
         overlay = (ui / "AvenPromptUi.h").read_text()
         methods = "\n".join(
             body(view, marker)
-            for marker in ("bool BrowsingSurfaceAvailable(", "bool CanUsePageHistory(", "bool CanPresentRegularPages()")
+            for marker in (
+                "bool BrowsingSurfaceAvailable(",
+                "bool CanUsePageHistory(",
+                "bool CanPresentRegularPages()",
+                "bool CanSwipeSpace()",
+            )
         )
         code = r"""
 #include <cassert>
@@ -217,11 +222,15 @@ struct Popup{UIElement child;auto Child()const{return child;}};
 std::vector<Popup> popups;
 namespace Media {struct VisualTreeHelper{static auto GetOpenPopupsForXamlRoot(int){return popups;}};}
 struct ToolTip{};
+enum class Visibility{Visible,Collapsed};
+int GetForegroundWindow(){return 1;}
+bool IsWindowEnabled(HWND){return true;}
+bool GetCapture(){return false;}
 struct Peer{
  int XamlRoot()const{return 2;}
  bool OwnsPopup(UIElement)const{return false;}
  bool OwnsReader(UIElement)const{return false;}
- bool FolderOwnsPopup(UIElement)const{return false;}
+ bool FolderOwnsPopup(UIElement child)const{return child.id==5;}
  bool OwnsMediaPreviewPopup(UIElement)const{return false;}
  bool covers_page()const{return false;}
  bool presented()const{return false;}
@@ -230,11 +239,21 @@ struct Peer{
  bool blocks_page()const{return false;}
  bool composing()const{return false;}
  bool FolderEditing()const{return false;}
+ bool click=false,swipe=false;
+ bool FolderYieldsToClick()const{return click;}
+ bool FolderHoverCanYield()const{return swipe;}
+ bool DragActive()const{return false;}
+ bool sidebar_visible()const{return true;}
+ bool sidebar_revealed()const{return false;}
+ Peer LockedSpaceRoot()const{return {};}
+ auto Visibility()const{return ::Visibility::Collapsed;}
  bool InlineTabRenameActive()const{return false;}
 };
 struct View{
  int native_=1;
  Peer root_,command_bar_,spaces_,recent_tabs_,library_,page_actions_,toast_,split_board_,split_resize_,find_bar_;
+ Peer store_,space_editor_;
+ bool pinned_sidebar_pointer_=true,sidebar_motion_=false,resizing_=false,application_quit_key_=false;
  bool find_open_=false,has_page_=true;
  bool HasCompetingCommandSurface(bool)const{return false;}
  decltype(&OwnsLocalFormPopup) owns_form_popup_=&OwnsLocalFormPopup;
@@ -256,6 +275,15 @@ int main(){
  session.cancelled=true;assert(!view.CanPresentRegularPages());
  active_prompts.clear();assert(!view.CanPresentRegularPages());
  popups.clear();assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ assert(view.CanSwipeSpace());
+ popups.push_back({{5}});
+ assert(!view.CanUsePageHistory(true));
+ view.spaces_.click=true;
+ assert(view.CanUsePageHistory(true)&&!view.CanUsePageHistory()&&!view.CanSwipeSpace());
+ view.spaces_.swipe=true;
+ assert(view.CanSwipeSpace()&&!view.CanUsePageHistory());
+ popups.push_back({{4}});
+ assert(!view.CanUsePageHistory(true)&&!view.CanSwipeSpace());
 }
 """
         with tempfile.TemporaryDirectory(prefix="aven-form-layout-") as directory:

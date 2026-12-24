@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_SPACE_VPN_SETTINGS_H_
 #define AVEN_WINDOWS_SPACE_VPN_SETTINGS_H_
 
+#include "AvenPrompt.h"
 #include "IntegrationView.h"
 
 namespace aven::winui::integrations {
@@ -324,6 +325,7 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     title.Children().Append(SettingsText(
         editing ? L"Edit VPN connection" : L"New VPN connection", 20, true));
     dialog_.Title(title);
+    winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
     dialog_.PrimaryButtonText(L"Save");
     if (editing) {
       dialog_.SecondaryButtonText(L"Remove");
@@ -428,6 +430,7 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
     request_ = Scoped(data_, L"vpnRemove", item);
     form_ = Form();
     dialog_.Title(box_value(L"Remove VPN connection?"));
+    winui::AvenPrompt::Decorate(dialog_, PromptKind::kDestructive);
     dialog_.PrimaryButtonText(L"Remove");
     dialog_.IsPrimaryButtonEnabled(true);
     dialog_.SecondaryButtonText(L"");

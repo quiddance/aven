@@ -9,6 +9,215 @@ ROOT = Path(__file__).resolve().parents[1] / "WinUI"
 
 
 class PopoverMotionTests(unittest.TestCase):
+    def test_web_prompt_decoration_preserves_native_choices(self):
+        source = (ROOT / "WebPrompt.h").read_text()
+        kinds = (ROOT.parents[1] / "desktop/chromium/web_prompt_kind.h").read_text()
+        roles = source[source.index("    const bool login") : source.index("    const auto title")]
+        choices = source[source.index("    dialog.PrimaryButtonText") : source.index("\n  }\n};")]
+        fixture = r"""
+#include <cassert>
+#include <string>
+KINDS
+using aven::WebPromptKind;
+enum class PromptKind { kNormal, kPermission };
+enum class ContentDialogButton { None, Close, Primary };
+struct Dialog {
+  std::wstring primary, close;
+  ContentDialogButton initial = ContentDialogButton::None;
+  PromptKind kind = PromptKind::kNormal;
+  bool editor = false, decorated = false;
+  void PrimaryButtonText(const wchar_t* label) { primary = label; }
+  void CloseButtonText(const wchar_t* label) { close = label; }
+  void DefaultButton(ContentDialogButton value) { initial = value; }
+};
+struct AvenPrompt {
+  static void Decorate(Dialog& dialog, PromptKind kind, bool editor) {
+    dialog.decorated = true;
+    dialog.kind = kind;
+    dialog.editor = editor;
+  }
+};
+struct Request { WebPromptKind kind; };
+Dialog Present(Request request) {
+  Dialog dialog;
+  ROLES
+  CHOICES
+  return dialog;
+}
+int main() {
+  using enum WebPromptKind;
+  for (auto kind : {kAlert, kConfirm, kText, kServer, kProxy, kExternal}) {
+    const auto dialog = Present({kind});
+    assert(dialog.decorated);
+    assert(dialog.editor == (kind == kText || kind == kServer || kind == kProxy));
+    assert((dialog.kind == PromptKind::kPermission) == (kind == kExternal));
+    assert(dialog.initial == (kind == kExternal ? ContentDialogButton::Close : ContentDialogButton::Primary));
+    assert(dialog.close == (kind == kAlert ? L"" : L"Cancel"));
+    assert(dialog.primary == (kind == kExternal ? L"Open App" :
+        kind == kServer || kind == kProxy ? L"Sign In" : L"OK"));
+  }
+}
+"""
+        fixture = fixture.replace("KINDS", kinds).replace("ROLES", roles).replace("CHOICES", choices)
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_matched_outside_release_and_capture_loss(self):
+        source = (ROOT / "CommandScrim.h").read_text()
+        body = source[source.index("  static int MouseButton") : source.index("  int top_inset_")]
+        close = source[source.index("  void CloseAfterInput") : source.index("  // A release-only")]
+        fields = source[source.index("  HWND window_") : source.index("\n};")]
+        fixture = r"""
+#include <cassert>
+#include <cstdint>
+#include <utility>
+using HWND = void*;
+using UINT = unsigned int;
+using UINT32 = uint32_t;
+using LRESULT = intptr_t;
+using LPARAM = intptr_t;
+using WPARAM = uintptr_t;
+using LONG_PTR = intptr_t;
+#define CALLBACK
+#define GET_XBUTTON_WPARAM(w) (w)
+#define GET_POINTERID_WPARAM(w) (w)
+struct CREATESTRUCTW { void* lpCreateParams; };
+enum { WM_NCCREATE, WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_MOUSEMOVE,
+       WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MBUTTONDOWN,
+       WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WM_CAPTURECHANGED,
+       WM_POINTERDOWN, WM_POINTERUP, WM_POINTERCAPTURECHANGED, WM_NCDESTROY, WM_TIMER,
+       GWLP_USERDATA, MA_NOACTIVATE, PA_NOACTIVATE, XBUTTON1, XBUTTON2,
+       VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+LONG_PTR userdata;
+HWND captured;
+int held = -1;
+int timers = 0;
+int SetTimer(HWND, int id, int, void*) { ++timers; return id; }
+void SetWindowLongPtrW(HWND, int, LONG_PTR value) { userdata = value; }
+LONG_PTR GetWindowLongPtrW(HWND, int) { return userdata; }
+int DefWindowProcW(HWND, UINT, WPARAM, LPARAM) { return -1; }
+void DestroyWindow(HWND) { userdata = 0; }
+int GetAsyncKeyState(int key) { return held == key ? 0x8000 : 0; }
+void SetCapture(HWND window) { captured = window; }
+HWND GetCapture() { return captured; }
+void ReleaseCapture() { captured = nullptr; }
+struct CommandScrim {
+  FIELDS
+  CLOSE
+  ACTUAL
+  int calls = 0, completions = 0, cancellations = 0;
+  bool immediate = false;
+  void* context_ = this;
+  void dismiss_(void*) {
+    ++calls;
+    if (immediate || !finish_input_)
+      CloseAfterInput();
+  }
+  CommandScrim() {
+    window_ = this;
+    userdata = reinterpret_cast<LONG_PTR>(this);
+    finish_input_ = [](void* context, bool released) {
+      auto self = static_cast<CommandScrim*>(context);
+      if (released) {
+        assert(!captured && !self->input_pending());
+        ++self->completions;
+      } else {
+        ++self->cancellations;
+      }
+      self->CloseAfterInput();
+    };
+  }
+  void send(int message, int value = 0) {
+    assert(window_);
+    assert(Procedure(window_, message, value, 0) == 0 || message == WM_MOUSEMOVE);
+  }
+};
+int main() {
+  CommandScrim pop;
+  pop.send(WM_RBUTTONDOWN);
+  assert(pop.calls == 1 && pop.input_pending() && captured == &pop);
+  pop.send(WM_LBUTTONUP);
+  pop.send(WM_RBUTTONUP);
+  assert(!pop.window_ && !captured && pop.calls == 1 && pop.completions == 1);
+  CommandScrim touch;
+  touch.send(WM_POINTERDOWN, 10);
+  assert(touch.calls == 1 && touch.input_pending());
+  touch.send(WM_POINTERUP, 11);
+  touch.send(WM_POINTERUP, 10);
+  assert(!touch.window_ && touch.calls == 1 && touch.completions == 1);
+  CommandScrim cancelled;
+  cancelled.send(WM_POINTERDOWN, 8);
+  cancelled.send(WM_POINTERCAPTURECHANGED, 9);
+  cancelled.send(WM_POINTERCAPTURECHANGED, 8);
+  assert(!cancelled.window_ && cancelled.cancellations == 1 && !cancelled.completions);
+  CommandScrim retired;
+  retired.send(WM_LBUTTONDOWN);
+  retired.CloseAfterInput();
+  retired.send(WM_LBUTTONUP);
+  assert(!retired.window_ && !retired.completions && !retired.cancellations);
+  CommandScrim immediate;
+  immediate.immediate = true;
+  immediate.send(WM_MBUTTONDOWN);
+  assert(immediate.close_pending_);
+  immediate.send(WM_MBUTTONUP);
+  assert(!immediate.window_ && immediate.calls == 1 && !immediate.completions);
+  CommandScrim lost;
+  lost.send(WM_XBUTTONDOWN, XBUTTON2);
+  held = VK_XBUTTON2;
+  ReleaseCapture();
+  lost.send(WM_CAPTURECHANGED);
+  lost.send(WM_MOUSEMOVE);
+  assert(timers == 1 && lost.window_);
+  held = -1;
+  lost.send(WM_TIMER, 1);
+  assert(!lost.window_ && lost.calls == 1 && lost.cancellations == 1 && !lost.completions);
+  CommandScrim delayed;
+  delayed.finish_input_ = nullptr;
+  delayed.send(WM_LBUTTONDOWN);
+  assert(!delayed.calls);
+  delayed.send(WM_LBUTTONUP);
+  assert(!delayed.window_ && delayed.calls == 1);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, fixture.replace("FIELDS", fields).replace("CLOSE", close).replace("ACTUAL", body)
+        )
+
+    def test_reduced_motion_starts_with_fade_only(self):
+        source = (ROOT / "PopoverMotion.h").read_text()
+        prepare = source[source.index("  void Prepare(") : source.index("  void Stop(")]
+        fixture = r"""
+#include <cassert>
+struct UIElement {
+  mutable double alpha = 0;
+  mutable bool hit = false;
+  void IsHitTestVisible(bool value) const { hit = value; }
+  void Opacity(double value) const { alpha = value; }
+};
+struct TranslateTransform {
+  mutable double offset = 10;
+  void Y(double value) const { offset = value; }
+};
+struct Motion {
+  bool animate = true;
+  bool SidebarAnimationsEnabled() { return animate; }
+  void Stop() {}
+  void RestoreAccessibility() {}
+  static constexpr double kOffset = 5;
+  ACTUAL
+};
+int main() {
+  UIElement panel;
+  TranslateTransform transform;
+  Motion motion;
+  motion.Prepare(panel, transform);
+  assert(panel.hit && panel.alpha == 0.4 && transform.offset == 5);
+  motion.animate = false;
+  motion.Prepare(panel, transform);
+  assert(panel.hit && panel.alpha == 0.4 && transform.offset == 0);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("ACTUAL", prepare))
+
     def test_page_actions_dismissal(self):
         source = (ROOT / "PageActions.h").read_text()
         close = source[source.index("  void Escape() {") : source.index("  void Reposition()")]
@@ -31,6 +240,8 @@ struct Anchor {
 };
 struct Panel {
   bool hit = true;
+  double opacity = 1;
+  void Opacity(double value) { opacity = value; }
   void IsHitTestVisible(bool value) { hit = value; }
 };
 struct Popup {
@@ -42,8 +253,9 @@ struct Popup {
   void operator=(std::nullptr_t) { visible = false; }
 };
 struct Scrim {
-  bool visible = true;
-  void Close() { visible = false; }
+  bool visible = true, held = false;
+  bool input_pending() const { return held; }
+  void CloseAfterInput() { visible = false; }
 };
 struct Motion {
   bool hidden = false;
@@ -57,21 +269,22 @@ struct Motion {
   }
 };
 struct Owner {
-  bool retiring_ = false, foreground_check_pending_ = false;
+  bool retiring_ = false, faded_ = false, foreground_check_pending_ = false;
   bool notify_closed_ = true;
-  int owner_ = 10, foreground = 30, retired = 0;
+  int owner_ = 10, foreground = 30, retired = 0, dismissed = 0;
   Anchor anchor_;
   int GetForegroundWindow() const { return foreground; }
   int GetWindow(int window, int) { return window == 20 ? owner_ : 0; }
   int offset_ = 0, password_token_ = 0, permission_token_ = 0;
-  bool animations = true;
+  bool editing = false;
+  bool composing() const { return editing; }
   bool focused = false;
   void FocusPanel() { focused = true; }
   bool detail = false;
   void FinishSlide() {}
   void ClearTools() { detail = false; }
   bool BackFromTools() { return std::exchange(detail, false); }
-  bool SidebarAnimationsEnabled() { return animations; }
+
   std::shared_ptr<int> open_ = std::make_shared<int>(0);
   Popup popup_;
   Scrim scrim_;
@@ -85,6 +298,8 @@ struct Owner {
       return;
     }
     assert(action == PageAction::kDismiss);
+    assert(!owner->scrim_.held);
+    ++owner->dismissed;
     owner->Close();
   };
   ACTUAL
@@ -113,6 +328,38 @@ int main() {
   dismiss();
   outside.Closed();
   assert(!outside.detail);
+  for (bool held : {false, true}) {
+    Owner press;
+    press.scrim_.held = true;
+    press.Dismiss();
+    auto fade = press.motion_.pending;
+    if (held)
+      fade();
+    assert(!press.dismissed && press.retiring_ && !press.panel_.hit);
+    press.scrim_.held = false;
+    press.FinishOutsideInput(true);
+    if (!held) {
+      assert(!press.dismissed && press.retiring_);
+      fade();
+    }
+    press.Closed();
+    assert(press.dismissed == 1 && !press.retired);
+  }
+  for (bool capture_lost : {false, true}) {
+    Owner stale;
+    stale.scrim_.held = true;
+    stale.Dismiss();
+    auto fade = stale.motion_.pending;
+    fade();
+    if (capture_lost)
+      stale.FinishOutsideInput(false);
+    else
+      stale.Retire();
+    stale.scrim_.held = false;
+    stale.FinishOutsideInput(true);
+    stale.Closed();
+    assert(stale.retired == 1 && !stale.dismissed);
+  }
   Owner invalidated;
   invalidated.Dismiss();
   invalidated.Close();
@@ -145,10 +392,18 @@ int main() {
   pending.permission_token_ = 5;
   pending.Retire();
   assert(pending.retired == 1 && pending.permission_token_ == 5);
-  Owner reduced;
-  reduced.animations = false;
-  reduced.Dismiss();
-  reduced.Closed();
+  Owner composing;
+  composing.detail = composing.editing = true;
+  composing.Escape();
+  assert(composing.detail && !composing.retiring_);
+  composing.editing = false;
+  composing.Escape();
+  assert(!composing.detail && !composing.retiring_);
+  composing.Escape();
+  assert(composing.retiring_);
+  auto fade = composing.motion_.pending;
+  fade();
+  composing.Closed();
   Owner again;
   again.Dismiss();
   auto stale = again.motion_.pending;
@@ -162,8 +417,28 @@ int main() {
   permission.permission_token_ = 1;
   password.password_token_ = 1;
   for (auto* prompt : {&permission, &password}) {
+    prompt->scrim_.held = true;
     prompt->Dismiss();
+    assert(prompt->retiring_ && prompt->dismissed == 0);
+    assert(!prompt->panel_.hit && !prompt->panel_.opacity && prompt->motion_.hidden);
+    prompt->scrim_.held = false;
+    prompt->FinishOutsideInput(true);
     prompt->Closed();
+    assert(prompt->dismissed == 1);
+    Owner cancelled;
+    cancelled.permission_token_ = prompt->permission_token_;
+    cancelled.password_token_ = prompt->password_token_;
+    cancelled.scrim_.held = true;
+    cancelled.Dismiss();
+    cancelled.FinishOutsideInput(false);
+    cancelled.Closed();
+    assert(!cancelled.dismissed);
+    Owner escape;
+    escape.permission_token_ = prompt->permission_token_;
+    escape.password_token_ = prompt->password_token_;
+    escape.Escape();
+    escape.Closed();
+    assert(escape.dismissed == 1);
   }
 }
 """
@@ -217,7 +492,8 @@ struct Panel {
   struct Model { std::wstring css, status; } model_;
   void Visible(int id, bool on) { visible[id]=on; }
   void Fail(const wchar_t*) {}
-  void Place() {}
+  bool Place() { return true; }
+  void Retire() { assert(false); }
   void FinishSlide() { outgoing_=0; }
   bool SidebarAnimationsEnabled() { return motion; }
   void SlideSections(int from, int to, double x, double dx, double height) {

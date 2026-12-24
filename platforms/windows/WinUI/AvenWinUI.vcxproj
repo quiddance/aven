@@ -62,6 +62,7 @@
     <ClInclude Include="PageActions.h" />
     <ClInclude Include="PageTools.h" />
     <ClInclude Include="PopoverMotion.h" />
+    <ClInclude Include="PopoverPolicy.h" />
     <ClInclude Include="ReaderView.h" />
     <ClInclude Include="WebPrompt.h" />
     <ClInclude Include="BrowserBackground.h" />

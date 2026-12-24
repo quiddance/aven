@@ -102,6 +102,8 @@ struct AvenPrompt {
     // WinUI styles the keyboard default separately. Apply the role colors
     // once the button template exists, before the first frame. Opened
     // fires after the entrance animation and would flash the system accent.
+    if (sheet.IsLoaded())
+      return;
     sheet.Loaded([](const Windows::Foundation::IInspectable& sender, auto&&) {
       const auto dialog = sender.as<ContentDialog>();
       const auto selected = dialog.DefaultButton();
@@ -213,6 +215,23 @@ struct AvenPrompt {
         }
       });
     });
+  }
+
+  // Existing native dialogs own their choice and lifetime. If decorative
+  // resources are unavailable, keep the native dialog and its safe default.
+  static void Decorate(ContentDialog const& sheet,
+                       PromptKind kind = PromptKind::kNormal,
+                       bool editor = false) {
+    try {
+      // A confirmation inside a live editor keeps its native title and
+      // dimensions so that returning to the editor restores the same layout.
+      if (!editor && sheet.IsLoaded())
+        Actions(sheet, kind);
+      else
+        Apply(sheet, kind, editor);
+    } catch (const hresult_error&) {
+      // The dialog still has its original title and actions.
+    }
   }
 
   static void Apply(ContentDialog const& sheet,

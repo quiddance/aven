@@ -224,7 +224,10 @@ class LibraryView {
   }
 
   Grid Root() const { return root_; }
-  bool composing() const { return open() && composing_; }
+  bool composing() const {
+    return open() && (composing_ || (section_ == LibrarySection::kSpaces &&
+                                     spaces_manager_.EditorComposing()));
+  }
 
   bool open() const { return open_; }
   LibrarySection section() const { return section_; }

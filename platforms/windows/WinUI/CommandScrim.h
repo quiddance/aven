@@ -20,14 +20,19 @@ inline constexpr int kCaptionHeight = 32;
 // WinUI panel. A window-sized XAML popup can obscure Chromium after resizing.
 class CommandScrim {
  public:
+  // Two-phase clients start dismissal on press and receive completion after
+  // capture is released, or cancellation if the gesture loses ownership.
+  // Other clients keep the original single callback on release.
   CommandScrim(HWND owner,
                void* context,
                void (*dismiss)(void*),
-               double opacity = appearance::kCommandBarScrimOpacity)
+               double opacity = appearance::kCommandBarScrimOpacity,
+               void (*finish_input)(void*, bool released) = nullptr)
       : owner_(owner),
         context_(context),
         dismiss_(dismiss),
-        opacity_(opacity) {}
+        opacity_(opacity),
+        finish_input_(finish_input) {}
   ~CommandScrim() { Destroy(); }
 
   bool Open(bool dim = true, double opacity = 1) {
@@ -75,11 +80,16 @@ class CommandScrim {
   void CloseAfterInput() {
     RetireLostMousePress();
     // Keep the target alive until the release from its press is consumed.
-    if (window_ && (mouse_press_ != MousePress::kIdle || pointer_)) {
+    if (input_pending()) {
       close_pending_ = true;
+      WatchLostCapture();
       return;
     }
     Destroy();
+  }
+
+  bool input_pending() const {
+    return window_ && (mouse_press_ != MousePress::kIdle || pointer_);
   }
 
   // A release-only HWND must not suppress a caller's active fallback surface.
@@ -134,12 +144,37 @@ class CommandScrim {
     return std::max<BYTE>(1, Byte(opacity_ * std::clamp(opacity, 0.0, 1.0)));
   }
 
+  static int MouseButton(UINT message, WPARAM wparam) {
+    switch (message) {
+      case WM_RBUTTONDOWN:
+      case WM_RBUTTONUP:
+        return VK_RBUTTON;
+      case WM_MBUTTONDOWN:
+      case WM_MBUTTONUP:
+        return VK_MBUTTON;
+      case WM_XBUTTONDOWN:
+      case WM_XBUTTONUP:
+        return GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? VK_XBUTTON1
+                                                      : VK_XBUTTON2;
+      default:
+        return VK_LBUTTON;
+    }
+  }
+
   void RetireLostMousePress() {
     // Capture loss is not release. A later normal event can retire the press.
     if (mouse_press_ == MousePress::kCaptureLost &&
-        !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+        !(GetAsyncKeyState(mouse_button_) & 0x8000)) {
       mouse_press_ = MousePress::kIdle;
     }
+  }
+
+  // Another HWND can consume the eventual up event. Retire the invisible
+  // shield after release even if the next input comes from a touch screen.
+  void WatchLostCapture() {
+    if (close_pending_ && mouse_press_ == MousePress::kCaptureLost &&
+        !SetTimer(window_, 1, 50, nullptr))
+      Destroy();
   }
 
   void Destroy() {
@@ -168,6 +203,10 @@ class CommandScrim {
         return MA_NOACTIVATE;
       case WM_POINTERACTIVATE:
         return PA_NOACTIVATE;
+      case WM_TIMER:
+        if (wparam != 1)
+          break;
+        [[fallthrough]];
       case WM_MOUSEMOVE:
         self->RetireLostMousePress();
         if (self->close_pending_ && self->mouse_press_ == MousePress::kIdle &&
@@ -177,37 +216,84 @@ class CommandScrim {
         }
         break;
       case WM_LBUTTONDOWN:
+      case WM_RBUTTONDOWN:
+      case WM_MBUTTONDOWN:
+      case WM_XBUTTONDOWN: {
+        if (!self->finish_input_ && message != WM_LBUTTONDOWN)
+          break;
+        self->RetireLostMousePress();
+        if (self->mouse_press_ != MousePress::kIdle || self->pointer_ ||
+            self->close_pending_)
+          return 0;
+        self->mouse_button_ = MouseButton(message, wparam);
         self->mouse_press_ = MousePress::kPressed;
         SetCapture(window);
+        // Retire the popover now. CloseAfterInput keeps this transparent
+        // target around until the matching button has come back up.
+        if (GetWindowLongPtrW(window, GWLP_USERDATA) !=
+            reinterpret_cast<LONG_PTR>(self))
+          return 0;
+        if (self->close_pending_ || self->mouse_press_ != MousePress::kPressed)
+          return 0;
+        if (GetCapture() != window) {
+          self->mouse_press_ = MousePress::kCaptureLost;
+          if (self->finish_input_)
+            self->finish_input_(self->context_, false);
+        } else if (self->finish_input_) {
+          self->dismiss_(self->context_);
+        }
         return 0;
-      case WM_LBUTTONUP: {
-        const bool dismiss =
+      }
+      case WM_LBUTTONUP:
+      case WM_RBUTTONUP:
+      case WM_MBUTTONUP:
+      case WM_XBUTTONUP: {
+        if (!self->finish_input_ && message != WM_LBUTTONUP)
+          break;
+        if (self->mouse_button_ != MouseButton(message, wparam))
+          return 0;
+        const bool pressed =
             std::exchange(self->mouse_press_, MousePress::kIdle) ==
             MousePress::kPressed;
-        const bool closing = self->close_pending_;
         if (GetCapture() == window)
           ReleaseCapture();
-        if (closing) {
+        if (GetWindowLongPtrW(window, GWLP_USERDATA) !=
+            reinterpret_cast<LONG_PTR>(self))
+          return 0;
+        if (self->close_pending_) {
           if (!self->pointer_)
             self->Destroy();
-          return 0;
+        } else if (pressed) {
+          if (self->finish_input_)
+            self->finish_input_(self->context_, true);
+          else
+            self->dismiss_(self->context_);
         }
-        if (dismiss)
-          self->dismiss_(self->context_);
         return 0;
       }
       case WM_CAPTURECHANGED:
-        if (self->mouse_press_ != MousePress::kIdle)
+        if (self->mouse_press_ == MousePress::kPressed) {
           self->mouse_press_ = MousePress::kCaptureLost;
+          if (self->finish_input_ && !self->close_pending_) {
+            self->finish_input_(self->context_, false);
+            return 0;
+          }
+        }
         self->RetireLostMousePress();
         if (self->close_pending_ && self->mouse_press_ == MousePress::kIdle &&
             !self->pointer_) {
           self->Destroy();
+        } else {
+          self->WatchLostCapture();
         }
         return 0;
       case WM_POINTERDOWN:
-        if (!self->pointer_)
+        if (!self->pointer_ && !self->close_pending_ &&
+            self->mouse_press_ == MousePress::kIdle) {
           self->pointer_ = GET_POINTERID_WPARAM(wparam);
+          if (self->finish_input_)
+            self->dismiss_(self->context_);
+        }
         return 0;
       case WM_POINTERUP:
         if (self->pointer_ == GET_POINTERID_WPARAM(wparam)) {
@@ -216,14 +302,21 @@ class CommandScrim {
             self->RetireLostMousePress();
             if (self->mouse_press_ == MousePress::kIdle)
               self->Destroy();
+          } else if (self->finish_input_) {
+            self->finish_input_(self->context_, true);
           } else {
             self->dismiss_(self->context_);
           }
         }
         return 0;
       case WM_POINTERCAPTURECHANGED:
-        if (self->pointer_ == GET_POINTERID_WPARAM(wparam))
+        if (self->pointer_ && self->pointer_ == GET_POINTERID_WPARAM(wparam)) {
           self->pointer_ = 0;
+          if (self->finish_input_ && !self->close_pending_) {
+            self->finish_input_(self->context_, false);
+            return 0;
+          }
+        }
         if (self->close_pending_ && self->mouse_press_ == MousePress::kIdle &&
             !self->pointer_) {
           self->Destroy();
@@ -248,6 +341,8 @@ class CommandScrim {
   UINT32 pointer_ = 0;
   enum class MousePress { kIdle, kPressed, kCaptureLost };
   MousePress mouse_press_ = MousePress::kIdle;
+  void (*finish_input_)(void*, bool released) = nullptr;
+  int mouse_button_ = VK_LBUTTON;
   bool close_pending_ = false;
 };
 
