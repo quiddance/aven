@@ -500,11 +500,15 @@ class Fixture(BaseHTTPRequestHandler):
                 "requestAnimationFrame(sample)}requestAnimationFrame(sample);"
                 "</script><p>Quick View style fixture</p>"
             )
+        elif self.path == "/quick-view-child":
+            body = "<title>quick-view-child</title><p>Opened in the preview</p>"
         elif self.path.startswith("/quick-view-page"):
             body = (
                 '<title>quick-view-ready</title><input autofocus value="retained state"><script>'
                 'if(location.search){addEventListener("keydown",e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();document.title="quick-view-captured"}},true)}'
                 "</script><h1>Quick View fixture</h1>"
+                '<a style="position:absolute;top:150px;left:20px;width:220px;height:28px" '
+                'href="/quick-view-child" target="_blank">Continue in preview</a>'
             )
         elif self.path == "/viewport-size":
             body = (
@@ -920,6 +924,7 @@ def main(
                     "quick-view-captured-escape",
                     "quick-view-maximize",
                     "quick-view-layout",
+                    "quick-view-new-tab-link",
                     "web-context-menu",
                     "tab-incidental-audio-excluded",
                     "tab-incidental-pip-excluded",
