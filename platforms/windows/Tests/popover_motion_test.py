@@ -709,7 +709,9 @@ int main() {
             native.index("  bool PrepareReaderForPageAction(") : native.index("  void RunPinnedPageAction(")
         ]
         regular = native[
-            native.index("  void RunPinnedPageAction(") : native.index("    if (action == PageAction::kExitReader)")
+            native.index("  void RunPinnedPageAction(") : native.index(
+                "    if (action == PageAction::kExitReader)", native.index("  void RunPinnedPageAction(")
+            )
         ]
         private = native[native.index("  void RunPrivatePageAction(") :]
         private = private[: private.index("    const auto weak")]
@@ -739,6 +741,11 @@ struct Owner {
   }
   struct Reader { int source = 1; bool showing = true; };
   std::shared_ptr<Reader> reader_ = std::make_shared<Reader>();
+  std::shared_ptr<Reader> private_reader_ = std::make_shared<Reader>(Reader{2});
+  auto& ReaderSlot(bool priv) { return priv ? private_reader_ : reader_; }
+  struct Key { int window = 20; bool operator==(const Key&) const = default; } private_key_;
+  bool private_page_actions_bound_ = true;
+  std::shared_ptr<int> private_tab_context_ = std::make_shared<int>(1);
   struct Live {
     bool alive = true;
     struct Weak {
@@ -754,11 +761,26 @@ struct Owner {
       weak_factory_.alive = false;
     return interrupt != 9;
   }
+  bool can_act(int host, int* context) {
+    assert(host == private_key_.window && context == private_tab_context_.get());
+    return interrupt != 9;
+  }
   int PresentationContext() { return 1; }
-  std::optional<int> CurrentPinnedPanelTarget() const { return current; }
-  bool MatchesReader(int target) const { return reader_ && reader_->source == target; }
+  std::optional<int> ReaderTarget(bool priv) const { return priv ? 2 : current; }
+  bool MatchesReader(int target, bool priv) {
+    return ReaderSlot(priv) && ReaderSlot(priv)->source == target;
+  }
   bool SamePinnedPageActionTarget(int left, int right) const { return left == right; }
-  void ExitReader(bool restore_focus) {
+  void ExitReader(bool restore_focus, bool priv) {
+    if (priv) {
+      assert(!restore_focus && private_reader_->showing);
+      private_reader_->showing = false;
+      if (interrupt == 1) private_key_.window++;
+      if (interrupt == 2) private_tab_context_.reset();
+      if (interrupt == 3) private_page_action_target_.reset();
+      if (interrupt == 4) private_tools_.token++;
+      return;
+    }
     assert(!restore_focus && reader_->showing);
     reader_->showing = false;
     if (interrupt == 1) weak_factory_.alive = false;
@@ -805,6 +827,12 @@ int main() {
       if (!i)
         assert(!owner.reader_->showing);
     }
+  }
+  for (int i : {0, 1, 2, 3, 4, 9}) {
+    Owner owner;
+    owner.interrupt = i;
+    assert(owner.PrepareReaderForPageAction(PageAction::kPrint, 2, true) == (i == 0));
+    assert(owner.reader_->showing && !owner.private_reader_->showing);
   }
   Owner other;
   assert(!other.PrepareReaderForPageAction(PageAction::kPrint, 2));

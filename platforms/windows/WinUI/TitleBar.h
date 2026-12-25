@@ -185,23 +185,24 @@ class BrowserTitleBar {
     address_group_.Children().InsertAt(0, copy);
   }
 
+  void AttachAddressAction(const Button& button) {
+    ColumnDefinition slot;
+    slot.Width({1, GridUnitType::Auto});
+    Grid::SetColumn(button, address_field_.ColumnDefinitions().Size());
+    address_field_.ColumnDefinitions().Append(slot);
+    button.TabIndex(static_cast<int>(controls_.size()));
+    controls_.push_back(button);
+    address_field_.Children().Append(button);
+  }
+
   void AttachPageActions(const Button& copy,
                          const std::array<Button, 3>& pins,
                          const Button& reader,
                          const Button& anchor) {
     AttachCopy(copy);
-    const auto append = [this](const Button& button) {
-      ColumnDefinition slot;
-      slot.Width({1, GridUnitType::Auto});
-      Grid::SetColumn(button, address_field_.ColumnDefinitions().Size());
-      address_field_.ColumnDefinitions().Append(slot);
-      button.TabIndex(static_cast<int>(controls_.size()));
-      controls_.push_back(button);
-      address_field_.Children().Append(button);
-    };
     for (const auto& pin : pins)
-      append(pin);
-    append(reader);
+      AttachAddressAction(pin);
+    AttachAddressAction(reader);
     AttachAction(anchor);
   }
 

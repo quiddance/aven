@@ -209,7 +209,7 @@ int main(){
 """.replace("ACTUAL", actual)
         links_settings_test.LinksSettingsTests.compile_run(self, source)
 
-    def test_media_refocus_allows_only_owned_idle_split_popups(self):
+    def test_media_refocus_and_private_page_actions_allow_only_owned_idle_split_popups(self):
         source = r"""
 #include <algorithm>
 #include <cassert>
@@ -247,6 +247,10 @@ struct Popup{
 };
 }
 using Controls::Primitives::Popup;
+namespace Media::VisualTreeHelper {
+std::vector<Popup> shown;
+const auto& GetOpenPopupsForXamlRoot(int){return shown;}
+}
 namespace Input::FocusManager {
 UIElement focused;
 UIElement GetFocusedElement(int){return focused;}
@@ -294,6 +298,21 @@ struct Private:std::enable_shared_from_this<Private>{
   struct{int window=1;} key_;
   Surface* split_surface_=nullptr;
   IdleSplitPopup Bind(){auto weak=weak_from_this();return PRIVATE_CALLBACK;}
+  struct Controls {
+    bool open()const{return false;}
+    bool composing()const{return false;}
+    bool blocks_page()const{return false;}
+    bool OwnsPopup(UIElement child)const{return child.id==id;}
+    bool OwnsReader(UIElement child)const{return child.id==41;}
+    int id=42;
+  } actions, find_bar_{43};
+  Controls *page_actions_=&actions, *copy_toast_=&actions, *recent_=nullptr,
+           *command_=nullptr, *library_=nullptr;
+  bool page_action_=true,mounted_=true,ready_=true,application_quit_key_=false,
+       quick_view_=false,find_open_=false;
+  bool CanUseTitleMenu()const{return true;}
+  struct{int XamlRoot()const{return 2;}} root_;
+  PRIVATE_ACTIONS
 };
 struct Library{
   IdleSplitPopup idle_split_popup_;
@@ -326,6 +345,21 @@ int main(){
     assert(library.allowed==expected);
   };
   std::vector<Popup> split{first,second,board.popup_};
+  if(is_private){
+    auto& shown=Media::VisualTreeHelper::shown;
+    shown=split;
+    assert(owner->CanUsePageActions());
+    shown.push_back({14,2,{41}});
+    assert(owner->CanUsePageActions());
+    resize.dragging=true;
+    assert(!owner->CanUsePageActions());
+    resize.dragging=false;
+    shown.push_back({15,2,{43}});
+    owner->find_open_=true;
+    assert(!owner->CanUsePageActions()&&owner->CanUsePageActions(true));
+    shown.push_back({16,2,{44}});
+    assert(!owner->CanUsePageActions(true));
+  }
   verify(true,split);
   verify(true,{first,second,{13,2,{30,true}}});
   verify(false,split,3);
@@ -358,6 +392,7 @@ int main(){
         for name, text in (("RESIZE", resize), ("BOARD", board), ("SURFACE", surface)):
             source = source.replace(name + "_CHECK", method(text, "bool OwnsIdlePopup("))
         source = source.replace("PRIVATE_CALLBACK", method(private, "[weak](HWND window, const auto& popup)"))
+        source = source.replace("PRIVATE_ACTIONS", method(private, "bool CanUsePageActions("))
         source = source.replace("REGULAR_CALLBACK", method(regular, "[this, life](HWND owner, const auto& popup)"))
         focus = LIBRARY[LIBRARY.index("void FocusSearchWhenReady(") :]
         popup_filter = focus[
@@ -740,6 +775,7 @@ enum class LibrarySection {kDownloads,kMedia,kArchive};
 enum class DownloadLibraryAction {kPrepare,kOpen,kClose,kReveal,kSearch,kMore};
 enum class MediaPanelAction {kQuery};
 struct WindowsWindow {
+  uint64_t regular_activation_epoch_=0;
   struct State {
     LibrarySection section=LibrarySection::kDownloads;
     std::string query="old";
@@ -782,6 +818,7 @@ struct WindowsWindow {
     read_query=state.query;
   }
   void UpdatePinnedLibrary(){
+    if(!pinned_library_)return;
     ++updates;
     REFRESH
     ARCHIVE_UPDATE
@@ -833,6 +870,16 @@ AvenWindow* FindPinnedRegularOwner(HWND hwnd,void* context){
 int main(){
   using Action=DownloadLibraryAction;
   using Section=LibrarySection;
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kDownloads);
+    owner.pinned_library_=nullptr;
+    ui.Activate(WA_INACTIVE,foreign);
+    ui.Activate(1,foreign);
+    assert(owner.regular_activation_epoch_==1);
+    drain();
+  }
   // An Archive that survived in the background rechecks sibling changes
   // on activation. The callback preserves the filter and delivers status once.
   {

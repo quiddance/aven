@@ -995,6 +995,17 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "reader" && command == "reader" &&
+      (key.scope == 0 || key.scope == 1)) {
+    const bool is_private = key.scope == 1;
+    const auto target = ReaderTarget(is_private);
+    if (!target || !page || !frame || target->page.get() != page.get() ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        frame != target->document.AsRenderFrameHostIfValid())
+      return false;
+    return ToggleReader(*target, is_private, /*shortcut=*/true);
+  }
   if (*kind == "developerMode" && command == "developerMode" &&
       key.scope == 0) {
     if (!page || !frame || !DeveloperActionsAvailable() ||
@@ -1184,7 +1195,7 @@ bool PreTranslateBrowserShortcut(const MSG& message,
         binding.command == "zoomIn" || binding.command == "zoomOut")
       if (!RunBrowserShortcut(*route, binding.command, 0,
                               from_renderer ? nullptr : &message) &&
-          native_cancel)
+          (native_cancel || binding.command == "reader"))
         return false;
     return true;
   }

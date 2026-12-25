@@ -9,7 +9,7 @@ import Foundation
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
-        BrowserCommand.newDocument, .copyExactURL, .hideOthers, .reader, .hideApp,
+        BrowserCommand.newDocument, .copyExactURL, .hideOthers, .hideApp,
     ].contains(command)
 }
 

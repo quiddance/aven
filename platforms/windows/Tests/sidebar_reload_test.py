@@ -104,6 +104,7 @@ struct Private {
   ShortcutRouteKey key_;
   bool command_open_=false,find_open_=false,application_quit_key_=false,prompt_=false;
   bool pinned_=true,window_=true,ready_=true,close_queued_=false,browser_shortcut_routing_=true;
+  bool CanUsePageActions(bool allow_find)const{return allow_find && !command_open_;}
   PRIVATE
 };
 int main(){
@@ -131,6 +132,12 @@ int main(){
   }
   sidebar.controls_.pop_back();assert(!reload());
   Private priv;
+  priv.find_open_=true;
+  assert(priv.CanBrowserShortcut("reader"));
+  priv.find_bar_.active=true;
+  assert(!priv.CanBrowserShortcut("reader"));
+  priv.find_bar_.active=false;
+  priv.find_open_=false;
   assert(priv.CanBrowserShortcut("reload"));
   priv.website_=true;
   assert(!priv.CanBrowserShortcut("reload") && !priv.CanBrowserShortcut("closeTab"));

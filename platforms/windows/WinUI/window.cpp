@@ -9114,6 +9114,22 @@ extern "C" __declspec(dllexport) bool AvenSetPinnedReader2(
   }
 }
 
+extern "C" __declspec(dllexport) bool AvenSetPrivateReader1(
+    HWND owner,
+    uint64_t generation,
+    void* context,
+    const aven::ReaderDisplay* data,
+    const aven::ReaderBlockDisplay* blocks) {
+  try {
+    const auto child = aven::FindPrivateWindow({owner, generation});
+    return child && data && child->OwnsRecentOwner(owner, context) &&
+           child->SetReader(*data, blocks);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
 extern "C" __declspec(dllexport) bool AvenWindowPlayback1(
     HWND owner,
     void* context,

@@ -257,6 +257,11 @@ struct Window {
   void ClosePinnedPageActions(bool focus){
     assert(!focus); pinned_page_action_target_.reset(); foreground=after_close;
   }
+  bool RetirePanelReader(PinnedPageActionTarget target, bool priv){
+    assert(priv && target.document==2);
+    ++exits;
+    return false;
+  }
   void ClosePrivatePageActions(bool){assert(false);}
   RETIRE
   struct Item {int key=1; bool selected=true,enabled=true;};
@@ -276,6 +281,9 @@ DISMISS
 int main(){
   Window w;
   w.regular_tools_={4,1,"work","mapped"}; w.private_tools_={5,2,"",""}; w.toolbar_tools_={6,1,"work","mapped"};
+  assert(!w.Admit(5,PageTool::kRunExtension));
+  assert(w.exits==1);
+  w.exits=0;
   assert(w.Admit(4,PageTool::kCSS));
   assert(!w.Admit(3,PageTool::kCSS));
   assert(!w.Admit(6,PageTool::kCSS));

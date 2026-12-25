@@ -436,6 +436,10 @@ bool PerformPageTool(uint64_t token,
           (reader_ != reader ||
            !RetireReaderForExtension(*current, false, token, owner)))
         return false;
+      if (priv && command == PageTool::kRunExtension &&
+          (!RetirePanelReader(*current, true) || !weak ||
+           private_tools_.token != token))
+        return false;
       if (priv)
         ClosePrivatePageActions(false);
       else
