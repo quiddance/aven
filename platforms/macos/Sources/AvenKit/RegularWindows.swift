@@ -82,6 +82,10 @@ public final class RegularWindows {
 
     private var allStores: [AvenStore] { [primary] + stores }
 
+    func clearFolioSelection(_ id: UUID) {
+        for store in allStores where store.selectedFolioID == id { store.selectedFolioID = nil }
+    }
+
     func detachedOwner(of id: UUID) -> AvenStore? {
         allStores.first { $0.windowTabIDs?.contains(id) == true }
     }

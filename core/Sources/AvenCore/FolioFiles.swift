@@ -1,5 +1,16 @@
 import Foundation
 
+#if os(Windows)
+    import WinSDK
+    // WinSDK also exports the Windows RPC UUID.
+    // swiftlint:disable:next duplicate_imports
+    import struct Foundation.UUID
+#elseif canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
 /// The workspace envelope is independent of the Rust page and drawing versions.
 package struct FolioFile: Codable, Identifiable, Equatable {
     package let id: UUID
@@ -57,6 +68,7 @@ package final class FolioFiles {
     private let accepts: (Data) -> Bool
     private let write: (Data, URL) throws -> Void
     private var committed = [UUID: Revision]()
+    private var removed = [UUID: Revision]()
 
     package init(
         directory: URL, accepts: @escaping (Data) -> Bool,
@@ -73,6 +85,16 @@ package final class FolioFiles {
 
     package func mediaDirectory(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString + ".media", isDirectory: true)
+    }
+
+    nonisolated package static let sharingJournal = "sharing.sealed"
+
+    // A local-only build cannot distinguish a stopped share from an active
+    // publication in the sealed journal. Preserve possible owner records.
+    package func needsSharingClient(_ entry: FolioFile) throws -> Bool {
+        guard entry.objectIDs != nil else { return false }
+        try folder(directory)
+        return try !absent(directory.appendingPathComponent(Self.sharingJournal))
     }
 
     private func backup(_ id: UUID) -> URL {
@@ -136,6 +158,12 @@ package final class FolioFiles {
         return (entry, revision)
     }
 
+    package func recovery(_ id: UUID, excluding copies: [FolioFile]) -> Recovery? {
+        guard let (entry, _) = try? previous(id) else { return nil }
+        let candidate = Recovery(entry: entry, incompatible: false)
+        return copies.contains { $0.recoveredFrom == candidate.source } ? nil : candidate
+    }
+
     private func complete(_ revision: Revision, id: UUID) throws -> Bool {
         guard !revision.assets.isEmpty else { return true }
         let media = mediaDirectory(id)
@@ -148,20 +176,23 @@ package final class FolioFiles {
         }
     }
 
-    package func load() throws -> (entries: [FolioFile], recoveries: [Recovery], unreadable: Bool) {
+    package func load() throws -> (entries: [FolioFile], recoveries: [Recovery], trash: [FolioFile], unreadable: Bool) {
         do {
             try folder(directory)
         } catch CocoaError.fileReadNoSuchFile {
-            return ([], [], false)
+            return ([], [], [], false)
         }
         let urls = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         var ids = Set<UUID>()
+        var hidden = Set<UUID>()
         var mediaIDs = Set<UUID>()
         var unreadable = false
-        for url in urls where ["folio", "recovery", "media"].contains(url.pathExtension) {
+        for url in urls where ["folio", "recovery", "media", "trashed", "purging"].contains(url.pathExtension) {
             let stem = url.deletingPathExtension().lastPathComponent
             if let id = UUID(uuidString: stem), id.uuidString == stem {
-                if url.pathExtension == "media" {
+                if ["trashed", "purging"].contains(url.pathExtension) {
+                    hidden.insert(id)
+                } else if url.pathExtension == "media" {
                     mediaIDs.insert(id)
                 } else {
                     ids.insert(id)
@@ -170,7 +201,22 @@ package final class FolioFiles {
                 unreadable = true
             }
         }
-        for id in mediaIDs { finishInterruptedCopy(id, committed: ids.contains(id)) }
+        var trash = [FolioFile]()
+        for id in hidden {
+            do {
+                // A trashed Folio's backup must never be offered as a damaged original.
+                guard try absent(primary(id)) else { throw Failure.changed }
+                if try !absent(purging(id)) {
+                    try finishDeletion(id)
+                } else {
+                    let (entry, revision) = try decode(trashed(id), id: id)
+                    removed[id] = revision
+                    trash.append(entry)
+                }
+            } catch { unreadable = true }
+        }
+        ids.subtract(hidden)
+        for id in mediaIDs.subtracting(hidden) { finishInterruptedCopy(id, committed: ids.contains(id)) }
         var entries = [FolioFile]()
         var recoveries = [Recovery]()
         for id in ids {
@@ -196,11 +242,11 @@ package final class FolioFiles {
                 }
             }
         }
-        let restored = Set(entries.compactMap(\.recoveredFrom))
+        let restored = Set((entries + trash).compactMap(\.recoveredFrom))
         return (
             entries.sorted { $0.modified > $1.modified },
             recoveries.filter { !restored.contains($0.source) }.sorted { $0.entry.modified > $1.entry.modified },
-            unreadable
+            trash.sorted { $0.modified > $1.modified }, unreadable
         )
     }
 
@@ -248,6 +294,7 @@ package final class FolioFiles {
         let revision = Revision(bytes: try JSONEncoder().encode(entry), assets: try assets(entry))
         try folder(directory, create: true)
         let url = primary(entry.id)
+        guard try absent(trashed(entry.id)), try absent(purging(entry.id)) else { throw Failure.changed }
         let intact = try complete(revision, id: entry.id)
         if let old = committed[entry.id] {
             // Never promote unknown bytes or overwrite an externally replaced original.
@@ -278,12 +325,12 @@ package final class FolioFiles {
                 let file = target.appendingPathComponent(name)
                 if (try? regular(file)) != nil {
                     do {
-                        try files.removeItem(at: file)
+                        try Self.removeSingleItem(file)
                     } catch { return }
                 }
             }
         }
-        try? files.removeItem(at: marker)
+        try? Self.removeSingleItem(marker)
     }
 
     package func recover(_ candidate: Recovery) throws -> FolioFile {
@@ -292,25 +339,136 @@ package final class FolioFiles {
         guard old == candidate.entry else { throw Failure.changed }
         var copy = FolioFile(drawing: old.drawing, title: old.name + " (Recovered)")
         copy.recoveredFrom = candidate.source
-        let names = revision.assets
+        return try copyAssets(revision.assets, from: backup(old.id), to: copy)
+    }
+
+    package func duplicate(_ entry: FolioFile) throws -> FolioFile {
+        try folder(directory)
+        guard let old = committed[entry.id], try read(primary(entry.id)) == old.bytes else { throw Failure.changed }
+        // Copy the latest in-memory drawing, even after a failed save. Rust handles are
+        // scoped to one drawing. Publication IDs are generated afresh on first share.
+        let copy = FolioFile(drawing: entry.drawing, title: entry.name + " (Copy)")
+        return try copyAssets(assets(entry), from: mediaDirectory(entry.id), to: copy)
+    }
+
+    private func copyAssets(_ names: Set<String>, from source: URL, to copy: FolioFile) throws -> FolioFile {
         let target = mediaDirectory(copy.id)
         let marker = target.appendingPathComponent(".recovering")
         if !names.isEmpty {
+            try folder(source)
             try files.createDirectory(
                 at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
         do {
             if !names.isEmpty { try write(JSONEncoder().encode(names), marker) }
             for name in names {
-                try files.copyItem(
-                    at: backup(old.id).appendingPathComponent(name), to: target.appendingPathComponent(name))
+                let asset = source.appendingPathComponent(name)
+                try regular(asset)
+                try files.copyItem(at: asset, to: target.appendingPathComponent(name))
             }
             try save(copy)
-            if !names.isEmpty { try? files.removeItem(at: marker) }
+            if !names.isEmpty { try? Self.removeSingleItem(marker) }
             return copy
         } catch {
-            if !names.isEmpty { try? files.removeItem(at: target) }
+            if !names.isEmpty {
+                finishInterruptedCopy(copy.id, committed: false)
+                try? Self.removeSingleItem(target, directory: true)
+            }
             throw error
         }
+    }
+
+    private func trashed(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".trashed") }
+    private func purging(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".purging") }
+
+    private func absent(_ url: URL) throws -> Bool {
+        do {
+            _ = try files.attributesOfItem(atPath: url.path)
+            return false
+        } catch CocoaError.fileReadNoSuchFile { return true }
+    }
+
+    // A same-directory rename commits each transition. Media and recovery files
+    // stay in place until the owner explicitly confirms permanent deletion.
+    package func moveToTrash(_ id: UUID) throws {
+        try folder(directory)
+        guard let revision = committed[id], try read(primary(id)) == revision.bytes,
+            try absent(trashed(id)), try absent(purging(id))
+        else { throw Failure.changed }
+        try files.moveItem(at: primary(id), to: trashed(id))
+        removed[id] = committed.removeValue(forKey: id)
+    }
+
+    package func restore(_ id: UUID) throws -> Bool {
+        try folder(directory)
+        guard let revision = removed[id] else { throw Failure.changed }
+        let intact = try complete(revision, id: id)
+        guard try absent(primary(id)), try absent(purging(id)), try read(trashed(id)) == revision.bytes else {
+            throw Failure.changed
+        }
+        try files.moveItem(at: trashed(id), to: primary(id))
+        committed[id] = removed.removeValue(forKey: id)
+        return intact
+    }
+
+    private func deletionFiles(_ id: UUID) throws -> [URL] {
+        var targets = [URL]()
+        for root in [mediaDirectory(id), backup(id)] {
+            if try absent(root) { continue }
+            try folder(root)
+            for file in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+                let name = file.lastPathComponent
+                let known = root == backup(id) ? ["previous.json", ".copying"] : [".recovering"]
+                guard Self.assetName(name) || known.contains(name) else { throw Failure.invalid }
+                try regular(file)
+                targets.append(file)
+            }
+        }
+        return targets
+    }
+
+    /// After the rename a failure only leaves cleanup pending. Never restore a
+    /// half-deleted drawing, or remove unexpected contents recursively.
+    package func deletePermanently(_ id: UUID) throws -> Bool {
+        try folder(directory)
+        guard let revision = removed[id] else { throw Failure.changed }
+        // Enumeration can take time. Verify the confirmed revision immediately before renaming it.
+        _ = try deletionFiles(id)
+        guard try absent(primary(id)), try absent(purging(id)), try read(trashed(id)) == revision.bytes else {
+            throw Failure.changed
+        }
+        try files.moveItem(at: trashed(id), to: purging(id))
+        removed[id] = nil
+        do {
+            try finishDeletion(id)
+            return true
+        } catch { return false }
+    }
+
+    // FileManager.removeItem recursively removes directories. Let the OS reject
+    // a nonempty directory atomically, including an arrival after enumeration.
+    static func removeSingleItem(_ url: URL, directory: Bool = false) throws {
+        #if os(Windows)
+            let removed = url.path.withCString(encodedAs: UTF16.self) {
+                directory ? RemoveDirectoryW($0) : DeleteFileW($0)
+            }
+        #else
+            let removed = url.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return false }
+                return directory ? rmdir(path) == 0 : unlink(path) == 0
+            }
+        #endif
+        guard removed else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    private func finishDeletion(_ id: UUID) throws {
+        guard try absent(primary(id)), try absent(trashed(id)) else { throw Failure.changed }
+        _ = try decode(purging(id), id: id)
+        for file in try deletionFiles(id) { try Self.removeSingleItem(file) }
+        for root in [mediaDirectory(id), backup(id)] where try !absent(root) {
+            try folder(root)
+            try Self.removeSingleItem(root, directory: true)
+        }
+        try Self.removeSingleItem(purging(id))
     }
 }

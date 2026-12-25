@@ -29,6 +29,127 @@ final class FolioFilesTests: XCTestCase {
     }
 
     @MainActor
+    func testDuplicateOwnsOnlyCurrentAssetsAndNoPublicationIDs() async throws {
+        let files = store()
+        let name = UUID().uuidString + ".png"
+        var item = FolioFile(drawing: page(name), title: "Sketch")
+        item.objectIDs = FolioObjectIDs(keys: ["7": UUID().uuidString])
+        let media = files.mediaDirectory(item.id)
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        let original = media.appendingPathComponent(name)
+        try Data([1, 2]).write(to: original)
+        try Data([3]).write(to: media.appendingPathComponent(UUID().uuidString + ".png"))
+        try files.save(item)
+        let copy = try files.duplicate(item)
+        XCTAssertNotEqual(copy.id, item.id)
+        XCTAssertNil(copy.objectIDs)
+        XCTAssertEqual(copy.name, "Sketch (Copy)")
+        let target = files.mediaDirectory(copy.id)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: target.path), [name])
+        try Data([4]).write(to: original)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(name)), Data([1, 2]))
+        try fm.removeItem(at: original)
+        XCTAssertThrowsError(try files.duplicate(item))
+        XCTAssertEqual(try store().load().entries.count, 2)
+    }
+
+    @MainActor
+    func testTrashSurvivesRestartWithoutOfferingBackupAndDeletesOnlyItsOwnFiles() async throws {
+        let files = store()
+        let name = UUID().uuidString + ".png"
+        var item = FolioFile(drawing: page(name))
+        let media = files.mediaDirectory(item.id)
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data([6]).write(to: media.appendingPathComponent(name))
+        try files.save(item)
+        item.title = "Current"
+        try files.save(item)
+        let copy = try files.duplicate(item)
+        try files.moveToTrash(item.id)
+        XCTAssertThrowsError(try files.save(item))
+        let reopened = store()
+        let result = try reopened.load()
+        XCTAssertFalse(result.unreadable)
+        XCTAssertEqual(result.entries, [copy])
+        XCTAssertEqual(result.trash, [item])
+        XCTAssertTrue(result.recoveries.isEmpty)
+        XCTAssertTrue(try reopened.restore(item.id))
+        XCTAssertTrue(try store().load().entries.contains(item))
+        try reopened.moveToTrash(item.id)
+        let foreign = media.appendingPathComponent("unrelated")
+        try Data([9]).write(to: foreign)
+        XCTAssertThrowsError(try reopened.deletePermanently(item.id))
+        XCTAssertEqual(try Data(contentsOf: foreign), Data([9]))
+        try fm.removeItem(at: foreign)
+        XCTAssertTrue(try reopened.deletePermanently(item.id))
+        XCTAssertFalse(fm.fileExists(atPath: media.path))
+        XCTAssertFalse(fm.fileExists(atPath: backup(item.id).path))
+        XCTAssertEqual(try store().load().entries, [copy])
+        XCTAssertEqual(try Data(contentsOf: files.mediaDirectory(copy.id).appendingPathComponent(name)), Data([6]))
+    }
+
+    @MainActor
+    func testLocalOnlyBuildPreservesPotentialOwnerRecords() async throws {
+        let files = store()
+        var item = FolioFile(drawing: page())
+        item.objectIDs = FolioObjectIDs()
+        try files.save(item)
+        XCTAssertFalse(try files.needsSharingClient(item))
+        let journal = root.appendingPathComponent(FolioFiles.sharingJournal)
+        try Data([1]).write(to: journal)
+        XCTAssertTrue(try files.needsSharingClient(item))
+        XCTAssertFalse(try files.needsSharingClient(files.duplicate(item)))
+        XCTAssertEqual(try Data(contentsOf: journal), Data([1]))
+    }
+
+    @MainActor
+    func testReplacedTrashEntryCannotBeRestoredOrDeletedByStaleConfirmation() async throws {
+        let files = store()
+        var item = FolioFile(drawing: page())
+        try files.save(item)
+        try files.moveToTrash(item.id)
+        let url = root.appendingPathComponent(item.id.uuidString + ".trashed")
+        item.title = "External change"
+        let bytes = try JSONEncoder().encode(item)
+        try bytes.write(to: url, options: .atomic)
+        XCTAssertThrowsError(try files.restore(item.id))
+        XCTAssertThrowsError(try files.deletePermanently(item.id))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    @MainActor
+    func testLateFilePreventsFolderRemoval() async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
+        let late = root.appendingPathComponent("late")
+        try Data([7]).write(to: late)
+        XCTAssertThrowsError(try FolioFiles.removeSingleItem(root, directory: true))
+        XCTAssertThrowsError(try FolioFiles.removeSingleItem(root))
+        XCTAssertEqual(try Data(contentsOf: late), Data([7]))
+    }
+
+    @MainActor
+    func testInterruptedPermanentDeletionAndRestoreConflict() async throws {
+        let files = store()
+        var item = FolioFile(drawing: page())
+        try files.save(item)
+        item.title = "Updated"
+        try files.save(item)
+        try files.moveToTrash(item.id)
+        try Data([1]).write(to: primary(item.id))
+        XCTAssertThrowsError(try files.restore(item.id))
+        XCTAssertThrowsError(try files.deletePermanently(item.id))
+        XCTAssertEqual(try Data(contentsOf: primary(item.id)), Data([1]))
+        try fm.removeItem(at: primary(item.id))
+        try fm.moveItem(
+            at: root.appendingPathComponent(item.id.uuidString + ".trashed"),
+            to: root.appendingPathComponent(item.id.uuidString + ".purging"))
+        let result = try store().load()
+        XCTAssertTrue(result.trash.isEmpty && result.entries.isEmpty && result.recoveries.isEmpty)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    @MainActor
     func testDiskFullAtEachWriteBoundaryAndRetry() async throws {
         var fail: String?
         let files = FolioFiles(directory: root, accepts: { _ in true }) { data, url in
@@ -179,6 +300,13 @@ final class FolioFilesTests: XCTestCase {
         let copy = try next.recover(XCTUnwrap(next.load().recoveries.first))
         XCTAssertEqual(try Data(contentsOf: next.mediaDirectory(copy.id).appendingPathComponent(name)), Data([8, 9]))
         XCTAssertEqual(try store().load().entries.count, 2)
+        try next.moveToTrash(entry.id)
+        XCTAssertFalse(try next.restore(entry.id))
+        XCTAssertNil(next.recovery(entry.id, excluding: [copy]))
+        try next.moveToTrash(copy.id)
+        let again = try store().load()
+        XCTAssertTrue(again.recoveries.isEmpty)
+        XCTAssertNil(next.recovery(entry.id, excluding: again.entries + again.trash))
     }
 
     #if os(macOS)
