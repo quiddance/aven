@@ -1348,6 +1348,8 @@ struct View {
   Library library_;
   bool application_quit_key_ = false, browser_shortcut_routing_ = true;
   bool pinned_space_editor_ = true, focused_popup = false;
+  bool has_page_ = true;
+  bool BrowsingSurfaceAvailable(bool, bool, bool, bool, bool, bool, bool, bool) const { return true; }
   bool FocusedSpaceEditorPopup() const { return focused_popup; }
   bool unload_prompt_presented_ = false, naming_presented_ = false, editing_presented_ = false;
   int native_ = 1, selected = 0;

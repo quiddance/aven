@@ -675,6 +675,13 @@ int main(){
   russian=true;
   for (int scope : {0,1}) {
     owner.route->scope=scope;
+    owner.effective={{"reader","k",aven::windows::kShortcutControl}};
+    owner.admitted=false;
+    assert(!owner.PreTranslateBrowserShortcut(key('K')));
+    owner.admitted=true;
+    assert(owner.PreTranslateBrowserShortcut(key('K')) && owner.effects.back()=="reader");
+    const auto opened=owner.effects.size();
+    assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30)) && owner.effects.size()==opened);
     owner.effective={{"find","k",aven::windows::kShortcutControl},{"addSplit","f",aven::windows::kShortcutControl}};
     assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects.back()=="find"&&owner.scopes.back()==scope);
     assert(owner.PreTranslateBrowserShortcut(key('F'))&&owner.effects.back()=="addSplit");

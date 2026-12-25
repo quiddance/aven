@@ -19,6 +19,7 @@
 #include "ReaderView.h"
 #include "SidebarIcons.h"
 #include "SidebarStyle.h"
+#include "TitleBar.h"
 
 namespace aven::winui {
 
@@ -228,6 +229,12 @@ class PageActions {
   bool OwnsReader(const UIElement& child) const {
     return reader_.OwnsPopup(child);
   }
+  bool DismissReader() {
+    if (!reader_showing_ || open_ || !action_)
+      return false;
+    action_(context_, PageAction::kExitReader);
+    return true;
+  }
 
   bool OwnsPopup(const UIElement& child) const {
     return open_ && child == panel_;
@@ -240,6 +247,7 @@ class PageActions {
       SetTools(nullptr);
       Close();
       reader_.Close();
+      reader_showing_ = false;
       reader_button_.Visibility(Visibility::Collapsed);
       reader_anchor_.Visibility(Visibility::Collapsed);
       copy_supported_ = false;
@@ -330,9 +338,16 @@ class PageActions {
     Name(zoom_[1], hstring(L"Reset Zoom, " + percent));
   }
 
+  void SetReaderShortcut(const hstring& label) {
+    reader_shortcut_ = label;
+    const auto title =
+        reader_showing_ ? L"Exit Reader Mode" : L"Enter Reader Mode";
+    SetButtonShortcutHint(reader_anchor_, title, label);
+    Automation::AutomationProperties::SetAcceleratorKey(reader_button_, label);
+  }
+
   bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
-    if (data.event != ReaderEvent::kUnavailable &&
-        (!action_ || read_only_ || private_page_))
+    if (data.event != ReaderEvent::kUnavailable && (!action_ || read_only_))
       return false;
     if (data.event == ReaderEvent::kLayout)
       return reader_.Layout(data);
@@ -346,11 +361,12 @@ class PageActions {
     } else {
       reader_.Close();
     }
+    reader_showing_ = show;
     const bool available = data.event != ReaderEvent::kUnavailable;
     if (available) {
       const hstring title(show ? L"Exit Reader Mode" : L"Enter Reader Mode");
       Name(reader_anchor_, title);
-      ToolTipService::SetToolTip(reader_anchor_, box_value(title));
+      SetButtonShortcutHint(reader_anchor_, title.c_str(), reader_shortcut_);
       reader_anchor_.Content(NamedGlyph(show ? L"book.fill" : L"book"));
       reader_anchor_.Foreground(show ? permission_accent_ : reader_secondary_);
     }
@@ -842,6 +858,8 @@ class PageActions {
   Button anchor_;
   Button copy_;
   Button reader_anchor_;
+  hstring reader_shortcut_;
+  bool reader_showing_ = false;
   SolidColorBrush reader_secondary_;
   bool copy_supported_ = false;
   Border panel_;

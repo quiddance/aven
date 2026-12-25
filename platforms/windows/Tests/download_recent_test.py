@@ -11,13 +11,14 @@ WINDOWS = Path(__file__).resolve().parents[1]
 
 
 class RecentDownloadTests(unittest.TestCase):
-    def test_escape_in_a_focused_download_precedes_sidebar_and_find(self):
+    def test_escape_in_a_focused_download_precedes_sidebar_find_and_reader(self):
         view = (WINDOWS / "WinUI/AvenView.h").read_text()
         private = (WINDOWS / "WinUI/PrivateWindow.h").read_text()
         window = (WINDOWS / "WinUI/window.cpp").read_text()
         route = glance_links_test.method(window, "bool PerformShortcutRoute(")
         route = route[route.index('if (id.starts_with("settings/"))') : -1]
         panel = (WINDOWS / "WinUI/DownloadViews.h").read_text()
+        actions = (WINDOWS / "WinUI/PageActions.h").read_text()
         # Exercise both pretranslation and the root's native Escape fallback.
         prefix = view.index("if (FolderEditor())", view.index("root_.PreviewKeyDown("))
         end = view.index("if ((key != VirtualKey::Left", prefix)
@@ -48,6 +49,27 @@ struct Surface {
   bool DragActive(){return false;}
   bool open(){return false;}
   void Dismiss(){assert(false);}
+  bool CancelSpacesDrag(){return false;}
+  bool SpacesModalPresented(){return false;}
+  bool DismissSpacesModal(){assert(false); return false;}
+  bool presented(){return false;}
+  void Close(){assert(false);}
+  bool CancelDrag(){return false;}
+  bool DismissFolderPreview(){return false;}
+  bool DeselectTabs(){return false;}
+};
+enum class PageAction { kExitReader };
+struct Actions {
+  bool open_ = false, reader_showing_ = false;
+  bool open(){return open_;}
+  void Escape(){open_ = false;}
+  void* context_ = this;
+  void (*action_)(void*, PageAction) = [](void* context, PageAction action){
+    auto* owner = static_cast<Actions*>(context);
+    assert(action == PageAction::kExitReader && owner->reader_showing_);
+    owner->reader_showing_ = false;
+  };
+  DISMISS_READER
 };
 int find_dismissals = 0;
 struct Callbacks {
@@ -63,18 +85,20 @@ struct Args {
   void Handled(bool value){handled = value;}
 };
 struct View {
+  struct Capture {bool dismissed=false; void Dismiss(){dismissed=true;}};
+  Capture* developer_capture_ = nullptr;
   Hover downloads_;
   bool find_open_ = false, browser_shortcut_routing_ = false, revealed = true;
-  Surface spaces_;
+  Surface spaces_, library_, quick_view_, command_bar_, space_editor_;
+  Actions page_actions_;
+  Callbacks callbacks_;
   bool FolderEditor(){return false;}
   bool BrowsingFocusAvailable(bool){return true;}
   bool DismissSidebarReveal(){revealed = false;return true;}
   REGULAR
   bool PerformBrowserShortcut(std::string_view command){
-    assert(command == "dismissFeature");
-    if (find_open_) ++find_dismissals;
-    else DismissSidebarReveal();
-    return true;
+    DISMISS_REGULAR
+    return false;
   }
   void Preview(Args& args){
     PREVIEW
@@ -102,6 +126,7 @@ struct Window {
 };
 struct Private {
   Hover* downloads_;
+  Actions* page_actions_;
   bool command_open_ = false, find_open_ = true;
   Surface *command_ = nullptr, *library_ = nullptr;
   struct {Callbacks browser;} callbacks_{};
@@ -116,6 +141,10 @@ int main(){
   focused = 1;
   native_focus = false;
   view.find_open_ = true;
+  View::Capture capture;
+  view.developer_capture_ = &capture;
+  assert(window.Perform("dismissFeature") && capture.dismissed && !find_dismissals);
+  view.developer_capture_ = nullptr;
   assert(window.Perform("dismissFeature") && find_dismissals == 1 && view.downloads_.hover_open_);
   native_focus = true;
   focused = 3;
@@ -140,14 +169,28 @@ int main(){
   outside.Preview(key);
   assert(!key.handled && outside.downloads_.hover_open_);
   Hover hover;
-  Private priv{&hover};
+  Actions reader;
+  Private priv{&hover, &reader};
+  reader.reader_showing_ = view.page_actions_.reader_showing_ = true;
   assert(priv.Perform("dismissFeature") && find_dismissals == 3 && hover.hover_open_);
   focused = 1;
   assert(priv.Perform("dismissFeature") && !hover.hover_open_ && focused == 2 && find_dismissals == 3);
+  assert(reader.reader_showing_ && view.page_actions_.reader_showing_);
+  priv.find_open_ = false;
+  assert(priv.Perform("dismissFeature") && !reader.reader_showing_);
+  assert(!priv.Perform("dismissFeature") && view.page_actions_.reader_showing_);
+  view.page_actions_.open_ = true;
+  assert(window.Perform("dismissFeature") && !view.page_actions_.open_);
+  view.find_open_ = true;
+  assert(window.Perform("dismissFeature") && find_dismissals == 4 && view.page_actions_.reader_showing_);
+  view.find_open_ = false;
+  assert(window.Perform("dismissFeature") && !view.page_actions_.reader_showing_);
 }
 """
         for marker, source, signature in (
             ("DISMISS_PANEL", panel, "bool DismissFocusedHover("),
+            ("DISMISS_READER", actions, "bool DismissReader("),
+            ("DISMISS_REGULAR", view, dismiss),
             ("REGULAR", view, "bool DismissFocusedDownloadHover("),
             ("OWNER", window, "bool OwnsIslandFocus("),
             ("PRIVATE", private, dismiss),

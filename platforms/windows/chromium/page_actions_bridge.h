@@ -145,6 +145,8 @@ struct ReaderDisplay {
   ReaderEvent event;
   double x, y, width, height;
   const wchar_t* host;
+  // A private kUnavailable may carry a shortcut failure message. Passive
+  // extraction and teardown always leave the title null.
   const wchar_t* title;
   size_t count;
 };
@@ -153,6 +155,13 @@ using SetPinnedReader = bool (*)(HWND,
                                  const ReaderDisplay*,
                                  const ReaderBlockDisplay*);
 inline constexpr char kSetPinnedReaderSymbol[] = "AvenSetPinnedReader2";
+
+using SetPrivateReader = bool (*)(HWND,
+                                  uint64_t,
+                                  void*,
+                                  const ReaderDisplay*,
+                                  const ReaderBlockDisplay*);
+inline constexpr char kSetPrivateReaderSymbol[] = "AvenSetPrivateReader1";
 
 struct PageActionDisplay {
   const wchar_t* origin;

@@ -750,6 +750,7 @@ class AvenView {
 
   void SetBrowserShortcutLabels(std::map<std::string, std::wstring> labels) {
     title_bar_.SetShortcutLabels(std::move(labels));
+    page_actions_.SetReaderShortcut(title_bar_.ShortcutLabel("reader"));
     find_bar_.SetShortcutHints(title_bar_);
     const auto binding = title_bar_.ShortcutLabel("newTab");
     const auto title = hstring(L"Search or enter a URL") +
@@ -898,6 +899,15 @@ class AvenView {
       return !unload_prompt_presented_ && !naming_presented_;
     if (HasCompetingCommandSurface() || recent_tabs_.open())
       return false;
+    if (command == "reader")
+      return has_page_ && !ShortcutMenuOpen(root_) &&
+             BrowsingSurfaceAvailable(
+                 /*allow_tooltips=*/true, /*allow_current_quick_view=*/false,
+                 /*allow_current_folder=*/false,
+                 /*allow_current_command=*/false,
+                 /*allow_current_media_preview=*/false,
+                 /*allow_current_page_actions=*/false, /*allow_reader=*/true,
+                 /*allow_current_find=*/true);
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
          command == "previousTab" || space_navigation ||
@@ -975,7 +985,8 @@ class AvenView {
       else if (spaces_.CancelDrag() || spaces_.DismissFolderPreview())
         return true;
       else if (!find_open_ &&
-               (spaces_.DeselectTabs() || DismissSidebarReveal()))
+               (page_actions_.DismissReader() || spaces_.DeselectTabs() ||
+                DismissSidebarReveal()))
         return true;
       else if (callbacks_.dismiss_find)
         callbacks_.dismiss_find(callbacks_.context);

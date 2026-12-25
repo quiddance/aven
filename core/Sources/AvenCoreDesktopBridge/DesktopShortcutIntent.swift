@@ -127,7 +127,13 @@ func desktopShortcutIntent(
         result.kind = "profileURL"
         result.value = url.absoluteString
         result.id = profile.uuidString
-    case .reader: result.kind = "reader"
+    case .reader:
+        guard hasLivePage, let id = UUID(uuidString: selected),
+            let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }),
+            ReaderSource(page: id, url: tab.url, loading: false, browsing: !commandBarOpen && library == -1) != nil
+        else { return nil }
+        result.kind = "reader"
+        result.id = id.uuidString
     case .pasteAsTab:
         guard !commandBarOpen, library == -1 else { return nil }
         result.kind = "pasteAsTab"

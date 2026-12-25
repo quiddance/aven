@@ -264,7 +264,19 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       page_actions_->SetTools(binding);
   }
 
-  bool CanUsePageActions() const {
+  bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
+    if (!page_actions_ || !page_action_ ||
+        (data.event == ReaderEvent::kShow &&
+         (page_actions_->open() || !CanUsePageActions())))
+      return false;
+    if (!page_actions_->SetReader(data, blocks))
+      return false;
+    if (data.event == ReaderEvent::kUnavailable && data.title)
+      copy_toast_->Show(root_.XamlRoot(), data.title, PinnedToastSymbol::kPage);
+    return true;
+  }
+
+  bool CanUsePageActions(bool allow_find = false) const {
     if (!page_actions_ || !page_action_ || !mounted_ || !ready_ ||
         application_quit_key_ || !CanUseTitleMenu() || GetCapture() ||
         quick_view_ || (recent_ && recent_->open()) ||
@@ -274,7 +286,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     for (const auto& popup :
          Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root_.XamlRoot())) {
       const auto child = popup.Child();
-      if (!page_actions_->OwnsPopup(child) && !copy_toast_->OwnsPopup(child) &&
+      if (!page_actions_->OwnsPopup(child) &&
+          !page_actions_->OwnsReader(child) &&
+          !(split_surface_ &&
+            split_surface_->OwnsIdlePopup(key_.window, popup)) &&
+          !(allow_find && find_open_ && find_bar_.OwnsPopup(child)) &&
+          !copy_toast_->OwnsPopup(child) &&
           (!child || !child.try_as<ToolTip>()))
         return false;
     }
@@ -337,6 +354,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (!title_bar_)
       return;
     title_bar_->SetShortcutLabels(std::move(labels));
+    if (page_actions_)
+      page_actions_->SetReaderShortcut(title_bar_->ShortcutLabel("reader"));
     find_bar_.SetShortcutHints(*title_bar_);
     title_bar_->SetButtonHint(new_tab_, L"New Tab", "newTab");
     title_bar_->SetButtonHint(search_, L"Search or enter a URL", "newTab");
@@ -392,6 +411,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         (command_ && command_->composing()) || find_bar_.composing() ||
         (library_ && library_->composing()))
       return false;
+    if (command == "reader")
+      return CanUsePageActions(/*allow_find=*/true) && !ShortcutMenuOpen(root_);
     if (command == "reload" &&
         (command_open_ || find_open_ || (library_ && library_->open()) ||
          ShortcutMenuOpen(root_) || ShortcutHasTextFocus(root_)))
@@ -494,7 +515,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       else if (find_open_ && callbacks_.browser.dismiss_find)
         callbacks_.browser.dismiss_find(callbacks_.browser.context);
       else
-        return false;
+        return page_actions_ && page_actions_->DismissReader();
     } else
       return false;
     return true;
@@ -1761,6 +1782,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       title_bar_->AttachCopy(copy_);
       page_actions_ = std::make_unique<PageActions>(style_, key_.window);
       page_actions_->Anchor().Visibility(Visibility::Collapsed);
+      title_bar_->AttachAddressAction(page_actions_->ReaderAnchor());
       title_bar_->AttachAction(page_actions_->Anchor());
       title_bar_->menu_opening = [weak = weak_from_this()] {
         if (auto self = weak.lock())

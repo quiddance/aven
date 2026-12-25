@@ -41,6 +41,10 @@ class PrivateSplitBoard final : public views::View {
       base::RepeatingCallback<void(bool)> geometry_changed = {});
   ~PrivateSplitBoard() override;
 
+  void SetReaderLayout(base::RepeatingClosure callback) {
+    reader_layout_ = std::move(callback);
+  }
+
   views::WebView* selected_view() const {
     if (has_selection_) {
       auto* selected = selected_.get();
@@ -325,6 +329,9 @@ class PrivateSplitBoard final : public views::View {
       if (!lifetime)
         return;
     }
+    // Stable WebViews move between slots, including during drag previews.
+    if (reader_layout_)
+      reader_layout_.Run();
   }
 
   void Arrange(bool animate) {
@@ -396,6 +403,7 @@ class PrivateSplitBoard final : public views::View {
   const raw_ref<Profile> profile_;
   base::RepeatingCallback<void(content::WebContents*)> focused_;
   base::RepeatingCallback<void(bool)> geometry_changed_;
+  base::RepeatingClosure reader_layout_;
   SplitSizing sizing_;
   std::array<Slot, kSplitLimit> slots_;
   raw_ptr<views::Label> placeholder_ = nullptr;

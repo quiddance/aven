@@ -3166,6 +3166,9 @@ class WindowsWindow final : public Desktop,
           set_pinned_reader_ = reinterpret_cast<SetPinnedReader>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kSetPinnedReaderSymbol));
+          set_private_reader_ = reinterpret_cast<SetPrivateReader>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kSetPrivateReaderSymbol));
           show_prompt_ = reinterpret_cast<ShowAvenPrompt>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenShowPrompt1"));
@@ -3773,7 +3776,8 @@ class WindowsWindow final : public Desktop,
         .dismiss_find =
             [](void* self) {
               if (auto* window = CallbackWindow<Context>(self))
-                window->DismissFind(true);
+                window->DismissFind(
+                    !window->ReaderCoversPage(window->active()));
             },
     };
     if (cancel_pinned_sidebar_reveal_) {
@@ -4512,14 +4516,6 @@ class WindowsWindow final : public Desktop,
     }
     if (!prompt_visible && CancelTabWindowDragForEscape(message))
       return true;
-    if (reader_ && reader_->showing && !pinned_page_action_target_ &&
-        !command_open_ && !prompt_visible && message.message == WM_KEYDOWN &&
-        message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
-        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == host_ &&
-        GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
-      ExitReader();
-      return true;
-    }
     if (prompt_visible && host_ && renderer_ && pinned_pretranslate_ &&
         (message.hwnd == host_ || IsChild(host_, message.hwnd) ||
          GetAncestor(message.hwnd, GA_ROOTOWNER) == host_)) {
@@ -18210,6 +18206,7 @@ class WindowsWindow final : public Desktop,
 
   void PinnedLibraryActivationChanged(bool active) {
     if (!active) {
+      ++regular_activation_epoch_;
       if (!pinned_library_)
         return;
       // WM_ACTIVATE can interrupt a bridge call borrowing the current rows.
@@ -20140,7 +20137,14 @@ class WindowsWindow final : public Desktop,
       return;
     const auto weak = weak_factory_.GetWeakPtr();
     const auto key = private_key_;
-    const auto target = CurrentPrivatePageActionTarget();
+    auto target = CurrentPrivatePageActionTarget();
+    if (private_reader_ && (!target || !MatchesReader(*target, true))) {
+      ResetReader(true);
+      if (!weak || key != private_key_ || !private_page_actions_bound_ ||
+          !private_tab_context_)
+        return;
+      target = CurrentPrivatePageActionTarget();
+    }
     if (private_page_action_target_ &&
         (!target ||
          !SamePinnedPageActionTarget(*private_page_action_target_, *target))) {
@@ -20198,6 +20202,12 @@ class WindowsWindow final : public Desktop,
       set_pinned_page_action_certificate_(key.window,
                                           private_tab_context_.get(),
                                           !!PinnedPageCertificate(*target));
+    if (!weak || key != private_key_)
+      return;
+    if (private_reader_ && private_reader_->showing)
+      LayoutReader(true);
+    else
+      RequestReader(*current, ReaderTrigger::kProbe, /*is_private=*/true);
   }
 
   void RunPrivatePageAction(PageAction action) {
@@ -20208,9 +20218,17 @@ class WindowsWindow final : public Desktop,
     }
     const auto weak = weak_factory_.GetWeakPtr();
     const auto key = private_key_;
+    if (action == PageAction::kExitReader) {
+      ExitReader(/*restore_focus=*/true, /*is_private=*/true);
+      return;
+    }
     auto target = CurrentPrivatePageActionTarget();
     if (!target) {
       ClosePrivatePageActions(false);
+      return;
+    }
+    if (action == PageAction::kToolbarReader) {
+      ToggleReader(*target, /*is_private=*/true, /*shortcut=*/false);
       return;
     }
     if (action == PageAction::kOpen) {
@@ -20234,6 +20252,7 @@ class WindowsWindow final : public Desktop,
         return;
       }
       private_page_action_target_ = target;
+      RequestReader(*current, ReaderTrigger::kPanel, /*is_private=*/true);
       return;
     }
     if (!private_page_action_target_ ||
@@ -20256,6 +20275,12 @@ class WindowsWindow final : public Desktop,
       return;
     }
     if (!target->url.SchemeIsHTTPOrHTTPS())
+      return;
+    if (action == PageAction::kReader) {
+      TogglePanelReader(*target, /*is_private=*/true);
+      return;
+    }
+    if (!PrepareReaderForPageAction(action, *target, /*is_private=*/true))
       return;
     if (action == PageAction::kDevTools || action == PageAction::kCertificate) {
       ClosePrivatePageActions(false);
@@ -20320,6 +20345,8 @@ class WindowsWindow final : public Desktop,
 
   void RestorePageToolFocus(const PinnedPageActionTarget& target,
                             std::optional<PinnedRendererFocusTarget> focus) {
+    if (ReaderCoversPage(target.page.get()))
+      return;
     if (split_layout_) {
       FocusPinnedSplitAfterCommand();
       return;
@@ -20880,7 +20907,7 @@ class WindowsWindow final : public Desktop,
     }
     if (window && !reader_ && current->url.SchemeIsHTTPOrHTTPS() &&
         !pinned_permission_ && !pinned_password_)
-      RequestReader(*current, false);
+      RequestReader(*current, ReaderTrigger::kProbe);
     if (!window)
       return;
     const auto needs_prompt = [&] {
@@ -21030,13 +21057,37 @@ class WindowsWindow final : public Desktop,
     return CopyPinnedPageURL(!(message.lParam & (1L << 30)));
   }
 
+  void TogglePanelReader(const PinnedPageActionTarget& target,
+                         bool is_private) {
+    const auto reader = ReaderSlot(is_private);
+    if (GetCapture() || !MatchesReader(target, is_private) ||
+        reader->blocks.empty() ||
+        (!is_private && (pinned_permission_ || pinned_password_)))
+      return;
+    const auto weak = weak_factory_.GetWeakPtr();
+    const bool exit = reader->showing;
+    if (is_private)
+      ClosePrivatePageActions(false);
+    else
+      ClosePinnedPageActions(false);
+    if (!weak || ReaderSlot(is_private) != reader || reader->showing != exit ||
+        !ReaderCanOpen(is_private))
+      return;
+    const auto current = ReaderTarget(is_private);
+    if (!current || !MatchesReader(*current, is_private))
+      return;
+    if (exit)
+      ExitReader(true, is_private);
+    else
+      ShowReader(is_private);
+  }
+
   bool PrepareReaderForPageAction(PageAction action,
-                                  const PinnedPageActionTarget& target) {
+                                  const PinnedPageActionTarget& target,
+                                  bool is_private = false) {
     // Deferred actions require the ordinary browsing surface after the
     // panel closes. Retire only this document's Reader while the panel
     // still owns focus, then recheck identity after synchronous UI callbacks.
-    if (!reader_ || !reader_->showing)
-      return true;
     switch (action) {
       case PageAction::kShare:
       case PageAction::kSave:
@@ -21045,25 +21096,46 @@ class WindowsWindow final : public Desktop,
       case PageAction::kSiteSettings:
       case PageAction::kCertificate:
       case PageAction::kDevTools:
-        break;
+        return RetirePanelReader(target, is_private);
       default:
         return true;
     }
-    if (!MatchesReader(target))
+  }
+
+  bool RetirePanelReader(const PinnedPageActionTarget& target,
+                         bool is_private) {
+    const auto reader = ReaderSlot(is_private);
+    if (!reader || !reader->showing)
+      return true;
+    if (!MatchesReader(target, is_private))
       return false;
     const auto window = weak_factory_.GetWeakPtr();
-    const auto reader = reader_;
-    const auto generation = regular_tools_.token;
-    ExitReader(/*restore_focus=*/false);
-    if (!window || !pinned_page_actions_bound_ ||
-        !pinned_page_actions_->can_act(host_, PresentationContext()) ||
-        !window || generation != regular_tools_.token || reader_ != reader ||
-        reader->showing || pinned_permission_ || pinned_password_ ||
-        !pinned_page_action_target_ ||
-        !SamePinnedPageActionTarget(target, *pinned_page_action_target_))
+    const auto key = private_key_;
+    const auto& tools = is_private ? private_tools_ : regular_tools_;
+    const auto generation = tools.token;
+    ExitReader(/*restore_focus=*/false, is_private);
+    if (!window)
       return false;
-    const auto current = CurrentPinnedPanelTarget();
-    return current && MatchesReader(*current) &&
+    if (is_private) {
+      if (key != private_key_ || !private_page_actions_bound_ ||
+          !private_tab_context_ ||
+          !pinned_page_actions_->can_act(key.window,
+                                         private_tab_context_.get()) ||
+          !window || key != private_key_)
+        return false;
+    } else if (!pinned_page_actions_bound_ ||
+               !pinned_page_actions_->can_act(host_, PresentationContext()) ||
+               !window || pinned_permission_ || pinned_password_) {
+      return false;
+    }
+    const auto& panel =
+        is_private ? private_page_action_target_ : pinned_page_action_target_;
+    if (generation != tools.token || ReaderSlot(is_private) != reader ||
+        reader->showing || !panel ||
+        !SamePinnedPageActionTarget(target, *panel))
+      return false;
+    const auto current = ReaderTarget(is_private);
+    return current && MatchesReader(*current, is_private) &&
            SamePinnedPageActionTarget(target, *current);
   }
 
@@ -21099,23 +21171,7 @@ class WindowsWindow final : public Desktop,
       return;
     }
     if (action == PageAction::kToolbarReader) {
-      if (GetForegroundWindow() != host_ || pinned_page_action_target_ ||
-          pinned_permission_ || pinned_password_ || !MatchesReader(*target) ||
-          reader_->blocks.empty())
-        return;
-      if (reader_->showing) {
-        ExitReader();
-        return;
-      }
-      if (!can_use_page_history_ || !can_use_page_history_(host_) || !window)
-        return;
-      DismissFind(false);
-      if (!window)
-        return;
-      const auto current = CurrentPinnedPanelTarget();
-      if (current && SamePinnedPageActionTarget(*target, *current) &&
-          MatchesReader(*current))
-        RequestReader(*current, true);
+      ToggleReader(*target, /*is_private=*/false, /*shortcut=*/false);
       return;
     }
     if (action == PageAction::kOpen) {
@@ -21147,6 +21203,10 @@ class WindowsWindow final : public Desktop,
       }
       pinned_page_action_target_ = std::move(target);
       pinned_page_action_focus_ = std::move(focus);
+      if (!pinned_permission_ && !pinned_password_) {
+        RequestReader(*current, ReaderTrigger::kPanel);
+        return;
+      }
       if (pinned_permission_) {
         pinned_permission_->Shown();
         PublishSitePermission(*current);
@@ -21173,20 +21233,7 @@ class WindowsWindow final : public Desktop,
       return;
     }
     if (action == PageAction::kReader) {
-      if (!MatchesReader(*target) || reader_->blocks.empty() ||
-          pinned_permission_ || pinned_password_)
-        return;
-      const bool exit = reader_->showing;
-      ClosePinnedPageActions(false);
-      if (!window)
-        return;
-      const auto now = CurrentPinnedPanelTarget();
-      if (!now || !MatchesReader(*now))
-        return;
-      if (exit)
-        ExitReader();
-      else if (!DisplayReader(ReaderEvent::kShow) && window)
-        ResetReader();
+      TogglePanelReader(*target, /*is_private=*/false);
       return;
     }
     if (action == PageAction::kDismiss) {
@@ -22604,12 +22651,27 @@ class WindowsWindow final : public Desktop,
       if (!weak || key != private_key_)
         return;
       if (private_page_actions_bound_) {
-        private_page_->SetPageActionsChanged(base::BindRepeating(
-            [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey source) {
-              if (owner && owner->private_key_ == source)
-                owner->UpdatePrivatePageActions();
-            },
-            weak, key));
+        private_page_->SetPageActionsCallbacks(
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> owner,
+                   PrivateWindowKey source) {
+                  if (owner && owner->private_key_ == source)
+                    owner->UpdatePrivatePageActions();
+                },
+                weak, key),
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey source,
+                   content::WebContents* page) {
+                  return owner && owner->private_key_ == source &&
+                         owner->ReaderCoversPage(page, /*is_private=*/true);
+                },
+                weak, key),
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey source) {
+                  if (owner && owner->private_key_ == source)
+                    owner->LayoutReader(/*is_private=*/true);
+                },
+                weak, key));
       }
       if (bind_private_copy_) {
         bind_private_copy_(key, private_tab_context_.get(),
@@ -23960,6 +24022,7 @@ class WindowsWindow final : public Desktop,
       ClosePinnedRecentTabs(false);
     VLOG(1) << "Aven private lifecycle private_closed before_clear private_key="
             << !!private_key_.window;
+    private_reader_.reset();
     private_key_ = {};
     VLOG(1) << "Aven private lifecycle private_closed after_clear private_key="
             << !!private_key_.window;

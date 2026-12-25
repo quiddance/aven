@@ -114,6 +114,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   bool RunFind(bool focus, bool forward);
   void FindText(std::u16string_view text, bool forward, bool next);
   bool DismissFind(bool focus);
+  bool FindOpen() const { return !!find_; }
 
   void SetFaviconsApi(const SidebarFaviconsApi* api) { favicons_api_ = api; }
   void SetHoverHandlers(
@@ -347,8 +348,13 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     browser_shortcut_routing_ = enabled;
   }
   bool ShortcutCommandOpen() const { return command_open_; }
-  void SetPageActionsChanged(base::RepeatingClosure changed) {
+  void SetPageActionsCallbacks(
+      base::RepeatingClosure changed,
+      base::RepeatingCallback<bool(content::WebContents*)> reader_covers,
+      base::RepeatingClosure reader_layout) {
+    reader_layout_ = std::move(reader_layout);
     page_actions_changed_ = std::move(changed);
+    reader_covers_ = std::move(reader_covers);
     QueuePageActionsUpdate();
   }
   content::PictureInPictureResult EnterPictureInPicture(
@@ -513,6 +519,12 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
                            void* context) {
     present_page_ = present;
     page_presentation_context_ = context;
+  }
+  views::WebView* ReaderPageView() const {
+    return page_visible_ && !page_library_ && split_board_ &&
+                   split_board_->selected_view() == web_.get()
+               ? web_.get()
+               : nullptr;
   }
   views::WebView* MediaPreviewView() const { return web_; }
   bool CanUsePrivateDownloads(bool live_media = false) const {
@@ -1004,6 +1016,32 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   }
 
   base::RepeatingClosure page_actions_changed_;
+  base::RepeatingCallback<bool(content::WebContents*)> reader_covers_;
+  bool ReaderCoversPage(content::WebContents* page) const {
+    return reader_covers_ && reader_covers_.Run(page);
+  }
+
+  base::RepeatingClosure reader_layout_;
+  bool reader_layout_pending_ = false;
+  void QueueReaderLayout() {
+    if (reader_layout_pending_ || !reader_layout_ ||
+        !ReaderCoversPage(CurrentPage()))
+      return;
+    // Mount can still be changing the selection. Read the actual bounds
+    // after that transaction and coalesce frames without rebuilding the panel.
+    reader_layout_pending_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<PinnedPrivatePage> owner) {
+                         if (!owner)
+                           return;
+                         owner->reader_layout_pending_ = false;
+                         if (owner->ReaderCoversPage(owner->CurrentPage()))
+                           owner->reader_layout_.Run();
+                       },
+                       weak_.GetWeakPtr()));
+  }
+
   bool page_actions_update_pending_ = false;
   void QueuePageActionsUpdate() {
     if (!page_actions_changed_ || page_actions_update_pending_)
@@ -1319,7 +1357,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   }
 
   void QueuePrivateRowFocus(HWND input_site) {
-    if (!IsPrivateRowSite(input_site) || !PrivateRowCanTransferFocus())
+    if (ReaderCoversPage(CurrentPage()) || !IsPrivateRowSite(input_site) ||
+        !PrivateRowCanTransferFocus())
       return;
     auto* page = CurrentPage();
     auto* frame = page && !page->GetController().GetPendingEntry()
@@ -1383,7 +1422,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   HWND PageFocusRenderer(const PageFocus& focus,
                          aura::Window** hidden_row_view = nullptr) const {
     auto* page = focus.page.get();
-    if (!page || page != CurrentPage() || command_open_ || GetCapture() ||
+    if (!page || page != CurrentPage() || ReaderCoversPage(page) ||
+        command_open_ || GetCapture() ||
         (tabs_ ? (!CanAcceptTabInput() || tabs_->selected_id() != focus.tab ||
                   tab_command_epoch_ != focus.command_epoch)
                : !CanAcceptInput()) ||
@@ -1613,7 +1653,8 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     const auto saved = *close_veto_focus_;
     CancelCloseVetoFocus();
     const auto can_restore = [&] {
-      return (tabs_ ? CanAcceptTabInput() : CanAcceptInput()) &&
+      return !ReaderCoversPage(saved.page.get()) &&
+             (tabs_ ? CanAcceptTabInput() : CanAcceptInput()) &&
              !command_open_ && next_prompt_ == token && !GetCapture() &&
              MatchesCloseVetoFocus(saved) &&
              (!saved.background_prompt || MatchesBackgroundVetoOrigin(saved)) &&
@@ -1672,9 +1713,9 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   void Focus() {
     if (tabs_) {
       auto* page = CurrentPage();
-      if (!page || page->IsCrashed() || page->IsBeingDestroyed() || !web_ ||
-          !widget_ || !widget_->IsVisible() || command_open_ ||
-          !CanAcceptTabInput()) {
+      if (!page || ReaderCoversPage(page) || page->IsCrashed() ||
+          page->IsBeingDestroyed() || !web_ || !widget_ ||
+          !widget_->IsVisible() || command_open_ || !CanAcceptTabInput()) {
         return;
       }
       if (!web_->HasFocus()) {
@@ -2100,6 +2141,8 @@ inline std::unique_ptr<views::Widget> PinnedPrivatePage::MakeViewport(
               owner->PublishSplitResize();
           },
           weak_.GetWeakPtr()));
+  board->SetReaderLayout(base::BindRepeating(
+      &PinnedPrivatePage::QueueReaderLayout, weak_.GetWeakPtr()));
   split_board_ = board.get();
   *view = board->selected_view();
   widget->SetContentsView(std::move(board));
