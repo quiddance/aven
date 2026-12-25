@@ -85,6 +85,8 @@ struct Args {
   void Handled(bool value){handled = value;}
 };
 struct View {
+  struct Capture {bool dismissed=false; void Dismiss(){dismissed=true;}};
+  Capture* developer_capture_ = nullptr;
   Hover downloads_;
   bool find_open_ = false, browser_shortcut_routing_ = false, revealed = true;
   Surface spaces_, library_, quick_view_, command_bar_, space_editor_;
@@ -139,6 +141,10 @@ int main(){
   focused = 1;
   native_focus = false;
   view.find_open_ = true;
+  View::Capture capture;
+  view.developer_capture_ = &capture;
+  assert(window.Perform("dismissFeature") && capture.dismissed && !find_dismissals);
+  view.developer_capture_ = nullptr;
   assert(window.Perform("dismissFeature") && find_dismissals == 1 && view.downloads_.hover_open_);
   native_focus = true;
   focused = 3;
