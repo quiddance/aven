@@ -152,6 +152,13 @@ struct Board {
   WeakPage selected_;
   bool has_selection_=false,blocked_=false,adding_=false;
   gfx::Rect bounds_;
+  struct {
+    views::View* selected=nullptr;
+    gfx::Rect last{};
+    int count=0;
+    explicit operator bool()const{return selected != nullptr;}
+    void Run(){last=selected->bounds;++count;}
+  } reader_layout_;
   struct Lifetime { bool GetWeakPtr()const{return true;} } weak_;
   std::array<gfx::Rect,kSplitLimit> target;
 
@@ -320,6 +327,12 @@ int main(){
   assert(board.sizing_.primary==.5&&board.animated);
   assert(board.selected_view()==first && first->changes==changes);
   assert(board.slots_[1].web->web_contents()==&b && board.order_[0]==1);
+  board.reader_layout_.selected=board.slots_[0].frame;
+  board.Apply(frames);
+  assert(board.reader_layout_.last==frames[0]);
+  board.Apply(board.target);
+  assert(board.reader_layout_.count==2&&board.reader_layout_.last==board.target[0]);
+  assert(board.reader_layout_.last!=frames[0]&&board.selected_view()==first);
   board.SetWebsiteFullscreen(true);
   assert(!board.animated&&board.target[0]==board.GetLocalBounds()&&!first->radius);
   assert(!board.slots_[1].frame->GetVisible()&&!board.slots_[1].web->GetVisible());

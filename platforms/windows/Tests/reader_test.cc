@@ -251,6 +251,7 @@ struct WindowsWindow {
   std::optional<PinnedPageActionTarget> priv;
   auto CurrentPrivatePageActionTarget() const { return priv; }
   int private_focused = 0;
+  int private_reader_x = 0;
   void RestorePrivatePageActionFocus(PrivateWindowKey,
                                      const PinnedPageActionTarget&) {
     ++private_focused;
@@ -624,7 +625,9 @@ int main() {
            generation == window.private_key_.generation);
     if (data->event == ReaderEvent::kShow ||
         data->event == ReaderEvent::kLayout)
-      assert(data->x == 120 && data->width == 480);
+      window.private_reader_x = data->x;
+    if (data->event == ReaderEvent::kLayout)
+      assert(data->width == 480);
     if (data->event == ReaderEvent::kShow)
       assert(data->count == 1 && std::wstring(blocks->text) == L"Body");
     if (data->event == ReaderEvent::kUnavailable && data->title)
@@ -642,7 +645,13 @@ int main() {
   assert(owner.ReaderCoversPage(child.get(), true) &&
          !owner.ReaderCoversPage(child.get()) &&
          owner.ReaderCoversPage(page.get()));
+  assert(owner.private_reader_x == 120);
+  pane.offset = 260;
   owner.LayoutReader(true);
+  assert(owner.private_reader_x == 360);
+  pane.offset = 500;
+  owner.LayoutReader(true);
+  assert(owner.private_reader_x == 600 && child->jobs.size() == 1);
   assert(private_shortcut() && owner.private_focused == 1);
   owner.child.find_open = true;
   owner.allow = false;

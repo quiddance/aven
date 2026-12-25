@@ -350,7 +350,9 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   bool ShortcutCommandOpen() const { return command_open_; }
   void SetPageActionsCallbacks(
       base::RepeatingClosure changed,
-      base::RepeatingCallback<bool(content::WebContents*)> reader_covers) {
+      base::RepeatingCallback<bool(content::WebContents*)> reader_covers,
+      base::RepeatingClosure reader_layout) {
+    reader_layout_ = std::move(reader_layout);
     page_actions_changed_ = std::move(changed);
     reader_covers_ = std::move(reader_covers);
     QueuePageActionsUpdate();
@@ -1017,6 +1019,27 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   base::RepeatingCallback<bool(content::WebContents*)> reader_covers_;
   bool ReaderCoversPage(content::WebContents* page) const {
     return reader_covers_ && reader_covers_.Run(page);
+  }
+
+  base::RepeatingClosure reader_layout_;
+  bool reader_layout_pending_ = false;
+  void QueueReaderLayout() {
+    if (reader_layout_pending_ || !reader_layout_ ||
+        !ReaderCoversPage(CurrentPage()))
+      return;
+    // Mount can still be changing the selection. Read the actual bounds
+    // after that transaction and coalesce frames without rebuilding the panel.
+    reader_layout_pending_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<PinnedPrivatePage> owner) {
+                         if (!owner)
+                           return;
+                         owner->reader_layout_pending_ = false;
+                         if (owner->ReaderCoversPage(owner->CurrentPage()))
+                           owner->reader_layout_.Run();
+                       },
+                       weak_.GetWeakPtr()));
   }
 
   bool page_actions_update_pending_ = false;
@@ -2118,6 +2141,8 @@ inline std::unique_ptr<views::Widget> PinnedPrivatePage::MakeViewport(
               owner->PublishSplitResize();
           },
           weak_.GetWeakPtr()));
+  board->SetReaderLayout(base::BindRepeating(
+      &PinnedPrivatePage::QueueReaderLayout, weak_.GetWeakPtr()));
   split_board_ = board.get();
   *view = board->selected_view();
   widget->SetContentsView(std::move(board));

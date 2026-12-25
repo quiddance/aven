@@ -22665,6 +22665,12 @@ class WindowsWindow final : public Desktop,
                   return owner && owner->private_key_ == source &&
                          owner->ReaderCoversPage(page, /*is_private=*/true);
                 },
+                weak, key),
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey source) {
+                  if (owner && owner->private_key_ == source)
+                    owner->LayoutReader(/*is_private=*/true);
+                },
                 weak, key));
       }
       if (bind_private_copy_) {
