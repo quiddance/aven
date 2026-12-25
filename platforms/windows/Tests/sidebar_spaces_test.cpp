@@ -38,6 +38,7 @@
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
 #include "../WinUI/SpacePicker.h"
+#include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
@@ -2619,15 +2620,17 @@ struct SidebarSpacesTest {
           "Resize did not retain its authorized gap after suppression");
     controls.serial_ = 40;
     controls.gesture_ =
-        SplitResizeControls::Gesture{handle, 40, 90, 7, true, true};
-    Check(controls.Captured(40, nullptr, true) && !controls.Invalidate(39),
-          "Resize released provenance or stale cancellation changed");
+        SplitResizeControls::Gesture{handle, 40, 90, 7};
+    controls.gesture_->released = controls.gesture_->committing = true;
+    Check(!controls.Captured(40, nullptr, true) && !controls.Invalidate(39),
+          "A synthetic release without pointer provenance was authorized");
     auto grouped = display;
     grouped.kind = SplitResizeKind::kTop;
     Check(
         controls.Update(mounted.XamlRoot(), 2, std::span(&grouped, 1)) &&
-            controls.Captured(40, nullptr, true) && controls.Active(),
-        "Reentrant commit publication retired its genuine released authority");
+            controls.Active() && controls.gesture_->serial == 40 &&
+            controls.gesture_->released && controls.gesture_->committing,
+        "Reentrant commit publication retired the pending gesture");
     Check(controls.Invalidate(40) && observed.cancels == 1 &&
               !controls.Active() && controls.handles_.empty(),
           "Resize cancellation failed exact cleanup");
@@ -7300,7 +7303,7 @@ struct SidebarSpacesTest {
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
-        &state, hwnd, callbacks, ComboBox(), lifetime, [&] { return state.allowed; },
+        &state, hwnd, callbacks, lifetime, [&] { return state.allowed; },
         [&](bool value) { nested = value; });
     Grid host;
     StackPanel controls;
@@ -7915,7 +7918,7 @@ struct SidebarSpacesTest {
     ApplicationIconSettings icons(&state, hwnd, callbacks, life,
                                   [&state] { return state.allowed; });
     owner.value.Content(icons.root());
-    Check(PumpUntil([&] { return icons.root().IsLoaded(); }),
+    PumpUntil([&] { return icons.root().IsLoaded(); },
           "Application Icon controls did not load");
     Check(icons.Refresh() && icons.selected_ == "ivory",
           "Application Icon did not read the persisted selection");
@@ -7992,7 +7995,7 @@ struct SidebarSpacesTest {
     Check(source->Open(hwnd, 17, &display, false) && source->Publish() &&
               source->Show(false),
           "Auxiliary Quick View source did not open");
-    Check(PumpUntil([&] { return !!source->QuickViewRoot(); }),
+    PumpUntil([&] { return !!source->QuickViewRoot(); },
           "Auxiliary Quick View source has no XAML root");
     const auto source_key = source->OpeningKey();
     RECT bounds{};
@@ -8032,8 +8035,8 @@ struct SidebarSpacesTest {
     Check(preview->Update({L"owned.test", L"", true}) &&
               preview->Prompt(1, false),
           "Auxiliary Quick View could not host its normal close prompt");
-    Check(preview->Prompt(0, false) &&
-              PumpUntil([&] { return state.prompts == 1; }),
+    Check(preview->Prompt(0, false), "Quick View refused prompt dismissal");
+    PumpUntil([&] { return state.prompts == 1; },
           "Auxiliary Quick View prompt cancellation did not complete");
     Check(!state.allowed && preview->Matches(&state, key) &&
               source->Matches(&state, source_key),
@@ -8042,9 +8045,8 @@ struct SidebarSpacesTest {
     Check(!preview->Matches(&state, key) &&
               source->Matches(&state, source_key) && state.retired == 0,
           "Auxiliary Quick View close retired its independent source");
-    Check(source->Retire() && PumpUntil([&] {
-            return state.retired == 1 && state.released == 1;
-          }),
+    Check(source->Retire(), "Quick View refused source retirement");
+    PumpUntil([&] { return state.retired == 1 && state.released == 1; },
           "Auxiliary Quick View source did not retire its exact lease");
     Check(!preview->SourceCurrent() && state.retained == 1 &&
               state.closed == 0 && state.promoted == 0,
@@ -13147,6 +13149,9 @@ struct SidebarSpacesTest {
     publish();
     status_peer(manager.lock_error_);
     received(wrong_proof);
+    Check(manager.lock_secret_.IsEnabled() && manager.lock_cancel_.IsEnabled() &&
+              manager.lock_cancel_.Visibility() == Visibility::Visible,
+          "Refused password lost the option to cancel entry");
     column.protected_space = column.locked = false;
     column.method = SpacesManagerProtectionMethod::kNone;
     column.capabilities = actions | kSpacesStorageRequired;

@@ -982,8 +982,6 @@ class SpacesManager {
       SetStatus(lock_error_, result.message ? result.message : L"");
       lock_result_busy_ = result.busy;
       RefreshLockedValidity();
-      lock_cancel_.Visibility(result.busy ? Visibility::Visible
-                                          : Visibility::Collapsed);
       if (!result.busy)
         lock_request_ = 0;
     }

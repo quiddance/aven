@@ -905,6 +905,7 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(WindowsVaultAuthenticationOptions)> done);
   virtual void ClosePrivateSpaceConsumers(
       const std::set<std::string>& profiles);
+  void ResumePrivateUnload();
   virtual void CancelPrivateCloseChecks(const std::set<std::string>& profiles);
   virtual void WithdrawPrivateSpaceConsumers(
       const std::string& profile,

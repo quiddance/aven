@@ -15030,6 +15030,11 @@ void Desktop::ReleasePrivateTabOwnership(content::WebContents* page) {
   }
 }
 
+void Desktop::ResumePrivateUnload() {
+  if (unloading_ && tabs_.empty() && QuickViews().empty())
+    CloseWindow();
+}
+
 void Desktop::CancelPrivateCloseChecks(const std::set<std::string>& profiles) {
   if (profiles.empty())
     return;
@@ -16581,6 +16586,7 @@ void Desktop::ClosePrivateProfiles(const std::set<std::string>& profiles) {
     owner->CancelSpaceProfileChange({});
     owner->DismissFind(false);
 #if BUILDFLAG(IS_WIN)
+    const bool unloading_tabs = owner->unloading_ && !owner->tabs_.empty();
     owner->clear_tabs_.reset();
     owner->ClosePrivateSpaceConsumers(profiles);
     if (!owner)
@@ -16645,6 +16651,13 @@ void Desktop::ClosePrivateProfiles(const std::set<std::string>& profiles) {
         ++page;
     }
     owner->PrivateSpaceAccessChanged();
+#if BUILDFLAG(IS_WIN)
+    // A lock can retire the last page before its approved ClosePage callback.
+    // Resume after destruction, outside the owner walk and storage callbacks.
+    if (unloading_tabs && owner && owner->tabs_.empty())
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Desktop::ResumePrivateUnload, owner));
+#endif
   }
   retired.clear();
 }

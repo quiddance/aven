@@ -21,6 +21,7 @@ def main() -> None:
             "bool Desktop::EnableSpaceProtection(",
             "bool Desktop::OwnsPrivateShutdown(",
             "bool Desktop::PrivateShutdownBlocked(",
+            "void Desktop::ResumePrivateUnload()",
             "void Desktop::CancelPrivateCloseChecks(",
             "void Desktop::ReleasePrivateTabOwnership(",
             "bool Desktop::RestorePrivateSpaceOwners(",
@@ -179,6 +180,10 @@ struct Desktop {
     assert(key==42 && !application_close_->committing);
     checking_page_=nullptr;close_checks_.clear();closing_=false;application_close_.reset();
   }
+  std::vector<content::WebContents*> tabs_;
+  int window_closes=0;
+  void CloseWindow(){ ++window_closes; }
+  void ResumePrivateUnload();
   virtual void CancelPrivateCloseChecks(const std::set<std::string>&);
   void ReleasePrivateTabOwnership(content::WebContents*);
   bool RestorePrivateSpaceOwners(const std::string&,const std::string&);
@@ -349,7 +354,21 @@ int main() {
   assert(!a.RestorePrivateSpaceOwners("A","one") && a.restores==2);
   root.owners={{&a},{&b}};
   assert(!a.OwnsPrivateShutdown());
+  // Only a previously approved unload may resume. A remaining ordinary
+  // tab or Quick View still owns the close path.
+  b.previews.clear();
+  b.ResumePrivateUnload();
+  assert(!b.window_closes);
   b.unloading_=true;
+  b.tabs_={&ordinary};
+  b.ResumePrivateUnload();
+  b.tabs_.clear();
+  b.previews={&preview};
+  b.ResumePrivateUnload();
+  assert(!b.window_closes);
+  b.previews.clear();
+  b.ResumePrivateUnload();
+  assert(b.window_closes==1);
   assert(a.OwnsPrivateShutdown());
   root.owners={{&a}};
   assert(!a.PrivateShutdownBlocked());
