@@ -85,7 +85,7 @@ final class PageConnectionIndicatorTests: XCTestCase {
         store.pages[tab.id] = page
         for scheme in [ColorScheme.light, .dark] {
             let host = NSHostingView(
-                rootView: PageActions(store: store, dismiss: {})
+                rootView: PageActions(store: store, confirmPlayback: { _ in }, dismiss: {})
                     .environment(\.colorScheme, scheme)
                     .transaction { $0.disablesAnimations = true }
                     .background(scheme == .dark ? Color.black : .white))
@@ -103,6 +103,82 @@ final class PageConnectionIndicatorTests: XCTestCase {
             }
             XCTAssertFalse(greenRows.isEmpty)
             XCTAssertTrue(greenRows.allSatisfy { $0 < 52 * scale })
+        }
+    }
+
+    func testPlaybackControlsKeepRecoveryInsideTheDisclosure() throws {
+        for (name, webKit, signedOut) in [
+            ("standard", false, false), ("streaming", true, false), ("paused", true, true),
+        ] {
+            for scheme in [ColorScheme.light, .dark] {
+                var summaryHeight: CGFloat = 0
+                for expanded in [false, true] {
+                    let panel = PlaybackControls(
+                        expanded: expanded, webKit: webKit, restriction: nil,
+                        coverage: webKit ? .excluded : nil, canAutofill: true, canReopen: webKit,
+                        signedOut: signedOut, switchEngine: { XCTFail() }, reopen: { XCTFail() },
+                        allowSignIn: { XCTFail() })
+                    let host = NSHostingView(
+                        rootView: panel.font(.system(size: 13)).padding(14).frame(width: 304)
+                            .environment(\.colorScheme, scheme)
+                            .background(scheme == .light ? Color.white : Color(white: 0.1)))
+                    let size = host.fittingSize
+                    XCTAssertEqual(size.width, 304)
+                    if expanded {
+                        XCTAssertGreaterThan(size.height, summaryHeight)
+                    } else {
+                        summaryHeight = size.height
+                        XCTAssertLessThanOrEqual(size.height, 80)
+                    }
+                    if let directory = ProcessInfo.processInfo.environment["AVEN_MEDIA_RENDERS"] {
+                        host.frame = NSRect(origin: .zero, size: size)
+                        host.layoutSubtreeIfNeeded()
+                        let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                        host.cacheDisplay(in: host.bounds, to: image)
+                        let url = URL(fileURLWithPath: directory)
+                            .appendingPathComponent("video-\(name)-\(scheme)-\(expanded).png")
+                        try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: url)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPlaybackRecoveryOnlyTakesSpaceWhenExpanded() {
+        func height(expanded: Bool, original: Bool = false, signedOut: Bool = false) -> CGFloat {
+            let panel = PlaybackControls(
+                expanded: expanded, webKit: true, restriction: nil, coverage: .matched, canAutofill: false,
+                canReopen: original, signedOut: signedOut, switchEngine: {}, reopen: {}, allowSignIn: {})
+            return NSHostingView(rootView: panel.frame(width: 276).font(.system(size: 13))).fittingSize.height
+        }
+        let closed = height(expanded: false)
+        XCTAssertEqual(height(expanded: false, original: true), closed)
+        XCTAssertEqual(height(expanded: false, signedOut: true), closed)
+        let choices = height(expanded: true)
+        XCTAssertGreaterThan(height(expanded: true, original: true), choices)
+        let paused = height(expanded: true, signedOut: true)
+        XCTAssertGreaterThan(paused, choices)
+        XCTAssertGreaterThan(height(expanded: true, original: true, signedOut: true), paused)
+    }
+
+    func testPlaybackConfirmationFitsPageActionsAndClampsInShortWindows() throws {
+        for (scheme, height) in [(ColorScheme.light, 600.0), (.dark, 185.0)] {
+            let host = NSHostingView(
+                rootView: PlaybackConfirmation(host: "www.netflix.com", enabled: true, dismiss: {}, accept: {})
+                    .environment(\.avenPopoverSizeLimit, CGSize(width: 320, height: height))
+                    .environment(\.colorScheme, scheme)
+                    .background(scheme == .light ? Color.white : .black))
+            XCTAssertEqual(host.fittingSize.width, 304)
+            XCTAssertGreaterThan(host.fittingSize.height, 100)
+            XCTAssertLessThanOrEqual(host.fittingSize.height, height)
+            if let directory = ProcessInfo.processInfo.environment["AVEN_MEDIA_RENDERS"] {
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: image)
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("playback-\(scheme).png")
+                try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: url)
+            }
         }
     }
 

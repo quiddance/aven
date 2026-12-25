@@ -194,6 +194,17 @@ extension AvenStore {
         let engine = try beginProfileImport(profile)
         let owner = engineOwner
         defer { owner.profilesImporting.finish(profile) }
+        if usesProfileData(profile), engine.supportsAvenProfileData == true {
+            let allowed = await withCheckedContinuation { continuation in
+                engine.profileSettings(profile.uuidString, changes: [:]) { snapshot, failure in
+                    continuation.resume(returning: failure == nil && snapshot?["saveHistory"] as? Bool == true)
+                }
+            }
+            guard allowed, usesProfileData(profile) else { throw WorkspaceMigrationError.unavailableWorkspace }
+            let batch = try await Task.detached { try ProfileHistory.HistoryImport(history) }.value
+            guard usesProfileData(profile) else { throw WorkspaceMigrationError.unavailableWorkspace }
+            return try await localProfiles.history.importHistory(batch, profile: profile)
+        }
         let (imported, error) = await withCheckedContinuation { continuation in
             engine.importHistory(history.visits.map(\.bridgeRow), profile: profile.uuidString) {
                 continuation.resume(returning: ($0, $1))
@@ -228,6 +239,12 @@ extension AvenStore {
         let engine = try beginProfileImport(profile)
         let owner = engineOwner
         defer { owner.profilesImporting.finish(profile) }
+        if usesProfileData(profile), engine.supportsAvenProfileData == true {
+            let policy = try await fillPolicy(profile)
+            let result = try await localProfiles.vault.importLogins(file: file, profile: profile, policy: policy)
+            localProfiles.vaultRevision = UUID()
+            return result
+        }
         let (imported, skipped, error) = await withCheckedContinuation { continuation in
             engine.importPasswords(file, profile: profile.uuidString) {
                 continuation.resume(returning: ($0, $1, $2))
@@ -241,6 +258,12 @@ extension AvenStore {
         let engine = try beginProfileImport(profile)
         let owner = engineOwner
         defer { owner.profilesImporting.finish(profile) }
+        if usesProfileData(profile), engine.supportsAvenProfileData == true {
+            let policy = try await fillPolicy(profile)
+            let result = try await localProfiles.vault.importLogins(passwords.batches, profile: profile, policy: policy)
+            localProfiles.vaultRevision = UUID()
+            return ProfileImportSummary(imported: result.imported, parsed: passwords.count, rejected: passwords.skipped)
+        }
         var imported = 0
         for batch in passwords.batches {
             let result = try await ArcPasswordImport.withAnonymousCSV(batch) { file in

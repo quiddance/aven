@@ -65,6 +65,12 @@
 #include "net/http/http_util.h"
 #include "net/url_request/redirect_info.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <WebKit/WKHTTPCookieStore.h>
+#import <WebKit/WKWebsiteDataStore.h>
+#include "base/strings/string_number_conversions.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "net/cookies/cookie_change_dispatcher.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
 #include "net/cookies/cookie_options.h"
@@ -105,6 +111,14 @@
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
+#include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "base/threading/sequence_bound.h"
+#include "chrome/browser/webdata_services/web_data_service_factory.h"
+#include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/browser/webdata/autofill_webdata_service_observer.h"
+#include "components/password_manager/core/browser/password_store/password_store_change.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "content/public/browser/webui_config_map.h"
@@ -113,6 +127,17 @@
 #include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 #include "chrome/browser/global_features.h"
 #include "components/application_locale_storage/application_locale_storage.h"
+#include "components/autofill/content/browser/content_autofill_driver.h"
+#include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/form_structure.h"
+#include "components/autofill/core/browser/foundations/autofill_manager.h"
+#include "components/password_manager/content/browser/content_password_manager_driver.h"
+#include "components/password_manager/core/browser/password_form_cache.h"
+#include "components/password_manager/core/browser/password_form_digest.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_manager_interface.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "chrome/common/pref_names.h"
@@ -268,6 +293,7 @@ class AvenDownloads;
  @public
   NSString* _identifier;
   NSString* _profileID;
+  NSString* _profileDocument;
   NSURL* _openingURL;
   NSUInteger _openingModifiers;
   NSValue* _openingScreenPoint;
@@ -473,6 +499,9 @@ struct AvenNativeRequest {
   }
 };
 
+namespace {
+class AvenRemovalMonitor;
+}
 @interface AVEngineImpl : NSObject <AVEngine> {
  @public
   NSMutableDictionary<NSString*, AVPageImpl*>* _pages;
@@ -484,6 +513,7 @@ struct AvenNativeRequest {
   NSSet<NSString*>* _opaqueStyleHosts;
   std::map<std::string, std::unique_ptr<AvenDownloads>> _downloads;
   std::map<std::string, std::unique_ptr<ScopedProfileKeepAlive>> _profiles;
+  std::map<std::string, std::unique_ptr<AvenRemovalMonitor>> _removalMonitors;
   std::map<std::string, uint64_t> _encryptedProfiles;
   std::map<std::string, uint64_t> _profileEpochs;
   std::map<std::string, size_t> _profileOperations;
@@ -1034,9 +1064,31 @@ class PageDelegate : public content::WebContentsObserver,
                : HistoryServiceFactory::GetForProfile(
                      profile, ServiceAccessType::IMPLICIT_ACCESS);
   }
+  bool RecordVisit(const GURL& url, const std::u16string& title) {
+    id<AVEngineEvents> sink = page_->_engine.eventSink;
+    if (![sink respondsToSelector:
+                   @selector(recordProfileVisit:title:visited:page:profile:)] ||
+        !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+        url.has_password() || url.spec().size() > 16384 ||
+        page_->_accessLocked ||
+        Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+            ->GetPrefs()
+            ->GetBoolean(prefs::kSavingBrowserHistoryDisabled))
+      return false;
+    NSURL* address = [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())];
+    return address &&
+           [sink recordProfileVisit:address
+                              title:base::SysUTF16ToNSString(
+                                        title.substr(0, 2048))
+                            visited:visit_time_.InSecondsFSinceUnixEpoch()
+                               page:page_
+                            profile:page_->_profileID];
+  }
   void TitleWasSet(content::NavigationEntry* entry) override {
     if (entry && history_url_ == entry->GetVirtualURL()) {
-      if (auto* service = HistoryService())
+      if (profile_visit_)
+        RecordVisit(history_url_, entry->GetTitleForDisplay());
+      else if (auto* service = HistoryService())
         service->SetPageTitle(history_url_, entry->GetTitleForDisplay());
     }
     [page_ notifyChange];
@@ -1051,6 +1103,7 @@ class PageDelegate : public content::WebContentsObserver,
             ->SetTemporaryZoomLevel(frame->GetGlobalId(),
                                     blink::ZoomFactorToZoomLevel(0.4));
       }
+      page_->_profileDocument = NSUUID.UUID.UUIDString;
       history_url_ = GURL();
       const GURL& url = handle->GetURL();
       if (!page_->_linkPreview && !handle->IsErrorPage() &&
@@ -1065,21 +1118,26 @@ class PageDelegate : public content::WebContentsObserver,
           const auto transition = handle->GetPageTransition();
           const bool hidden = !ui::PageTransitionIsMainFrame(transition) ||
                               (response_code >= 400 && response_code < 600);
-          service->AddPage(history::HistoryAddPageArgs(
-              url, entry->GetTimestamp(),
-              history::ContextIDForWebContents(web_contents()),
-              entry->GetUniqueID(), /*local_navigation_id=*/std::nullopt,
-              handle->GetReferrer().url, handle->GetRedirectChain(), transition,
-              hidden, history::SOURCE_BROWSED,
-              response_code == 404
-                  ? history::VisitResponseCodeCategory::k404
-                  : history::VisitResponseCodeCategory::kNot404,
-              handle->DidReplaceEntry(),
-              /*consider_for_ntp_most_visited=*/true));
           history_url_ = url;
-          if (handle->IsSameDocument() ||
-              handle->GetReloadType() != content::ReloadType::NONE)
-            service->SetPageTitle(url, web_contents()->GetTitle());
+          visit_time_ = entry->GetTimestamp();
+          profile_visit_ =
+              !hidden && RecordVisit(url, entry->GetTitleForDisplay());
+          if (!profile_visit_) {
+            service->AddPage(history::HistoryAddPageArgs(
+                url, entry->GetTimestamp(),
+                history::ContextIDForWebContents(web_contents()),
+                entry->GetUniqueID(), /*local_navigation_id=*/std::nullopt,
+                handle->GetReferrer().url, handle->GetRedirectChain(),
+                transition, hidden, history::SOURCE_BROWSED,
+                response_code == 404
+                    ? history::VisitResponseCodeCategory::k404
+                    : history::VisitResponseCodeCategory::kNot404,
+                handle->DidReplaceEntry(),
+                /*consider_for_ntp_most_visited=*/true));
+            if (handle->IsSameDocument() ||
+                handle->GetReloadType() != content::ReloadType::NONE)
+              service->SetPageTitle(url, web_contents()->GetTitle());
+          }
         }
       }
       [page_ applyTransparencyToFrame:handle->GetRenderFrameHost()
@@ -1430,6 +1488,8 @@ class PageDelegate : public content::WebContentsObserver,
   base::WeakPtr<content::WebContents> link_child_;
   content::WeakDocumentPtr link_document_;
   GURL history_url_;
+  base::Time visit_time_;
+  bool profile_visit_ = false;
   PageDialogs dialogs_;
   bool escape_handled_ = false;
   aven::MeetingPeers connections_;
@@ -2151,6 +2211,202 @@ class PageDelegate : public content::WebContentsObserver,
       }),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
+- (NSString*)profileDocument {
+  return _profileDocument ?: @"";
+}
+
+- (void)fillProfileFields:(NSDictionary<NSString*, NSString*>*)fields
+                      url:(NSURL*)url
+                 document:(NSString*)document
+          automaticSignIn:(BOOL)automaticSignIn
+               completion:(void (^)(BOOL))completion {
+  const GURL expected(base::SysNSStringToUTF8(url.absoluteString));
+  const auto origin = url::Origin::Create(expected);
+  if (!_contents || _accessLocked || _closing || _linkPreview || !_visible ||
+      !_nativeHost.window.isKeyWindow || ![_profileDocument isEqual:document] ||
+      _contents->IsLoading() || _contents->GetLastCommittedURL() != expected ||
+      _contents->GetController().GetPendingEntry() ||
+      !AvenAllowsCredentialUse(_contents.get(), origin)) {
+    completion(NO);
+    return;
+  }
+  auto* frame = _contents->GetPrimaryMainFrame();
+  auto* prefs =
+      Profile::FromBrowserContext(_contents->GetBrowserContext())->GetPrefs();
+  if (NSString* password = fields[@"password"]) {
+    auto* driver =
+        password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
+            frame);
+    auto* client =
+        ChromePasswordManagerClient::FromWebContents(_contents.get());
+    if (!driver || !client || !client->IsFillingEnabled(origin, expected) ||
+        !prefs->GetBoolean(kAvenPasswordSuggestionsEnabled) ||
+        _contents->GetFocusedFrame() != frame) {
+      completion(NO);
+      return;
+    }
+    // Use Chromium's parsed login form, even when its password store is empty.
+    auto* forms = autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
+    auto* manager = driver->GetPasswordManager();
+    auto* cache = manager ? manager->GetPasswordFormCache() : nullptr;
+    if (!forms || !forms->IsActive() || !cache) {
+      completion(NO);
+      return;
+    }
+    const password_manager::PasswordForm* login = nullptr;
+    int matches = 0;
+    forms->GetAutofillManager().ForEachCachedForm(
+        [&](const autofill::FormStructure& form) {
+          if (form.main_frame_origin() != origin ||
+              !origin.IsSameOriginWith(form.source_url()) ||
+              (!form.target_url().is_empty() &&
+               !origin.IsSameOriginWith(form.target_url())))
+            return;
+          for (const auto& field : form.fields()) {
+            if (field->host_frame() != forms->GetFrameToken() ||
+                field->origin() != origin || !field->is_visible() ||
+                !field->is_enabled() || field->is_readonly() ||
+                !field->is_focusable() || !field->value().empty() ||
+                field->form_control_type() !=
+                    autofill::FormControlType::kInputPassword)
+              continue;
+            const auto* parsed =
+                cache->GetPasswordForm(driver, field->renderer_id());
+            if (parsed &&
+                parsed->password_element_renderer_id == field->renderer_id() &&
+                !parsed->new_password_element_renderer_id &&
+                origin.IsSameOriginWith(parsed->url) &&
+                (parsed->action.is_empty() ||
+                 origin.IsSameOriginWith(parsed->action))) {
+              login = parsed;
+              ++matches;
+            }
+          }
+        });
+    if (matches != 1) {
+      completion(NO);
+      return;
+    }
+    const bool submit =
+        automaticSignIn &&
+        !prefs->IsManagedPreference(
+            password_manager::prefs::kCredentialsEnableAutosignin);
+    if (submit) {
+      // Bind this attempt to the original empty controls. Native fill is
+      // asynchronous and may be declined. Never submit a prefilled form.
+      frame->ExecuteJavaScriptInIsolatedWorld(
+          uR"JS((() => {
+            delete globalThis.__avenSubmitLogin;
+            const input = document.activeElement;
+            if (self !== top || !isSecureContext || !(input instanceof HTMLInputElement)) return;
+            const form = input.form;
+            if (!(form instanceof HTMLFormElement)) return;
+            const action = form.action;
+            if (typeof action !== 'string' || new URL(action).origin !== location.origin) return;
+            const controls = () => Array.from(form.elements).filter(i => !['hidden','submit','button'].includes(i.type));
+            const user = controls().find(i => i !== input);
+            if (!(user instanceof HTMLInputElement)) return;
+            const submitters = () => Array.from(form.elements).filter(i => i.type === 'submit');
+            const button = submitters()[0];
+            const intent = [button?.name, button?.value];
+            const canSubmit = () => (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+                button.form === form && button.type === 'submit' && !button.matches(':disabled') &&
+                button.name === intent[0] && button.value === intent[1] && submitters().length === 1 &&
+                !['formaction','formmethod','formtarget','formenctype','formnovalidate'].some(a => button.hasAttribute(a)) &&
+                !form.ownerDocument.querySelector('base[target]') && !form.noValidate &&
+                !Array.from(form.ownerDocument.querySelectorAll('input[type=image]')).some(i => i.form === form) &&
+                button.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) && button.getClientRects().length;
+            const eligible = () => canSubmit() && document.hasFocus() && !document.hidden && document.activeElement === input &&
+                form.isConnected && form.autocomplete !== 'off' && form.action === action &&
+                form.method === 'post' && (!form.target || form.target === '_self') &&
+                input.type === 'password' && input.autocomplete === 'current-password' &&
+                ['email','text'].includes(user.type) && ['username','email'].includes(user.autocomplete) &&
+                controls().length === 2 && [user,input].every(i => i.form === form && !i.disabled && !i.readOnly &&
+                    i.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) && i.getClientRects().length);
+            if (!eligible() || user.value || input.value) return;
+            globalThis.__avenSubmitLogin = () => {
+              if (eligible() && [user,input].every(i => i.value && i.matches(':autofill')))
+                HTMLFormElement.prototype.requestSubmit.call(form, button);
+            };
+          })())JS",
+          base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
+    }
+    driver->FillSuggestionById(
+        login->username_element_renderer_id,
+        login->password_element_renderer_id,
+        base::SysNSStringToUTF16(fields[@"username"]),
+        base::SysNSStringToUTF16(password),
+        autofill::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
+    if (submit) {
+      frame->ExecuteJavaScriptInIsolatedWorld(
+          uR"JS((() => {
+            const finish = globalThis.__avenSubmitLogin;
+            delete globalThis.__avenSubmitLogin;
+            finish?.();
+          })())JS",
+          base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
+    }
+    completion(YES);
+    return;
+  }
+  autofill::AutofillDriver* driver =
+      autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
+  const bool payment = fields[@"cc-number"] != nil;
+  if (!driver || !driver->IsActive() ||
+      !(payment ? autofill::prefs::IsAutofillPaymentMethodsEnabled(prefs)
+                : autofill::prefs::IsAutofillProfileEnabled(prefs))) {
+    completion(NO);
+    return;
+  }
+  // Limit contact or card fill to one same-origin form with explicit
+  // autocomplete hints.
+  using Field = std::pair<autofill::FieldGlobalId, std::u16string>;
+  std::vector<Field> targets;
+  int matches = 0;
+  driver->GetAutofillManager().ForEachCachedForm(
+      [&](const autofill::FormStructure& form) {
+        if (form.main_frame_origin() != origin ||
+            !origin.IsSameOriginWith(form.source_url()) ||
+            (!form.target_url().is_empty() &&
+             !origin.IsSameOriginWith(form.target_url())))
+          return;
+        std::vector<Field> candidates;
+        int card_numbers = 0;
+        for (const auto& field : form.fields()) {
+          if (field->host_frame() != driver->GetFrameToken() ||
+              field->origin() != origin || !field->is_focusable() ||
+              !field->is_visible() || !field->is_enabled() ||
+              field->is_readonly() || !field->value().empty() ||
+              !field->IsTextInputElement() ||
+              field->form_control_type() ==
+                  autofill::FormControlType::kInputPassword)
+            continue;
+          NSString* key =
+              base::SysUTF8ToNSString(field->autocomplete_attribute());
+          NSString* value = fields[key];
+          if (!value.length || [key hasPrefix:@"cc-"] != payment)
+            continue;
+          if ([key isEqualToString:@"cc-number"])
+            ++card_numbers;
+          candidates.emplace_back(field->global_id(),
+                                  base::SysNSStringToUTF16(value));
+        }
+        if (!candidates.empty() && (!payment || card_numbers == 1)) {
+          ++matches;
+          targets = std::move(candidates);
+        }
+      });
+  if (matches != 1) {
+    completion(NO);
+    return;
+  }
+  for (const auto& [target, value] : targets)
+    driver->ApplyFieldAction(autofill::mojom::FieldActionType::kReplaceAll,
+                             autofill::mojom::ActionPersistence::kFill, target,
+                             value);
+  completion(YES);
+}
+
 - (void)extractEssentialPreview:(void (^)(NSString*))completion {
   if (_accessLocked || !_contents || _closing || _contents->IsLoading() ||
       !_contents->GetLastCommittedURL().SchemeIs("https") ||
@@ -2728,6 +2984,10 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   download::AllDownloadItemNotifier notifier_;
 };
 
+#include "aven_embedder/profile_cookie_link.inc"
+#include "aven_embedder/profile_login_provider.inc"
+#include "aven_embedder/profile_removals.inc"
+
 @implementation AVEngineImpl
 @synthesize eventSink = _eventSink;
 - (instancetype)init {
@@ -2992,6 +3252,607 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     [parent reportDebuggingState];
   }
 }
+- (void)removeLinkedItem:(NSString*)itemKey
+                revision:(NSString*)revision
+                 profile:(NSString*)identifier
+                    site:(NSString*)site
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(BOOL, BOOL))reply {
+  CHECK([NSThread isMainThread]);
+  const auto key = ProfileStorageKey(identifier);
+  if (key.empty() || _privateProfile || !valid()) {
+    reply(NO, NO);
+    return;
+  }
+  __weak AVEngineImpl* weak = self;
+  const auto epoch = _profileEpochs[key];
+  Profile* (^current)(void) = ^Profile* {
+    AVEngineImpl* owner = weak;
+    if (!owner || owner->_shuttingDown || ![owner canLoadProfile:identifier] ||
+        owner->_encryptedProfiles.contains(key) ||
+        owner->_profileEpochs[key] != epoch || !valid())
+      return nullptr;
+    auto found = owner->_profiles.find(key);
+    if (found == owner->_profiles.end())
+      return nullptr;
+    auto* profile = found->second->profile();
+    return profile && !profile->IsOffTheRecord() ? profile : nullptr;
+  };
+  Profile* profile = current();
+  if (!profile) {
+    reply(NO, NO);
+    return;
+  }
+  if (!site) {
+    auto* payments = RemovalPayments(profile);
+    if (!payments || ![itemKey hasPrefix:@"card:"] || itemKey.length <= 5) {
+      reply(NO, NO);
+      return;
+    }
+    const auto guid = base::SysNSStringToUTF8([itemKey substringFromIndex:5]);
+    const auto* card = payments->GetCreditCardByGUID(guid);
+    if (!card) {
+      reply(YES, NO);
+      return;
+    }
+    if (card->record_type() != AvenCard::RecordType::kLocalCard ||
+        ![CardRevision(*card) isEqual:revision]) {
+      reply(NO, YES);
+      return;
+    }
+    payments->RemoveByGUID(guid);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          auto* fresh = RemovalPayments(current());
+          reply(fresh && !fresh->GetCreditCardByGUID(guid), NO);
+        }),
+        base::Seconds(1));
+    return;
+  }
+  GURL realm("https://" + base::SysNSStringToUTF8(site) + "/");
+  if (![itemKey hasPrefix:@"login:"] || !realm.is_valid() ||
+      realm.host() != base::SysNSStringToUTF8(site) ||
+      url::Origin::Create(realm).GetURL() != realm) {
+    reply(NO, NO);
+    return;
+  }
+  AvenLoginQuery::Start(profile, realm, ^(AvenLogins* rows) {
+    Profile* owner = current();
+    if (!owner || !rows) {
+      reply(NO, NO);
+      return;
+    }
+    for (const auto& row : *rows) {
+      if (!row.primary_key || ![LoginKey(row) isEqual:itemKey])
+        continue;
+      auto store = ProfilePasswordStoreFactory::GetForProfile(
+          owner, ServiceAccessType::EXPLICIT_ACCESS);
+      if (!store || !MatchesAvenRealm(row, realm) ||
+          ![LoginRevision(row) isEqual:revision]) {
+        reply(NO, store && ![LoginRevision(row) isEqual:revision]);
+        return;
+      }
+      store->RemoveLogin(FROM_HERE, row);
+      AvenLoginQuery::Start(owner, realm, ^(AvenLogins* fresh) {
+        reply(current() && fresh &&
+                  std::ranges::none_of(*fresh,
+                                       [&](const auto& item) {
+                                         return item.primary_key &&
+                                                [LoginKey(item)
+                                                    isEqual:itemKey];
+                                       }),
+              NO);
+      });
+      return;
+    }
+    reply(YES, NO);
+  });
+}
+
+- (void)profileItems:(NSString*)identifier
+           passwords:(BOOL)passwords
+               cards:(BOOL)cards
+                page:(id<AVPage>)page
+            document:(NSString*)document
+               reply:(void (^)(NSArray<id<AVProfileLogin>>*, BOOL))reply {
+  CHECK([NSThread isMainThread]);
+  const auto key = ProfileStorageKey(identifier);
+  NSURL* address = page.committedURL;
+  if (key.empty() || !address || !document.length || _privateProfile ||
+      _encryptedProfiles.contains(key)) {
+    reply(nil, YES);
+    return;
+  }
+  const GURL url(base::SysNSStringToUTF8(address.absoluteString));
+  const GURL realm = url::Origin::Create(url).GetURL();
+  if (!url.is_valid() || !url.SchemeIs("https") || url.has_username() ||
+      url.has_password() || url.has_port() || url.HostIsIPAddress()) {
+    reply(nil, YES);
+    return;
+  }
+  const auto epoch = _profileEpochs[key];
+  __weak AVEngineImpl* weak = self;
+  __weak id<AVPage> destination = page;
+  Profile* (^current)(void) = ^Profile* {
+    AVEngineImpl* engine = weak;
+    id<AVPage> active = destination;
+    id<AVEngineEvents> events = engine.eventSink;
+    if (!engine || engine->_shuttingDown ||
+        ![engine canLoadProfile:identifier] ||
+        engine->_profileEpochs[key] != epoch ||
+        engine->_encryptedProfiles.contains(key) || !active || active.loading ||
+        active.accessLocked ||
+        active.connectionSecurity != AVConnectionSecuritySecure ||
+        ![active.committedURL isEqual:address] ||
+        ![active.URL isEqual:address] ||
+        ![active respondsToSelector:@selector(profileDocument)] ||
+        ![active.profileDocument isEqual:document] ||
+        ![active respondsToSelector:@selector(fillProfileFields:url:document:
+                                              automaticSignIn:completion:)] ||
+        ![events
+            respondsToSelector:@selector(canSaveProfileEntry:page:profile:)] ||
+        ![events canSaveProfileEntry:address page:active profile:identifier])
+      return nullptr;
+    auto found = engine->_profiles.find(key);
+    if (found == engine->_profiles.end())
+      return nullptr;
+    Profile* profile = found->second->profile();
+    return profile && !profile->IsOffTheRecord() ? profile : nullptr;
+  };
+  Profile* profile = current();
+  if (!profile) {
+    reply(nil, YES);
+    return;
+  }
+  NSMutableArray* choices = [NSMutableArray array];
+  // Listing offers opaque handles and masked metadata. No server cards, tokens
+  // or security codes. Only an authenticated selection reaches the vault.
+  BOOL partial = NO;
+  if (cards) {
+    auto* payments = ProfilePayments(profile);
+    partial = !payments;
+    if (payments) {
+      for (const AvenCard* card : payments->GetLocalCreditCards()) {
+        if (!card || card->record_type() != AvenCard::RecordType::kLocalCard ||
+            card->guid().empty() || card->IsExpired(base::Time::Now()))
+          continue;
+        NSString* cardKey = [@"card:"
+            stringByAppendingString:base::SysUTF8ToNSString(card->guid())];
+        NSString* revision = CardRevision(*card);
+        AVLocalLogin* choice = [[AVLocalLogin alloc] init];
+        choice.payment = YES;
+        choice.sourceKey = cardKey;
+        choice.sourceRevision = revision;
+        choice.username = [NSString
+            stringWithFormat:@"•••• %@ · %02d/%02d",
+                             base::SysUTF16ToNSString(card->LastFourDigits()),
+                             card->expiration_month(),
+                             card->expiration_year() % 100];
+        choice.apply = ^(BOOL, BOOL (^valid)(void), void (^done)(BOOL)) {
+          Profile* owner = current();
+          id<AVPage> target = destination;
+          id<AVEngineEvents> events = weak.eventSink;
+          if (!owner || !target || !target.nativeView.window.isKeyWindow ||
+              !valid() ||
+              ![events
+                  respondsToSelector:@selector(acceptProfileItem:key:profile:
+                                               page:completion:)]) {
+            done(NO);
+            return;
+          }
+          const auto* selected = CurrentCard(owner, cardKey);
+          if (!selected || ![CardRevision(*selected) isEqual:revision] ||
+              !selected->IsValid()) {
+            done(NO);
+            return;
+          }
+          [events acceptProfileItem:@{
+            @"cc-name" : base::SysUTF16ToNSString(
+                selected->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL)),
+            @"cc-number" : base::SysUTF16ToNSString(selected->number()),
+            @"cc-exp-month" : @(selected->expiration_month()).stringValue,
+            @"cc-exp-year" : @(selected->expiration_year()).stringValue
+          }
+                                key:cardKey
+                            profile:identifier
+                               page:target
+                         completion:done];
+        };
+        [choices addObject:choice];
+      }
+    }
+  }
+  if (!passwords ||
+      !profile->GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled)) {
+    reply(choices, partial);
+    return;
+  }
+  AvenLoginQuery::Start(profile, realm, ^(AvenLogins* rows) {
+    Profile* listing = current();
+    if (!rows || !listing ||
+        !listing->GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled)) {
+      reply(listing && choices.count ? choices : nil, YES);
+      return;
+    }
+    for (const auto& row : *rows) {
+      if (!MatchesAvenRealm(row, realm))
+        continue;
+      const auto id_key = row.primary_key;
+      const auto modified = row.date_password_modified;
+      const auto created = row.date_created;
+      const auto name = row.username_value;
+      AVLocalLogin* choice = [[AVLocalLogin alloc] init];
+      choice.username = base::SysUTF16ToNSString(name);
+      NSString* loginKey = LoginKey(row);
+      choice.sourceKey = loginKey;
+      choice.sourceRevision = LoginRevision(row);
+      const bool mediated = row.skip_zero_click;
+      choice.allowsAutomaticSignIn = !row.skip_zero_click;
+      choice.apply = ^(BOOL automatic, BOOL (^valid)(void),
+                       void (^done)(BOOL)) {
+        Profile* source = current();
+        if (!source || !valid() ||
+            !source->GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled)) {
+          done(NO);
+          return;
+        }
+        AvenLoginQuery::Start(source, realm, ^(AvenLogins* refreshed) {
+          Profile* owner = current();
+          id<AVPage> target = destination;
+          if (!owner || !target || !refreshed || !valid() ||
+              !owner->GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled) ||
+              !target.nativeView.window.isKeyWindow) {
+            done(NO);
+            return;
+          }
+          for (const auto& login : *refreshed) {
+            if (!MatchesAvenRealm(login, realm) ||
+                login.primary_key != id_key || login.username_value != name ||
+                login.date_created != created ||
+                login.date_password_modified != modified ||
+                login.skip_zero_click != mediated)
+              continue;
+            BOOL sign_in =
+                automatic && !login.skip_zero_click &&
+                !owner->GetPrefs()->IsManagedPreference(
+                    password_manager::prefs::kCredentialsEnableAutosignin);
+            NSDictionary* fields = @{
+              @"username" : base::SysUTF16ToNSString(name),
+              @"password" :
+                  base::SysUTF16ToNSString(login.password_value.value())
+            };
+            id<AVEngineEvents> events = weak.eventSink;
+            if (owner->GetPrefs()->GetBoolean(
+                    password_manager::prefs::kCredentialsEnableService) &&
+                [events
+                    respondsToSelector:@selector(acceptProfileItem:key:profile:
+                                                 page:completion:)]) {
+              [events acceptProfileItem:fields
+                                    key:loginKey
+                                profile:identifier
+                                   page:target
+                             completion:done];
+              return;
+            }
+            [target fillProfileFields:fields
+                                  url:address
+                             document:document
+                      automaticSignIn:sign_in
+                           completion:done];
+            return;
+          }
+          done(NO);
+        });
+      };
+      [choices addObject:choice];
+    }
+    reply(choices, partial);
+  });
+}
+
+// Only the fields just entered and approved in Settings may reach this path.
+// Acknowledge the new local identity only after the native store confirms it.
+- (void)createLinkedItem:(NSString*)identifier
+                    site:(NSString*)site
+                  fields:(NSDictionary<NSString*, NSString*>*)fields
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(NSString*, NSString*))reply {
+  CHECK([NSThread isMainThread]);
+  const auto key = ProfileStorageKey(identifier);
+  if (key.empty() || _privateProfile || !valid()) {
+    reply(nil, nil);
+    return;
+  }
+  __weak AVEngineImpl* weak = self;
+  const auto epoch = _profileEpochs[key];
+  Profile* (^current)(void) = ^Profile* {
+    AVEngineImpl* owner = weak;
+    if (!owner || owner->_shuttingDown || ![owner canLoadProfile:identifier] ||
+        owner->_encryptedProfiles.contains(key) ||
+        owner->_profileEpochs[key] != epoch || !valid())
+      return nullptr;
+    auto found = owner->_profiles.find(key);
+    if (found == owner->_profiles.end())
+      return nullptr;
+    auto* profile = found->second->profile();
+    return profile && !profile->IsOffTheRecord() ? profile : nullptr;
+  };
+  Profile* profile = current();
+  if (!profile) {
+    reply(nil, nil);
+    return;
+  }
+  if (!site) {
+    auto* payments = ProfilePayments(profile);
+    NSString* number = fields[@"cc-number"];
+    NSString* name = fields[@"cc-name"];
+    if (!payments || payments != RemovalPayments(profile) ||
+        fields.count != 4 || !number.length || !name ||
+        payments->GetCreditCardByNumber(base::SysNSStringToUTF8(number))) {
+      reply(nil, nil);
+      return;
+    }
+    AvenCard card;
+    card.SetRawInfo(autofill::CREDIT_CARD_NUMBER,
+                    base::SysNSStringToUTF16(number));
+    card.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL,
+                    base::SysNSStringToUTF16(name));
+    const int month = fields[@"cc-exp-month"].intValue;
+    const int year = fields[@"cc-exp-year"].intValue;
+    card.SetExpirationMonth(month);
+    card.SetExpirationYear(year);
+    if (!card.IsValid() || card.guid().empty() ||
+        card.record_type() != AvenCard::RecordType::kLocalCard) {
+      reply(nil, nil);
+      return;
+    }
+    NSString* item =
+        [@"card:" stringByAppendingString:base::SysUTF8ToNSString(card.guid())];
+    payments->AddCreditCard(card);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          const auto* saved = CurrentCard(current(), item);
+          if (!saved || saved->number() != base::SysNSStringToUTF16(number) ||
+              saved->expiration_month() != month ||
+              saved->expiration_year() != year ||
+              saved->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL) !=
+                  base::SysNSStringToUTF16(name)) {
+            reply(nil, nil);
+            return;
+          }
+          reply(item, CardRevision(*saved));
+        }),
+        base::Seconds(1));
+    return;
+  }
+  GURL realm("https://" + base::SysNSStringToUTF8(site) + "/");
+  if (!realm.is_valid() || realm.host() != base::SysNSStringToUTF8(site) ||
+      url::Origin::Create(realm).GetURL() != realm || fields.count != 2 ||
+      !fields[@"password"].length || !fields[@"username"] ||
+      !profile->GetPrefs()->GetBoolean(
+          password_manager::prefs::kCredentialsEnableService)) {
+    reply(nil, nil);
+    return;
+  }
+  AvenLoginQuery::Start(profile, realm, ^(AvenLogins* rows) {
+    Profile* owner = current();
+    if (!rows || !owner ||
+        !owner->GetPrefs()->GetBoolean(
+            password_manager::prefs::kCredentialsEnableService)) {
+      reply(nil, nil);
+      return;
+    }
+    auto store = ProfilePasswordStoreFactory::GetForProfile(
+        owner, ServiceAccessType::EXPLICIT_ACCESS);
+    const auto username = base::SysNSStringToUTF16(fields[@"username"]);
+    for (const auto& row : *rows) {
+      if (row.signon_realm == realm.spec() &&
+          (row.blocked_by_user || row.username_value == username)) {
+        reply(nil, nil);
+        return;
+      }
+    }
+    if (!store) {
+      reply(nil, nil);
+      return;
+    }
+    password_manager::StoredCredential login;
+    login.url = realm;
+    login.signon_realm = realm.spec();
+    login.username_value = username;
+    login.password_value = password_manager::PasswordString(
+        base::SysNSStringToUTF16(fields[@"password"]));
+    login.type = password_manager::PasswordForm::Type::kManuallyAdded;
+    login.in_store = password_manager::PasswordForm::Store::kProfileStore;
+    login.skip_zero_click = true;
+    const auto created = base::Time::Now();
+    login.date_created = created;
+    login.date_password_modified = created;
+    __block void (^finish)(NSString*, NSString*) = reply;
+    auto complete = ^(NSString* identity, NSString* revision) {
+      auto callback = finish;
+      finish = nil;
+      if (callback)
+        callback(identity, revision);
+    };
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          complete(nil, nil);
+        }),
+        base::Seconds(10));
+    store->AddLogin(
+        std::move(login), base::BindOnce(^{
+          Profile* active = current();
+          if (!active || !finish) {
+            complete(nil, nil);
+            return;
+          }
+          AvenLoginQuery::Start(active, realm, ^(AvenLogins* fresh) {
+            if (fresh && current()) {
+              for (const auto& row : *fresh) {
+                if (MatchesAvenRealm(row, realm) &&
+                    row.date_created == created &&
+                    row.username_value == username &&
+                    row.password_value.value() ==
+                        base::SysNSStringToUTF16(fields[@"password"])) {
+                  complete(LoginKey(row), LoginRevision(row));
+                  return;
+                }
+              }
+            }
+            complete(nil, nil);
+          });
+        }));
+  });
+}
+
+// Publish a user-entered edit only to its existing local record. Never create a
+// native item, replace an unrelated credential or assign a different card
+// number.
+- (void)updateLinkedItem:(NSString*)itemKey
+                revision:(NSString*)revision
+                 profile:(NSString*)identifier
+                    site:(NSString*)site
+                  fields:(NSDictionary<NSString*, NSString*>*)fields
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(NSString*))reply {
+  CHECK([NSThread isMainThread]);
+  const auto key = ProfileStorageKey(identifier);
+  if (key.empty() || _privateProfile || !valid()) {
+    reply(nil);
+    return;
+  }
+  __weak AVEngineImpl* weak = self;
+  const auto epoch = _profileEpochs[key];
+  Profile* (^current)(void) = ^Profile* {
+    AVEngineImpl* owner = weak;
+    if (!owner || owner->_shuttingDown || ![owner canLoadProfile:identifier] ||
+        owner->_encryptedProfiles.contains(key) ||
+        owner->_profileEpochs[key] != epoch || !valid())
+      return nullptr;
+    auto found = owner->_profiles.find(key);
+    if (found == owner->_profiles.end())
+      return nullptr;
+    auto* profile = found->second->profile();
+    return profile && !profile->IsOffTheRecord() ? profile : nullptr;
+  };
+  Profile* profile = current();
+  if (!profile) {
+    reply(nil);
+    return;
+  }
+  if (!site) {
+    const auto* card = CurrentCard(profile, itemKey);
+    NSString* name = fields[@"cc-name"];
+    NSString* number = fields[@"cc-number"];
+    const int month = fields[@"cc-exp-month"].intValue;
+    const int year = fields[@"cc-exp-year"].intValue;
+    if (!card || ![CardRevision(*card) isEqual:revision] || !name ||
+        !number.length ||
+        ![base::SysUTF16ToNSString(card->number()) isEqual:number]) {
+      reply(nil);
+      return;
+    }
+    AvenCard edited(*card);
+    edited.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL,
+                      base::SysNSStringToUTF16(name));
+    edited.SetExpirationMonth(month);
+    edited.SetExpirationYear(year);
+    if (!edited.IsValid()) {
+      reply(nil);
+      return;
+    }
+    ProfilePayments(profile)->UpdateCreditCard(edited);
+    // PaymentsDataManager reloads asynchronously. A slow or failed write
+    // must leave the Aven copy marked as unsynchronized.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          const auto* observed = CurrentCard(current(), itemKey);
+          if (!observed ||
+              ![base::SysUTF16ToNSString(observed->number()) isEqual:number] ||
+              observed->expiration_month() != month ||
+              observed->expiration_year() != year ||
+              observed->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL) !=
+                  base::SysNSStringToUTF16(name)) {
+            reply(nil);
+            return;
+          }
+          reply(CardRevision(*observed));
+        }),
+        base::Seconds(1));
+    return;
+  }
+  GURL realm("https://" + base::SysNSStringToUTF8(site) + "/");
+  if (!realm.is_valid() || realm.host() != base::SysNSStringToUTF8(site) ||
+      url::Origin::Create(realm).GetURL() != realm ||
+      !fields[@"password"].length || !fields[@"username"] ||
+      !profile->GetPrefs()->GetBoolean(
+          password_manager::prefs::kCredentialsEnableService)) {
+    reply(nil);
+    return;
+  }
+  AvenLoginQuery::Start(profile, realm, ^(AvenLogins* rows) {
+    Profile* owner = current();
+    if (!owner || !rows ||
+        !owner->GetPrefs()->GetBoolean(
+            password_manager::prefs::kCredentialsEnableService)) {
+      reply(nil);
+      return;
+    }
+    auto store = ProfilePasswordStoreFactory::GetForProfile(
+        owner, ServiceAccessType::EXPLICIT_ACCESS);
+    for (auto& login : *rows) {
+      if (!store || !MatchesAvenRealm(login, realm) ||
+          ![LoginKey(login) isEqual:itemKey] ||
+          ![LoginRevision(login) isEqual:revision] ||
+          login.username_value != base::SysNSStringToUTF16(fields[@"username"]))
+        continue;
+      login.password_value = password_manager::PasswordString(
+          base::SysNSStringToUTF16(fields[@"password"]));
+      login.date_password_modified = base::Time::Now();
+      NSString* expected = LoginRevision(login);
+      __block void (^finish)(NSString*) = reply;
+      auto complete = ^(NSString* value) {
+        auto callback = finish;
+        finish = nil;
+        if (callback)
+          callback(value);
+      };
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(^{
+            complete(nil);
+          }),
+          base::Seconds(10));
+      store->UpdateLogin(
+          std::move(login), base::BindOnce(^{
+            Profile* active = current();
+            if (!active) {
+              complete(nil);
+              return;
+            }
+            AvenLoginQuery::Start(active, realm, ^(AvenLogins* fresh) {
+              if (fresh && current()) {
+                for (const auto& row : *fresh) {
+                  if (MatchesAvenRealm(row, realm) &&
+                      [LoginKey(row) isEqual:itemKey] &&
+                      [LoginRevision(row) isEqual:expected]) {
+                    complete(expected);
+                    return;
+                  }
+                }
+              }
+              complete(nil);
+            });
+          }));
+      return;
+    }
+    reply(nil);
+  });
+}
+
+- (BOOL)supportsAvenProfileData {
+  return YES;
+}
 - (NSInteger)bridgeVersion {
   return AVBridgeVersion;
 }
@@ -3177,6 +4038,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   auto* manager = g_browser_process->profile_manager();
   const auto path = manager->user_data_dir().AppendASCII("Profile " + key);
   if (!_profileOperations.contains(key)) {
+    _removalMonitors.erase(key);
     _downloads.erase(key);
     if (auto* profile = manager->GetProfileByPath(path)) {
       if (!_profileDestructions.contains(key)) {
@@ -3324,6 +4186,28 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     if (!keep_alive)
       return;
     _profiles.emplace(key, std::move(keep_alive));
+  }
+  if (!_encryptedProfiles.contains(key) && !_removalMonitors.contains(key)) {
+    const auto epoch = _profileEpochs[key];
+    __weak AVEngineImpl* weak = self;
+    _removalMonitors.emplace(
+        key,
+        std::make_unique<AvenRemovalMonitor>(profile, ^(NSString* item,
+                                                        NSString* revision) {
+          AVEngineImpl* owner = weak;
+          if (!owner || owner->_shuttingDown ||
+              owner->_profileEpochs[key] != epoch ||
+              owner->_encryptedProfiles.contains(key) ||
+              !owner->_removalMonitors.contains(key) ||
+              !owner->_profiles.contains(key) ||
+              ![owner canLoadProfile:identifier])
+            return;
+          id<AVEngineEvents> sink = owner.eventSink;
+          if ([sink
+                  respondsToSelector:@selector(
+                                         profileItemRemoved:revision:profile:)])
+            [sink profileItemRemoved:item revision:revision profile:identifier];
+        }));
   }
   profile->GetPrefs()->SetDefaultPrefValue(
       password_manager::prefs::kCredentialsEnableAutosignin,
@@ -3757,6 +4641,82 @@ std::optional<MigrationCookie> ParseMigrationCookie(
         [owner watchProfile:profile identifier:identifier];
         ready(profile);
       }));
+}
+
+- (void)
+    connectProfileReplicas:(NSString*)identifier
+                      host:(NSString*)host
+                     store:(WKWebsiteDataStore*)store
+                   changed:(void (^)(NSString*, NSString*))changed
+                     reply:(void (^)(NSDictionary<NSString*,
+                                                  id<AVProfileCookieReplica>>*))
+                               reply {
+  CHECK([NSThread isMainThread]);
+  const auto key = ProfileStorageKey(identifier);
+  const GURL url("https://" + base::SysNSStringToUTF8(host) + "/");
+  if (@available(macOS 14, *)) {
+    if (!store.identifier) {
+      reply(@{});
+      return;
+    }
+  } else {
+    reply(@{});
+    return;
+  }
+  if (!url.is_valid() || url.HostIsIPAddress() ||
+      url.host() != base::SysNSStringToUTF8(host) || _privateProfile ||
+      ![self canLoadProfile:identifier] || _encryptedProfiles.contains(key)) {
+    reply(@{});
+    return;
+  }
+  const auto epoch = _profileEpochs[key];
+  __weak AVEngineImpl* weak = self;
+  BOOL (^policy)(void) = ^BOOL {
+    AVEngineImpl* engine = weak;
+    if (!engine || ![engine canLoadProfile:identifier] ||
+        engine->_profileEpochs[key] != epoch ||
+        engine->_encryptedProfiles.contains(key))
+      return NO;
+    auto it = engine->_profiles.find(key);
+    if (it == engine->_profiles.end())
+      return NO;
+    Profile* profile = it->second->profile();
+    return profile && !profile->IsOffTheRecord() &&
+           HostContentSettingsMapFactory::GetForProfile(profile)
+                   ->GetContentSetting(url, url,
+                                       ContentSettingsType::COOKIES) ==
+               CONTENT_SETTING_ALLOW;
+  };
+  [self withMigrationProfile:identifier
+                       ready:^(Profile* profile) {
+                         if (!profile || !policy()) {
+                           reply(@{});
+                           return;
+                         }
+                         auto* manager =
+                             profile->GetDefaultStoragePartition()
+                                 ->GetCookieManagerForBrowserProcess();
+                         NSUUID* scope = NSUUID.UUID;
+                         AVChromiumProfileAdapter* chrome =
+                             [[AVChromiumProfileAdapter alloc]
+                                 initWithHost:host
+                                        scope:scope
+                                       policy:policy
+                                      changed:^(NSString* deletedKey) {
+                                        changed(@"chromium", deletedKey);
+                                      }];
+                         [chrome attach:manager];
+                         AVWebKitProfileAdapter* web =
+                             [[AVWebKitProfileAdapter alloc]
+                                 initWithHost:host
+                                        scope:scope
+                                       policy:policy
+                                      changed:^(NSString* deletedKey) {
+                                        changed(@"webKit", deletedKey);
+                                      }];
+                         [web attach:store];
+                         reply(@{@"chromium" : chrome, @"webKit" : web});
+                       }];
 }
 
 - (void)importExtension:(NSString*)identifier
@@ -4235,6 +5195,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
               aven::DismissPasswordSuggestions(page->_contents.get(), profile);
           }
           autofillSettings[@"managedAutofillSettings"] = managed;
+          autofillSettings[@"saveHistory"] =
+              @(!prefs->GetBoolean(prefs::kSavingBrowserHistoryDisabled));
           [autofillSettings addEntriesFromDictionary:@{
             @"searchKeyword" : provider
                 ? base::SysUTF16ToNSString(provider->keyword())
@@ -4580,6 +5542,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
   for (AVPageImpl* page in _pages.allValues)
     [page invalidate];
   [_pages removeAllObjects];
+  _removalMonitors.clear();
   _downloads.clear();
   _profiles.clear();
 }
@@ -5197,7 +6160,7 @@ bool AvenOfferPasswordSave(
   __weak NSWindow* weak_window = window;
   page->_passwordPrompt = show_web_prompt_ui(
       window, update ? @"Update password?" : @"Save password?",
-      @"This login will be saved in the current Aven profile.",
+      @"Save this login for future visits on this Mac.",
       base::SysUTF8ToNSString(origin.Serialize()), nil,
       update ? @"Update Password" : @"Save Password", @"Cancel", NO, NO,
       ^(NSString* response) {
@@ -5217,7 +6180,30 @@ bool AvenOfferPasswordSave(
             pending_form->GetPasswordStoreForSaving(
                 pending_form->GetPendingCredentials()) ==
                 password_manager::PasswordForm::Store::kProfileStore) {
-          pending_form->Save();
+          id<AVEngineEvents> sink = current->_engine.eventSink;
+          NSURL* address =
+              [NSURL URLWithString:base::SysUTF8ToNSString(origin.Serialize())];
+          if (!update && address &&
+              [sink
+                  respondsToSelector:@selector(
+                                         canSaveProfileEntry:page:profile:)] &&
+              [sink respondsToSelector:
+                        @selector(saveProfileFields:url:page:profile:)] &&
+              [sink canSaveProfileEntry:address
+                                   page:current
+                                profile:current->_profileID]) {
+            const auto& login = pending_form->GetPendingCredentials();
+            [sink saveProfileFields:@{
+              @"username" : base::SysUTF16ToNSString(login.username_value),
+              @"password" :
+                  base::SysUTF16ToNSString(login.password_value.value())
+            }
+                                url:address
+                               page:current
+                            profile:current->_profileID];
+          } else {
+            pending_form->Save();
+          }
         }
       });
   if (!page->_passwordPrompt)
@@ -5257,12 +6243,29 @@ void AvenOfferAddressSave(
   };
   NSString* message =
       original_profile
-          ? [NSString stringWithFormat:
-                          @"Update in the current Aven profile.\n\nSaved "
-                          @"address:\n%@\n\nNew address:\n%@",
-                          summary(*original_profile), summary(profile)]
-          : [NSString stringWithFormat:@"Save in the current Aven profile:\n%@",
+          ? [NSString
+                stringWithFormat:@"Update this address on this Mac?\n\nSaved "
+                                 @"address:\n%@\n\nNew address:\n%@",
+                                 summary(*original_profile), summary(profile)]
+          : [NSString stringWithFormat:@"Save this address on this Mac?\n%@",
                                        summary(profile)];
+  NSMutableDictionary* contact = [NSMutableDictionary dictionary];
+  if (!original_profile) {
+    for (const auto& [key, type] :
+         std::initializer_list<std::pair<NSString*, autofill::FieldType>>{
+             {@"name", autofill::NAME_FULL},
+             {@"email", autofill::EMAIL_ADDRESS},
+             {@"tel", autofill::PHONE_HOME_WHOLE_NUMBER},
+             {@"address-line1", autofill::ADDRESS_HOME_LINE1},
+             {@"address-line2", autofill::ADDRESS_HOME_LINE2},
+             {@"address-level2", autofill::ADDRESS_HOME_CITY},
+             {@"address-level1", autofill::ADDRESS_HOME_STATE},
+             {@"postal-code", autofill::ADDRESS_HOME_ZIP}}) {
+      contact[key] = base::SysUTF16ToNSString(profile.GetInfo(type, locale));
+    }
+    contact[@"country"] = base::SysUTF16ToNSString(
+        profile.GetRawInfo(autofill::ADDRESS_HOME_COUNTRY));
+  }
   auto pending = std::make_shared<Client::AddressProfileSavePromptCallback>(
       std::move(callback));
   auto lifetime = std::make_shared<DocumentPromptLifetime>(
@@ -5288,6 +6291,27 @@ void AvenOfferAddressSave(
                 Profile::FromBrowserContext(current->GetBrowserContext())
                     ->GetPrefs());
         lifetime->Finish();
+        if (eligible && response && contact.count) {
+          id<AVEngineEvents> sink = owner->_engine.eventSink;
+          NSURL* address =
+              [NSURL URLWithString:base::SysUTF8ToNSString(origin.Serialize())];
+          if (address &&
+              [sink
+                  respondsToSelector:@selector(
+                                         canSaveProfileEntry:page:profile:)] &&
+              [sink respondsToSelector:
+                        @selector(saveProfileFields:url:page:profile:)] &&
+              [sink canSaveProfileEntry:address
+                                   page:owner
+                                profile:owner->_profileID]) {
+            [sink saveProfileFields:contact
+                                url:address
+                               page:owner
+                            profile:owner->_profileID];
+            std::move(*pending).Run(Decision::kIgnored, std::nullopt);
+            return;
+          }
+        }
         std::move(*pending).Run(
             aven::LocalAddressDecision(eligible, response != nil),
             std::nullopt);

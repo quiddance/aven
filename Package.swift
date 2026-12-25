@@ -163,7 +163,7 @@ if downloadsEnabled {
         .target(
             name: "AvenKit",
             dependencies: [
-                "AvenCore", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
+                "AvenCore", "AvenWebKit", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
             ] + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
             resources: [.copy("Resources")], swiftSettings: sharingFlags, linkerSettings: canvasLinker),
         .target(

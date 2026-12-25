@@ -66,6 +66,7 @@ struct ProfileSettings: View {
                                 }, set: { set(["searchSuggestions": $0]) }))
                     }.disabled(store.engine == nil)
                     SearchProviderSettings(store: store, profileID: id)
+                        StreamingSettings(store: store, profiles: store.localProfiles, profile: id).id(id)
                     SettingsGroup("Tabs and downloads") {
                         HStack {
                             Text("Archive inactive tabs after"); Spacer()
@@ -102,11 +103,12 @@ struct ProfileSettings: View {
                     SettingsGroup("Browsing data") {
                         link("Privacy and Security", "lock.fill", "chrome://settings/privacy")
                         link("Third-Party Cookies", "lock.shield", "chrome://settings/cookies")
-                        link("Passwords", "key.fill", "chrome://password-manager/passwords")
-                        link("Credit Cards", "creditcard.fill", "chrome://settings/payments")
+                            link("Password Manager", "key.fill", "chrome://password-manager/passwords")
+                            link("More Payment Methods", "creditcard.fill", "chrome://settings/payments")
                         link("Notifications", "bell.fill", "chrome://settings/content/notifications")
-                        link("Clear Chromium Browsing Data", "trash", "chrome://settings/clearBrowserData")
-                        Button("Clear Aven Archived Tabs…") {
+                            link("Clear Other Browsing Data", "trash", "chrome://settings/clearBrowserData")
+                            ClearProfileHistory(store: store, profile: id)
+                            Button("Clear Archived Tabs…") {
                             let profile = id
                             AvenPrompt(
                                 title: "Clear archived tabs for this profile?",

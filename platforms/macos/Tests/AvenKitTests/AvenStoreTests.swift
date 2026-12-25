@@ -22,7 +22,9 @@ final class TestPage: NSObject, AVPage {
     var title = "Example"
     var favicon: NSImage?
     var url: URL?
-    var committedURL: URL? { url }
+    var profileDocument = "fixture"
+    var provisional = false
+    var committedURL: URL? { provisional ? nil : url }
     var loading = false
     var blockedAds: UInt = 0
     var blockedTrackers: UInt = 0

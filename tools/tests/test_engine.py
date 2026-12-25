@@ -599,6 +599,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 "tools/macos_application.swift",
                 "tools/macos_branding.swift",
                 "core/Sources/AvenCore/Workspace.swift",
+                "platforms/ios/Sources/AvenWebKit/WebKitDriver.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
                 *engine.SHARED_EMBEDDER_FILES,
                 "platforms/macos/chromium/args.gn",
@@ -632,6 +633,7 @@ class UpdateVerificationTests(unittest.TestCase):
                     self.assertEqual(native, engine.native_inputs(self.lock))
                     for name in (
                         "core/Sources/AvenCore/Workspace.swift",
+                        "platforms/ios/Sources/AvenWebKit/WebKitDriver.swift",
                         "platforms/macos/Sources/AvenUI/AvenWindow.swift",
                     ):
                         previous = engine.inputs(self.lock)

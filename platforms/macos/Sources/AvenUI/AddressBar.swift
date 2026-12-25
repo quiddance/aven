@@ -5,6 +5,15 @@ import SwiftUI
 struct AddressBar: View {
     @ObservedObject var store: AvenStore
     var permissionRequest: AVPermissionRequest?
+    var playback: Binding<PlaybackOption?> = .constant(nil)
+    private var presented: Binding<Bool> {
+        Binding(
+            get: { actionsPresented || playback.wrappedValue != nil },
+            set: { value in
+                actionsPresented = value
+                if !value { playback.wrappedValue = nil }
+            })
+    }
     @State private var actionsPresented = false
     private var presentation: PageActionPresentation { store.pageActionPresentation }
     private var insecure: Bool { presentation.insecure }
@@ -40,7 +49,7 @@ struct AddressBar: View {
                     .help(title)
                     .accessibilityLabel(title)
                     .accessibilityAddTraits(reading ? .isSelected : [])
-                    .modifier(SidebarSecondaryControl(presented: actionsPresented))
+                    .modifier(SidebarSecondaryControl(presented: presented.wrappedValue))
                 }
                 Button {
                     if let id = store.selectedTab?.id { store.copyLink(id) }
@@ -50,22 +59,39 @@ struct AddressBar: View {
                     store.shortcutHelp("Copy Current URL", .copyURL)
                 ).accessibilityLabel("Copy Current URL")
                     .modifier(FolioAddressDrag(store: store))
-                    .modifier(SidebarSecondaryControl(presented: actionsPresented))
-                PermissionSiteButton(request: permissionRequest, actionsPresented: actionsPresented) {
-                    actionsPresented.toggle()
+                    .modifier(SidebarSecondaryControl(presented: presented.wrappedValue))
+                PermissionSiteButton(request: permissionRequest, actionsPresented: presented.wrappedValue) {
+                    presented.wrappedValue.toggle()
                 }
-                .avenPopover(isPresented: $actionsPresented, edge: .bottom) {
-                    PageActions(store: store) { actionsPresented = false }
+                .avenPopover(isPresented: presented, edge: .bottom) {
+                    if let option = playback.wrappedValue {
+                        PlaybackConfirmation(
+                            host: option.host, enabled: store.canSwitch(option),
+                            dismiss: { presented.wrappedValue = false },
+                            accept: {
+                                presented.wrappedValue = false
+                                store.tryPlayback(option)
+                            })
+                    } else {
+                        PageActions(store: store) { option in
+                            guard store.canSwitch(option) else { return }
+                            store.acknowledgePlayback(option)
+                            actionsPresented = false
+                            playback.wrappedValue = option
+                        } dismiss: {
+                            presented.wrappedValue = false
+                        }
+                    }
                 }
             }
         }.foregroundStyle(.secondary).font(.system(size: 13, weight: .medium))
             .padding(.trailing, store.selectedTab == nil ? 0 : 5)
             .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
             .onChange(of: permissionRequest.map(ObjectIdentifier.init)) {
-                if permissionRequest != nil { actionsPresented = false }
+                if permissionRequest != nil { presented.wrappedValue = false }
             }
             .onChange(of: store.selectedTab?.id) { _, id in
-                if id == nil { actionsPresented = false }
+                if id == nil || playback.wrappedValue != nil { presented.wrappedValue = false }
             }
     }
 }

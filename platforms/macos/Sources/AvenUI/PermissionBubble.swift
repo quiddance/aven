@@ -24,7 +24,7 @@ struct PermissionSiteButton: View {
         .buttonStyle(AvenButtonStyle(layout: .icon(28)))
         .help(request == nil ? "Page Actions" : "Site Permission Request")
         .accessibilityLabel(request == nil ? "Page Actions" : "Site Permission Request")
-        .background { PermissionWindowActivity(isKey: $keyWindow) }
+        .background { PopoverWindowActivity(isKey: $keyWindow) }
         .avenPopover(isPresented: presented, priority: 1) {
             if let request, let id {
                 permissionPanel(request).id(id).onAppear { request.markShown() }
@@ -101,7 +101,7 @@ private struct PermissionChoice: NSViewRepresentable {
     }
 }
 
-private struct PermissionWindowActivity: NSViewRepresentable {
+struct PopoverWindowActivity: NSViewRepresentable {
     @Binding var isKey: Bool
 
     func makeNSView(context: Context) -> ActivityView { ActivityView() }

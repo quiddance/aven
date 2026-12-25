@@ -177,11 +177,19 @@ struct WorkspaceMigrationView: View {
         case .history(let history):
             SettingsGroup("Import preview") {
                 Text(counted(history.count, "visit") + " ready to import")
+                Text(
+                    "Aven keeps the latest visit per destination and its frequency for the past 90 days. Older and repeated rows count as skipped."
+                )
+                .font(.caption).foregroundStyle(.secondary)
                 if history.skipped > 0 { Text(counted(history.skipped, "unsupported visit") + " skipped") }
             }
         case .passwords:
             SettingsGroup("Local password import") {
                 Text("Aven reads the CSV when you choose Import Passwords. The export stays on disk in readable form.")
+                Text(
+                    "The Aven vault imports HTTPS logins on port 443 with URL, username and password columns. Existing logins are kept."
+                )
+                .font(.caption).foregroundStyle(.secondary)
             }
         case .cookies(let cookies):
             SettingsGroup("Import preview") {

@@ -5,15 +5,31 @@ import SwiftUI
 
 struct PageActions: View {
     @ObservedObject var store: AvenStore
+    let confirmPlayback: (PlaybackOption) -> Void
     let dismiss: () -> Void
     @State private var showingTransparency = false
+    @State private var contentHeight: CGFloat = 304
+    @Environment(\.avenPopoverSizeLimit) private var limit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var presentation: PageActionPresentation { store.pageActionPresentation }
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            controls
-            ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
+        // Keep the same lookup and approval alive as the prompt or results change height.
+        VStack(spacing: 0) {
+            if !showingTransparency {
+                header
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 12)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                controls.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                    contentHeight = $0.rounded(.up)
+                }
+            }
+            .defaultScrollAnchor(.top)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: min(contentHeight, limit.height))
         }
         .frame(width: 304)
         .onDisappear { showingTransparency = false }
@@ -29,7 +45,7 @@ struct PageActions: View {
                 overview.transition(reduceMotion ? .opacity : .move(edge: .leading))
             }
         }
-        .padding(14).frame(width: 304)
+        .padding([.horizontal, .bottom], 14).padding(.top, showingTransparency ? 14 : 0).frame(width: 304)
         .font(.system(size: 13)).foregroundStyle(.primary)
         .clipped()
         .buttonStyle(AvenButtonStyle(layout: .row))
@@ -42,9 +58,18 @@ struct PageActions: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header
             quickActions
+            if let tab = store.selectedTab?.id, !store.isPrivate, store.readerArticle == nil {
+                PlaybackMenu(
+                    store: store, profiles: store.localProfiles, vpn: store.spaceVPN, tab: tab,
+                    dismiss: dismiss, confirm: confirmPlayback
+                )
+            }
             zoom
+            if let target = store.fillTarget {
+                ProfileFillPicker(store: store, profiles: store.localProfiles, target: target, dismiss: dismiss)
+                    .id(target)
+            }
             pageSettings
             if let host = presentation.blockingHost {
                 protection(for: host)

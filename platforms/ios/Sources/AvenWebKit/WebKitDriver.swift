@@ -200,7 +200,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         package var allowsGlance: (() -> Bool)?
     #endif
 
-    private let downloads: WebKitDownloads
+    private let downloads: WebKitDownloads?
     private var observations: [NSKeyValueObservation] = []
     private var currentNavigation: WKNavigation?
     private var committedDocumentRevision: UUID?
@@ -234,7 +234,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var credentialedNavigation = false
     private var finishedVisit: (url: URL, date: Date, recordedTitle: String?)?
 
-    init(configuration: WKWebViewConfiguration, profile: UUID, downloads: WebKitDownloads) {
+    package init(configuration: WKWebViewConfiguration, profile: UUID, downloads: WebKitDownloads?) {
         #if os(iOS)
             view = WebKitBrowserView(frame: .zero, configuration: configuration)
         #else
@@ -463,7 +463,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let frame = action.targetFrame, !frame.isMainFrame {
             allowNavigation(action, decisionHandler: decisionHandler)
         } else if webDownload {
-            decisionHandler(.download)
+            decisionHandler(downloads == nil ? .cancel : .download)
         } else if !Self.supports(url) {
             decisionHandler(.cancel)
         } else if action.targetFrame == nil {
@@ -499,7 +499,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ action: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Void
     ) {
         if action.shouldPerformDownload {
-            decisionHandler(.download)
+            decisionHandler(downloads == nil ? .cancel : .download)
         } else {
             // Close the inspector before a new top-level request, including a reload that could redirect.
             if action.targetFrame?.isMainFrame == true {
@@ -622,7 +622,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                     !downloads && http.map { (200..<300).contains($0.statusCode) } == true
                     && response.response.url == activeHistoryAddress
             }
-            decisionHandler(downloads ? .download : .allow)
+            decisionHandler(downloads ? (self.downloads == nil ? .cancel : .download) : .allow)
         }
     }
 
@@ -768,12 +768,12 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package func webViewDidClose(_ webView: WKWebView) { requestedClose?() }
 
     package func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        downloads.add(download, profile: profile)
+        downloads?.add(download, profile: profile)
     }
 
     package func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload)
     {
-        downloads.add(download, profile: profile)
+        downloads?.add(download, profile: profile)
     }
 
     package func webView(

@@ -87,7 +87,8 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
     private var sequence: UInt64 = 0
     private var pendingPageRoutes: [(Bool, String?) -> Void] = []
     private var shutdownRequested = false
-    private var suspended = false
+    @Published private var suspended = false
+    private var suspendedPlayback = Set<UUID>()
     private var pendingForms: [UUID: Authentication] = [:]
     private var observers: [NSObjectProtocol] = []
     private var webAuthentication: ASWebAuthenticationSession?
@@ -230,8 +231,29 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
     }
     public func clearError() { error = nil }
 
+    private var connectionVersions: [UUID: VPNConnectionVersion] {
+        Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0.version) })
+    }
+
+    func webKitRestriction(profile: UUID, space: UUID? = nil) -> SpaceNetworkPolicy.DirectRouteRestriction? {
+        guard configurationFailure == nil else { return .configuration }
+        guard let store, !store.isPrivate, !shutdownRequested, !suspended, store.isProfileAccessible(profile)
+        else { return .blocked(.inaccessibleProfile, nil) }
+        let participants = store.workspace.backgroundNetworkSpaces(for: profile, isPrivate: false)
+        let policies = store.workspace.spaces.filter { participants.contains($0.id) }.map { policy($0.id) }
+        var changing = retiring
+        let versions = connectionVersions
+        for policy in policies where runtime[policy.spaceID] != nil {
+            if case .tunnel = policy.route(connections: versions) { continue }
+            changing.insert(policy.spaceID)
+        }
+        return SpaceNetworkPolicy.directRouteRestriction(
+            space: space, policies: policies, connections: versions, changing: changing)
+    }
+
     func reconcile() {
         guard !shutdownRequested, !suspended, let store else { return }
+        store.invalidatePlaybackRoutes()
         for (id, value) in runtime {
             let settings = settings(for: id)
             if !settings.enabled || store.isSpaceLocked(id)
@@ -262,6 +284,9 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
         let generation = nextGeneration
         runtime[space] = Runtime(connection: connection, generation: generation)
         statuses[space] = .connecting
+        // A disconnected Space may have been using its permitted direct fallback.
+        // Retire direct-only pages before starting authentication or the tunnel.
+        store.invalidatePlaybackRoutes()
         apply()
         tasks[space] = Task { [weak self] in
             guard let self else { return }
@@ -378,7 +403,7 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
             for completion in waiting { completion(false, "The browser network routes are unavailable.") }
             return
         }
-        let versions = Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0.version) })
+        let versions = connectionVersions
         var profiles: [String: [[String: Any]]] = [:]
         for profile in store.workspace.profiles {
             let accessible = store.isProfileAccessible(profile.id) && configurationFailure == nil && !shutdownRequested
@@ -440,11 +465,32 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
         let result = (try? await helper.resolve(host)) ?? []
         return current(space, generation) ? result : []
     }
+    func defersPlayback(_ id: UUID) -> Bool { suspended && suspendedPlayback.contains(id) }
+
     private func sleep() async {
         suspended = true
+        if let store, !store.isPrivate {
+            // Stopping observers can synchronously complete an in-flight return to Chromium.
+            // Defer every affected tab and detach its page before invoking those callbacks.
+            let ids = store.pages.compactMap { $0.value is StreamingPage ? $0.key : nil }
+            suspendedPlayback.formUnion(ids)
+            for id in ids { store.pages[id] = nil }
+            store.localProfiles.stopSessions { _, _ in true }
+        }
         for id in Array(runtime.keys) { disconnect(id, manual: false) }
     }
-    private func wake() { suspended = false; reconcile() }
+    private func wake() {
+        let resuming = suspended
+        suspended = false
+        reconcile()
+        let previous = suspendedPlayback
+        suspendedPlayback.removeAll()
+        guard !shutdownRequested, let store, !store.isShutDown else { return }
+        if resuming { store.resumeCookieSessions() }
+        for id in previous where store.pageShouldBeVisible(id) {
+            if let tab = store.tab(id) { store.ensurePage(tab) }
+        }
+    }
     func shutdown() {
         shutdownRequested = true
         let waiting = pendingPageRoutes
