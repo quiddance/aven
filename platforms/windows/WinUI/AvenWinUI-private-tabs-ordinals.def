@@ -108,6 +108,7 @@ EXPORTS
     AvenUpdatePinnedPageActions2 @117
     AvenSetWebPrompt1 @118
     AvenGetPinnedDeviceCaptureApi1 @119
+    AvenGetDiagnosticsSettings1 @124
     AvenUpdatePinnedPageActions3 @125
     AvenWindowPageTools2 @126
     AvenSetPinnedReader2 @127

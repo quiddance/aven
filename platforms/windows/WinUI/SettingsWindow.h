@@ -30,6 +30,7 @@
 #include "BrowserImport.h"
 #include "WorkspaceExport.h"
 #include "DebuggingSettings.h"
+#include "DiagnosticsSettings.h"
 #include "GeneralSettings.h"
 #include "ApplicationIconSettings.h"
 #include "ShortcutSettings.h"
@@ -105,6 +106,27 @@ class SettingsWindow {
   void ActivateApplicationQuit() {
     if (window_)
       window_.Activate();
+  }
+
+  bool BindDiagnostics(HWND owner, void* context, DiagnosticsControl control) {
+    if (!pinned_hwnd_ || owner != pinned_owner_ || context != context_ ||
+        !OwnsPinnedInput(pinned_hwnd_) || !pane_ || !control)
+      return false;
+    if (!diagnostics_) {
+      diagnostics_ = std::make_unique<DiagnosticsSettings>(
+          context, pinned_hwnd_, control, pinned_apply_lifetime_);
+      pane_.Children().Append(diagnostics_->root());
+    }
+    diagnostics_->Show(active_section_ == Section::kPrivacy);
+    return true;
+  }
+
+  bool AdmitDiagnostics(HWND owner, void* context, HWND settings,
+                        bool write) const {
+    return diagnostics_ && settings == pinned_hwnd_ &&
+           active_section_ == Section::kPrivacy && !application_quit_key_ &&
+           CanSelectCommandSection(owner, context) && OwnsPinnedInput(settings) &&
+           (!write || !site_styles_ || !site_styles_->dialog_open());
   }
 
   bool BindContentBlocking(HWND owner, void* context, ContentBlockingSettingsCallbacks callbacks) {
@@ -1327,6 +1349,9 @@ class SettingsWindow {
             general_settings_->RefreshDefaultBrowser();
           if (!life.expired())
             RefreshOpenWebsiteProfiles();
+          if (!life.expired() && diagnostics_ &&
+              active_section_ == Section::kPrivacy)
+            diagnostics_->Refresh();
         });
       }
       settings_header_->Attach(window_, root_);
@@ -2975,6 +3000,8 @@ class SettingsWindow {
                                         ? Visibility::Visible
                                         : Visibility::Collapsed);
           blocking_section_ = section == Section::kPrivacy;
+          if (diagnostics_)
+            diagnostics_->Show(blocking_section_);
           if (blocking_settings_) {
             blocking_settings_->root().Visibility(blocking_section_ ? Visibility::Visible : Visibility::Collapsed);
             if (blocking_section_) blocking_settings_->Refresh();
@@ -3160,6 +3187,7 @@ class SettingsWindow {
     pinned_apply_lifetime_.reset();
     general_settings_.reset();
     site_styles_.reset();
+    diagnostics_.reset();
     blocking_settings_.reset();
     blocking_callbacks_ = {};
     blocking_section_ = false;
@@ -3289,6 +3317,7 @@ class SettingsWindow {
   std::unique_ptr<SiteTransparencySettings> site_styles_;
   std::unique_ptr<ContentBlockingSettings> blocking_settings_;
   ContentBlockingSettingsCallbacks blocking_callbacks_{};
+  std::unique_ptr<DiagnosticsSettings> diagnostics_;
   bool blocking_section_ = false;
   ProfilesSettingsCallbacks profiles_callbacks_{};
   LinksSettingsCallbacks links_callbacks_{};

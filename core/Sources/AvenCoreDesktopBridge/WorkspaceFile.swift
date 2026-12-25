@@ -25,6 +25,8 @@ enum WorkspaceStatus: Int32, Error {
 
 final class WorkspaceFile {
     private let url: URL
+    var diagnostics: DesktopDiagnostics?
+    var diagnosticsDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("Aven Local Diagnostics") }
     var vpnURL: URL { url.deletingLastPathComponent().appendingPathComponent("space-vpn.json") }
     var recoveryDirectory: URL { WorkspaceRestorePolicy.recoveryDirectory(for: url) }
     private let supportsProtection: Bool
@@ -197,13 +199,24 @@ final class WorkspaceFile {
             }
             snapshot = workspace
         #endif
-        _ = try regularFileExists()
+        do {
+            _ = try regularFileExists()
+        } catch {
+            diagnostics?.reporter.record(.workspaceSaveInvalid)
+            throw error
+        }
         let data: Data
         do { data = try WorkspaceSnapshot.encode(snapshot, includeSessionHistory: true) } catch {
+            diagnostics?.reporter.record(.saveFailure(error))
             throw WorkspaceStatus.invalid
         }
         guard data.count <= WorkspaceRestorePolicy.maximumBackupSize else { throw WorkspaceStatus.invalid }
-        try data.write(to: url, options: .atomic)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            diagnostics?.reporter.record(.saveFailure(error))
+            throw error
+        }
     }
 
     #if os(Windows)

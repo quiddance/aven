@@ -623,7 +623,8 @@ final class BrowserDiagnosticsTests: XCTestCase {
         let update = app("1.1.0")
         update.record(.workspaceRead)
         update.record(.invalidTransition)
-        let beforeConsent = Date()
+        // Two adjacent Date() reads can land in the same clock tick.
+        let beforeConsent = Date().addingTimeInterval(-1)
         update.crash(start: beforeConsent, version: "1.1.0", osVersion: "15.2.0", code: .crashMemory) {
             XCTFail("No crash stack without opt-in")
             return nil
