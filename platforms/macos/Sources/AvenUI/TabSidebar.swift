@@ -344,9 +344,10 @@ struct EssentialTile: View {
                     store.clickSidebarTab(tab.id, open: open)
                 } label: {
                     TabFavicon(tab: tab, store: store, size: 24).frame(maxWidth: .infinity).frame(height: 52)
-                }.buttonStyle(AvenButtonStyle(layout: .row, radius: 12, hoverOpacity: 0)).help(tab.displayTitle)
+                }.buttonStyle(AvenButtonStyle(layout: .row, radius: 12, hoverOpacity: 0))
+                    .help(tab.isSharedEssential ? "\(tab.displayTitle) · Shared across Spaces" : tab.displayTitle)
                     .accessibilityLabel(
-                        "Essential \(tab.displayTitle)"
+                        tab.isSharedEssential ? "Shared Essential \(tab.displayTitle)" : "Essential \(tab.displayTitle)"
                     )
                     .accessibilityValue(developer ? "Developer Mode" : selected ? "Selected" : "")
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1398,7 +1399,9 @@ private struct TabContextMenu: View {
                 Button("Show in New Window") { showInNewWindow(tab.id) }
             }
             if store.hasSpaceSidebar {
-                if let host = tab.assignableWebsiteHost {
+                if tab.isSharedEssential {
+                    Text("Shared across Spaces · Uses this Space’s profile")
+                } else if let host = tab.assignableWebsiteHost {
                     Picker(
                         "Website Profile",
                         selection: Binding(
@@ -1460,7 +1463,7 @@ private struct TabContextMenu: View {
                         }
                         Divider()
                         Button("New Space…") { edit(.newSpace(tab.id)) }
-                    }
+                    }.disabled(tab.isSharedEssential)
                     Divider()
                     if tab.pinned {
                         Button("Remove Pin") { store.placeTab(tab.id, in: .tabs, inSpace: space.id) }

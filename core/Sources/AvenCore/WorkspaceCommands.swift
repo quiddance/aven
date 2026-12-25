@@ -126,6 +126,7 @@ extension Workspace {
             let previous = spaces[index].tabs[tab].id
             let replacement = UUID()
             spaces[index].tabs[tab].id = replacement
+            spaces[index].tabs[tab].resetSharedEssentialForProfile()
             spaces[index].replaceSplitTab(previous, with: replacement)
             if spaces[index].selectedTabID == previous { spaces[index].selectedTabID = replacement }
             replaced.append((previous, replacement))
@@ -178,6 +179,7 @@ extension Workspace {
     package mutating func editPinnedURL(_ id: UUID, address: String) -> Bool {
         guard let url = BrowserEditorInput.pinnedURL(address), let position = tabLocation(id),
             spaces[position.space].tabs[position.tab].pinned,
+            !spaces[position.space].tabs[position.tab].isSharedEssential || AvenTab.canShareEssential(url),
             spaces[position.space].tabs[position.tab].liveItem == nil
         else { return false }
         var tab = spaces[position.space].tabs[position.tab]

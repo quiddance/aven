@@ -86,10 +86,22 @@ public final class BrowserSession<PageID: Equatable> {
         }
     }
 
+    package var hasEssentialPage: (UUID) -> Bool = { _ in false }
+
+    private func resolvingEssentials(_ snapshot: Workspace) -> Workspace {
+        guard !isPrivate, snapshot.sharesEssentials || workspace.sharesEssentials else { return snapshot }
+        var updated = snapshot
+        updated.reconcileEssentials(from: workspace) { [self] id in
+            hasEssentialPage(id) || selections.values.contains { $0.selectedTabIDs.contains(id) }
+                || hasQuickView(for: id) || snapshot.tabNavigation?[id] != nil || snapshot.webKitNavigation?[id] != nil
+        }
+        return updated
+    }
+
     package func updateWorkspace(_ snapshot: Workspace, in window: UUID) {
         guard selections[window] != nil else { return }
-        var saved = snapshot
-        saved.regularWindowStates = snapshot.regularWindowStates?.map { $0.updating(from: workspace, to: snapshot) }
+        var saved = resolvingEssentials(snapshot)
+        saved.regularWindowStates = saved.regularWindowStates?.map { $0.updating(from: workspace, to: saved) }
         var next = Dictionary(
             uniqueKeysWithValues: selections.map { id, selection in
                 (id, selection.updating(from: workspace, to: saved, restorePrimaryDefault: id == primaryWindowID))
@@ -134,10 +146,16 @@ public final class BrowserSession<PageID: Equatable> {
                 original.id = pair.next
                 if workspace.spaces[source.space].protection == nil, snapshot.spaces[target.space].protection != nil {
                     original.profileID = nil
+                    original.resetSharedEssentialForProfile()
+                    original.essentialLink = nil
+                    original.localEssentialSlot = nil
+                } else {
+                    original.resetSharedEssentialForProfile()
                 }
                 guard original == snapshot.spaces[target.space].tabs[target.tab] else { return false }
             }
         }
+        let snapshot = resolvingEssentials(snapshot)
         var next = selections
         for tab in tabs {
             for id in selections.keys where id != window { next[id]?.replace(tab, with: nil) }

@@ -11,6 +11,23 @@ public enum ExtensionPage: String {
 }
 
 extension AvenStore {
+    package var settingsWindowID: UUID { sessionWindowID }
+
+    package func essentialSettingsSource(_ id: UUID?) -> AvenStore? {
+        guard let id, id != sessionWindowID else { return isShutDown ? nil : self }
+        return regularWindows?.settingsSource(id)
+    }
+
+    package var canToggleSharedEssentials: Bool {
+        !isShutDown && !isPrivate && !isTabWindow && space.protection == nil
+            && (workspace.sharesEssentials || workspace.canShareEssentials(in: space.id))
+    }
+
+    package func setSharedEssentials(_ enabled: Bool) {
+        guard canToggleSharedEssentials, enabled != workspace.sharesEssentials else { return }
+        updatePreferences { $0.shareEssentials = enabled }
+    }
+
     public func makeDefaultBrowser() { makeDefaultBrowser(completion: nil) }
     public func makeDefaultBrowser(completion: (@MainActor @Sendable (Bool) -> Void)?) {
         NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "https") {

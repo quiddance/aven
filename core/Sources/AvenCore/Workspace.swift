@@ -42,6 +42,8 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var pinnedTitle: String?
     public var folderID: UUID?
     public var essential: Bool?
+    package var essentialLink: EssentialLink?
+    package var localEssentialSlot: Int?
     public var customTitle: String?
     package var customTitleURL: URL?
     public var icon: String?
@@ -440,7 +442,7 @@ public struct Workspace: Codable, Equatable, Sendable {
                     == space.folders.filter({ $0.live != nil }).count,
                 space.tabs.allSatisfy({ !$0.isEssential || ($0.pinned && $0.folderID == nil) }),
                 space.tabs.allSatisfy({ $0.icon.map(SpaceSymbols.accepts) ?? true }),
-                validSplits,
+                validSplits, space.hasValidEssentialLinks,
                 space.tabs.allSatisfy({ tab in tab.folderID.map { tab.pinned && folderIDs.contains($0) } ?? true }),
                 space.tabs.allSatisfy({ tab in
                     guard let item = tab.liveItem else {

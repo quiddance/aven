@@ -82,6 +82,10 @@ public final class RegularWindows {
 
     private var allStores: [AvenStore] { [primary] + stores }
 
+    func settingsSource(_ id: UUID) -> AvenStore? {
+        allStores.first { $0.sessionWindowID == id && !$0.isShutDown }
+    }
+
     func clearFolioSelection(_ id: UUID) {
         for store in allStores where store.selectedFolioID == id { store.selectedFolioID = nil }
     }

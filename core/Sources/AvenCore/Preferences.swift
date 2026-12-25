@@ -180,6 +180,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var glanceArchiveHours = 6
     public var quickViewShiftClick = true
     public var quickViewHoverModifier = QuickViewHoverModifier.shift
+    public var shareEssentials = false
     public var quickViewPinnedLinks = true
     public var icon = "ivory"
     public var trafficRules: [TrafficRule] = []
@@ -188,7 +189,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case liveFolders
         case contentBlocking
-        case quickViewHoverModifier, tabSwitcher
+        case quickViewHoverModifier, tabSwitcher, shareEssentials
         case grain, transparentWebContent, automaticSiteStyleUpdates, siteTransparencyRules
         case restoreSession, warnBeforeQuitting, automaticAppUpdates, showFullURL, tabDragHaptics, glanceGlobalShortcut,
             glanceModifierClick,
@@ -230,6 +231,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
         tabSwitcher = (try? values.decode(TabSwitcherPreferences.self, forKey: .tabSwitcher)) ?? .init()
         quickViewHoverModifier =
             (try? values.decode(QuickViewHoverModifier.self, forKey: .quickViewHoverModifier)) ?? .shift
+        shareEssentials = (try? values.decode(Bool.self, forKey: .shareEssentials)) ?? false
         quickViewPinnedLinks = (try? values.decode(Bool.self, forKey: .quickViewPinnedLinks)) ?? true
         icon =
             (try? values.decode(String.self, forKey: .icon)).flatMap {

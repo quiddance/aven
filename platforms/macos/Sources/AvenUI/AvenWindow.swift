@@ -520,8 +520,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             settingsObservation = store.$settingsPresented.removeDuplicates().sink { [weak owner, weak store] presented in
                 guard presented else { return }
                 DispatchQueue.main.async {
-                    store?.settingsPresented = false
-                    owner?.showSettings()
+                    guard let store else { return }
+                    store.settingsPresented = false
+                    owner?.showSettings(from: store)
                 }
             }
             return
@@ -1224,7 +1225,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return NSApp.sendAction(action, to: responder, from: item)
     }
 
-    private func showSettings() {
+    private func showSettings(from source: AvenStore? = nil) {
         store.settingsPresented = false
         guard onboardingWindow == nil else { return }
         store.settingsWindowVisible = true
@@ -1233,6 +1234,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 self?.glances.open()
             }
         }
+        settingsWindow?.setBrowserSource(source ?? activeBrowser.store)
         settingsWindow?.showWindow(nil); settingsWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
@@ -1363,7 +1365,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch command {
         case .newWindow: openRegularWindow()
         case .privateWindow: openPrivateWindow()
-        case .settings: showSettings()
+        case .settings: showSettings(from: store)
         case .glance: if !store.isPrivate { activeGlances.open() }
         case .openFile: openFile()
         case .sharePage: sharePage()
@@ -1551,12 +1553,13 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         guard store.hasSpaceSidebar else { return actions }
         let reason = tab == nil ? "Select a tab first" : tab?.liveItem != nil ? "Keep as a regular pin first" : nil
+        let moveReason = tab?.isSharedEssential == true ? "Already shared across Spaces" : reason
         for target in workspace.spaces where target.id != space.id {
             if !store.isSpaceLocked(target.id) {
                 actions.append(
                     CommandAction(
                         .move(target.id), "Move Tab to \(target.name)", category: "Space",
-                        keywords: "move to space", unavailable: reason))
+                        keywords: "move to space", unavailable: moveReason))
             }
         }
         if tab?.liveItem != nil {
@@ -1572,7 +1575,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if tab?.folderID != nil {
             actions.append(CommandAction(.folder(nil), "Move Out of Folder", unavailable: reason))
         }
-        actions.append(CommandAction(.moveNew, "Move Tab to New Space…", unavailable: reason))
+        actions.append(CommandAction(.moveNew, "Move Tab to New Space…", unavailable: moveReason))
         for target in workspace.spaceMenuRows.dropFirst(BrowserCommand.numberedSpaces.count) {
             actions.append(CommandAction(.focusSpace(target.id), "Go to “\(target.title)”", category: "Space"))
         }
@@ -1619,7 +1622,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             else { return }
             root.invokeMenuAction(item)
         case .settings(let section):
-            root.showSettings()
+            root.showSettings(from: store)
             root.settingsWindow?.select(section)
         case .chromium(let address):
             guard !store.isPrivate, store.isProfileAccessible(profile) else { return }

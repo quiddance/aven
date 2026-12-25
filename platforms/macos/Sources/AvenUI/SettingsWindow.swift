@@ -109,6 +109,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
         AvenPrompt.position(sheet, in: window, using: rect)
     }
+    func setBrowserSource(_ source: AvenStore) {
+        navigation.browserID = source.settingsWindowID
+    }
+
     func select(_ section: SettingsSection, migration: WorkspaceMigrationMode? = nil) {
         guard window?.attachedSheet == nil else { return }
         navigation.section = section
@@ -137,6 +141,7 @@ extension SettingsSection {
 
 @Observable
 private final class SettingsNavigation {
+    var browserID: UUID?
     var isPresented = false
     private var location = SettingsLocation()
     var section: SettingsSection {
@@ -199,7 +204,13 @@ private struct AvenSettings: View {
                     case .autofill: AutofillSettings(store: store)
                     case .links: links
                     case .liveFolders: LiveFolderSettings(store: store)
-                    case .essentials: DynamicEssentialSettings(store: store)
+                    case .essentials:
+                        if let source = store.essentialSettingsSource(navigation.browserID) {
+                            DynamicEssentialSettings(store: source).id(source.settingsWindowID)
+                        } else {
+                            Text("Open Settings from a regular browser window to manage Essentials.")
+                                .foregroundStyle(.secondary)
+                        }
                     case .shortcuts: ShortcutSettings(store: store)
                     case .icon: IconSettings(store: store)
                     case .advanced: ScrollView { advanced }

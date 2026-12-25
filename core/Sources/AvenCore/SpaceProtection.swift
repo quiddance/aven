@@ -73,6 +73,7 @@ extension Workspace {
                 let next = UUID()
                 spaces[index].tabs[tab].id = next
                 spaces[index].tabs[tab].profileID = nil
+                spaces[index].tabs[tab].resetSharedEssentialForProfile()
                 spaces[index].replaceSplitTab(previous, with: next)
                 if spaces[index].selectedTabID == previous { spaces[index].selectedTabID = next }
                 tabNavigation?.removeValue(forKey: previous)
@@ -164,6 +165,15 @@ extension Workspace {
             protection == nil || profileCanProtectSpace(profile, space: id),
             spaces[index].tabs.allSatisfy({ $0.profileID == nil || $0.profileID == profile })
         else { return false }
+        if protection != nil {
+            for tab in spaces[index].tabs.indices
+            where spaces[index].tabs[tab].essentialLink != nil
+                || spaces[index].tabs[tab].localEssentialSlot != nil
+            {
+                spaces[index].tabs[tab].essentialLink = nil
+                spaces[index].tabs[tab].localEssentialSlot = nil
+            }
+        }
         spaces[index].protection = protection.map {
             SpaceProtectionSettings(
                 method: $0, credentialID: credentialID, storageVersion: storageVersion,
