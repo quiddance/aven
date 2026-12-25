@@ -82,6 +82,7 @@ def classify(paths):
             (
                 "Package.swift",
                 "tools/folio-eidos",
+                "core/folio-files",
                 "tools/folio_build.py",
                 "tools/engine.py",
                 "platforms/macos/Sources/CAvenFolio",

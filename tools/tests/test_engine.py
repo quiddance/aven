@@ -18,6 +18,23 @@ spec.loader.exec_module(engine)
 
 
 class CanvasDiscoveryTests(unittest.TestCase):
+    def test_folio_type_and_handler_follow_editor_availability(self):
+        original = {"CFBundleDocumentTypes": [{"LSItemContentTypes": ["public.html"]}]}
+        info = plistlib.loads(plistlib.dumps(original))
+        engine.configure_folio_documents(info, False)
+        self.assertEqual(info, original)
+        for _ in range(2):
+            engine.configure_folio_documents(info, True)
+        (declaration,) = info["UTExportedTypeDeclarations"]
+        self.assertEqual(declaration["UTTypeTagSpecification"]["public.filename-extension"], ["folio"])
+        web, folio = info["CFBundleDocumentTypes"]
+        self.assertEqual(web, original["CFBundleDocumentTypes"][0])
+        self.assertEqual(folio["LSItemContentTypes"], [declaration["UTTypeIdentifier"]])
+        self.assertEqual(folio["LSHandlerRank"], "Owner")
+        engine.configure_folio_documents(info, False)
+        self.assertEqual(info["CFBundleDocumentTypes"], original["CFBundleDocumentTypes"])
+        self.assertFalse(info.get("UTExportedTypeDeclarations"))
+
     def testNativeCanvasRequiresMatchingEidosBesideOverride(self):
         with tempfile.TemporaryDirectory() as temporary:
             canvas = Path(temporary) / "alternate"

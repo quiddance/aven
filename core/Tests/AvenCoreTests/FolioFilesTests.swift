@@ -24,6 +24,26 @@ final class FolioFilesTests: XCTestCase {
         root.appendingPathComponent(id.uuidString + ".folio")
     }
 
+    @MainActor
+    func testImportRejectsExtraAssetsAndRollsBackFailedCommit() async throws {
+        let name = UUID().uuidString + ".png"
+        let files = FolioFiles(directory: root, accepts: { _ in true }) { bytes, url in
+            if url.pathExtension == "folio" { throw CocoaError(.fileWriteNoPermission) }
+            try bytes.write(to: url, options: .atomic)
+        }
+        for drawing in [page(), page(name)] {
+            do {
+                _ = try await files.importCopy(title: "", drawing: drawing, media: [name: Data([1])])
+                XCTFail("Unexpected import")
+            } catch {}
+        }
+        do {
+            _ = try await store().importCopy(title: "", drawing: page(name), media: [name: Data([1])]) { false }
+            XCTFail("Import committed after access was revoked")
+        } catch CocoaError.fileWriteNoPermission {}
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
     private func backup(_ id: UUID) -> URL {
         root.appendingPathComponent(id.uuidString + ".recovery")
     }

@@ -130,6 +130,16 @@ package final class FolioLibrary: ObservableObject {
         return entry.id
     }
 
+    package func importCopy(
+        title: String, drawing: Data, media: [String: Data], canCommit: () -> Bool = { true }
+    ) async throws -> UUID {
+        load()
+        guard loaded else { throw CocoaError(.fileWriteUnknown) }
+        let entry = try await files.importCopy(title: title, drawing: drawing, media: media, canCommit: canCommit)
+        entries.insert(entry, at: 0)
+        return entry.id
+    }
+
     /// Persist a lazy migration only when an older document first needs stable IDs.
     package func persistIDs(_ id: UUID) throws {
         guard let index = entries.firstIndex(where: { $0.id == id }), !unsaved.contains(id) else {

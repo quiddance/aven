@@ -89,6 +89,10 @@ package final class FolioFiles {
 
     nonisolated package static let sharingJournal = "sharing.sealed"
 
+    nonisolated package static func isDocument(_ url: URL) -> Bool {
+        url.isFileURL && url.pathExtension.lowercased() == "folio"
+    }
+
     // A local-only build cannot distinguish a stopped share from an active
     // publication in the sealed journal. Preserve possible owner records.
     package func needsSharingClient(_ entry: FolioFile) throws -> Bool {
@@ -292,10 +296,14 @@ package final class FolioFiles {
     @discardableResult
     package func save(_ entry: FolioFile) throws -> Bool {
         let revision = Revision(bytes: try JSONEncoder().encode(entry), assets: try assets(entry))
+        return try commit(entry, revision: revision, staged: false)
+    }
+
+    private func commit(_ entry: FolioFile, revision: Revision, staged: Bool) throws -> Bool {
         try folder(directory, create: true)
         let url = primary(entry.id)
         guard try absent(trashed(entry.id)), try absent(purging(entry.id)) else { throw Failure.changed }
-        let intact = try complete(revision, id: entry.id)
+        let intact = try staged || complete(revision, id: entry.id)
         if let old = committed[entry.id] {
             // Never promote unknown bytes or overwrite an externally replaced original.
             guard try read(url) == old.bytes else { throw Failure.changed }
@@ -352,30 +360,67 @@ package final class FolioFiles {
     }
 
     private func copyAssets(_ names: Set<String>, from source: URL, to copy: FolioFile) throws -> FolioFile {
-        let target = mediaDirectory(copy.id)
-        let marker = target.appendingPathComponent(".recovering")
-        if !names.isEmpty {
-            try folder(source)
-            try files.createDirectory(
-                at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        if !names.isEmpty { try folder(source) }
+        let target = try beginCopy(copy, names: names)
+        defer { endCopy(copy, names: names) }
+        for name in names {
+            let asset = source.appendingPathComponent(name)
+            try regular(asset)
+            try files.copyItem(at: asset, to: target.appendingPathComponent(name))
         }
+        try save(copy)
+        return copy
+    }
+
+    /// Imported pages have fresh document identity and no publication state.
+    /// Explicit omissions retain their frames but never create empty files.
+    package func importCopy(
+        title: String, drawing: Data, media: [String: Data], canCommit: () -> Bool = { true }
+    ) async throws -> FolioFile {
+        let copy = FolioFile(drawing: drawing, title: title)
+        let names = Set(media.keys)
+        let revision = Revision(bytes: try JSONEncoder().encode(copy), assets: try assets(copy))
+        guard names.isSubset(of: revision.assets) else { throw Failure.invalid }
+        try folder(directory, create: true)
+        let target = try beginCopy(copy, names: names)
+        defer { endCopy(copy, names: names) }
+        try await Self.stageMedia(media, at: target)
+        try Task.checkCancellation()
+        guard canCommit() else { throw CocoaError(.fileWriteNoPermission) }
+        if !names.isEmpty { try folder(target) }
+        _ = try commit(copy, revision: revision, staged: true)
+        return copy
+    }
+
+    // The marker owns this new directory until the main actor commits its
+    // document. No other editor can see or mutate the copy while we await.
+    nonisolated private static func stageMedia(_ media: [String: Data], at target: URL) async throws {
+        for (name, bytes) in media {
+            try Task.checkCancellation()
+            guard !bytes.isEmpty else { throw Failure.invalid }
+            try bytes.write(to: target.appendingPathComponent(name), options: .withoutOverwriting)
+        }
+    }
+
+    private func beginCopy(_ copy: FolioFile, names: Set<String>) throws -> URL {
+        let target = mediaDirectory(copy.id)
+        guard !names.isEmpty else { return target }
+        try files.createDirectory(
+            at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            if !names.isEmpty { try write(JSONEncoder().encode(names), marker) }
-            for name in names {
-                let asset = source.appendingPathComponent(name)
-                try regular(asset)
-                try files.copyItem(at: asset, to: target.appendingPathComponent(name))
-            }
-            try save(copy)
-            if !names.isEmpty { try? Self.removeSingleItem(marker) }
-            return copy
+            try write(JSONEncoder().encode(names), target.appendingPathComponent(".recovering"))
+            return target
         } catch {
-            if !names.isEmpty {
-                finishInterruptedCopy(copy.id, committed: false)
-                try? Self.removeSingleItem(target, directory: true)
-            }
+            try? Self.removeSingleItem(target, directory: true)
             throw error
         }
+    }
+
+    private func endCopy(_ copy: FolioFile, names: Set<String>) {
+        guard !names.isEmpty else { return }
+        let saved = committed[copy.id] != nil
+        finishInterruptedCopy(copy.id, committed: saved)
+        if !saved { try? Self.removeSingleItem(mediaDirectory(copy.id), directory: true) }
     }
 
     private func trashed(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".trashed") }
