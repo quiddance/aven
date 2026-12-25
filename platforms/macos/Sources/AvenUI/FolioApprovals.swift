@@ -19,6 +19,7 @@
 
         @Published private(set) var status: FolioSharing.Status?
         @Published private(set) var busy = false
+        var confirming = false
         private var checking = false
         private var generation = 0
         private var nextCheck = Date.distantPast
@@ -49,10 +50,10 @@
                 var delay = 500
                 while queued {
                     try await Task.sleep(for: .milliseconds(delay))
-                    if busy { continue }
+                    if busy || confirming { continue }
                     queued = false
                     do {
-                        guard let record = try client.publication(id), record.revision > 0 else { return }
+                        guard let record = try client.publication(id), record.canSync() else { return }
                         sending = true
                         try await client.update(id)
                         syncFailed = false
@@ -105,7 +106,7 @@
                     checking = true
                     let ticket = generation
                     do {
-                        guard let record = try client.publication(id), record.revision > 0 else {
+                        guard let record = try client.publication(id), record.canSync() else {
                             checking = false
                             return
                         }

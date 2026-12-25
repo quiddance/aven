@@ -52,7 +52,10 @@
                 else { return }
                 let live = FolioLive(local: entry.id, canvas: session)
                 session.live = live
-                defer { if session.live === live { session.live = nil } }
+                defer {
+                    live.stop()
+                    if session.live === live { session.live = nil }
+                }
                 await live.observe(client, monitor: approvals)
             }
             .popover(isPresented: $presented, arrowEdge: .bottom) {
@@ -83,6 +86,11 @@
         @State private var editor = false
         @State private var stopping = false
         @State private var needsPublish = false
+        private struct Recovery {
+            let publication: String
+            let revision: Int
+        }
+        @State private var recovery: Recovery?
 
         var body: some View {
             VStack(alignment: .leading, spacing: 13) {
@@ -145,24 +153,51 @@
                 if !approvals.sending && !ready { perform {} }
             }
             .onAppear { perform {} }
+            .onChange(of: stopping || recovery != nil) { _, shown in approvals.confirming = shown }
+            .onDisappear { approvals.confirming = false }
+            .alert(
+                "Keep both versions?",
+                isPresented: Binding(get: { recovery != nil }, set: { if !$0 { recovery = nil } }),
+                presenting: recovery
+            ) { choice in
+                Button("Cancel", role: .cancel) {}
+                Button("Keep Both") {
+                    perform {
+                        _ = try await client.keepBoth(
+                            id, publication: choice.publication, revision: choice.revision)
+                        approvals.resetSync()
+                        notice = "Your edits are in a private copy in the Library."
+                    }
+                }
+            } message: { _ in
+                Text("Save your edits as a private copy in the Library and load the shared version here.")
+            }
             .alert("Stop sharing this Folio?", isPresented: $stopping) {
                 Button("Cancel", role: .cancel) {}
                 Button("Stop Sharing", role: .destructive) {
-                    perform {
-                        try await client.makePrivate(id)
-                        approvals.resetSync()
-                        editor = false
-                        notice = "This Folio is private."
-                    }
+                    stopSharing()
                 }
             } message: {
                 Text("The link and all invitations will stop working. Your local Folio will stay on this Mac.")
             }
         }
 
+        private func stopSharing() {
+            perform {
+                try await client.makePrivate(id)
+                approvals.resetSync()
+                editor = false
+                notice = "This Folio is private."
+            }
+        }
+
         @ViewBuilder private func shared(_ record: FolioShareVault.Record) -> some View {
             let restricted = record.visibility == .invite
-            if record.revision == 0 {
+            if record.withdrawalPending == true {
+                Text("The link may still work. New edits stay on this Mac until sharing stops.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Retry Stop Sharing") { stopSharing() }
+            } else if record.revision == 0 {
                 Text("Sharing hasn’t finished. Retry to confirm publication.")
                 Button("Retry") { perform { _ = try await client.publish(id, visibility: record.visibility) } }
             } else {
@@ -185,12 +220,26 @@
                 }
                 if let status {
                     if status.revision > record.revision {
-                        Text("A newer version is available. Local changes are protected.").foregroundStyle(.secondary)
-                        Button("Get Changes") {
-                            perform {
-                                try await client.update(id)
-                                approvals.resetSync()
-                                notice = "Changes saved on this Mac."
+                        let localChanges = needsPublish || approvals.syncFailed
+                        Text(
+                            localChanges
+                                ? "The shared version changed. Keep both to save your edits as a private copy."
+                                : "A newer version is available."
+                        )
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("Get Changes") {
+                                perform {
+                                    try await client.update(id)
+                                    approvals.resetSync()
+                                    notice = "Changes saved on this Mac."
+                                }
+                            }
+                            if localChanges {
+                                Button("Keep Both…") {
+                                    recovery = Recovery(publication: record.id, revision: status.revision)
+                                }
                             }
                         }
                     } else if approvals.sending {
@@ -226,9 +275,11 @@
                     }
                 }
             }
-            Divider()
-            Button("Stop Sharing…", role: .destructive) { stopping = true }
-                .buttonStyle(.plain).foregroundStyle(.red)
+            if record.withdrawalPending != true {
+                Divider()
+                Button("Stop Sharing…", role: .destructive) { stopping = true }
+                    .buttonStyle(.plain).foregroundStyle(.red)
+            }
         }
 
         @ViewBuilder private func invitations(_ status: FolioSharing.Status) -> some View {
@@ -392,7 +443,10 @@
         }
 
         private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-            guard !busy else { return }
+            guard !busy else {
+                error = Self.message(ShareFailure.busy)
+                return
+            }
             approvals.beginAction(); error = nil; notice = nil
             Task { @MainActor in
                 defer { approvals.endAction() }
@@ -401,7 +455,7 @@
                     publication = try client.publication(id)
                     ready = true
                     contacts = try client.contacts()
-                    if let record = publication, record.revision > 0 {
+                    if let record = publication, record.canSync() {
                         approvals.update(try await client.status(id))
                         if status?.allowsEditors != true { editor = false }
                         needsPublish = (try? client.snapshot(id).fingerprint()) != record.synced
@@ -409,7 +463,13 @@
                         approvals.update(nil)
                     }
                 } catch {
-                    if let pending = try? client.publication(id) { publication = pending }
+                    if let pending = try? client.publication(id) {
+                        publication = pending
+                        if pending.withdrawalPending == true {
+                            approvals.update(nil)
+                            approvals.markPending()
+                        }
+                    }
                     self.error = Self.message(error)
                 }
             }
@@ -420,7 +480,7 @@
             case ShareFailure.tooLarge: "This Folio exceeds the 8 MB sharing limit. Try removing large media."
             case ShareFailure.missingMedia: "A file is missing. Restore it before sharing."
             case ShareFailure.conflict, ManagedError.conflict:
-                "Versions differ. Your local changes are safe. Refresh to check the shared copy."
+                "Versions differ. Refresh to check the shared copy, or keep both versions."
             case ManagedError.storage: "Couldn’t access secure storage on this Mac. Unlock it and retry."
             case ShareFailure.invalid: "Couldn’t read this version of the Folio. Your local file is unchanged."
             case ManagedError.refused: "This action is unavailable. Refresh to check access."

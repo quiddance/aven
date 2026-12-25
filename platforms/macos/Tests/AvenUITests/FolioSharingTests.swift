@@ -340,15 +340,21 @@
             let vaultKey = SymmetricKey(size: .bits256)
             let vault = FolioShareVault(file: dir.appendingPathComponent("vault"), key: { _ in vaultKey })
             var index = 0
+            var dropReply: String?
             let client = FolioSharing(
                 library: library,
                 base: try XCTUnwrap(URL(string: ProcessInfo.processInfo.environment["AVEN_FOLIO_ORIGIN"] ?? "")),
                 vault: vault,
                 accessible: { true }
-            ) { _, request in
+            ) { operation, request in
                 index += 1
                 try send("request-\(index)", request)
-                return try await receive("response-\(index)")
+                let reply = try await receive("response-\(index)")
+                if operation == dropReply {
+                    dropReply = nil
+                    throw ShareFailure.unavailable
+                }
+                return reply
             }
             let canvas = try XCTUnwrap(FolioSession())
             canvas.send(FolioPasteText, text: "A shared paragraph")
@@ -485,7 +491,12 @@
             _ = try await receive("recognized")
             try await client.revoke(local, signer: contact.signer)
             library.update(local, title: "After revocation")
+            dropReply = "write"
+            do { try await client.update(local); XCTFail() } catch ShareFailure.unavailable {}
+            XCTAssertNotNil(try client.publication(local)?.pendingWrite)
             try await client.update(local)
+            XCTAssertEqual(try client.publication(local)?.revision, 3)
+            XCTAssertNil(try client.publication(local)?.pendingWrite)
             try send("revoked", Data())
             _ = try await receive("accessClosed")
             try await client.makePrivate(second)
@@ -497,7 +508,11 @@
             publicMonitor.schedule(client, id: second)
             _ = try await receive("publicLive")
             try await client.makePrivate(second)
+            dropReply = "unshare"
+            do { try await client.makePrivate(local); XCTFail() } catch ShareFailure.unavailable {}
+            XCTAssertEqual(try client.publication(local)?.withdrawalPending, true)
             try await client.makePrivate(local)
+            XCTAssertNil(try client.publication(local))
             try send("finished", Data())
         }
     }
