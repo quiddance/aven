@@ -53,6 +53,11 @@ public struct TabTransfer: Equatable, Sendable {
             return .rejected(.unavailable)
         }
         let essential = placement.map { $0 == .essentials } ?? tab.isEssential
+        if essential, workspace.sharesEssentials, targetSpace.protection == nil {
+            guard AvenTab.canShareEssential(tab.pinnedURL ?? tab.url),
+                source.space == destination || !tab.isSharedEssential
+            else { return .rejected(.unavailable) }
+        }
         if essential, !(source.space == destination && tab.isEssential),
             targetSpace.tabs.filter(\.isEssential).count >= AvenSpace.essentialsLimit
         {
@@ -114,6 +119,8 @@ public struct TabTransfer: Equatable, Sendable {
             }
             if movesBetweenSpaces {
                 moving.connectionID = nil
+                moving.localEssentialSlot = nil
+                moving.essentialLink = nil
                 if workspace.spaces[sourceIndex].protection != nil
                     || workspace.spaces[destinationIndex].protection != nil
                 {
@@ -134,6 +141,10 @@ public struct TabTransfer: Equatable, Sendable {
                 }
                 moving.pinned = placement != .tabs
                 moving.essential = placement == .essentials ? true : nil
+                if !moving.isEssential {
+                    moving.localEssentialSlot = nil
+                    moving.essentialLink = nil
+                }
                 if case .folder(let folderID) = placement { moving.folderID = folderID } else { moving.folderID = nil }
                 if !moving.pinned { moving.pinnedURL = nil; moving.pinnedTitle = nil }
             }

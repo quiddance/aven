@@ -105,7 +105,8 @@ extension Workspace {
     ) -> TabNavigationAction? {
         guard let current = profile(forTab: id) else { return nil }
         if let position = tabLocation(id),
-            spaces[position.space].tabs[position.tab].liveItem != nil
+            spaces[position.space].tabs[position.tab].isSharedEssential
+                || spaces[position.space].tabs[position.tab].liveItem != nil
                 || spaces[position.space].tabs[position.tab].keepsSourceProfile == true
         {
             return .load(binding: nil)
@@ -146,6 +147,7 @@ extension Workspace {
     ) -> AvenTab? {
         guard let position = tabLocation(id) else { return nil }
         var tab = spaces[position.space].tabs[position.tab]
+        guard !tab.isSharedEssential || profile == nil else { return nil }
         tab.id = UUID()
         tab.pendingWebNavigation = webLink ? true : nil
         tab.profileID = navigationProfile(profile, inSpace: position.space)
@@ -174,7 +176,8 @@ extension Workspace {
             tab: tab,
             fallbackProfile: space.protection == nil && tab.liveItem == nil
                 ? tab.profileID ?? space.profileID : space.profileID,
-            binding: space.protection == nil && tab.liveItem == nil && tab.keepsSourceProfile != true
+            binding: space.protection == nil && tab.liveItem == nil && !tab.isSharedEssential
+                && tab.keepsSourceProfile != true
                 ? websiteProfile(for: tab.url, isPrivate: isPrivate) : nil)
     }
 
@@ -215,7 +218,7 @@ extension Workspace {
         if let url = snapshot.url, NavigationInput.isAllowed(url), tab.url != url, !pendingWebNavigation || committed {
             tab.url = url
         }
-        if !snapshot.loading, let url = snapshot.url, tab.profileID == nil,
+        if !snapshot.loading, !tab.isSharedEssential, let url = snapshot.url, tab.profileID == nil,
             let binding = websiteProfile(for: url, isPrivate: isPrivate), spaces[position.space].profileID == binding
         {
             tab.profileID = binding

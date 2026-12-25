@@ -10,11 +10,12 @@ struct DynamicEssentialSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Picker("Space", selection: $spaceID) {
+                EssentialSharingSettings(store: store)
+                Picker("Preview settings for", selection: $spaceID) {
                     ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id) }
                 }
                 Text(
-                    "These settings apply to Essentials in this Space. Previews use the profile currently attached to it."
+                    "Previews and badges use the selected Space’s profile, even when Essentials are shared."
                 )
                 .font(.callout).foregroundStyle(Color.primary.opacity(0.72))
                 if store.isSpaceLocked(spaceID) {
@@ -75,5 +76,42 @@ struct DynamicEssentialSettings: View {
             set: { value in
                 store.updateDynamicEssentialPreferences(inSpace: spaceID) { $0[keyPath: key] = value }
             })
+    }
+}
+
+struct EssentialSharingSettings: View {
+    @ObservedObject var store: AvenStore
+
+    private var explanation: String {
+        if store.isPrivate || store.isTabWindow || store.space.protection != nil {
+            return "Switch to a regular Space to change sharing. Protected Spaces keep their own Essentials."
+        }
+        if store.workspace.sharesEssentials {
+            return "Each Space uses its own profile. Turning this off restores local grids and keeps new items in Pins."
+        }
+        if !store.canToggleSharedEssentials {
+            return "Sharing requires up to 12 web shortcuts. Move other Essentials to Pins first."
+        }
+        return "Use the grid from “\(store.space.name)” in all regular Spaces, each with its own profile. "
+            + "Other grids move to Pins until you turn sharing off."
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(
+                    "Share Essentials across Spaces",
+                    isOn: Binding(get: { store.workspace.sharesEssentials }, set: store.setSharedEssentials)
+                )
+                .toggleStyle(.switch)
+                .disabled(!store.canToggleSharedEssentials)
+                .accessibilityHint(explanation)
+                Text(explanation)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        }
     }
 }

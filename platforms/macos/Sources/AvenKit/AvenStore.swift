@@ -347,6 +347,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         auxiliarySessions = session.auxiliarySessions(in: window) ?? AuxiliarySessions()
         workspace = session.snapshot(in: window) ?? initialWorkspace
         super.init()
+        if shared == nil {
+            session.hasEssentialPage = { [weak self] id in
+                self?.pages[id] != nil || self?.pageCreation.contains(id) == true
+            }
+        }
         error = startupError
         downloads.excludeProfiles(Set(workspace.spaces.filter { !self.privateSpaces.isUnlocked($0) }.map(\.profileID)))
         session.observeWorkspace(in: window) { [weak self] snapshot in self?.publishWorkspace(snapshot) }
@@ -1004,7 +1009,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func assignWebsiteProfile(_ profile: UUID, toTab id: UUID) {
-        guard let tab = tab(id), tab.liveItem == nil, let host = WebsiteProfile.host(of: tab.url),
+        guard let tab = tab(id), tab.liveItem == nil, !tab.isSharedEssential,
+            let host = WebsiteProfile.host(of: tab.url),
             setWebsiteProfile(profile, for: host)
         else { return }
         if profile != self.profile(forTab: id) {
@@ -1027,7 +1033,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         switch action {
         case .replace(let binding):
             let replace: () -> Void = { [weak self] in
-                guard let self, self.websiteProfile(for: url) == binding else { return }
+                guard let self, self.websiteProfile(for: url) == binding,
+                    self.workspace.navigationAction(
+                        tab: id, to: url, originatingProfile: fromProfile, isPrivate: self.isPrivate)
+                        == .replace(binding: binding)
+                else { return }
                 self.replaceTabPage(id, url: url, profile: binding, webLink: fromProfile != nil)
             }
             if let page { confirmTabUnload(id, page: page, completion: replace) } else { replace() }
@@ -1522,7 +1532,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func moveTabToNewSpace(_ id: UUID, name: String, profileID: UUID) {
-        guard tab(id) != nil, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let tab = tab(id), !tab.isSharedEssential, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
         let before = Set(workspace.spaces.map(\.id))
         addSpace(name: name, profileID: profileID)
         if !before.contains(space.id) { moveTab(id, toSpace: space.id) }
@@ -1862,7 +1873,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public func routeWebsiteNavigation(_ url: URL, page identifier: String, profile: String, canReopen: Bool) -> Bool {
         guard let id = UUID(uuidString: identifier), let sourceProfile = UUID(uuidString: profile),
             tab(id)?.liveItem == nil,
-            tab(id)?.keepsSourceProfile != true,
+            tab(id)?.keepsSourceProfile != true, tab(id)?.isSharedEssential != true,
             let target = workspace.redirectProfile(for: url, originatingProfile: sourceProfile, isPrivate: isPrivate)
         else { return false }
         let origin = pages[id]

@@ -107,6 +107,8 @@ extension AvenTab {
         tab.pinnedTitle = nil
         tab.folderID = nil
         tab.essential = nil
+        tab.essentialLink = nil
+        tab.localEssentialSlot = nil
         return tab
     }
 }

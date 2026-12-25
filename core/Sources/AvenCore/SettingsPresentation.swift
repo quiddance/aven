@@ -15,7 +15,7 @@ package enum SettingsSection: String, CaseIterable, Identifiable {
         case .autofill: "Manage password saving and autofill for each browsing profile."
         case .links: "Choose how links open in Glance, Quick View, and your Spaces."
         case .liveFolders: "Configure profile connections and show their folders in any Space using that profile."
-        case .essentials: "Preview meetings, mail, files, work and music from your signed-in Essentials."
+        case .essentials: "Choose where Essentials appear and how they preview signed-in services."
         case .shortcuts: "Change or disable Aven’s keyboard shortcuts."
         case .advanced: "Manage browser tools, Chromium settings, and workspace exports."
         }
