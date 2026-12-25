@@ -151,6 +151,13 @@ double aven_core_downloads_overall_progress(AvenCoreDownloadsHandle downloads,
                                             const char* profile_id);
 
 typedef void* AvenCoreWorkspaceHandle;
+
+// Optional installed Windows owner. Only startup supplies version and marker.
+// Dispose the UTF-8 snapshot with aven_core_dispose_string.
+char* aven_core_windows_diagnostics(AvenCoreWorkspaceHandle workspace,
+                                    int32_t action,
+                                    const char* version,
+                                    const char* marker);
 typedef struct AvenCoreRegularWindow* AvenCoreRegularWindowHandle;
 
 enum AvenCoreWorkspaceStatus {

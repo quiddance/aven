@@ -7,7 +7,7 @@ struct DiagnosticsSettings: View {
     var body: some View {
         SettingsGroup("Diagnostics") {
             DiagnosticsSwitch(isOn: Binding(get: { diagnostics.enabled }, set: diagnostics.setEnabled))
-                .disabled(diagnostics.needsRevocation)
+                .disabled(diagnostics.needsRevocation || diagnostics.logPaused)
             Divider()
             DiagnosticsSummary()
             if let warning = diagnostics.warning {

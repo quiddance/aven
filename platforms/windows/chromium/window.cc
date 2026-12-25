@@ -131,6 +131,8 @@
 #include "aven_desktop/site_style_page.h"
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/settings_content_blocking_bridge.h"
+#include "aven_desktop/settings_diagnostics_bridge.h"
+#include "base/base_paths_win.h"
 #include "aven_desktop/profile_preferences.h"
 #include "aven_desktop/debugging_session.h"
 #include "aven_desktop/traffic_control_bridge.h"
@@ -2055,6 +2057,7 @@ class WindowsWindow final : public Desktop,
     pinned_native_search_ = primary.pinned_native_search_;
     pinned_native_downloads_ = primary.pinned_native_downloads_;
     pinned_settings_general_ = primary.pinned_settings_general_;
+    diagnostics_api_ = primary.diagnostics_api_;
     blocking_settings_api_ = primary.blocking_settings_api_;
     pinned_settings_profiles_ = primary.pinned_settings_profiles_;
     website_settings_ui_ = primary.website_settings_ui_;
@@ -3438,6 +3441,13 @@ class WindowsWindow final : public Desktop,
             traffic->size == sizeof(PinnedTrafficControlApi) && traffic->bind &&
             traffic->admit && traffic->refresh)
           pinned_traffic_ = traffic;
+        const auto get_diagnostics = reinterpret_cast<GetDiagnosticsSettings>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kDiagnosticsSettingsSymbol));
+        if (const auto* api = get_diagnostics ? get_diagnostics() : nullptr;
+            api && api->size == sizeof(DiagnosticsSettingsApi) && api->bind &&
+            api->admit)
+          diagnostics_api_ = api;
         const auto get_blocking = reinterpret_cast<GetContentBlockingSettingsApi>(
           base::GetFunctionPointerFromNativeLibrary(library, kGetContentBlockingSettingsSymbol));
       if (get_blocking) {
@@ -4088,6 +4098,7 @@ class WindowsWindow final : public Desktop,
 
   template <typename Context>
   void BindFullRegularControls(Context* bound_context) {
+    StartDiagnostics();
     void* callback_context = CallbackContext(bound_context);
     if (application_quit_menu_ui_ && pinned_settings_shortcut_icon_ &&
         ReadApplicationQuitStamp() && GetRestoreSession() &&
@@ -8188,6 +8199,8 @@ class WindowsWindow final : public Desktop,
     return callbacks;
   }
 
+#include "aven_desktop/diagnostics_native.h"
+
   struct BlockingState {
     bool ads = true, trackers = true;
     unsigned calls = 0;
@@ -10541,6 +10554,10 @@ class WindowsWindow final : public Desktop,
     if (window) {
       window->pinned_settings_focus_ = std::move(focus);
       window->DismissFind(false);
+    }
+    if (window) {
+      window->StartDiagnostics();
+      window->BindDiagnostics();
     }
     if (window && blocking_settings_api_ && GetContentBlockingCore()) {
       const auto callbacks = IsRegularChild()
@@ -26529,6 +26546,7 @@ class WindowsWindow final : public Desktop,
   bool shortcut_regular_bound_ = false, shortcut_private_bound_ = false;
   bool shortcut_composing_ = false;
   raw_ptr<const PinnedSettingsGeneralApi> pinned_settings_general_ = nullptr;
+  raw_ptr<const DiagnosticsSettingsApi> diagnostics_api_ = nullptr;
   raw_ptr<const ContentBlockingSettingsApi> blocking_settings_api_ = nullptr;
   bool pinned_quit_pending_ = false;
   std::unique_ptr<WindowsBrowserUpdates> browser_updates_;

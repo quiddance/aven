@@ -2650,6 +2650,18 @@ class AvenWindow {
            settings_.RefreshShortcuts(owner, context);
   }
 
+  bool BindDiagnostics(HWND owner, void* context, DiagnosticsControl control) {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !primary_close_queued_ && !regular_close_queued_ &&
+           settings_.BindDiagnostics(owner, context, control);
+  }
+
+  bool AdmitDiagnostics(HWND owner, void* context, HWND settings, bool write) const {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !unload_dialog_ && !primary_close_queued_ && !regular_close_queued_ &&
+           settings_.AdmitDiagnostics(owner, context, settings, write);
+  }
+
   bool BindBlockingSettings(HWND owner, void* context, ContentBlockingSettingsCallbacks callbacks) {
     return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
         !primary_close_queued_ && !regular_close_queued_ && settings_.BindContentBlocking(owner, context, callbacks);
@@ -6616,6 +6628,26 @@ const PinnedSettingsShortcutIconApi pinned_settings_shortcut_icon_api = {
       }
     }};
 
+const DiagnosticsSettingsApi diagnostics_settings_api = {
+    sizeof(DiagnosticsSettingsApi),
+    [](HWND owner, void* context, DiagnosticsControl control) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->BindDiagnostics(owner, context, control);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, HWND settings, bool write) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->AdmitDiagnostics(owner, context, settings, write);
+      } catch (...) {
+        return false;
+      }
+    },
+};
+
 const ContentBlockingSettingsApi content_blocking_settings_api = {
     1, sizeof(ContentBlockingSettingsApi),
     [](HWND owner, void* context, ContentBlockingSettingsCallbacks callbacks) {
@@ -10389,6 +10421,11 @@ AvenGetPinnedSettingsLinksApi3() {
 extern "C" __declspec(dllexport) const aven::ApplicationQuitUiApi*
 AvenGetApplicationQuitUiApi2() {
   return &aven::application_quit_ui_api;
+}
+
+extern "C" __declspec(dllexport) const aven::DiagnosticsSettingsApi*
+AvenGetDiagnosticsSettings1() {
+  return &aven::diagnostics_settings_api;
 }
 
 extern "C" __declspec(dllexport) const aven::ContentBlockingSettingsApi*

@@ -15,13 +15,19 @@ package struct DiagnosticPreferences: Codable, Sendable {
     package let installations: Set<String>?
     package var firstVersion: String?  // Older builds tracked releases instead of copies.
 
-    package init(granted: Date?, installations: Set<String>) {
-        self.schema = 5
+    package init(granted: Date?, installations: Set<String>, localOnly: Bool = false) {
+        // A local recording choice must never be understood as a sharing grant.
+        self.schema = localOnly ? 6 : 5
         self.granted = granted
         self.installations = installations
     }
 
-    package func consentDate() throws -> Date? {
+    package func consentDate(localOnly: Bool = false, allowLegacy: Bool = true) throws -> Date? {
+        if localOnly {
+            guard schema == 6, preferences == nil, installations != nil else { throw CocoaError(.coderReadCorrupt) }
+            return granted
+        }
+        guard allowLegacy || schema == 5 else { throw CocoaError(.coderReadCorrupt) }
         switch schema {
         case 3 where granted != nil:
             return granted

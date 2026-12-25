@@ -2467,6 +2467,10 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_set_shortcut");
     visit_shortcuts_ = Symbol<&aven_core_workspace_visit_shortcuts>(
         library, "aven_core_workspace_visit_shortcuts");
+#if BUILDFLAG(IS_WIN)
+    diagnostics_ = Symbol<&aven_core_windows_diagnostics>(
+        library, "aven_core_windows_diagnostics");
+#endif
     integrations_ = Symbol<&aven_core_workspace_integrations>(
         library, "aven_core_workspace_integrations");
     get_application_icon_ = Symbol<&aven_core_workspace_get_application_icon>(
@@ -4886,6 +4890,30 @@ class Desktop::SwiftWorkspace {
   }
 
 #endif
+  // A cold external link can create the first regular child without ever
+  // presenting a primary HWND. All regular owners use this same workspace.
+  DiagnosticsProbe BeginDiagnosticsProbe() {
+    if (!diagnostics_ || !workspace_ || diagnostics_probe_started_)
+      return {};
+    diagnostics_probe_started_ = true;
+    return base::BindOnce(
+        [](base::WeakPtr<SwiftWorkspace> workspace, const std::string& version,
+           const std::string& marker) {
+          return workspace && workspace->Diagnostics(
+                                  -1, version.c_str(), marker.c_str()).has_value();
+        },
+        diagnostics_weak_.GetWeakPtr());
+  }
+
+  std::optional<std::string> Diagnostics(int32_t action,
+                                         const char* version,
+                                         const char* marker) const {
+    if (!diagnostics_)
+      return std::nullopt;
+    const std::unique_ptr<char, decltype(dispose_)> response(
+        diagnostics_(workspace_, action, version, marker), dispose_);
+    return response ? std::optional<std::string>(response.get()) : std::nullopt;
+  }
   std::optional<std::string> Integrations(const std::string& request) const {
     if (!integrations_)
       return std::nullopt;
@@ -5978,6 +6006,9 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_workspace_set_shortcut) set_shortcut_ = nullptr;
   decltype(&aven_core_workspace_visit_shortcuts) visit_shortcuts_ = nullptr;
+#if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_windows_diagnostics) diagnostics_ = nullptr;
+#endif
   decltype(&aven_core_workspace_integrations) integrations_ = nullptr;
   decltype(&aven_core_workspace_get_application_icon) get_application_icon_ = nullptr;
   decltype(&aven_core_workspace_set_application_icon) set_application_icon_ = nullptr;
@@ -6083,6 +6114,10 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_clear_provider) clear_provider_ = nullptr;
   decltype(&aven_core_command_provider_name) provider_name_ = nullptr;
   AvenCoreWorkspaceHandle workspace_ = nullptr;
+#if BUILDFLAG(IS_WIN)
+  bool diagnostics_probe_started_ = false;
+  base::WeakPtrFactory<SwiftWorkspace> diagnostics_weak_{this};
+#endif
 };
 
 #if BUILDFLAG(IS_WIN)
@@ -17306,6 +17341,18 @@ bool Desktop::SetBrowserShortcut(const std::string& token,
     return false;
   NotifyOtherWindowOfWorkspaceChange();
   return true;
+}
+
+Desktop::DiagnosticsProbe Desktop::BeginDiagnosticsProbe() {
+  if (closing_ || !swift_workspace_)
+    return {};
+  return swift_workspace_->BeginDiagnosticsProbe();
+}
+
+std::optional<std::string> Desktop::DiagnosticsRequest(int32_t action) const {
+  if (closing_ || !swift_workspace_)
+    return std::nullopt;
+  return swift_workspace_->Diagnostics(action, nullptr, nullptr);
 }
 
 std::optional<std::string> Desktop::IntegrationRequest(
