@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from platforms.desktop import build
 from platforms.windows.Tests import links_settings_test
-from tools import engine, release_plan
+from tools import engine, platform_codecs, release_plan
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = ROOT / "platforms/desktop/chromium/automatic_downloads.h"
@@ -38,11 +38,14 @@ class AutomaticDownloadsTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as root,
             patch.object(build.subprocess, "check_output", return_value=revision),
+            patch.dict("sys.modules", {"platform_codecs": platform_codecs}),
+            patch.object(platform_codecs, "stage_windows_ffmpeg") as ffmpeg,
             patch.object(build, "apply_patch_series") as apply,
             patch.object(build, "retire_windows_sources", side_effect=InterruptedError),
         ):
             with self.assertRaises(InterruptedError):
                 build.stage(Path(root), "windows", "arm64")
+            ffmpeg.assert_called_once_with(Path(root) / "third_party/ffmpeg", ROOT / engine.FFMPEG_ADTS)
             apply.assert_any_call(Path(root), [NATIVE_PATCH], include=(PROVIDER,))
             apply.assert_any_call(Path(root), [NATIVE_PATCH], include=(OPTIONS, SUMMARY))
 
