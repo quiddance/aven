@@ -283,6 +283,8 @@ struct MeetingObserver : Observer {
   Window::Factory weak_factory_;
   bool ready = false;
   content::Frame* focused = nullptr;
+  bool capturing = true;
+  void EndDeveloperCapture() { capturing = false; }
   void InvalidatePinnedPageActions() {}
   void ClosePinnedPageActions(bool) { assert(false); }
   void Update() {}
@@ -301,6 +303,7 @@ void CheckDeferredFocus() {
     content::NavigationHandle navigation;
     MeetingObserver observer;
     observer.DidStartNavigation(&navigation);
+    assert(!observer.capturing);
     observer.ready = early;
     observer.RenderViewReady();
     assert(!observer.focused);

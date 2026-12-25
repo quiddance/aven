@@ -36,8 +36,14 @@ def main() -> None:
             "  bool PreviewAdd(",
             "  void Detach(",
             "  void Apply(",
+            "  void Arrange(",
         )
     )
+    transition = method(
+        (ROOT / "platforms/windows/chromium/window.cc").read_text(),
+        "void PrivateSplitBoard::SetWebsiteFullscreen(",
+    )
+    methods += "\n" + transition.replace("PrivateSplitBoard::", "")
     frames = (
         (ROOT / "platforms/desktop/chromium/split_frames.h")
         .read_text()
@@ -52,7 +58,9 @@ def main() -> None:
 #include <span>
 #include <vector>
 #include <utility>
+namespace desktop::appearance { constexpr int kPageCornerRadius=6; }
 namespace gfx {
+struct RoundedCornersF { int radius; explicit RoundedCornersF(int radius):radius(radius){} };
 struct Rect {
   int left=0,top=0,w=0,h=0;
   Rect()=default; Rect(int width,int height):w(width),h(height){}
@@ -100,6 +108,9 @@ struct View {
   gfx::Rect GetLocalBounds()const{return {bounds.w,bounds.h};}
 };
 struct WebView : View {
+  int radius=6;
+  WebView* layer(){return this;}
+  void SetRoundedCornerRadius(gfx::RoundedCornersF corner){radius=corner.radius;}
   struct ScopedAxDisconnectLock {
     int* count; explicit ScopedAxDisconnectLock(int* value):count(value){++*count;}
     ~ScopedAxDisconnectLock(){--*count;}
@@ -118,7 +129,11 @@ struct WebView : View {
     harness += r"""
 namespace aven {
 struct SplitSizing {double primary=.5;};
+auto ResizedSplitFrames(gfx::Rect bounds,SplitLayout layout,SplitSizing){
+  return SplitFrames(bounds,layout);
+}
 struct Board {
+  bool website_fullscreen_=false;
   SplitSizing sizing_;
   struct ProfileRef { Profile* value; Profile& operator*()const{return *value;} } profile_;
   struct Slot {
@@ -139,14 +154,13 @@ struct Board {
   gfx::Rect bounds_;
   struct Lifetime { bool GetWeakPtr()const{return true;} } weak_;
   std::array<gfx::Rect,kSplitLimit> target;
-  int arrangements=0;
+
   Board(Profile& profile):profile_{&profile}{
     for(size_t i=0;i<4;++i){slots_[i].frame=&frame_storage[i];slots_[i].web=&web_storage[i];slots_[i].selection=&selection_storage[i];}
   }
   struct{int stops=0;void Stop(){++stops;}}motion_;
   bool animated=false;
-  void Arrange(bool animate){++arrangements;animated=animate;}
-  void Animate(const std::array<gfx::Rect,kSplitLimit>& frames,bool){target=frames;}
+  void Animate(const std::array<gfx::Rect,kSplitLimit>& frames,bool animate){target=frames;animated=animate;}
   gfx::Rect GetLocalBounds()const{return {900,600};}
 """
     harness += methods + "\n};\n}\n"
@@ -306,6 +320,23 @@ int main(){
   assert(board.sizing_.primary==.5&&board.animated);
   assert(board.selected_view()==first && first->changes==changes);
   assert(board.slots_[1].web->web_contents()==&b && board.order_[0]==1);
+  board.SetWebsiteFullscreen(true);
+  assert(!board.animated&&board.target[0]==board.GetLocalBounds()&&!first->radius);
+  assert(!board.slots_[1].frame->GetVisible()&&!board.slots_[1].web->GetVisible());
+  assert(!board.slots_[0].selection->GetVisible()&&board.selected_view()==first);
+  assert(board.Present(reversed,SplitLayout::kStacked,&a,true,{.42}));
+  assert(board.target[0]==board.GetLocalBounds()&&!board.slots_[1].frame->GetVisible());
+  assert(!first->ax_count && board.slots_[1].web->ax_count==1);
+  board.Block(true);
+  assert(first->ax_count==1 && board.slots_[1].web->ax_count==1);
+  board.Block(false);
+  assert(!first->ax_count && board.slots_[1].web->ax_count==1);
+  board.SetWebsiteFullscreen(false);
+  assert(!first->ax_count && !board.slots_[1].web->ax_count);
+  assert(!board.animated&&board.sizing_.primary==.42&&board.selected_view()==first);
+  assert(board.target[0]==SplitFrames(board.GetLocalBounds(),SplitLayout::kStacked)[1]);
+  assert(first->radius==6&&first->changes==changes&&board.slots_[0].selection->GetVisible());
+  assert(board.slots_[1].frame->GetVisible()&&board.slots_[1].web->GetVisible());
   std::array<content::WebContents*,2> duplicate{&a,&a};
   assert(!board.Present(duplicate,SplitLayout::kSideBySide,&a,true,{}));
   std::array<content::WebContents*,2> wrong{&a,&foreign};

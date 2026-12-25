@@ -147,6 +147,7 @@ struct Peer {
   int Root() { return 0; }
   Peer& TransformToVisual(int) { return *this; }
   POINT TransformPoint(POINT p) { return p; }
+  bool website=false;
   void CancelSpaceSwipe() {}
   void PreviewDrawer(int) {}
   void CancelReturn() {}

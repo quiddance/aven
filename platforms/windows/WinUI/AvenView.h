@@ -45,6 +45,7 @@
 #include "TabSidebar.h"
 #include "TitleBar.h"
 #include "Toast.h"
+#include "WebsiteFullscreen.h"
 
 #include "../chromium/space_editor_bridge.h"
 
@@ -1029,6 +1030,21 @@ class AvenView {
   }
 
   Grid Root() const { return root_; }
+  WebsitePresentation website;
+  bool ShowWebsite(ShortcutRouteKey key,
+                   const WebsiteFullscreenDisplay& data,
+                   const Microsoft::UI::Windowing::AppWindow& app) {
+    // Settling a Ctrl+S slide here can publish ordinary page bounds and
+    // synchronously revoke the Chromium grant before Show owns its serial.
+    const bool check = data.event == WebsiteFullscreenEvent::kEnter ||
+                       data.event == WebsiteFullscreenEvent::kCheck;
+    return website.Show(key, data, app, root_,
+                        check && !sidebar_motion_ && !store_.sidebar_revealed() &&
+                            !resizing_ && !spaces_.Swiping() && !drawer_width_ &&
+                            !application_quit_key_ && !SidebarEditorOpen() &&
+                            PageFocusAvailable(true));
+  }
+
   Grid TakeBackdrop() { return background_.Detach(root_); }
   Grid TitleBar() const { return title_bar_.Root(); }
   Windows::UI::Color CaptionForeground() const {
@@ -1296,7 +1312,8 @@ class AvenView {
                                     /*allow_current_library=*/false,
                                     /*allow_current_form=*/true,
                                     /*allow_current_tab_menu=*/true,
-                                    /*allow_space_editor=*/true);
+                                    /*allow_space_editor=*/true,
+                                    /*allow_website=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -3516,6 +3533,8 @@ class AvenView {
 
   // Track the divider and reveal corridor even while Chromium owns mouse input.
   void TrackSidebarPointer(double x, double y, bool pressed) {
+    if (website)
+      return;
     if (RetryDeferredSidebarLayout())
       return;
     const bool began_press = pressed && !pointer_pressed_ &&
@@ -4533,7 +4552,8 @@ class AvenView {
                                 bool allow_current_library = false,
                                 bool allow_current_form = false,
                                 bool allow_current_tab_menu = false,
-                                bool allow_space_editor = false) const {
+                                bool allow_space_editor = false,
+                                bool allow_website = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -4550,7 +4570,8 @@ class AvenView {
     for (const auto& popup :
          Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
       const auto child = popup.Child();
-      if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
+      if ((allow_website && website.OwnsPopup(child)) ||
+          toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
           (allow_current_find && find_open_ && find_bar_.OwnsPopup(child)) ||
           (allow_reader && page_actions_.OwnsReader(child)) ||
@@ -4678,6 +4699,24 @@ class AvenView {
   }
 
   void LayoutPage(bool same_source = true) {
+    if (website) {
+      const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+      website.Resize();
+      if (life.expired() || !website)
+        return;
+      if (!same_source || !has_page_ || library_.blocks_page() ||
+          command_bar_.presented() || unload_prompt_presented_ ||
+          application_quit_key_ || recent_tabs_.open() ||
+          library_.LockedSpaceRoot().Visibility() == Visibility::Visible)
+        return website.Exit();
+      split_board_.Hide();
+      if (!life.expired() && callbacks_.clip_page)
+        callbacks_.clip_page(callbacks_.context, 0, 0);
+      if (!life.expired() && website)
+        callbacks_.layout(callbacks_.context, 0, 0, static_cast<int>(width_),
+                          static_cast<int>(height_), has_page_);
+      return;
+    }
     const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     SetBrowsingInputBlocked(command_bar_.presented() ||
                             command_bar_.covers_page() || library_.open() ||

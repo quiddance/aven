@@ -417,6 +417,11 @@ struct WindowsWindow:Desktop{
  ~WindowsWindow(){delete active_page;}
 };
 struct WindowsWindow::PinnedGlanceController:std::enable_shared_from_this<PinnedGlanceController>{
+ struct {
+  bool retired=false;
+  void Retire(){retired=true;}
+  void Exit(){}
+ } website_fullscreen_;
  enum class Phase{kLive,kPreparing,kChecking,kStaging,kCommitted,kClosing,kRetiring,kRetired};struct Document{GURL url;unsigned revision=1;};struct Target{std::string id="space";bool enabled=true;};struct DestinationMount{base::WeakPtr<Widget>widget;bool visible=false;std::vector<std::pair<uintptr_t,base::WeakPtr<content::WebContents>>>original;};struct Prepared{PreparedCloseKey key;bool committing=false;};
  std::unique_ptr<content::WebContents>page_=std::make_unique<content::WebContents>();std::unique_ptr<Widget>widget_=std::make_unique<Widget>();std::unique_ptr<Web>web_=std::make_unique<Web>();std::shared_ptr<Session>session_=std::make_shared<Session>();LinksUI*links_ui_=nullptr;
  uint64_t document_generation_=1,presented_generation_=1;
@@ -564,6 +569,7 @@ int main(){
    if(mode==5)Controller::quitting=true;
    if(mode==6)child->external_wake_=[](){foreground=30;};
    child->Retire();
+   assert(child->website_fullscreen_.retired);
    assert(closed&&!parent->preview_child_&&parent->focused==unsigned(mode==0));
    assert(requests==unsigned(mode==0||mode==4));
    assert(foreground==(mode==0?11:(mode==1||mode==4||mode==6)?30:10));

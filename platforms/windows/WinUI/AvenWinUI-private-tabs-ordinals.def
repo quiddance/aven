@@ -136,3 +136,4 @@ EXPORTS
     AvenWindowDownloadStarted1 @150
     AvenUpdateRecentDownloads1 @151
     AvenDeveloperCapture1 @152
+    AvenWebsiteFullscreen1 @153

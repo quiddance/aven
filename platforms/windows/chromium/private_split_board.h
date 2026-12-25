@@ -93,7 +93,8 @@ class PrivateSplitBoard final : public views::View {
     blocked_ = blocked;
     for (auto& slot : slots_) {
       auto* page = slot.web->web_contents();
-      if (blocked && page && slot.frame->GetVisible()) {
+      const bool hidden = website_fullscreen_ && !slot.frame->GetVisible();
+      if (page && (hidden || (blocked && slot.frame->GetVisible()))) {
         if (!slot.input)
           slot.input.emplace(page->IgnoreInputEvents(std::nullopt));
         if (!slot.ax)
@@ -107,6 +108,8 @@ class PrivateSplitBoard final : public views::View {
   bool blocked() const { return blocked_; }
   bool split() const { return layout_.has_value() && !adding_; }
   bool rearranging() const { return motion_.IsRunning(); }
+
+  void SetWebsiteFullscreen(bool active);
 
   void SetSizing(SplitSizing sizing) {
     if (sizing_ == sizing)
@@ -188,6 +191,10 @@ class PrivateSplitBoard final : public views::View {
     sizing_ = sizing;
     selected_ = selected ? selected->GetWeakPtr() : nullptr;
     has_selection_ = selected != nullptr;
+    if (website_fullscreen_) {
+      SetWebsiteFullscreen(true);
+      return !!lifetime;
+    }
     for (size_t index = 0; index < slots_.size(); ++index) {
       auto& slot = slots_[index];
       slot.frame->SetVisible(taken[index]);
@@ -322,6 +329,15 @@ class PrivateSplitBoard final : public views::View {
 
   void Arrange(bool animate) {
     bounds_ = GetLocalBounds();
+    if (website_fullscreen_) {
+      std::array<gfx::Rect, kSplitLimit> target{};
+      for (const auto index : order_) {
+        if (slots_[index].web->web_contents() == selected_.get())
+          target[index] = bounds_;
+      }
+      Animate(target, false);
+      return;
+    }
     const auto frames = layout_ ? ResizedSplitFrames(bounds_, *layout_, sizing_)
                                 : std::vector<gfx::Rect>{bounds_};
     std::array<gfx::Rect, kSplitLimit> target{};
@@ -386,6 +402,7 @@ class PrivateSplitBoard final : public views::View {
   std::vector<size_t> order_;
   std::optional<SplitLayout> layout_;
   base::WeakPtr<content::WebContents> selected_;
+  bool website_fullscreen_ = false;
   bool has_selection_ = false, blocked_ = false, adding_ = false;
   gfx::Rect bounds_;
   std::array<gfx::Rect, kSplitLimit> from_{}, to_{};

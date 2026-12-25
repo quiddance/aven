@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -26,13 +27,14 @@ class ShortcutDispatchTest(unittest.TestCase):
         translate = window[window.index("    if (message.message == WM_KEYDOWN && host_", pre) :]
         translate = translate[: translate.index("    if (message.message == WM_KEYDOWN ||")]
         run = shortcuts[shortcuts.index("bool RunBrowserShortcut(") :]
-        guard = run[run.index("  if (ApplicationQuitPending()") : run.index("  const bool editor_popup")]
+        guard = run[run.index("  if (WebsiteFullscreen::ExitCommand(") : run.index("  const bool editor_popup")]
         keyboard = window[window.index("\n  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(") :]
         keyboard = keyboard[keyboard.index("    if (") : keyboard.index("    if (page && page == active()")]
         self.compile_run(
             r"""
 #include <cassert>
 #include <memory>
+#include <string_view>
 enum { WM_KEYDOWN=256, WM_KEYFIRST=256, WM_KEYLAST=265,
        WM_MOUSEFIRST=512, WM_MOUSELAST=526, VK_ESCAPE=27, VK_F11=122, GA_ROOTOWNER=3 };
 using HWND=int;
@@ -45,9 +47,21 @@ namespace views { HWND HWNDForWidget(int* widget){return *widget;} }
 struct LocalFormSession { static bool IsPresenting(auto&){return false;} };
 enum class Result { HANDLED, NOT_HANDLED };
 struct Window {
+  struct Key { int scope; };
+  struct WebsiteFullscreen {
+    static inline bool active=false;
+    static bool ExitCommand(Key key,std::string_view command){
+      if(!active || key.scope!=0 || command!="fullscreen")return false;
+      active=false;
+      return true;
+    }
+    bool HandleEscape(int page,int event){
+      return page==3 && event==VK_ESCAPE && ExitCommand({0},"fullscreen");
+    }
+  } website_fullscreen_;
   struct { int pin_prompt=1,pin_reset=1; } native_spaces_;
   struct { bool id(){return false;} } web_prompt_;
-  struct { bool drawsNothing(){return false;} } output;
+  struct { bool pending=false; bool drawsNothing(){return pending;} } output;
   Window* capture_=nullptr;
   Window* reader_=this;
   bool showing=true,command_open_=false,pinned_page_action_target_=false,archive_confirmation_=false;
@@ -56,8 +70,9 @@ struct Window {
   enum class CaptureEvent { kDismiss };
   bool ApplicationQuitPending(){return false;}
   bool OwnsPinnedLibraryForeground(){return true;}
-  void EndDeveloperCapture(void*,bool){assert(false);}
-  void PresentCapture(CaptureEvent){assert(false);}
+  int canceled=0,dismissed=0;
+  void EndDeveloperCapture(void*,bool restore){assert(restore);++canceled;capture_=nullptr;}
+  void PresentCapture(CaptureEvent event){assert(event==CaptureEvent::kDismiss);++dismissed;}
   void ExitReader(){assert(false);}
   bool CancelTabWindowDragForEscape(MSG){return false;}
   Window* PresentationContext(){return this;}
@@ -73,12 +88,11 @@ struct Window {
     ++browser;
     return true;
   }
-  struct Key { int scope; };
-  bool Admit(Key key) {
-    GUARD
+  bool Admit(Key key,std::string_view command="newTab") {
+GUARD
     return true;
   }
-  Result Renderer(){
+  Result Renderer(int page=3,int event=VK_F11){
     KEYBOARD
     return Result::NOT_HANDLED;
   }
@@ -94,14 +108,28 @@ int main(){
   assert(w.PreTranslate({4,WM_KEYDOWN,9}) && w.PreTranslate({4,WM_KEYDOWN,13}));
   assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}));
   assert(w.sheet==5 && !w.browser && !w.Admit({0}) && w.Admit({1}));
+  assert(!w.Admit({0},"fullscreen")); // F11 cannot start browser fullscreen under the sheet.
   w.native_spaces_.pin_prompt=0;
   assert(!w.Admit({0})); // Page consent is still outstanding.
+  w.website_fullscreen_.active=true;
+  assert(!w.Admit({0},"resetSpacePins") && w.website_fullscreen_.active);
+  assert(w.Admit({0},"fullscreen") && !w.website_fullscreen_.active);
   w.native_spaces_.pin_reset=0;
   assert(w.Admit({0}) && w.Renderer()==Result::NOT_HANDLED);
+  w.website_fullscreen_.active=true;
+  assert(w.Renderer(4,VK_ESCAPE)==Result::NOT_HANDLED && w.website_fullscreen_.active);
+  assert(w.Renderer(3,VK_ESCAPE)==Result::HANDLED && !w.website_fullscreen_.active);
+  assert(w.Renderer(3,VK_ESCAPE)==Result::NOT_HANDLED);
   assert(w.PreTranslate({4,WM_KEYDOWN,VK_F11}) && w.browser==1);
+  // Once fullscreen and the sheet are gone, Escape belongs to a live camera.
+  w.prompt_key_=nullptr;
+  w.capture_=&w;
+  assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.dismissed==1 && !w.canceled);
+  w.output.pending=true;
+  assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.canceled==1 && w.browser==1);
 }
 """.replace("TRANSLATE", translate)
-            .replace("GUARD", guard)
+            .replace("GUARD", textwrap.indent(guard, "  "))
             .replace("KEYBOARD", keyboard)
         )
 
@@ -400,7 +428,7 @@ int main(){
         helper = source[start : source.index("\n}", start) + 2]
         start = source.index("std::optional<ShortcutRouteKey> EditorPopupShortcutRoute(")
         popup = source[start : source.index("\n}", start) + 2]
-        dispatch = source[source.index("std::optional<bool> DispatchDockShortcut(") :]
+        dispatch = source[source.index("static bool IsBrowserShortcutEditing(") :]
         native = (ROOT / "platforms/windows/chromium/devtools_native.h").read_text()
         start = native.index("std::optional<DevToolsWindow*> FocusedDockedTools(")
         focused = native[start : native.index("\n}", start) + 2]
@@ -431,8 +459,12 @@ struct Route {
   void* context=nullptr;
   int generation=0;
   int32_t scope=0;
+  bool operator==(const Route&)const=default;
 };
 using ShortcutRouteKey = Route;
+bool enabled=true,foreground=true;
+bool IsWindowEnabled(HWND){return enabled;}
+HWND GetForegroundWindow(){return foreground ? reinterpret_cast<HWND>(1) : nullptr;}
 constexpr int GA_ROOTOWNER=3;
 HWND focus = reinterpret_cast<HWND>(5), root_owner = reinterpret_cast<HWND>(1);
 HWND GetFocus(){return focus;}
@@ -451,6 +483,13 @@ struct Page : std::vector<std::string> {
   content::RenderWidgetHostViewBase view;
   auto* GetRenderWidgetHostView(){return &view;}
   int GetBrowserContext(){return profile;}
+};
+struct WebsiteFullscreen {
+  static inline std::optional<Route> owner;
+  static inline Page* document=nullptr;
+  static bool IsCurrent(Route route,Page* page=nullptr){
+    return owner==route && (!page || page==document);
+  }
 };
 struct DevToolsWindow {
   Page* frontend;
@@ -516,7 +555,21 @@ class WindowsWindow {
     return aven::windows::ShortcutVirtualKey(key,modifiers)==message.wParam&&
         aven::windows::ShortcutModifiers()==modifiers;
   }
-  static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy" || command=="paste";}
+  bool quitting=false,archive_confirmation_=false,focused=true;
+  struct { bool pin_reset=false; } native_spaces_;
+  bool ApplicationQuitPending()const{return quitting;}
+  struct PageRef {
+    Page* page;
+    explicit operator bool()const{return page;}
+    Page* get()const{return page;}
+    Page& operator*()const{return *page;}
+  };
+  PageRef ShortcutPage(Route key){
+    assert(key==route);return {accessible ? &page : nullptr};
+  }
+  bool ShortcutPageHasFocus(Route key,Page& target)const{
+    return focused && key==route && &target==&page;
+  }
   bool RunBrowserShortcut(Route,const std::string& command,uint64_t token,const MSG* input){
     assert(token==0);native=input!=nullptr;
     if(!admitted)return false;effects.push_back(command);return true;
@@ -526,6 +579,45 @@ ACTUAL_METHOD
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
+  for(int scope:{0,1}){
+    WindowsWindow site;
+    site.route->scope=scope;
+    site.route->generation=scope;
+    site.admitted=false; // Normal WinUI actions are blocked by the fullscreen cue.
+    WebsiteFullscreen::owner=site.route;
+    WebsiteFullscreen::document=&site.page;
+    site.defaults={{"paste","v",aven::windows::kShortcutControl}};
+    for(const auto* command:{"copy","cut","selectAll","undo","redo","pasteMatchingStyle","paste"}){
+      site.effective={{command,"k",aven::windows::kShortcutControl}};
+      const auto count=site.page.size();
+      assert(site.PreTranslateBrowserShortcut(key('K')));
+      assert(site.PreTranslateBrowserShortcut(CHROME_MSG{key('K')}));
+      assert(site.page.size()==count+2 && site.page[count]==command && site.page.back()==command);
+    }
+    const auto before_reset=site.page.size();
+    site.native_spaces_.pin_reset=true;
+    assert(site.PreTranslateBrowserShortcut(key('K')));
+    assert(site.page.size()==before_reset+(scope==1)); // A regular pin reset does not block private editing.
+    site.native_spaces_.pin_reset=false;
+    const auto count=site.page.size();
+    assert(site.PreTranslateBrowserShortcut(key('V'))); // Old alias stays retired.
+    site.composition=true;
+    assert(!site.PreTranslateBrowserShortcut(key('K')));
+    site.composition=false;
+    for(bool* gate:{&site.focused,&site.accessible,&enabled,&foreground,&site.quitting,&site.archive_confirmation_}){
+      *gate=!*gate;
+      assert(site.PreTranslateBrowserShortcut(key('K')));
+      *gate=!*gate;
+    }
+    WebsiteFullscreen::document=&site.other;
+    assert(site.PreTranslateBrowserShortcut(key('K')));
+    WebsiteFullscreen::document=&site.page;
+    ++WebsiteFullscreen::owner->generation;
+    assert(site.PreTranslateBrowserShortcut(key('K')));
+    assert(site.page.size()==count && site.other.empty() && site.effects.empty() && site.frontend.empty());
+    WebsiteFullscreen::owner.reset();
+    WebsiteFullscreen::document=nullptr;
+  }
   WindowsWindow inspector;
   inspector.dock.page=&inspector.frontend;
   inspector.page.inspector=&inspector.inspector;

@@ -326,6 +326,8 @@ struct Owner {
 enum class WindowActivationState { Deactivated, Active };
 struct Private {
   Library* library_;
+  bool window_=true, close_queued_=false;
+  struct {int exits=0; void Exit(){++exits;}} website_{};
   Owner* split_surface_ = nullptr;
   void StopSidebarMotion() {}
   void Activate(bool active) {
@@ -380,6 +382,7 @@ int main() {
       Private guest{&lib};
       guest.Activate(false);
       guest.Activate(true);
+      assert(guest.website_.exits==1);
     }
     assert(!lib.return_swipe_ && !lib.return_timer_);
     lib.Sample(true,240);

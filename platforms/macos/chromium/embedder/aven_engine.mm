@@ -1,5 +1,6 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/automatic_downloads.h"
+#include "aven_embedder/content_fullscreen.h"
 #include "aven_embedder/import_history.h"
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
@@ -834,42 +835,64 @@ class PageDelegate : public content::WebContentsObserver,
   void MediaEffectivelyFullscreenChanged(bool) override {
     [page_ notifyChange];
   }
-  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override {
-    NSView* host = page_->_nativeHost;
-    return !page_->_closing && !page_->_accessLocked && !page_->_linkPreview &&
-           page_->_visible &&
-           (page_->_fullscreenHost ||
-            (host.window.isKeyWindow && !host.isHiddenOrHasHiddenAncestor));
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost* frame) override {
+    AVPageImpl* page = page_;
+    if (!page || page->_closing || page->_accessLocked || page->_linkPreview ||
+        !page->_visible)
+      return false;
+    NSView* host = page->_fullscreenHost ?: page->_nativeHost;
+    NSWindow* window = host.window;
+    return fullscreen_.CanEnter(frame, this,
+                                window.isKeyWindow && !window.attachedSheet &&
+                                    window.screen &&
+                                    !host.isHiddenOrHasHiddenAncestor);
   }
   void EnterFullscreenModeForTab(
       content::RenderFrameHost* frame,
       const blink::mojom::FullscreenOptions&) override {
-    const auto contents = web_contents()->GetWeakPtr();
-    if (![page_ beginContentFullscreen:base::SysUTF8ToNSString(
-                                           frame->GetLastCommittedOrigin()
-                                               .Serialize())]) {
-      if (contents)
-        contents->ExitFullscreen(false);
+    AVPageImpl* page = page_;
+    const auto request = frame->GetWeakDocumentPtr();
+    const auto session = fullscreen_.session();
+    const bool eligible = CanEnterFullscreenModeForTab(frame);
+    if (!session || request.AsRenderFrameHostIfValid() != frame)
+      return;
+    if (!eligible) {
+      fullscreen_.RejectGranted(request, this);
       return;
     }
-  }
-  void ExitFullscreenModeForTab(content::WebContents*) override {
-    [page_ endContentFullscreen];
-  }
-  bool IsFullscreenForTabOrPending(const content::WebContents*) override {
-    return page_->_fullscreenHost != nil;
-  }
-  void DidAcquireFullscreen(content::RenderFrameHost* frame) override {
-    NSButton* exit = base::apple::ObjCCast<NSButton>(
-        page_->_fullscreenHost.subviews.lastObject);
-    if (!exit)
+    if (fullscreen_.active())
       return;
-    exit.title = [NSString
-        stringWithFormat:@"%@ — Exit Full Screen (Esc)",
-                         base::SysUTF8ToNSString(
-                             frame->GetLastCommittedOrigin().Serialize())];
-    exit.toolTip = exit.title;
+    __weak AVPageImpl* weak_page = page;
+    const bool started = fullscreen_.Begin(
+        frame, this, true, base::BindRepeating(^(const std::string& origin) {
+          AVPageImpl* owner = weak_page;
+          if (!owner)
+            return;
+          NSButton* exit = base::apple::ObjCCast<NSButton>(
+              owner->_fullscreenHost.subviews.lastObject);
+          exit.title =
+              [NSString stringWithFormat:@"%@ — Exit Full Screen (Esc)",
+                                         base::SysUTF8ToNSString(origin)];
+          exit.toolTip = exit.title;
+        }),
+        base::BindOnce(^{
+          [weak_page endContentFullscreen];
+        }));
+    if (!started || !session)
+      return;
+    if (![page beginContentFullscreen:base::SysUTF8ToNSString(
+                                          fullscreen_.origin())] &&
+        session)
+      fullscreen_.Exit();
   }
+  void ExitFullscreenModeForTab(content::WebContents* source) override {
+    fullscreen_.End(source);
+  }
+  bool IsFullscreenForTabOrPending(
+      const content::WebContents* source) override {
+    return fullscreen_.Owns(source);
+  }
+  void ExitContentFullscreen() { fullscreen_.Exit(); }
   void MediaDestroyed(const content::MediaPlayerId& id) override {
     playback_.Destroy(id);
     [page_ notifyChange];
@@ -1158,7 +1181,7 @@ class PageDelegate : public content::WebContentsObserver,
   }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
-    [page_ endContentFullscreen];
+    fullscreen_.End(web_contents());
     const auto now = base::TimeTicks::Now().since_origin().InMilliseconds();
     std::fprintf(
         stderr,
@@ -1273,9 +1296,9 @@ class PageDelegate : public content::WebContentsObserver,
         return escape_handled_
                    ? content::KeyboardEventProcessingResult::HANDLED
                    : content::KeyboardEventProcessingResult::NOT_HANDLED;
-      if (page_->_fullscreenHost) {
-        [page_ exitContentFullscreen:nil];
+      if (fullscreen_.active()) {
         escape_handled_ = true;
+        fullscreen_.Exit();
         return content::KeyboardEventProcessingResult::HANDLED;
       }
       if ([page_->_engine.eventSink pageEscapePressed:page_.identifier]) {
@@ -1487,6 +1510,7 @@ class PageDelegate : public content::WebContentsObserver,
   NSUInteger activation_modifiers_ = 0;
   base::WeakPtr<content::WebContents> link_child_;
   content::WeakDocumentPtr link_document_;
+  aven::ContentFullscreen fullscreen_;
   GURL history_url_;
   base::Time visit_time_;
   bool profile_visit_ = false;
@@ -1835,7 +1859,7 @@ class PageDelegate : public content::WebContentsObserver,
   if (!_contents || _closing || _accessLocked || _linkPreview || !_visible ||
       !owner.isKeyWindow || owner.attachedSheet || !owner.screen)
     return NO;
-  [self exitPictureInPicture];
+  _pipAutomatic = NO;
   NSView* web = _contents->GetNativeView().GetNativeNSView();
   if (web.superview != _nativeHost)
     return NO;
@@ -1884,8 +1908,8 @@ class PageDelegate : public content::WebContentsObserver,
   return YES;
 }
 - (void)exitContentFullscreen:(id)sender {
-  if (_contents && _fullscreenHost)
-    _contents->ExitFullscreen(true);
+  if (_delegate && (!sender || sender == _fullscreenHost.subviews.lastObject))
+    _delegate->ExitContentFullscreen();
 }
 - (void)endContentFullscreen {
   NSView* fullscreen = _fullscreenHost;

@@ -22,6 +22,7 @@ MAC_CHROMIUM = Path("platforms/macos/chromium")
 SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/automatic_downloads.h"),
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
+    Path("platforms/desktop/chromium/content_fullscreen.h"),
     Path("platforms/desktop/chromium/import_history.h"),
     Path("platforms/desktop/chromium/local_form_policy.h"),
     Path("platforms/desktop/chromium/page_screenshot.h"),

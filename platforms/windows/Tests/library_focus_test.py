@@ -794,6 +794,7 @@ struct AvenWindow {
   std::shared_ptr<int> primary_lifetime_=std::make_shared<int>(1);
   struct View {
     int closed=0;
+    struct {operator bool() const {return false;} void Exit(){assert(false);}} website;
     bool revealing=true, hover_pending=true;
     void HoldSidebarReveal(){hover_pending=false;}
     void InterruptSelectedTabReveal(){revealing=false;}

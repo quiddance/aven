@@ -35,6 +35,8 @@ template <typename Motion>
 class PinnedPrivateQuickView final : private content::WebContentsDelegate,
                                      private content::WebContentsObserver {
  public:
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override;
+
   using CoreAction = base::RepeatingCallback<std::string(int32_t,
                                                          const std::string&,
                                                          const std::string&,
@@ -921,6 +923,12 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
   base::OnceClosure after_close_;
   base::WeakPtrFactory<PinnedPrivateQuickView> weak_{this};
 };
+
+template <typename Motion>
+inline bool PinnedPrivateQuickView<Motion>::CanEnterFullscreenModeForTab(
+    content::RenderFrameHost*) {
+  return false;
+}
 
 }  // namespace aven
 

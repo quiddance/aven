@@ -93,6 +93,7 @@ struct Window {
   OWNER
 };
 struct Private {
+  bool website_=false;
   struct Surface {
     bool active=false;
     bool open()const{return active;}
@@ -131,6 +132,10 @@ int main(){
   sidebar.controls_.pop_back();assert(!reload());
   Private priv;
   assert(priv.CanBrowserShortcut("reload"));
+  priv.website_=true;
+  assert(!priv.CanBrowserShortcut("reload") && !priv.CanBrowserShortcut("closeTab"));
+  assert(priv.CanBrowserShortcut("dismissFeature") && priv.CanBrowserShortcut("fullscreen"));
+  priv.website_=false;
   for(bool* blocked:{&priv.command_open_,&priv.find_open_,&priv.root_.field,
                      &priv.root_.menu,&priv.prompt_,&priv.find_bar_.active}){
     *blocked=true;assert(!priv.CanBrowserShortcut("reload"));*blocked=false;

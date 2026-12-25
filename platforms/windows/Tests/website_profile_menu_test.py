@@ -57,7 +57,7 @@ struct Control {
 };
 struct View {
   Control root_, spaces_, library_, page_actions_, recent_tabs_, command_bar_;
-  Control split_board_{1}, split_resize_{2}, toast_, find_bar_, store_;
+  Control split_board_{1}, split_resize_{2}, toast_, find_bar_, store_, website{99};
   bool (*owns_form_popup_)(int, int, Element) = nullptr;
   int native_ = 42, foreground = 42;
   bool find_open_ = false, capture = false, enabled = true;

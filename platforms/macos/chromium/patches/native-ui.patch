@@ -808,10 +808,26 @@
    return AccountPasswordStoreFactory::GetForProfile(
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -1193,6 +1193,54 @@
+@@ -1193,6 +1193,70 @@
  
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
    crash_reporter::InitializeCrashKeys();
++#if (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)) && !defined(BUILDING_CHROME_RENDERER)
++  auto* fullscreen_command = base::CommandLine::ForCurrentProcess();
++  if (!fullscreen_command->HasSwitch(switches::kProcessType)
++#if BUILDFLAG(IS_WIN)
++      && fullscreen_command->HasSwitch("aven-desktop") &&
++      fullscreen_command->HasSwitch("aven-winui-island")
++#endif
++  ) {
++    std::string features =
++        fullscreen_command->GetSwitchValueASCII("enable-features");
++    if (!features.empty())
++      features += ",";
++    features += "AvenCurrentScreenFullscreen";
++    fullscreen_command->AppendSwitchASCII("enable-features", features);
++  }
++#endif
 +#if BUILDFLAG(IS_MAC) && !defined(BUILDING_CHROME_RENDERER)
 +  auto* aven_command_line = base::CommandLine::ForCurrentProcess();
 +  if (aven_command_line->GetSwitchValueASCII(switches::kProcessType).empty()) {
@@ -2996,6 +3012,66 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    delegated_frame_host_->DidNavigateMainFramePreCommit();
  }
 
+diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen.cc b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+--- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
++++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+@@ -31,6 +31,7 @@
+
+ #include <ranges>
+
++#include "base/feature_list.h"
+ #include "base/time/time.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+@@ -48,6 +49,7 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/frame/screen.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/fullscreen/fullscreen_request_type.h"
+@@ -66,10 +68,26 @@
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
++#include "ui/display/screen_info.h"
+
+ namespace blink {
+
+ namespace {
++
++BASE_FEATURE(kAvenCurrentScreenFullscreen, base::FEATURE_DISABLED_BY_DEFAULT);
++
++bool AvenRejectsFullscreenDisplay(Document& document,
++                                  const FullscreenOptions& options) {
++  if (!options.hasScreen() ||
++      !base::FeatureList::IsEnabled(kAvenCurrentScreenFullscreen)) {
++    return false;
++  }
++  const auto display = options.screen()->DisplayId();
++  LocalFrame* frame = document.GetFrame();
++  return display != Screen::kInvalidDisplayId &&
++         (!frame ||
++          display != frame->GetChromeClient().GetScreenInfo(*frame).display_id);
++}
+
+ void FullscreenElementChanged(Document& document,
+                               Element* old_element,
+@@ -856,6 +874,13 @@
+     RequestFullscreenError error) {
+   CHECK(pending);
+   Document& document = pending->GetDocument();
++  // Reject only this request before it joins the document's pending queue.
++  // Aven cannot move the presenter, so a display transition would never arrive.
++  if (error == RequestFullscreenError::kNone &&
++      !(request_type & FullscreenRequestType::kForCrossProcessDescendant) &&
++      AvenRejectsFullscreenDisplay(document, *options)) {
++    error = RequestFullscreenError::kNotGranted;
++  }
+   if (error != RequestFullscreenError::kNone) {
+     // TODO: Surface more errors in the console with added precision.
+     if (error == RequestFullscreenError::kPermissionCheckFailed) {
 --- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 +++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 @@ -133,6 +133,7 @@ FullscreenController::FullscreenController(WebViewImpl* web_view_base)
@@ -3006,7 +3082,14 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    // |Browser::EnterFullscreenModeForTab()| can enter fullscreen without going
    // through |Fullscreen::RequestFullscreen()|, in which case there will be no
    // fullscreen element. Do nothing.
-@@ -168,6 +168,7 @@ void FullscreenController::DidEnterFullscreen() {
+@@ -148,4 +149,6 @@ void FullscreenController::DidEnterFullscreen() {
+   if (state_ == State::kReenteringFullscreen) {
+     DidExitFullscreen();
+     CHECK_EQ(state_, State::kEnteringFullscreen);
++    // The coalesced exit cleared the prior presentation. Keep the new grant.
++    browser_fullscreen_ = true;
+   }
+@@ -168,6 +171,7 @@ void FullscreenController::DidEnterFullscreen() {
  
  void FullscreenController::DidFailToEnterFullscreen() {
    TRACE_EVENT("blink", __PRETTY_FUNCTION__);
@@ -3014,7 +3097,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    if (!IsEnteringFullscreen()) {
      return;
    }
-@@ -175,6 +177,7 @@ void FullscreenController::DidFailToEnterFullscreen() {
+@@ -187,6 +191,7 @@ void FullscreenController::DidFailToEnterFullscreen() {
  
  void FullscreenController::DidExitFullscreen() {
    TRACE_EVENT("blink", __PRETTY_FUNCTION__);
@@ -3022,7 +3105,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    // The browser process can exit fullscreen at any time, e.g. if the user
    // presses Esc. After |Browser::EnterFullscreenModeForTab()|,
    // |Browser::ExitFullscreenModeForTab()| will make it seem like we exit when
-@@ -279,6 +282,8 @@ void FullscreenController::EnterFullscreen(LocalFrame& frame,
+@@ -296,10 +301,19 @@ void FullscreenController::EnterFullscreen(LocalFrame& frame,
    // Don't send redundant EnterFullscreen message to the browser for the
    // ancestor frames if the subframe has already entered fullscreen.
    if (!(request_type & FullscreenRequestType::kForCrossProcessDescendant)) {
@@ -3031,7 +3114,18 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
      frame.GetLocalFrameHostRemote().EnterFullscreen(
          std::move(fullscreen_options),
          BindOnce(&FullscreenController::EnterFullscreenCallback,
-@@ -390,6 +395,11 @@ void FullscreenController::NotifyFramesOfFullscreenEntry(bool granted) {
+                  Unretained(this)));
++  } else if (state_ == State::kInitial && browser_fullscreen_ &&
++             !requesting_other_screen) {
++    // WillEnterFullscreen already carries the browser's approval. A presented
++    // ancestor has no reply callback or new visual grant to wait for.
++    state_ = State::kEnteringFullscreen;
++    DidEnterFullscreen();
++    return;
+   }
+
+   if (state_ == State::kInitial) {
+@@ -410,6 +424,11 @@ void FullscreenController::NotifyFramesOfFullscreenEntry(bool granted) {
  
  void FullscreenController::EnterFullscreenCallback(bool granted) {
    if (granted) {
