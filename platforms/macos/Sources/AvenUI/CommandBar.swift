@@ -506,7 +506,8 @@ struct CommandBar: View {
                 .disabled(!action.available)
         case .tab(let tab):
             result(
-                item, title: tab.displayTitle, subtitle: store.commandBarAddsSplit ? "Add to Split" : "Switch to Tab",
+                item, title: tab.displayTitle, detail: tab.folderID.map { store.space.folderLabel($0) },
+                subtitle: store.commandBarAddsSplit ? "Add to Split" : "Switch to Tab",
                 symbol: "globe", index: index
             ) {
                 submit(item)

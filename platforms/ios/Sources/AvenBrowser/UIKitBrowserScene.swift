@@ -1373,7 +1373,9 @@
             case .folderSearch(let folder, let id):
                 TouchFolderSearch(
                     folder: folder,
-                    tabs: store.workspace.spaces.first { $0.id == id }?.tabs.filter { $0.folderID == folder.id } ?? [],
+                    tabs: store.workspace.spaces.first { $0.id == id }.flatMap {
+                        SidebarRows(space: $0, manager: true).folderTabs[folder.id]
+                    } ?? [],
                     select: { id in
                         store.selectTab(id)
                         workspacePanel = nil

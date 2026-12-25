@@ -24,9 +24,9 @@ final class WorkspaceFileTests: XCTestCase {
         var space = Workspace().spaces[0]
         let summary = bookmarks.addPins(to: &space)
         XCTAssertEqual(space.tabs.map(\.displayTitle), ["Page & title"])
-        XCTAssertEqual(space.folders.map(\.name), ["Work & study › Research"])
+        XCTAssertEqual(space.folders.map(\.name), ["Work & study", "Research"])
         XCTAssertEqual(summary.skipped, 1)
-        XCTAssertTrue(summary.flattened)
+        XCTAssertTrue(summary.hasNestedFolders)
     }
 
     func testMarkdownAndBrowserExportsUseSharedBookmarkRules() throws {

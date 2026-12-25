@@ -251,7 +251,8 @@ extension Workspace {
             sealed.allSatisfy({
                 $0.name == "Private Space" && $0.symbol == "lock.fill"
                     && $0.tabs.isEmpty && $0.folders.isEmpty && $0.splits.isEmpty && $0.selectedTabID == nil
-                    && $0.theme == nil && $0.themeColor == nil && $0.pinnedOrder == nil && $0.dynamicEssentials == nil
+                    && $0.theme == nil && $0.themeColor == nil && $0.pinnedOrder == nil && $0.nestedOrder == nil
+                    && $0.dynamicEssentials == nil
             }),
             profiles.filter({ profileIDs.contains($0.id) }).allSatisfy({
                 $0.name == "Private Profile" && $0.icon == nil && $0.preferences == nil

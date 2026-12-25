@@ -413,6 +413,7 @@ private struct PinSection: Identifiable {
     let id: AvenSpace.PinnedItem
     var roots: [AvenSpace.PinnedItem]
     var rows: Int
+    var branch: [TabStackItem] = []
 
     static func sections(_ order: TabStackOrder, tabs: [UUID: AvenTab]) -> [Self] {
         var sections = [Self]()
@@ -420,7 +421,12 @@ private struct PinSection: Identifiable {
         for root in order.roots {
             let start = index
             index += 1
-            if case .folder(let id) = root {
+            if case .folder(let id) = root, order.nestedRoots.contains(id) {
+                while index < order.pins.count, (order.depths[order.pins[index]] ?? 0) > 0 { index += 1 }
+                sections.append(
+                    Self(id: root, roots: [root], rows: index - start, branch: Array(order.pins[start..<index])))
+                continue
+            } else if case .folder(let id) = root {
                 while index < order.pins.count, case .tab(let tab) = order.pins[index],
                     tabs[tab]?.folderID == id
                 { index += 1 }
@@ -499,7 +505,11 @@ struct TabList: View {
                                 let extent = CGFloat(section.rows) * SidebarPinTarget.pitch - 3
                                 if case .folder(let id) = section.id {
                                     FolderSlot(viewport: viewport, height: height) {
-                                        folderRow(id, tabs: order.folderTabs[id] ?? [], openTabIDs: openTabIDs)
+                                        if section.branch.isEmpty {
+                                            folderRow(id, tabs: order.folderTabs[id] ?? [], openTabIDs: openTabIDs)
+                                        } else {
+                                            branch(section.branch, order: order, tabs: tabs, openIDs: openTabIDs)
+                                        }
                                     }
                                     .frame(height: extent)
                                 } else {
@@ -539,7 +549,9 @@ struct TabList: View {
                                 .help("Archive Tabs").accessibilityLabel("Clear Tabs in \(current.name)")
                                 .padding(.leading, 8)
                                 .modifier(SidebarSecondaryControl(collapseWidth: true))
-                        }.padding(.horizontal, 10).modifier(TabRowMotion(item: .divider))
+                        }.frame(minHeight: 20).padding(.horizontal, 10).modifier(TabRowMotion(item: .divider))
+                            .contentShape(Rectangle())
+                            .modifier(FolderDestination(store: store, space: current.id, parent: nil))
                     }
                     VStack(spacing: 3) {
                         if !manager {
@@ -654,11 +666,42 @@ struct TabList: View {
         }
     }
 
-    @ViewBuilder private func folderRow(_ id: UUID, tabs: [AvenTab], openTabIDs: Set<UUID>) -> some View {
+    private func branch(
+        _ rows: [TabStackItem], order: TabStackOrder, tabs: [UUID: AvenTab], openIDs: Set<UUID>
+    ) -> some View {
+        LazyVStack(spacing: 3) {
+            ForEach(rows, id: \.self) { item in
+                Group {
+                    switch item {
+                    case .folder(let id):
+                        folderRow(
+                            id, tabs: order.folderTabs[id] ?? [], openTabIDs: openIDs,
+                            headerOnly: true, partial: order.partialFolders.contains(id))
+                    case .tab(let id):
+                        if let tab = tabs[id] {
+                            SidebarTab(
+                                tab: tab, space: current, store: store, edit: beginEdit, open: open,
+                                lastFolderPin: order.lastBranchPins.contains(id) ? id : nil)
+                        }
+                    default: EmptyView()
+                    }
+                }
+                .padding(.leading, CGFloat(min(6, order.depths[item] ?? 0)) * 16)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    @ViewBuilder private func folderRow(
+        _ id: UUID, tabs: [AvenTab], openTabIDs: Set<UUID>, headerOnly: Bool = false, partial: Bool = false
+    ) -> some View {
         if let folder = current.folders.first(where: { $0.id == id }) {
             FolderRow(
-                folder: folder, contents: tabs, openTabIDs: openTabIDs,
-                collapsed: collapsed(folder), previewedFolder: $previewedFolder,
+                folder: folder, contents: tabs, openTabIDs: openTabIDs, headerOnly: headerOnly,
+                create: {
+                    if let child = store.addSubfolder(to: id, inSpace: current.id) { renamingFolder = child }
+                },
+                collapsed: partial || collapsed(folder), previewedFolder: $previewedFolder,
                 previewPresentationID: folderPreviewPresentationID, space: current, store: store,
                 connections: store.liveFolders,
                 renaming: Binding(
@@ -883,7 +926,8 @@ private struct SidebarTab: View {
     private func row(_ tab: AvenTab) -> some View {
         SidebarTabLabel(
             tab: tab, store: store, selected: selected, developer: developer,
-            picked: store.tabSelection.ids.contains(tab.id), detail: detail, open: open, renaming: $renaming)
+            picked: store.tabSelection.ids.contains(tab.id), detail: detail, open: open, renaming: $renaming,
+            folderPath: detail ? tab.folderID.map { space.folderLabel($0) } : nil)
     }
 
     var body: some View {
@@ -894,6 +938,14 @@ private struct SidebarTab: View {
             } else {
                 row(tab)
                     .middleClickClose(tab.id, store: store, enabled: drag.tabID == nil)
+                    .focusable(tab.pinned && !tab.isEssential && tab.liveItem == nil && !detail && !store.isPrivate)
+                    .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
+                        guard key.modifiers == .option, !detail, !store.isPrivate,
+                            let move = space.pinIndentation(tab.id, indent: key.key == .rightArrow)
+                        else { return .ignored }
+                        store.placeTab(tab.id, in: move.parent.map(TabPlacement.folder) ?? .pins, inSpace: space.id)
+                        return .handled
+                    }
                     .modifier(TabDragSource(id: tab.id, selection: store.sidebarActionIDs(for: tab.id)))
                     .modifier(
                         TabDrop(
@@ -920,6 +972,7 @@ private struct SidebarTabLabel: View {
     let detail: Bool
     let open: (() -> Void)?
     @Binding var renaming: Bool
+    var folderPath: String?
     @State private var hovered = false
     @State private var returnHovered = false
     @Environment(\.connectedTabInset) private var connectedInset
@@ -1032,7 +1085,9 @@ private struct SidebarTabLabel: View {
             if away || detail {
                 Group {
                     if detail && !showHint {
-                        if let visited = tab.lastVisitedAt { Text(visited, format: .relative(presentation: .named)) }
+                        if let folderPath {
+                            Text(folderPath).truncationMode(.middle)
+                        } else if let visited = tab.lastVisitedAt { Text(visited, format: .relative(presentation: .named)) }
                         else { Text(tab.url.host ?? "Not opened yet") }
                     } else { Text("Back to pinned URL") }
                 }.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
@@ -1075,6 +1130,8 @@ private struct FolderRow: View {
     let folder: AvenFolder
     let contents: [AvenTab]
     let openTabIDs: Set<UUID>
+    let headerOnly: Bool
+    let create: () -> Void
     let collapsed: Bool
     @Binding var previewedFolder: UUID?
     let previewPresentationID: UUID
@@ -1094,16 +1151,18 @@ private struct FolderRow: View {
     @EnvironmentObject private var drag: TabDragSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var disclosureValue: String {
-        guard folder.collapsed else { return "Expanded" }
+        guard collapsed else { return "Expanded" }
         let open = openTabIDs
         let count = contents.filter { open.contains($0.id) }.count
         return count == 0 ? "Collapsed" : "Partially expanded, \(count) open \(count == 1 ? "pin" : "pins")"
     }
     private var matches: [AvenTab] {
         guard !query.isEmpty else { return contents }
+        let tree = FolderTree(pathsIn: space)
         return contents.filter {
             let tab = store.tabForDisplay($0)
             return tab.displayTitle.localizedCaseInsensitiveContains(query)
+                || tab.folderID.map { tree.label($0).localizedCaseInsensitiveContains(query) } == true
                 || tab.url.absoluteString.localizedCaseInsensitiveContains(query)
         }
     }
@@ -1111,9 +1170,9 @@ private struct FolderRow: View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 if let source = folder.live {
-                    LiveFolderIcon(source: source, expanded: !folder.collapsed, store: store)
+                    LiveFolderIcon(source: source, expanded: !collapsed, store: store)
                 } else {
-                    FolderIcon(icon: folder.icon, expanded: !folder.collapsed)
+                    FolderIcon(icon: folder.icon, expanded: !collapsed)
                 }
                 if folder.live != nil {
                     Text(folder.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -1144,7 +1203,14 @@ private struct FolderRow: View {
                     hoverTask?.cancel(); dismissPreview()
                     store.toggleFolder(folder.id, inSpace: space.id)
                 }
-                .accessibilityElement(children: .contain).accessibilityLabel("Folder \(folder.name)")
+                .modifier(
+                    FolderOrganization(store: store, space: space, folder: folder, editing: renaming) {
+                        hoverTask?.cancel()
+                        dismissPreview()
+                    }
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Folder \(folder.parentID == nil ? folder.name : space.folderLabel(folder.id))")
                 .accessibilityValue(disclosureValue)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { if !renaming { store.toggleFolder(folder.id, inSpace: space.id) } }
@@ -1154,7 +1220,7 @@ private struct FolderRow: View {
                     hovered = inside && drag.tabID == nil
                     schedulePreview()
                 }
-                .onChange(of: folder.collapsed) {
+                .onChange(of: collapsed) {
                     hoverTask?.cancel(); insidePreview = false; dismissPreview()
                 }
                 .onChange(of: drag.tabID) { _, id in
@@ -1178,8 +1244,13 @@ private struct FolderRow: View {
                             hoverTask?.cancel(); dismissPreview(); renaming = true
                         }
                         Button("Change Icon…") { edit(.folderIcon(folder.id)) }
+                        FolderActions(store: store, space: space, folder: folder) {
+                            hoverTask?.cancel()
+                            dismissPreview()
+                            create()
+                        }
                         Divider()
-                        Button("Remove Folder, Keep Pins") { store.removeFolder(folder.id, inSpace: space.id) }
+                        Button("Remove Folder, Move Contents Up") { store.removeFolder(folder.id, inSpace: space.id) }
                     }
                 }
                 .sheet(isPresented: $configuring) {
@@ -1187,12 +1258,14 @@ private struct FolderRow: View {
                         LiveFolderConnectionEditor(store: store, spaceID: space.id, service: source.service)
                     }
                 }
-            let pins = contents
-            let openIDs = openTabIDs
-            let last = TabDropTarget.lastFolderPin(in: pins, collapsed: collapsed, openTabIDs: openIDs)
-            FolderPinStack(tabs: pins, openTabIDs: openIDs, collapsed: collapsed) { tab in
-                SidebarTab(tab: tab, space: space, store: store, edit: edit, open: open, lastFolderPin: last)
-                    .padding(.leading, 16)
+            if !headerOnly {
+                let pins = contents
+                let openIDs = openTabIDs
+                let last = TabDropTarget.lastFolderPin(in: pins, collapsed: collapsed, openTabIDs: openIDs)
+                FolderPinStack(tabs: pins, openTabIDs: openIDs, collapsed: collapsed) { tab in
+                    SidebarTab(tab: tab, space: space, store: store, edit: edit, open: open, lastFolderPin: last)
+                        .padding(.leading, 16)
+                }
             }
         }.onDisappear {
             hoverTask?.cancel(); dismissPreview()
@@ -1204,7 +1277,7 @@ private struct FolderRow: View {
 
     private func schedulePreview() {
         hoverTask?.cancel()
-        guard folder.collapsed, !renaming, drag.tabID == nil else { return }
+        guard collapsed, !renaming, drag.tabID == nil else { return }
         let inside = hovered || insidePreview
         if inside, previewedFolder != nil {
             previewedFolder = folder.id
@@ -1212,7 +1285,7 @@ private struct FolderRow: View {
         }
         hoverTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(inside ? 450 : 180))
-            guard !Task.isCancelled, folder.collapsed, drag.tabID == nil else { return }
+            guard !Task.isCancelled, collapsed, drag.tabID == nil else { return }
             if inside { previewedFolder = folder.id } else { dismissPreview() }
         }
     }
@@ -1360,6 +1433,19 @@ private struct TabContextMenu: View {
                         }
                     }
                 } else {
+                    if !space.folders.isEmpty {
+                        Menu("Move to Folder") {
+                            let tree = FolderTree(pathsIn: space)
+                            if tab.folderID != nil {
+                                Button("Top Level") { store.placeTab(tab.id, in: .pins, inSpace: space.id) }
+                            }
+                            ForEach(space.folders.filter { $0.live == nil && $0.id != tab.folderID }) { folder in
+                                Button(tree.label(folder.id)) {
+                                    store.placeTab(tab.id, in: .folder(folder.id), inSpace: space.id)
+                                }
+                            }
+                        }
+                    }
                     Menu("Move to") {
                         ForEach(store.presentationWorkspace.spaces) { target in
                             Button {

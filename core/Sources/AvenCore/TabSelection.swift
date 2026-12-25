@@ -42,16 +42,11 @@ extension AvenSpace {
         let standalone = standaloneTabs
         var result = standalone.filter(\.isEssential).map(\.id)
         if manager || includingHidden || !pinsCollapsed {
-            for item in pinnedItems {
-                switch item {
-                case .tab(let id): result.append(id)
-                case .folder(let id):
-                    if let folder = folders.first(where: { $0.id == id }) {
-                        result += sidebarFolderTabs(
-                            folder, openTabIDs: openTabIDs, collapsed: includingHidden ? false : nil
-                        ).map(\.id)
-                    }
-                }
+            let disclosure = includingHidden ? Dictionary(uniqueKeysWithValues: folders.map { ($0.id, false) }) : [:]
+            let rows = SidebarRows(space: self, manager: true, openTabIDs: openTabIDs, disclosure: disclosure)
+            result += rows.pins.compactMap {
+                if case .tab(let id) = $0 { return id }
+                return nil
             }
         }
         result += sidebarTabRows.flatMap { tab in split(containing: tab.id)?.tabIDs ?? [tab.id] }

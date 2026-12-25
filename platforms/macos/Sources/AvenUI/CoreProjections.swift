@@ -5,6 +5,7 @@ typealias CommandAction = AvenCore.CommandAction
 typealias CommandRow = AvenCore.CommandCatalogRow
 typealias CommandBarResult = AvenCore.CommandBarResult
 typealias EssentialsLayout = AvenCore.EssentialsLayout
+typealias FolderTree = AvenCore.FolderTree
 typealias SidebarRows = AvenCore.SidebarRows
 typealias SidebarSplitDrop = AvenCore.SidebarSplitDrop
 typealias TabStackItem = AvenCore.TabStackItem

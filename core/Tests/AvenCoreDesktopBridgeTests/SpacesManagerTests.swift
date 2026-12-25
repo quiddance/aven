@@ -519,7 +519,10 @@ final class DesktopSpacesManagerTests: XCTestCase {
                 operation: .exportSpace, space: source, row: nil, target: destination, text: "")
             XCTAssertEqual(owner.snapshot?.selectedSpaceID, destination)
             XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, source)
-            XCTAssertEqual(owner.rawSnapshot?.spaces[0].folders.last?.name, "Inactive")
+            let folders = try XCTUnwrap(owner.rawSnapshot?.spaces[0].folders)
+            let root = try XCTUnwrap(folders.first { $0.name == "Inactive" })
+            XCTAssertEqual(folders.last?.parentID, root.id)
+            XCTAssertEqual(folders.last?.name, "Collapsed folder")
             XCTAssertEqual(owner.rawSnapshot?.spaces[0].tabs.last?.url, original.spaces[1].tabs[0].url)
         }
     }

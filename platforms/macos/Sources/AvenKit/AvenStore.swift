@@ -1524,6 +1524,27 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if applyWorkspace({ $0.addFolder(name: name, inSpace: id, isPrivate: isPrivate) }) { persist() }
     }
 
+    package let folderDragOwner = UUID()
+
+    package func addSubfolder(to parent: UUID, inSpace spaceID: UUID) -> UUID? {
+        guard !isSpaceLocked(spaceID),
+            let id = applyWorkspace({
+                $0.createFolder(name: "New Folder", parent: parent, inSpace: spaceID, isPrivate: isPrivate)
+            })
+        else { return nil }
+        persist()
+        return id
+    }
+
+    @discardableResult
+    package func moveFolder(_ id: UUID, under parent: UUID?, inSpace spaceID: UUID) -> Bool {
+        guard !isSpaceLocked(spaceID),
+            applyWorkspace({ $0.moveFolder(id, under: parent, inSpace: spaceID, isPrivate: isPrivate) })
+        else { return false }
+        persist()
+        return true
+    }
+
     public func togglePinnedSection(inSpace spaceID: UUID? = nil) {
         guard !isSpaceLocked(spaceID ?? space.id) else { return }
         if applyWorkspace({ $0.togglePinnedSection(inSpace: spaceID) }) { persist() }
@@ -1549,7 +1570,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func removeFolder(_ id: UUID, inSpace spaceID: UUID? = nil) {
-        guard !isSpaceLocked(spaceID ?? space.id) else { return }
+        guard !isPrivate, !isSpaceLocked(spaceID ?? space.id) else { return }
         if applyWorkspace({ $0.removeFolder(id, inSpace: spaceID) }) { persist() }
     }
 

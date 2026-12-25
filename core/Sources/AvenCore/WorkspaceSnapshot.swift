@@ -31,12 +31,16 @@ package enum WorkspaceSnapshot {
             snapshot.profiles[pi].preferences?.essentialPreviews = [:]
         }
         for si in snapshot.spaces.indices {
-            for fi in snapshot.spaces[si].folders.indices { snapshot.spaces[si].folders[fi].live = nil }
-            for ti in snapshot.spaces[si].tabs.indices {
-                snapshot.spaces[si].tabs[ti].liveItem = nil
-                snapshot.spaces[si].tabs[ti].essentialPreview = nil
-                snapshot.spaces[si].tabs[ti].keepsSourceProfile = nil
+            var folders = snapshot.spaces[si].folders
+            for fi in folders.indices { folders[fi].live = nil }
+            snapshot.spaces[si].folders = folders
+            var tabs = snapshot.spaces[si].tabs
+            for ti in tabs.indices {
+                tabs[ti].liveItem = nil
+                tabs[ti].essentialPreview = nil
+                tabs[ti].keepsSourceProfile = nil
             }
+            snapshot.spaces[si].tabs = tabs
         }
         return try encode(snapshot, includeSessionHistory: false)
     }

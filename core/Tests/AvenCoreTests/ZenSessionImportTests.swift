@@ -69,10 +69,11 @@ final class ZenSessionImportTests: XCTestCase {
             organization: session.organization, profiles: profiles, includingSpaces: true)
         XCTAssertEqual(first.spaces.map(\.name), ["Personal", "Work"])
         let work = first.spaces[1]
-        XCTAssertEqual(work.folders.map(\.name), ["Projects", "Projects › Design"])
+        XCTAssertEqual(work.folders.map(\.name), ["Projects", "Design"])
         XCTAssertEqual(work.folders.map(\.collapsed), [false, true])
         XCTAssertEqual(work.tabs.map(\.title), ["Mail", "Pin", "Personal account"])
         XCTAssertEqual(work.tabs[1].pinnedURL?.absoluteString, "https://example.test/base")
+        XCTAssertEqual(work.folders[1].parentID, work.folders[0].id)
         XCTAssertEqual(work.tabs[1].folderID, work.folders[1].id)
         XCTAssertEqual(work.tabs[2].profileID, first.destinations["0"])
         XCTAssertEqual(work.tabs[0].profileID, first.destinations["0"])
@@ -108,7 +109,7 @@ final class ZenSessionImportTests: XCTestCase {
         document["tabs"] = tabs
         let imported = try ZenSessionImport(data: JSONSerialization.data(withJSONObject: document)).organization
         let work = imported.spaces[1].space
-        XCTAssertEqual(work.folders.map(\.name), ["Projects", "Projects › Design", "Pull Requests"])
+        XCTAssertEqual(work.folders.map(\.name), ["Projects", "Design", "Pull Requests"])
         XCTAssertTrue(work.folders.allSatisfy { $0.live == nil })
         XCTAssertTrue(work.tabs.contains { $0.url.host == "saved.example.test" })
         XCTAssertFalse(imported.spaces.flatMap { $0.space.tabs }.contains { $0.url.host == "generated.example.test" })

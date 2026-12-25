@@ -12,6 +12,7 @@ package struct DiaMarkdownImport: Sendable {
         var spaces = [BrowserOrganizationImport.Space]()
         var section: String?
         var path = [String]()
+        var ancestors = [UUID]()
         var folderID: UUID?
         var skipGroup = false
         var skipped = 0
@@ -32,14 +33,14 @@ package struct DiaMarkdownImport: Sendable {
                         .init(
                             space: AvenSpace(name: String(name.prefix(256)), profileID: UUID()),
                             profile: "Unassigned Dia \(spaces.count + 1)"))
-                    section = nil; path = []; folderID = nil; skipGroup = false
+                    section = nil; path = []; ancestors = []; folderID = nil; skipGroup = false
                 } else {
                     guard !spaces.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
                     if level == 2 {
                         guard ["Favorites", "Tabs"].contains(name) else {
                             throw WorkspaceMigrationError.invalidBookmarks
                         }
-                        section = name; path = []; folderID = nil; skipGroup = false
+                        section = name; path = []; ancestors = []; folderID = nil; skipGroup = false
                     } else {
                         guard section == "Tabs", level - 3 <= path.count else {
                             throw WorkspaceMigrationError.invalidBookmarks
@@ -54,7 +55,10 @@ package struct DiaMarkdownImport: Sendable {
                         } else {
                             let title = path.joined(separator: " › ")
                             guard title.utf8.count <= 4096 else { throw WorkspaceMigrationError.oversizedFile }
-                            var folder = AvenFolder(name: title)
+                            ancestors = Array(ancestors.prefix(level - 3))
+                            var folder = AvenFolder(name: name)
+                            folder.parentID = ancestors.last
+                            ancestors.append(folder.id)
                             folder.collapsed = true
                             spaces[spaces.count - 1].space.folders.append(folder)
                             folderID = folder.id

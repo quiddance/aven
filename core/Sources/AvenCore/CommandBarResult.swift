@@ -69,10 +69,16 @@ public enum CommandBarResult: Equatable {
         splitTabIDs: [UUID] = []
     ) -> [AvenTab] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var paths = [UUID: String]()
+        if !query.isEmpty && !space.folders.isEmpty {
+            let tree = FolderTree(pathsIn: space)
+            paths = tree.folders.mapValues { tree.label($0.id) }
+        }
         let matches = space.tabs.enumerated().filter {
             if $0.element.id == selectedTabID { return false }
             if splitTabIDs.contains($0.element.id) { return false }
             return query.isEmpty || $0.element.displayTitle.localizedCaseInsensitiveContains(query)
+                || $0.element.folderID.flatMap { paths[$0] }?.localizedCaseInsensitiveContains(query) == true
                 || $0.element.title.localizedCaseInsensitiveContains(query)
                 || $0.element.url.absoluteString.localizedCaseInsensitiveContains(query)
                 || ($0.element.pinned

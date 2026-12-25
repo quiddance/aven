@@ -29,7 +29,7 @@ final class DesktopGeckoBookmarkImportTests: XCTestCase {
         let report = bookmarks.addPins(to: &space)
         XCTAssertEqual([report.pins, report.duplicates, report.skipped], [2, 1, 1])
         XCTAssertEqual(space.tabs.map(\.title), ["First", "Second"])
-        XCTAssertEqual(space.folders.map(\.name), ["Toolbar › Folder", "Toolbar"])
+        XCTAssertEqual(space.folders.map(\.name), ["Toolbar", "Folder"])
     }
 
     func testCancellationAndInvalidRowsDiscardTheWholeSource() {

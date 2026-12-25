@@ -220,18 +220,21 @@
         }
 
         @ViewBuilder private var pinnedRows: some View {
+            let rows = self.rows
             BrowserSidebarRows(rows.pins.filter { $0 != .pinsEnd }) { item in
                 switch item {
                 case .folder(let id):
                     if let folder = space.folders.first(where: { $0.id == id }) {
                         folderRow(folder)
+                            .padding(.leading, CGFloat(min(6, rows.depths[item] ?? 0)) * 16)
                             .anchorPreference(key: TouchSelectedTabBounds.Preference.self, value: .bounds) {
                                 selected == nil ? [:] : [item: $0]
                             }
                     }
                 case .tab(let id):
                     if let tab = tab(id) {
-                        tabRow(tab).padding(.leading, tab.folderID == nil ? 0 : 16)
+                        let depth = rows.depths[item] ?? (tab.folderID == nil ? 0 : 1)
+                        tabRow(tab).padding(.leading, CGFloat(min(6, depth)) * 16)
                             .modifier(TouchSelectedTabBounds(id: id, target: selected))
                     }
                 default: EmptyView()
@@ -272,7 +275,7 @@
         }
 
         private func folderRow(_ folder: AvenFolder) -> some View {
-            let title = "Folder \(folder.name)"
+            let title = "Folder \(space.folderLabel(folder.id))"
             let state = folder.collapsed ? "Collapsed" : "Expanded"
             let toggle = {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
@@ -299,7 +302,7 @@
             .contextMenu {
                 Button("Search Folder", systemImage: "magnifyingglass") { actions.searchFolder(folder, space.id) }
                 Button("Edit Folder", systemImage: "pencil") { actions.editFolder(folder, space.id) }
-                Button("Remove Folder, Keep Pins", systemImage: "trash", role: .destructive) {
+                Button("Remove Folder, Move Contents Up", systemImage: "trash", role: .destructive) {
                     store.removeFolder(folder.id, in: space.id)
                 }
             }
@@ -526,8 +529,9 @@
                 }
                 if !space.folders.isEmpty {
                     Menu("Move to Folder", systemImage: "folder") {
+                        let tree = FolderTree(pathsIn: space)
                         ForEach(space.folders) { folder in
-                            Button(folder.name) {
+                            Button(tree.label(folder.id)) {
                                 store.placeTab(tab.id, at: .init(space: space.id, placement: .folder(folder.id)))
                             }
                         }

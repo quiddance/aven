@@ -34,7 +34,7 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | Pinned Tabs | Pins | Pin or unpin a tab with ⌘D. The saved address stays available after navigating elsewhere. |
 | Back to Pinned URL | Reset to Original URL | Return to the saved page. Use **Replace Pinned URL with Current** to change the saved address. |
 | Tab names and icons | Rename / Change Icon | Give a tab a custom name or icon from its context menu. |
-| Folders | Folders | Group pins into collapsible folders with custom icons. Aven uses one level, so a nested folder imports with its path as its name, like **Work › Research**. |
+| Folders | Folders | On macOS, group pins into nested folders, move branches and collapse each level independently. Imports preserve the hierarchy. Older names like **Work › Research** remain literal. |
 | [Folder Previews][arc23] | Folder preview | Hover over a folder and search its tabs by title or URL. |
 | [GitHub Live Folders][arc24] | [Live Folders](LIVE_FOLDERS.md) | Follow pull requests and review requests. Aven also supports GitLab, Linear, Jira and feeds. Set up connections again after import. |
 | Multi-select | Tab selection | Shift-click a range or Command-click individual tabs, then move or close them together. |

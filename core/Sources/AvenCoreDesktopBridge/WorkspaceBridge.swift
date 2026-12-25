@@ -632,15 +632,16 @@ final class DesktopWorkspace {
             var before: UUID?
             var beforeFolder: UUID?
             let after = operation == .after || operation == .afterFolder
-            var rootAnchor: AvenSpace.PinnedItem?
+            var siblingAnchor: AvenSpace.PinnedItem?
             if operation == .beforeFolder || operation == .afterFolder {
-                guard !space.pinsCollapsed else { throw WorkspaceStatus.invalid }
-                placement = .pins
-                rootAnchor = .folder(anchor)
+                guard !space.pinsCollapsed, let folder = space.folders.first(where: { $0.id == anchor }) else {
+                    throw WorkspaceStatus.invalid
+                }
+                placement = folder.parentID.map(TabPlacement.folder) ?? .pins
+                siblingAnchor = .folder(anchor)
             } else if operation == .folderFirst {
                 guard space.folders.contains(where: { $0.id == anchor }) else { throw WorkspaceStatus.invalid }
                 placement = .folder(anchor)
-                before = space.dropMembers(in: placement, excluding: tab).first?.id
             } else {
                 guard let target = closeRoute(for: anchor, in: workspace), target.space == spaceID,
                     target.split == nil || space.split(containing: anchor)?.anchor == anchor,
@@ -667,8 +668,8 @@ final class DesktopWorkspace {
                     space.split(containing: anchor) != nil
                     ? .tabs : other.isEssential ? .essentials : space.dropPlacement(for: other)
                 if tab == anchor { return workspace }
-                if placement == .pins {
-                    rootAnchor = .tab(anchor)
+                if placement == .pins || other.folderID != nil && space.split(containing: anchor) == nil {
+                    siblingAnchor = .tab(anchor)
                 } else {
                     let siblings = space.dropMembers(in: placement, excluding: tab)
                     guard let neighbor = siblings.firstIndex(where: { $0.id == anchor }) else {
@@ -681,12 +682,21 @@ final class DesktopWorkspace {
             guard placement == .tabs || isDesktopPage(original.url) else { throw WorkspaceStatus.unsupported }
             let sourcePlacement: TabPlacement = original.isEssential ? .essentials : space.dropPlacement(for: original)
             let samePlacement = sourcePlacement == placement
-            if let rootAnchor {
-                // Pins and folders share a visible order independent of tab storage.
-                let items = space.pinnedItems
+            if siblingAnchor != nil || operation == .folderFirst {
+                let items: [AvenSpace.PinnedItem]
+                if case .folder(let parent) = placement {
+                    items = FolderTree(space).children[parent] ?? []
+                } else {
+                    items = space.pinnedItems
+                }
                 let remaining = items.filter { $0 != .tab(tab) }
-                guard let index = remaining.firstIndex(of: rootAnchor) else { throw WorkspaceStatus.invalid }
-                let next = remaining.dropFirst(index + (after ? 1 : 0)).first
+                let next: AvenSpace.PinnedItem?
+                if let siblingAnchor {
+                    guard let index = remaining.firstIndex(of: siblingAnchor) else { throw WorkspaceStatus.invalid }
+                    next = remaining.dropFirst(index + (after ? 1 : 0)).first
+                } else {
+                    next = remaining.first
+                }
                 if samePlacement, let current = items.firstIndex(of: .tab(tab)),
                     items.dropFirst(current + 1).first == next
                 {
@@ -806,8 +816,10 @@ final class DesktopWorkspace {
         else { throw WorkspaceStatus.invalid }
         visiting = true
         defer { visiting = false }
+        let paths = FolderTree(pathsIn: space)
         for folder in space.folders where folder.live == nil {
-            Row(kind: .folder, id: folder.id.uuidString, containerID: space.id.uuidString, title: folder.name)
+            let title = paths.label(folder.id)
+            Row(kind: .folder, id: folder.id.uuidString, containerID: space.id.uuidString, title: title)
                 .visit(visitor, context: context)
         }
     }
@@ -824,7 +836,7 @@ final class DesktopWorkspace {
             let folder = space.folders.first(where: { $0.id == id })
         else { throw WorkspaceStatus.invalid }
         var members: [(tab: AvenTab, profile: UUID, visited: TimeInterval?)] = []
-        for tab in space.standaloneTabs where tab.folderID == id {
+        for tab in SidebarRows(space: space, manager: true).folderTabs[id] ?? [] {
             guard let profile = workspace.profile(forTab: tab.id),
                 workspace.profiles.contains(where: { $0.id == profile }),
                 tab.lastVisitedAt?.timeIntervalSince1970.isFinite != false
@@ -2056,8 +2068,12 @@ extension Workspace {
 
 extension AvenSpace {
     func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
-        let collapsed = Set(folders.filter(\.collapsed).map(\.id))
+        var collapsed = Set(folders.filter(\.collapsed).map(\.id))
         guard !collapsed.isEmpty else { return [] }
+        let tree = FolderTree(pathsIn: self)
+        for folder in folders where folder.parentID != nil {
+            if tree.path(to: folder.id)?.contains(where: \.collapsed) == true { collapsed.insert(folder.id) }
+        }
         var ids = Set<UUID>()
         for tab in standaloneTabs {
             guard let folder = tab.folderID, collapsed.contains(folder) else { continue }
@@ -2102,7 +2118,8 @@ extension Workspace {
             row(for: tab, in: space, kind: .essential).visit(visitor, context: context)
         }
         let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
-        let folders = Dictionary(uniqueKeysWithValues: space.folders.map { ($0.id, $0) })
+        let paths = FolderTree(pathsIn: space)
+        let folders = paths.folders
         for item in SidebarRows(space: space, manager: false, openTabIDs: openTabIDs).items {
             let row: Row
             switch item {
@@ -2116,7 +2133,7 @@ extension Workspace {
             case .folder(let id):
                 guard let folder = folders[id] else { continue }
                 row = Row(
-                    kind: .folder, id: id.uuidString, containerID: space.id.uuidString, title: folder.name,
+                    kind: .folder, id: id.uuidString, containerID: space.id.uuidString, title: paths.label(id),
                     icon: folder.icon, flags: folder.collapsed ? Flag.collapsed : 0)
             case .pinsEnd: continue
             case .divider: row = Row(kind: .divider, containerID: space.id.uuidString)

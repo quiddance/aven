@@ -66,6 +66,23 @@ enum TabDropTarget: Equatable {
             }
             return order.firstIndex(of: item).flatMap { order.dropFirst($0 + 1).first }
         }
+        func nested(_ parent: UUID, after item: AvenSpace.PinnedItem?, y: CGFloat?, indent: CGFloat = 0)
+            -> TabDropLocation
+        {
+            let children = FolderTree(space).children[parent] ?? []
+            let start = item.flatMap { children.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            let anchor = children.dropFirst(start).first {
+                if case .tab(let id) = $0 { return id != moving && !excluding.contains(id) }
+                return true
+            }
+            var result = TabDropLocation(placement: .folder(parent), line: y.map { line($0, indent: indent) })
+            switch anchor {
+            case .folder(let id): result.beforeFolder = id
+            case .tab(let id): result.before = id
+            case nil: break
+            }
+            return result
+        }
         switch self {
         case .area(let placement):
             return TabDropLocation(placement: placement)
@@ -75,26 +92,44 @@ enum TabDropTarget: Equatable {
             guard let folder = space.folders.first(where: { $0.id == id }) else { return nil }
             let edge = min(7, frame.height / 4)
             if point.y < frame.minY + edge {
+                if let parent = folder.parentID {
+                    return TabDropLocation(placement: .folder(parent), beforeFolder: id, line: line(frame.minY - 1.5))
+                }
                 return root(before: .folder(id), y: frame.minY - 1.5)
             }
             let atBottom = point.y > frame.maxY - edge
-            if atBottom, space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).isEmpty {
-                return root(before: next(after: .folder(id)), y: frame.maxY + 1.5)
+            if atBottom {
+                let projection = SidebarRows(space: space, manager: true, openTabIDs: openTabIDs)
+                if let index = projection.pins.firstIndex(of: .folder(id)),
+                    let nextItem = projection.pins.dropFirst(index + 1).first,
+                    (projection.depths[nextItem] ?? 0) <= (projection.depths[.folder(id)] ?? 0),
+                    space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).isEmpty
+                {
+                    if let parent = folder.parentID {
+                        return nested(parent, after: .folder(id), y: frame.maxY + 1.5)
+                    }
+                    return root(before: next(after: .folder(id)), y: frame.maxY + 1.5)
+                }
             }
-            return TabDropLocation(
-                placement: .folder(id),
-                before: space.dropMembers(in: .folder(id), excluding: moving).first(where: {
-                    !excluding.contains($0.id)
-                })?.id,
-                line: atBottom ? line(frame.maxY + 1.5, indent: 16) : nil)
+            return nested(id, after: nil, y: atBottom ? frame.maxY + 1.5 : nil, indent: 16)
         case .tab(let id):
             guard let tab = space.tabs.first(where: { $0.id == id }) else { return nil }
             if let folder = tab.folderID, point.y > frame.maxY + 1.5,
-                space.folders.first(where: { $0.id == folder }).flatMap({
-                    space.sidebarFolderTabs($0, openTabIDs: openTabIDs).last?.id
-                }) == id
+                let owner = space.folders.first(where: { $0.id == folder })
             {
-                return root(before: next(after: .folder(folder)), y: frame.maxY + 1.5, indent: -16)
+                let projection = SidebarRows(space: space, manager: true, openTabIDs: openTabIDs)
+                if projection.lastBranchPins.contains(id) {
+                    let indent: CGFloat = (projection.depths[.tab(id)] ?? 0) > 6 ? 0 : -16
+                    if let parent = owner.parentID {
+                        return nested(parent, after: .folder(folder), y: frame.maxY + 1.5, indent: indent)
+                    }
+                    return root(before: next(after: .folder(folder)), y: frame.maxY + 1.5, indent: indent)
+                }
+                if owner.parentID == nil, !projection.nestedRoots.contains(folder),
+                    space.sidebarFolderTabs(owner, openTabIDs: openTabIDs).last?.id == id
+                {
+                    return root(before: next(after: .folder(folder)), y: frame.maxY + 1.5, indent: -16)
+                }
             }
             guard id != moving, !excluding.contains(id) else { return nil }
             let placement = space.dropPlacement(for: tab)
@@ -117,6 +152,9 @@ enum TabDropTarget: Equatable {
             }
             if placement == .pins {
                 return root(before: next(after: .tab(id)), y: frame.maxY + 1.5)
+            }
+            if case .folder(let parent) = placement {
+                return nested(parent, after: .tab(id), y: frame.maxY + 1.5)
             }
             let siblings = space.dropMembers(in: placement, excluding: moving).filter { !excluding.contains($0.id) }
             let next = siblings.firstIndex(where: { $0.id == id }).flatMap { siblings.dropFirst($0 + 1).first?.id }

@@ -65,6 +65,9 @@ extension Workspace {
         spaces[index].profileID = profile
         if reopen {
             let order = spaces[index].pinnedOrder
+            let nested = spaces[index].nestedOrder
+            spaces[index].pinnedOrder = nil
+            spaces[index].nestedOrder = nil
             for tab in spaces[index].tabs.indices {
                 let previous = spaces[index].tabs[tab].id
                 let next = UUID()
@@ -76,10 +79,12 @@ extension Workspace {
                 replacements.append((previous, next))
             }
             let tabIDs = Dictionary(uniqueKeysWithValues: replacements)
-            spaces[index].pinnedOrder = order?.map { item in
+            func remap(_ item: AvenSpace.PinnedItem) -> AvenSpace.PinnedItem {
                 if case .tab(let id) = item { return .tab(tabIDs[id] ?? id) }
                 return item
             }
+            spaces[index].pinnedOrder = order?.map(remap)
+            spaces[index].nestedOrder = nested?.map(remap)
         }
         guard
             setSpaceProtection(

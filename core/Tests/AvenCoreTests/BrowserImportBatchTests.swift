@@ -105,7 +105,7 @@ final class BrowserImportBatchTests: XCTestCase {
         XCTAssertEqual(batch.spaces[0].profileID, batch.spaces[1].profileID)
         XCTAssertNotEqual(batch.spaces[0].profileID, batch.spaces[2].profileID)
         XCTAssertNotEqual(batch.spaces[3].profileID, batch.spaces[4].profileID)
-        XCTAssertEqual(batch.spaces[0].folders.map(\.name), ["Projects", "Projects › Research", "Projects › Empty"])
+        XCTAssertEqual(batch.spaces[0].folders.map(\.name), ["Projects", "Research", "Empty"])
         XCTAssertEqual(BrowserSpaceCounts(batch.spaces[3]).essentials, 1)
         XCTAssertEqual(BrowserSpaceCounts(batch.spaces[4]).tabs, 1)
         XCTAssertEqual(batch.skipped, 1)

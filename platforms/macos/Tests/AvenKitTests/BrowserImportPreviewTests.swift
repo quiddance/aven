@@ -201,7 +201,7 @@ final class BrowserImportPreviewTests: XCTestCase {
         let preview = LocalBrowserImport(source: .chrome, library: library, includeProfileData: false).preview()
         XCTAssertEqual(preview.bookmarks?.pins, 3)
         XCTAssertEqual(preview.bookmarks?.folders, 3)
-        XCTAssertEqual(preview.bookmarks?.flattened, true)
+        XCTAssertEqual(preview.bookmarks?.hasNestedFolders, true)
         XCTAssertEqual(preview.profiles[.bookmarks]?.count, 2)
         XCTAssertEqual(try Data(contentsOf: source), before)
         XCTAssertTrue(preview.issues.isEmpty)

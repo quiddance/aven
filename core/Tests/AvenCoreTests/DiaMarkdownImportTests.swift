@@ -35,7 +35,7 @@ final class DiaMarkdownImportTests: XCTestCase {
         XCTAssertEqual(home.tabs[1].url.absoluteString, "https://example.test/ordinary?query=(one)%20two")
         XCTAssertTrue(home.tabs[2].pinned)
         XCTAssertEqual(home.tabs[2].folderID, home.folders.first?.id)
-        XCTAssertEqual(home.folders.map(\.name), ["Project", "Project › Notes", "Empty"])
+        XCTAssertEqual(home.folders.map(\.name), ["Project", "Notes", "Empty"])
         XCTAssertTrue(home.folders.allSatisfy(\.collapsed))
         XCTAssertEqual(imported.layout.spaces.last?.space.tabs.count, 1)
         XCTAssertEqual(imported.layout.skipped, 4)
