@@ -75,6 +75,7 @@
 #include "GlanceQuickView.h"
 #include "PrivateWindow.h"
 #include "SettingsWindow.h"
+#include "Onboarding.h"
 #include "QuitConfirmation.h"
 #include "WebPrompt.h"
 #include "LinkHoverPreview.h"
@@ -2318,6 +2319,13 @@ class AvenWindow {
       view_->BindSettings(context, open);
   }
 
+  bool BindTour(HWND owner, void* context, void (*open)(void*)) {
+    if (!open || !view_ || !OwnsPinnedRegularRegistration(owner, context))
+      return false;
+    view_->BindGettingStarted([context, open] { open(context); });
+    return true;
+  }
+
   bool BindPinnedSettings(HWND owner, void* context, void (*open)(void*)) {
     if (!OwnsPinnedTabFocus(context, owner) || !view_ ||
         callbacks_.workspace_action ||
@@ -2340,6 +2348,7 @@ class AvenWindow {
     } else {
       pinned_settings_open_ = nullptr;
       view_->BindSettingsEntry({});
+      view_->BindGettingStarted({});
       settings_.Close();
     }
     return true;
@@ -4112,6 +4121,7 @@ class AvenWindow {
   void ArmRegularCallbacks() { regular_callbacks_armed_ = true; }
 
   bool RequestRegularClose(std::weak_ptr<AvenWindow> owner) {
+    winui::Onboarding::RetireReplay(callbacks_.context);
     if (!Windowed() || !hwnd_)
       return false;
     if (regular_close_queued_)
@@ -4143,6 +4153,8 @@ class AvenWindow {
   }
 
   void Close() {
+    if (hwnd_)
+      winui::Onboarding::RetireReplay(callbacks_.context);
     if (view_)
       view_->BindSidebarDragOverlay({}, {});
     sidebar_drag_ghost_.reset();
@@ -9645,6 +9657,26 @@ AvenGetPinnedProfileDownloadSettingsApi1() {
 
 extern "C" __declspec(dllexport) const aven::SettingsApi* AvenGetSettingsApi() {
   return &aven::settings_api;
+}
+
+extern "C" __declspec(dllexport) HWND
+AvenShowOnboarding1(HWND parent, aven::SetupCallbacks callbacks) {
+  try {
+    if (!aven::pinned_browser_application || !callbacks.context ||
+        !callbacks.move || !callbacks.closed || !callbacks.defaults ||
+        (parent && !aven::FindPinnedRegularOwner(parent, callbacks.context)))
+      return nullptr;
+    return aven::winui::Onboarding::Show(parent, callbacks);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return nullptr;
+  }
+}
+
+extern "C" __declspec(dllexport) bool
+AvenBindGettingStarted1(HWND owner, void* context, void (*open)(void*)) {
+  const auto target = aven::FindPinnedRegularOwner(owner, context);
+  return target && target->BindTour(owner, context, open);
 }
 
 extern "C" __declspec(dllexport) bool

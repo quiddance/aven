@@ -113,9 +113,16 @@ final class WorkspaceFile {
 
     private(set) var created = false
 
-    func load() throws -> Workspace {
+    #if os(Windows)
+        private static let defaultOnboarding = true
+    #else
+        private static let defaultOnboarding = false
+    #endif
+
+    func load(onboarding: Bool = WorkspaceFile.defaultOnboarding) throws -> Workspace {
         guard try regularFileExists() else {
-            let workspace = Workspace()
+            var workspace = Workspace()
+            if onboarding { workspace.onboardingPending = true }
             try save(workspace)
             created = true
             return workspace

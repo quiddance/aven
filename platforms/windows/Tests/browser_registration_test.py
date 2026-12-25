@@ -93,6 +93,10 @@ using aven::RegisterAvenBrowser;
 class Window {
  public:
  Factory weak_factory_;bool admitted=true;
+ enum class SetupPage { kWelcome, kDefaultBrowser };
+ HWND setup_window_=nullptr;
+ bool primary_ready_=false;
+ SetupPage setup_page_=SetupPage::kWelcome;
  bool OwnsPinnedGeneralSettings(HWND)const{return admitted;}
 ACTUAL_METHOD
 };
@@ -133,6 +137,15 @@ int main(){
  reset();fail_write=true;assert(!owner.OpenPinnedDefaultApps(settings,&error,report));assert(opened.empty());
  reset();retired=true;assert(!owner.OpenPinnedDefaultApps(settings,&error,report));assert(opened.empty());
  reset();shell_result=31;error.clear();assert(!owner.OpenPinnedDefaultApps(settings,&error,report));assert(!error.empty());
+ reset();assert(owner.OpenPinnedDefaultApps(settings,&error,report));
+ assert(opened==L"ms-settings:defaultapps?registeredAppUser=Aven");
+ reset();owner.setup_window_=settings;
+ assert(!owner.OpenPinnedDefaultApps(settings,&error,report)&&creates==0);
+ owner.primary_ready_=true;
+ assert(!owner.OpenPinnedDefaultApps(settings,&error,report)&&creates==0);
+ owner.setup_page_=Window::SetupPage::kDefaultBrowser;
+ foreground=nullptr;
+ assert(!owner.OpenPinnedDefaultApps(settings,&error,report)&&creates==0);
  reset();assert(owner.OpenPinnedDefaultApps(settings,&error,report));
  assert(opened==L"ms-settings:defaultapps?registeredAppUser=Aven");
 }

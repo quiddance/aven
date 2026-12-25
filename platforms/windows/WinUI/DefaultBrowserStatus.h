@@ -12,7 +12,9 @@ namespace aven::winui {
 
 // Ask for the effective handler. AvenURL can also belong to a different
 // installation, and opening Default Apps says nothing about the user's choice.
-inline const wchar_t* DefaultBrowserStatus() {
+inline const wchar_t* DefaultBrowserStatus(bool* active = nullptr) {
+  if (active)
+    *active = false;
   constexpr auto unavailable =
       L"Could not check the default browser in Windows.";
   wchar_t executable[MAX_PATH];
@@ -35,6 +37,8 @@ inline const wchar_t* DefaultBrowserStatus() {
   const auto https = handles(L"https");
   if (!http || !https)
     return unavailable;
+  if (active)
+    *active = *http && *https;
   if (*http && *https)
     return L"Aven is your default browser for HTTP and HTTPS links.";
   if (*http)

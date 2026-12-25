@@ -26,6 +26,7 @@ struct ProfileSettingsCore {
   decltype(&aven_core_browser_import_add) browser_import_add = nullptr;
   decltype(&aven_core_browser_import_apply) browser_import_apply = nullptr;
   decltype(&aven_core_browser_import_close) browser_import_close = nullptr;
+  decltype(&aven_core_workspace_onboarding) onboarding = nullptr;
   decltype(&aven_core_bookmark_targets) bookmark_targets = nullptr;
   decltype(&aven_core_bookmark_parse) bookmark_parse = nullptr;
   decltype(&aven_core_bookmark_close) bookmark_close = nullptr;

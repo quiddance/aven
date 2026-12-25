@@ -238,7 +238,7 @@
             stopWebInspection()
             startup.presentOnboarding()
             onboardingInProgress = true
-            onboardingShowsIntro = workspace.onboardingPending == true && workspace.onboardingIntroSeen != true
+            onboardingShowsIntro = workspace.needsOnboardingIntro
             if onboardingShowsIntro {
                 var updated = workspace
                 updated.onboardingIntroSeen = true
@@ -252,8 +252,7 @@
             guard onboardingPresented else { return }
             if workspace.onboardingPending == true {
                 var updated = workspace
-                updated.onboardingPending = nil
-                updated.onboardingIntroSeen = nil
+                updated.finishOnboarding()
                 try saveSettings(updated)
             }
             onboardingPresented = false

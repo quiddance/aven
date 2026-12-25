@@ -80,6 +80,23 @@ char* aven_core_profile_settings_draft_save(void*,
                                             char** error);
 void aven_core_profile_settings_draft_close(void*);
 
+// Returns a page, -1 for refusal, or the pending flag for a startup probe.
+// The visitor copies each built-in engine and the initial preferences.
+typedef void (*AvenOnboardingVisitor)(void*,
+                                      const char* profile,
+                                      int32_t ads,
+                                      int32_t trackers,
+                                      const char* name,
+                                      const char* keyword);
+int32_t aven_core_workspace_onboarding(void* workspace,
+                                       int32_t action,
+                                       int32_t expected_page,
+                                       int32_t ads,
+                                       int32_t trackers,
+                                       const char* keyword,
+                                       void*,
+                                       AvenOnboardingVisitor);
+
 // Only parsing and releasing a detached parse result may run off the UI
 // sequence. Review and commit require the same workspace, Space and profile.
 enum AvenBookmarkSource {

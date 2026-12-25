@@ -118,6 +118,7 @@ final class DesktopWorkspace {
 
     let file: WorkspaceFile
     let integrations = DesktopIntegrations()
+    var onboarding = DesktopOnboarding()
     private let session: BrowserSession<UUID>
     private weak var privateWindow: DesktopPrivateWindow?
     var visiting = false

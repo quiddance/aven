@@ -167,21 +167,22 @@ class GeneralSettings {
     return readable_;
   }
 
- private:
-  friend struct SidebarSpacesTest;
-
   static fire_and_forget CheckDefaultBrowser(
       std::weak_ptr<int> check,
       Microsoft::UI::Dispatching::DispatcherQueue queue,
-      weak_ref<TextBlock> label) {
+      weak_ref<TextBlock> label,
+      std::function<void(bool)> updated = {}) {
     try {
       co_await resume_background();
-      const auto status = DefaultBrowserStatus();
-      queue.TryEnqueue([check, label, status] {
+      bool active = false;
+      const auto status = DefaultBrowserStatus(&active);
+      queue.TryEnqueue([check, label, status, active, updated] {
         if (check.expired())
           return;
         if (const auto text = label.get()) {
           text.Text(status);
+          if (updated)
+            updated(active);
           if (auto peer = Automation::Peers::FrameworkElementAutomationPeer::
                   FromElement(text))
             peer.RaiseAutomationEvent(
@@ -192,6 +193,9 @@ class GeneralSettings {
       // The Settings dispatcher may have shut down while querying the shell.
     }
   }
+
+ private:
+  friend struct SidebarSpacesTest;
 
   static TextBlock Label(const wchar_t* text, bool heading = false) {
     TextBlock label;

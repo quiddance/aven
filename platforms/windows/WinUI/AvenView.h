@@ -1122,6 +1122,10 @@ class AvenView {
     BindSettingsEntry(std::move(show));
   }
 
+  void BindGettingStarted(std::function<void()> show) {
+    title_bar_.getting_started = std::move(show);
+  }
+
   void BindSettingsEntry(std::function<void()> show) {
     if (show && !settings_shortcut_installed_) {
       Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;

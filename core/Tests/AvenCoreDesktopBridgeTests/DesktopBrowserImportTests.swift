@@ -97,8 +97,23 @@ final class DesktopBrowserImportTests: XCTestCase {
         }
     }
 
+    func testExistingWorkspaceWithPendingSetupStillOffersImport() throws {
+        try withWorkspace { owner, url in
+            try owner.mutate { $0.onboardingPending = true }
+            let pending = url.deletingLastPathComponent().appendingPathComponent("Pending.json")
+            try FileManager.default.copyItem(at: url, to: pending)
+            let opened = try DesktopWorkspace(path: pending.path)
+            try withExtendedLifetime(opened) {
+                XCTAssertFalse(opened.file.created)
+                XCTAssertEqual(desktopBrowserImportSetup(Unmanaged.passUnretained(opened).toOpaque()), 1)
+                XCTAssertEqual(try Data(contentsOf: pending), try Data(contentsOf: url))
+            }
+        }
+    }
+
     func testCancellationAndExistingWorkspaceDoNotStartSetup() throws {
         try withWorkspace { owner, url in
+            try owner.mutate { $0.finishOnboarding() }
             let existing = url.deletingLastPathComponent().appendingPathComponent("Existing.json")
             try FileManager.default.copyItem(at: url, to: existing)
             let opened = try DesktopWorkspace(path: existing.path)

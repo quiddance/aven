@@ -10,14 +10,18 @@ namespace aven::winui {
 
 class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
  public:
+  enum class Scope { kAll, kBookmarksOnly };
+
   BrowserImport(HWND settings,
                 void* context,
                 BookmarkImportCallbacks callbacks,
-                std::weak_ptr<int> owner)
+                std::weak_ptr<int> owner,
+                Scope scope = Scope::kAll)
       : settings_(settings),
         context_(context),
         callbacks_(callbacks),
-        owner_(std::move(owner)) {}
+        owner_(std::move(owner)),
+        bookmarks_only_(scope == Scope::kBookmarksOnly) {}
 
   ~BrowserImport() {
     if (history_timer_)
@@ -31,8 +35,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     section.Children().Append(SettingsText(L"Workspace data", 15, true));
     launch_.Content(box_value(L"Import Browser Data\u2026"));
     Name(launch_, L"Import Browser Data");
-    landing_ =
-        SettingsCard(SettingsRow(L"Bookmarks and browser profiles", launch_));
+    landing_ = SettingsCard(SettingsRow(
+        bookmarks_only_ ? L"Bookmarks" : L"Bookmarks and browser profiles",
+        launch_));
     section.Children().Append(landing_);
     StackPanel body;
     body.Spacing(12);
@@ -51,13 +56,22 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     body_ = body;
     body.Children().Append(SettingsText(L"Import Browser Data", 14, true));
     body.Children().Append(SettingsText(
-        L"Import bookmarks, supported Spaces and available site icons. "
-        L"Close the source browser first. Sign-ins, cookies, passwords and "
-        L"extensions are excluded. "
-        L"Source files and existing work stay intact.",
+        bookmarks_only_
+            ? L"Add bookmarks to an existing Space. Close the source browser "
+              L"first. Your original bookmarks stay in place."
+            : L"Import bookmarks, supported Spaces and available site icons. "
+              L"Close the source browser first. Sign-ins, cookies, passwords "
+              L"and "
+              L"extensions are excluded. "
+              L"Source files and existing work stay intact.",
         13, false, true));
     source_.Items().Append(box_value(L"Bookmark file"));
-    if (callbacks_.profiles()) {
+    if (bookmarks_only_) {
+      if (callbacks_.candidate) {
+        source_.Items().Append(box_value(L"Chromium profile folder"));
+        source_.Items().Append(box_value(L"Installed browsers"));
+      }
+    } else if (callbacks_.profiles()) {
       for (const auto* name : {L"Chromium profile folder",
                                L"Opera profile folder", L"Zen profile folder",
                                L"Arc sidebar export", L"Dia Markdown export",
@@ -154,6 +168,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   bool busy() const {
     return picker_pending_ || step_ == Step::kReading || applying_;
   }
+  bool Open() const { return step_ != Step::kClosed; }
 
   bool Dismiss(bool focus = true) {
     if (step_ == Step::kClosed)
@@ -202,6 +217,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
  private:
+  friend struct SidebarSpacesTest;
   enum class Step { kClosed, kChoose, kReading, kReview, kDone };
   struct Target {
     std::string id, profile;
@@ -342,7 +358,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     kSession,
     kInstalled
   };
-  Source Choice() const { return static_cast<Source>(source_.SelectedIndex()); }
+  Source Choice() const {
+    const auto index = source_.SelectedIndex();
+    if (bookmarks_only_ && index == 2)
+      return Source::kInstalled;
+    return static_cast<Source>(index);
+  }
   bool Folder() const {
     return Choice() >= Source::kChromium && Choice() <= Source::kZen;
   }
@@ -379,7 +400,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     pick_.Content(box_value(title));
     Name(pick_, standalone ? L"Choose bookmark file" : title);
     file_.Text(
-        standalone  ? L"Bookmark HTML, Markdown links or Chromium bookmark JSON"
+        standalone ? L"Bookmark HTML, Markdown links or Chromium bookmark JSON"
+        : installed && bookmarks_only_
+            ? L"Find bookmarks in Chrome, Edge, Brave or Vivaldi."
         : installed ? L"Look for available local bookmark and Zen session "
                       L"files. Select which profiles to read."
         : Choice() == Source::kChromium ? L"Choose User Data or one profile "
@@ -432,6 +455,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void ShowSources(BrowserSources result) {
     ClearSources();
+    if (bookmarks_only_) {
+      std::erase_if(result.rows, [](const auto& row) {
+        return row.format != AVEN_BROWSER_CHROMIUM || !row.has_bookmarks;
+      });
+    }
     rows_ = std::move(result.rows);
     for (const auto& row : rows_) {
       CheckBox check;
@@ -459,6 +487,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     LayoutTiles();
     if (!result.error.empty())
       Message(result.error);
+    else if (bookmarks_only_)
+      Message(rows_.empty() ? L"No supported bookmarks found. Choose a file "
+                              L"or another folder."
+                            : L"Select one profile and a destination Space.");
     else
       Message(rows_.empty() ? L"No supported local data found. Choose a "
                               L"readable profile or export."
@@ -534,7 +566,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     ClearSources();
     StartReading(L"Looking for supported profiles\u2026");
     Discover(weak_from_this(), action_.DispatcherQueue(), operation_, choice,
-             path, callbacks_, cancelled_);
+             path, callbacks_, cancelled_, bookmarks_only_);
   }
 
   static fire_and_forget Discover(
@@ -544,12 +576,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       Source choice,
       std::wstring path,
       BookmarkImportCallbacks callbacks,
-      std::shared_ptr<std::atomic_bool> cancelled) {
+      std::shared_ptr<std::atomic_bool> cancelled,
+      bool bookmarks_only) {
     BrowserSources found;
     try {
       co_await resume_background();
       if (choice == Source::kInstalled) {
-        found = AvailableBrowserProfiles(callbacks, cancelled);
+        found = AvailableBrowserProfiles(callbacks, cancelled, bookmarks_only);
       } else {
         const bool opera = choice == Source::kOpera;
         const bool zen = choice == Source::kZen;
@@ -590,7 +623,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
   bool Existing() const {
-    return Choice() == Source::kBookmarks ||
+    return bookmarks_only_ || Choice() == Source::kBookmarks ||
            (existing_.IsChecked() && existing_.IsChecked().Value());
   }
 
@@ -612,7 +645,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void UpdateAction() {
     const auto selected = Chosen();
-    const bool can_append = CanAppend(selected);
+    const bool can_append = !bookmarks_only_ && CanAppend(selected);
     existing_.Visibility(can_append ? Visibility::Visible
                                     : Visibility::Collapsed);
     if (!can_append && existing_.IsChecked() && existing_.IsChecked().Value())
@@ -979,6 +1012,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   void* context_;
   BookmarkImportCallbacks callbacks_;
   std::weak_ptr<int> owner_;
+  const bool bookmarks_only_;
   Step step_ = Step::kClosed;
   uint64_t operation_ = 0, focus_operation_ = 0;
   bool picker_pending_ = false, layout_current_ = false, applying_ = false;

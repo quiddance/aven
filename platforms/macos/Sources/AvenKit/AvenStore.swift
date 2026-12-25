@@ -2211,15 +2211,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if let shared { return try shared.completeOnboarding() }
         guard !isPrivate, canPersist, workspace.onboardingPending == true else { return }
         var updated = workspace
-        updated.onboardingPending = nil
-        updated.onboardingIntroSeen = nil
+        updated.finishOnboarding()
         try updated.save(to: stateURL)
         workspace = updated
     }
 
     public func prepareOnboardingIntro() {
         if let shared { shared.prepareOnboardingIntro(); return }
-        guard !isPrivate, canPersist, workspace.onboardingPending == true, workspace.onboardingIntroSeen != true else {
+        guard !isPrivate, canPersist, workspace.needsOnboardingIntro else {
             return
         }
         workspace.onboardingIntroSeen = true
@@ -2337,15 +2336,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             profiles.allSatisfy({ id in workspace.profiles.contains { $0.id == id } && isProfileAccessible(id) })
         else { throw WorkspaceMigrationError.unavailableWorkspace }
         var updated = workspace
-        var preferences = updated.preferences ?? BrowserPreferences()
-        preferences.contentBlocking.blockAds = options.blockAds
-        preferences.contentBlocking.blockTrackers = options.blockTrackers
-        updated.preferences = preferences
-        for index in updated.profiles.indices where profiles.contains(updated.profiles[index].id) {
-            var settings = updated.profiles[index].preferences ?? ProfilePreferences()
-            settings.searchEngine = options.searchEngine
-            updated.profiles[index].preferences = settings
-        }
+        updated.applyMigrationOptions(options, profiles: profiles)
         try updated.save(to: stateURL)
         workspace = updated
         regularWindows?.save(from: self)
