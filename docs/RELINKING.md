@@ -45,7 +45,7 @@ The source kit includes the following materials.
 
 - `source/ffmpeg.tar.gz` contains Chromium’s pinned FFmpeg source. The accompanying `ffmpeg-adts.patch` applies in the FFmpeg checkout.
 - `source/chromium-libraries.tar.gz` contains unpatched files from the locked Chromium revision. It covers libusbx, Blink common code, public interfaces, renderer and build tools, Hunspell and the vendored Symphonia crates. It omits the Blink web test suites, local test server configuration and a documentation symlink. Use `source/chromium-libraries.json` to identify the revision, files modified by Aven and the included Symphonia crate paths.
-- `aven/platforms/macos/chromium/patches/native-ui.patch` contains Aven’s Chromium changes, including edits to Blink. The license texts and attributions are in `notices/`. The archive and patch together describe the source used for the build.
+- Current source uses `aven/platforms/macos/chromium/patches/native-ui.patch` and `aven/platforms/desktop/chromium/platform_codecs.patch` for Aven’s Chromium changes, including edits to Blink. Older source kits may include both in `native-ui.patch`. Use the patches from the matching kit. The license texts and attributions are in `notices/`. The archive and patch together describe the source used for the build.
 
 The following procedure works for all of these libraries. The helper's `media` command rebuilds the entire Chromium framework target, including changes outside the media stack.
 
@@ -59,7 +59,8 @@ python3 aven/tools/relink_macos.py prepare
 # third_party/rust/chromium_crates_io/vendor/symphonia* crate.
 # For FFmpeg, edit third_party/ffmpeg directly.
 # To use the supplied archive as the starting tree, extract it over that directory
-# before editing, then reapply aven/platforms/macos/chromium/patches/ffmpeg-adts.patch
+# before editing, then reapply aven/platforms/desktop/chromium/ffmpeg-adts.patch
+# (aven/platforms/macos/chromium/patches/ffmpeg-adts.patch in earlier kits)
 # in the extracted FFmpeg tree. The preparation command already does this for the Git checkout.
 python3 aven/tools/relink_macos.py media -j 8
 python3 aven/tools/relink_macos.py copy "/Volumes/Aven/Aven.app" ./AvenMedia.app --media

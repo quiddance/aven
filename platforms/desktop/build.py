@@ -86,7 +86,7 @@ def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[st
         subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
 
 
-def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False) -> Path:
+def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False, extra_args: str = "") -> Path:
     os_name = "win" if platform == "windows" else platform
     output = Path("out") / f"aven-{os_name}-{arch}"
     args_file = chromium / output / "args.gn"
@@ -107,6 +107,24 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         raise ValueError(msg)
 
     client = PLATFORMS / platform
+    if preserve_gn_args:
+        args = args_file.read_text(encoding="utf-8")
+    else:
+        args = (client / "args.gn").read_text(encoding="utf-8")
+        args, matches = re.subn(r'^target_cpu = "[^"]+"$', f'target_cpu = "{arch}"', args, flags=re.M)
+        if matches != 1:
+            msg = f"Expected one target_cpu in {client / 'args.gn'}"
+            raise ValueError(msg)
+        if extra_args:
+            args += f"\n{extra_args}\n"
+
+    if platform == "windows":
+        sys.path.insert(0, str(PLATFORMS.parent / "tools"))
+        import platform_codecs
+
+        platform_codecs.check_windows_args(args, arch)
+        platform_codecs.stage_windows_ffmpeg(chromium / "third_party/ffmpeg", DESKTOP / "chromium/ffmpeg-adts.patch")
+
     patches = [DESKTOP / "chromium" / name for name in ("desktop.patch", "navigation.patch", "download_index.patch")]
     if platform == "linux":
         patches.append(client / "chromium/dialog_parent.patch")
@@ -199,6 +217,10 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
                 "content/browser/media/media_web_contents_observer.h",
             ),
         )
+        # Stage independently so an already prepared pre-codec checkout can advance.
+        apply_patch_series(
+            chromium, [DESKTOP / "chromium/platform_codecs.patch", client / "chromium/platform_codecs.patch"]
+        )
 
     overlay.mkdir(exist_ok=True)
     if not marker.exists():
@@ -281,11 +303,6 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     if preserve_gn_args:
         return output
 
-    args = (client / "args.gn").read_text(encoding="utf-8")
-    args, matches = re.subn(r'^target_cpu = "[^"]+"$', f'target_cpu = "{arch}"', args, flags=re.M)
-    if matches != 1:
-        msg = f"Expected one target_cpu in {client / 'args.gn'}"
-        raise ValueError(msg)
     args_file.parent.mkdir(parents=True, exist_ok=True)
     args_file.write_text(args, encoding="utf-8")
     return output
@@ -321,7 +338,9 @@ def main() -> None:
     elif not args.custos_sdk:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
-    output = stage(chromium, args.platform, args.arch, preserve_gn_args=args.preserve_gn_args)
+    output = stage(
+        chromium, args.platform, args.arch, preserve_gn_args=args.preserve_gn_args, extra_args=args.gn_args or ""
+    )
     if args.platform == "windows":
         windows_custos.stage(args.custos_sdk, args.arch, chromium / "aven_desktop", chromium / output)
     if bridge:
@@ -331,9 +350,6 @@ def main() -> None:
                 windows_custos.independent_copy(bridge, destination)
             else:
                 shutil.copy2(bridge, destination)
-    if args.gn_args:
-        with (chromium / output / "args.gn").open("a", encoding="utf-8") as build_args:
-            build_args.write(f"\n{args.gn_args}\n")
     print(chromium / output, flush=True)
     if args.stage_only:
         return

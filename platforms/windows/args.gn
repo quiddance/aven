@@ -13,3 +13,10 @@ blink_symbol_level = 0
 v8_symbol_level = 0
 use_remoteexec = false
 chrome_pgo_phase = 0
+
+# Keep MP4, ADTS and WebRTC signaling. Windows supplies H.264 and AAC.
+proprietary_codecs = true
+ffmpeg_branding = "Chromium"
+enable_ffmpeg_video_decoders = false
+media_use_openh264 = false
+rtc_use_h264 = false

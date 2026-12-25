@@ -54,6 +54,22 @@ def classify(paths):
         ),
     )
     native = touches(paths, rp.MAC.native)
+    media = touches(
+        paths,
+        (
+            "platforms/windows/args.gn",
+            "platforms/windows/chromium/platform_codecs.patch",
+            "platforms/desktop/build.py",
+            "tools/fixtures/media-probe.mjs",
+            "tools/fixtures/protected-media.html",
+            "tools/fixtures/native-audio.aac",
+            "tools/fixtures/native-media.mp4",
+            "tools/media_probe.py",
+            "tools/tests/media_probe.test.mjs",
+            "tools/tests/test_media_probe.py",
+            "tools/tests/test_platform_media.py",
+        ),
+    )
     vpn = all_jobs or touches(
         paths, ("network/vpn", "tools/vpn_smoke.py", "tools/tests/test_vpn_smoke.py", ".github/workflows/vpn.yml")
     )
@@ -94,7 +110,7 @@ def classify(paths):
         or any("Folio" in Path(path).name and path.startswith(("core/", "platforms/macos/")) for path in paths),
         vpn=vpn,
         updater=updater,
-        native=all_jobs or native,
+        native=all_jobs or native or media,
         adblock=all_jobs or touches(paths, ("chromium/adblock",)),
         tooling=all_jobs or touches(paths, ("tools", "Makefile", ".github/workflows")),
     )

@@ -91,6 +91,18 @@ class CheckPlanTests(unittest.TestCase):
             ("chromium/adblock/src/lib.rs", {"native", "mac", "adblock"}),
             ("platforms/macos/chromium/lock.json", {"native", "mac"}),
             ("tools/engine.py", {"native", "mac", "tooling", "folio"}),
+            ("tools/platform_codecs.py", {"native", "mac", "tooling"}),
+            ("platforms/windows/args.gn", {"native"}),
+            ("platforms/windows/chromium/platform_codecs.patch", {"native"}),
+            ("platforms/desktop/build.py", {"native"}),
+            ("tools/fixtures/media-probe.mjs", {"native", "tooling"}),
+            ("tools/fixtures/protected-media.html", {"native", "tooling"}),
+            ("tools/fixtures/native-audio.aac", {"native", "tooling"}),
+            ("tools/fixtures/native-media.mp4", {"native", "tooling"}),
+            ("tools/media_probe.py", {"native", "tooling"}),
+            ("tools/tests/media_probe.test.mjs", {"native", "tooling"}),
+            ("tools/tests/test_media_probe.py", {"native", "tooling"}),
+            ("tools/tests/test_platform_media.py", {"native", "tooling"}),
         ]:
             self.assertEqual({k for k, v in ci.classify([path]).items() if v}, names)
         for root in ci.rp.MAC.native:

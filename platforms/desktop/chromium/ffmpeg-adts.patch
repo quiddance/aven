@@ -1,13 +1,14 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index d4a3c8f219d6756c213c06bb03967adcdc551e9d..5c95b77c680d09e63d47fa5f96f3a2e49a828b41 100644
+index d4a3c8f219d6756c213c06bb03967adcdc551e9d..dc347af146cf488b52c69d5766d60fa56f298a88 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -252,8 +252,16 @@ target(link_target_type, "ffmpeg_internal") {
-   sources = ffmpeg_c_sources + ffmpeg_gas_sources + [
+@@ -253,6 +253,16 @@
                "$platform_config_root/config.h",
                "$platform_config_root/libavutil/avconfig.h",
              ]
-+  if (is_mac && current_cpu == "arm64" && ffmpeg_branding == "Chromium") {
++  if (ffmpeg_branding == "Chromium" &&
++      ((is_mac && current_cpu == "arm64") ||
++       (is_win && (current_cpu == "arm64" || current_cpu == "x64")))) {
 +    # Aven keeps ADTS packet framing, without the libavcodec AAC decoder.
 +    sources += [
 +      "libavformat/aacdec.c",
@@ -18,13 +19,11 @@ index d4a3c8f219d6756c213c06bb03967adcdc551e9d..5c95b77c680d09e63d47fa5f96f3a2e4
    inputs = ffmpeg_c_deps
    include_dirs = [
      platform_config_root,
-     ".",
 diff --git a/chromium/config/Chromium/mac/arm64/config_components.h b/chromium/config/Chromium/mac/arm64/config_components.h
 index 892b8df6e760395ddd03f76b49a8c48763e083c1..49faf7e097841dcb414d236541e3c90e64de4b7c 100644
 --- a/chromium/config/Chromium/mac/arm64/config_components.h
 +++ b/chromium/config/Chromium/mac/arm64/config_components.h
-@@ -1715,9 +1715,9 @@
- #define CONFIG_AVSYNCTEST_FILTER 0
+@@ -1716,7 +1716,7 @@
  #define CONFIG_AMOVIE_FILTER 0
  #define CONFIG_MOVIE_FILTER 0
  #define CONFIG_AA_DEMUXER 0
@@ -33,39 +32,81 @@ index 892b8df6e760395ddd03f76b49a8c48763e083c1..49faf7e097841dcb414d236541e3c90e
  #define CONFIG_AAX_DEMUXER 0
  #define CONFIG_AC3_DEMUXER 0
  #define CONFIG_AC4_DEMUXER 0
- #define CONFIG_ACE_DEMUXER 0
+diff --git a/chromium/config/Chromium/win/arm64/config_components.h b/chromium/config/Chromium/win/arm64/config_components.h
+index 892b8df6e760395ddd03f76b49a8c48763e083c1..49faf7e097841dcb414d236541e3c90e64de4b7c 100644
+--- a/chromium/config/Chromium/win/arm64/config_components.h
++++ b/chromium/config/Chromium/win/arm64/config_components.h
+@@ -1716,7 +1716,7 @@
+ #define CONFIG_AMOVIE_FILTER 0
+ #define CONFIG_MOVIE_FILTER 0
+ #define CONFIG_AA_DEMUXER 0
+-#define CONFIG_AAC_DEMUXER 0
++#define CONFIG_AAC_DEMUXER 1
+ #define CONFIG_AAX_DEMUXER 0
+ #define CONFIG_AC3_DEMUXER 0
+ #define CONFIG_AC4_DEMUXER 0
+diff --git a/chromium/config/Chromium/win/x64/config_components.h b/chromium/config/Chromium/win/x64/config_components.h
+index 892b8df6e760395ddd03f76b49a8c48763e083c1..49faf7e097841dcb414d236541e3c90e64de4b7c 100644
+--- a/chromium/config/Chromium/win/x64/config_components.h
++++ b/chromium/config/Chromium/win/x64/config_components.h
+@@ -1716,7 +1716,7 @@
+ #define CONFIG_AMOVIE_FILTER 0
+ #define CONFIG_MOVIE_FILTER 0
+ #define CONFIG_AA_DEMUXER 0
+-#define CONFIG_AAC_DEMUXER 0
++#define CONFIG_AAC_DEMUXER 1
+ #define CONFIG_AAX_DEMUXER 0
+ #define CONFIG_AC3_DEMUXER 0
+ #define CONFIG_AC4_DEMUXER 0
 diff --git a/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c b/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
 index 570a6441d36f99ab0b55dc3b4c320d4f6671d771..29f1f5938185eb39ecb89b8d75da5004c274f075 100644
 --- a/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
 +++ b/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
-@@ -1,5 +1,6 @@
+@@ -1,4 +1,5 @@
  static const FFInputFormat * const demuxer_list[] = {
 +    &ff_aac_demuxer,
      &ff_flac_demuxer,
      &ff_matroska_demuxer,
      &ff_mov_demuxer,
-     &ff_mp3_demuxer,
+diff --git a/chromium/config/Chromium/win/arm64/libavformat/demuxer_list.c b/chromium/config/Chromium/win/arm64/libavformat/demuxer_list.c
+index 570a6441d36f99ab0b55dc3b4c320d4f6671d771..29f1f5938185eb39ecb89b8d75da5004c274f075 100644
+--- a/chromium/config/Chromium/win/arm64/libavformat/demuxer_list.c
++++ b/chromium/config/Chromium/win/arm64/libavformat/demuxer_list.c
+@@ -1,4 +1,5 @@
+ static const FFInputFormat * const demuxer_list[] = {
++    &ff_aac_demuxer,
+     &ff_flac_demuxer,
+     &ff_matroska_demuxer,
+     &ff_mov_demuxer,
+diff --git a/chromium/config/Chromium/win/x64/libavformat/demuxer_list.c b/chromium/config/Chromium/win/x64/libavformat/demuxer_list.c
+index 570a6441d36f99ab0b55dc3b4c320d4f6671d771..29f1f5938185eb39ecb89b8d75da5004c274f075 100644
+--- a/chromium/config/Chromium/win/x64/libavformat/demuxer_list.c
++++ b/chromium/config/Chromium/win/x64/libavformat/demuxer_list.c
+@@ -1,4 +1,5 @@
+ static const FFInputFormat * const demuxer_list[] = {
++    &ff_aac_demuxer,
+     &ff_flac_demuxer,
+     &ff_matroska_demuxer,
+     &ff_mov_demuxer,
 diff --git a/libavformat/aacdec.c b/libavformat/aacdec.c
-index 7968e52c3aa945926e05ad41280808ed5c5df319..a4271c8e3f9377130490ac4fbedc226feb0f7ad7 100644
+index 7968e52c3aa945926e05ad41280808ed5c5df319..5826e887f97c898b48c0b81fa9b6bbc4d938e50c 100644
 --- a/libavformat/aacdec.c
 +++ b/libavformat/aacdec.c
-@@ -114,9 +114,10 @@ static int adts_aac_read_header(AVFormatContext *s)
-         return AVERROR(ENOMEM);
+@@ -115,7 +115,8 @@
 
      st->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
      st->codecpar->codec_id   = AV_CODEC_ID_AAC;
 -    ffstream(st)->need_parsing = AVSTREAM_PARSE_FULL_RAW;
-+    // Aven macOS, 20 December 2026. This demuxer returns one complete
-+    // access unit per packet. AudioToolbox owns the actual decode.
++    // Aven desktop, 23 December 2026. This demuxer returns one complete
++    // access unit per packet. The platform owns the actual decode.
 
      ff_id3v1_read(s);
      if ((s->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
-         !av_dict_count(s->metadata)) {
-@@ -128,8 +129,42 @@ static int adts_aac_read_header(AVFormatContext *s)
+@@ -128,6 +129,40 @@
      ret = adts_aac_resync(s);
      if (ret < 0)
          return ret;
-
++
 +    // Derive AudioSpecificConfig from the first ADTS header. Chromium's
 +    // decoder-free FFmpeg does not have an AAC parser to supply metadata.
 +    {
@@ -99,13 +140,10 @@ index 7968e52c3aa945926e05ad41280808ed5c5df319..a4271c8e3f9377130490ac4fbedc226f
 +        par->extradata[0] = (object_type << 3) | (index >> 1);
 +        par->extradata[1] = ((index & 1) << 7) | (channels << 3);
 +    }
-+
+
      // LCM of all possible ADTS sample rates
      avpriv_set_pts_info(st, 64, 1, 28224000);
-
-     return 0;
-@@ -200,9 +235,13 @@ retry:
-     if (fsize < ADTS_HEADER_SIZE)
+@@ -201,6 +236,10 @@
          return AVERROR_INVALIDDATA;
 
      ret = av_append_packet(s->pb, pkt, fsize - pkt->size);
@@ -117,5 +155,3 @@ index 7968e52c3aa945926e05ad41280808ed5c5df319..a4271c8e3f9377130490ac4fbedc226f
 +    pkt->duration = av_rescale(1024, 28224000, s->streams[0]->codecpar->sample_rate);
      return ret;
  }
-
- const FFInputFormat ff_aac_demuxer = {

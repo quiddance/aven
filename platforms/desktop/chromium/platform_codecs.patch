@@ -1,0 +1,398 @@
+diff --git a/content/renderer/media/audio_decoder.cc b/content/renderer/media/audio_decoder.cc
+--- a/content/renderer/media/audio_decoder.cc
++++ b/content/renderer/media/audio_decoder.cc
+@@ -23,6 +23,24 @@
+ #include "media/media_buildflags.h"
+ #include "third_party/blink/public/platform/web_audio_bus.h"
+
++#if (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)) && BUILDFLAG(ENABLE_FFMPEG)
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/weak_ptr.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/sequence_bound.h"
++#include "media/base/audio_buffer.h"
++#include "media/base/media_util.h"
++#include "media/mojo/clients/mojo_audio_decoder.h"
++#include "media/mojo/mojom/interface_factory.mojom.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
++#include "third_party/blink/public/platform/platform.h"
++#endif
++
+ using media::AudioBus;
+ using media::AudioFileReader;
+ using media::InMemoryUrlProtocol;
+@@ -31,6 +49,138 @@
+
+ namespace content {
+
++#if (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)) && BUILDFLAG(ENABLE_FFMPEG)
++namespace {
++
++// AudioFileReader has a synchronous interface on the Web Audio decode worker.
++// Keep platform AAC in the same sandboxed service that handles media elements.
++// Each operation owns its reply so a timeout cannot leave a callback pointing
++// into the reader, its input span or the worker stack.
++struct AudioReply : base::RefCountedThreadSafe<AudioReply> {
++  base::WaitableEvent ready;
++  media::DecoderStatus status = media::DecoderStatus::Codes::kFailed;
++  std::vector<scoped_refptr<media::AudioBuffer>> buffers;
++
++  void Complete(media::DecoderStatus result) {
++    status = std::move(result);
++    ready.Signal();
++  }
++
++ private:
++  friend class base::RefCountedThreadSafe<AudioReply>;
++  ~AudioReply() = default;
++};
++
++class PlatformAacSession {
++ public:
++  void Start(scoped_refptr<blink::ThreadSafeBrowserInterfaceBrokerProxy> broker,
++             media::AudioDecoderConfig config,
++             scoped_refptr<AudioReply> reply) {
++    broker->GetInterface(factory_.BindNewPipeAndPassReceiver());
++    mojo::PendingRemote<media::mojom::AudioDecoder> remote;
++    factory_->CreateAudioDecoder(remote.InitWithNewPipeAndPassReceiver());
++    decoder_ = std::make_unique<media::MojoAudioDecoder>(
++        base::SequencedTaskRunner::GetCurrentDefault(), &log_,
++        std::move(remote));
++    decoder_->Initialize(
++        config, nullptr, base::BindOnce(&AudioReply::Complete, reply),
++        base::BindRepeating(&PlatformAacSession::OnBuffer,
++                            weak_.GetWeakPtr()),
++        base::DoNothing());
++  }
++
++  void Submit(scoped_refptr<media::DecoderBuffer> packet,
++              scoped_refptr<AudioReply> reply) {
++    pending_ = reply;
++    decoder_->Decode(std::move(packet),
++                     base::BindOnce(&PlatformAacSession::Finish,
++                                    weak_.GetWeakPtr()));
++  }
++
++ private:
++  void Finish(media::DecoderStatus result) {
++    auto reply = std::move(pending_);
++    reply->Complete(std::move(result));
++  }
++
++  void OnBuffer(scoped_refptr<media::AudioBuffer> buffer) {
++    if (pending_) {
++      pending_->buffers.push_back(std::move(buffer));
++    }
++  }
++
++  media::NullMediaLog log_;
++  mojo::Remote<media::mojom::InterfaceFactory> factory_;
++  scoped_refptr<AudioReply> pending_;
++  std::unique_ptr<media::MojoAudioDecoder> decoder_;
++  base::WeakPtrFactory<PlatformAacSession> weak_{this};
++};
++
++class WebAudioAacDecoder final : public media::AudioDecoder {
++ public:
++  media::AudioDecoderType GetDecoderType() const override {
++    return media::AudioDecoderType::kMojo;
++  }
++
++  void Initialize(const media::AudioDecoderConfig& config,
++                  media::CdmContext*,
++                  InitCB done,
++                  const OutputCB& output,
++                  const media::WaitingCB&) override {
++    auto* platform = blink::Platform::Current();
++    if (!platform || base::SingleThreadTaskRunner::HasCurrentDefault() ||
++        !platform->GetBrowserInterfaceBroker() || config.is_encrypted() ||
++        config.codec() != media::AudioCodec::kAAC) {
++      std::move(done).Run(media::DecoderStatus::Codes::kUnsupportedCodec);
++      return;
++    }
++    output_ = output;
++    session_.emplace(base::ThreadPool::CreateSequencedTaskRunner(
++        {base::TaskPriority::USER_VISIBLE}));
++    auto reply = base::MakeRefCounted<AudioReply>();
++    session_.AsyncCall(&PlatformAacSession::Start)
++        .WithArgs(base::WrapRefCounted(platform->GetBrowserInterfaceBroker()),
++                  config, reply);
++    Complete(std::move(reply), std::move(done));
++  }
++
++  void Decode(scoped_refptr<media::DecoderBuffer> packet,
++              DecodeCB done) override {
++    if (session_.is_null()) {
++      std::move(done).Run(media::DecoderStatus::Codes::kFailed);
++      return;
++    }
++    auto reply = base::MakeRefCounted<AudioReply>();
++    session_.AsyncCall(&PlatformAacSession::Submit)
++        .WithArgs(std::move(packet), reply);
++    Complete(std::move(reply), std::move(done));
++  }
++
++  void Reset(base::OnceClosure done) override {
++    session_.Reset();
++    std::move(done).Run();
++  }
++
++ private:
++  void Complete(scoped_refptr<AudioReply> reply, DecodeCB done) {
++    if (!reply->ready.TimedWait(base::Seconds(5))) {
++      session_.Reset();
++      std::move(done).Run(media::DecoderStatus::Codes::kFailed);
++      return;
++    }
++    for (auto& buffer : reply->buffers) {
++      output_.Run(std::move(buffer));
++    }
++    std::move(done).Run(std::move(reply->status));
++  }
++
++  OutputCB output_;
++  base::SequenceBound<PlatformAacSession> session_;
++};
++
++}  // namespace
++#endif
++
+ // Decode in-memory audio file data.
+ std::unique_ptr<blink::WebAudioBus> DecodeAudioFileData(
+     base::span<const char> data) {
+@@ -39,7 +189,11 @@
+
+   InMemoryUrlProtocol url_protocol(base::as_byte_span(data), false);
+   auto reader = std::make_unique<AudioFileReader>(&url_protocol);
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  bool open_success = reader->Open(std::make_unique<WebAudioAacDecoder>());
++#else
+   bool open_success = reader->Open();
++#endif
+   base::UmaHistogramBoolean("Media.ContentAudioDecoder.CreateReaderSuccess",
+                             open_success);
+   if (!open_success) {
+diff --git a/media/BUILD.gn b/media/BUILD.gn
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -89,9 +89,21 @@
+   }
+ }
+
++if (is_win) {
++  assert(is_clang && proprietary_codecs && media_use_ffmpeg &&
++             ffmpeg_branding == "Chromium" && !enable_ffmpeg_video_decoders &&
++             !media_use_openh264 && !media_use_rust_openh264 &&
++             platform_has_optional_hevc_decode_support,
++         "Aven requires platform codecs and GPU profile discovery on Windows")
++}
++
+ if (proprietary_codecs && media_use_ffmpeg) {
+   assert(
+-      ffmpeg_branding != "Chromium",
++      ffmpeg_branding != "Chromium" ||
++          ((is_mac || is_win) && !enable_ffmpeg_video_decoders &&
++               !media_use_openh264 &&
++               filter_include(mojo_media_services, [ "audio_decoder" ]) != [] &&
++               filter_include(mojo_media_services, [ "video_decoder" ]) != []),
+       "proprietary codecs and ffmpeg_branding set to Chromium are incompatible")
+ }
+
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -446,6 +446,12 @@
+   int codec_delay = codec_context->delay;
+   if (codec == AudioCodec::kAAC) {
+     codec_delay = 0;
++#if BUILDFLAG(IS_MAC)
++    // FFmpeg only demuxes AAC. Use the platform decoder's output format.
++    sample_format = kSampleFormatPlanarF32;
++#elif BUILDFLAG(IS_WIN)
++    sample_format = kSampleFormatF32;
++#endif
+   }
+
+   config->Initialize(codec, sample_format,
+@@ -480,6 +486,11 @@
+   }
+ #endif
+
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (codec == AudioCodec::kAAC) {
++    return true;
++  }
++#endif
+   // Verify that AudioConfig.bytes_per_channel was calculated correctly for
+   // codecs that have |sample_fmt| set by FFmpeg.
+   DCHECK_EQ(av_get_bytes_per_sample(codec_context->sample_fmt),
+@@ -1110,7 +1121,8 @@
+ }
+
+ const char* GetAllowedAudioDecoders() {
+-#if BUILDFLAG(USE_PROPRIETARY_CODECS)
++#if BUILDFLAG(USE_PROPRIETARY_CODECS) && !BUILDFLAG(IS_MAC) && \
++    !BUILDFLAG(IS_WIN)
+ #define EXTRA_CODECS ",aac"
+ #else
+ #define EXTRA_CODECS
+diff --git a/media/filters/audio_file_reader.cc b/media/filters/audio_file_reader.cc
+--- a/media/filters/audio_file_reader.cc
++++ b/media/filters/audio_file_reader.cc
+@@ -52,11 +52,11 @@
+   Close();
+ }
+
+-bool AudioFileReader::Open() {
+-  return OpenDemuxer() && OpenDecoder();
+-}
+-
+-bool AudioFileReader::OpenDecoder() {
++bool AudioFileReader::Open(std::unique_ptr<AudioDecoder> aac_decoder) {
++  return OpenDemuxer() && OpenDecoder(std::move(aac_decoder));
++}
++
++bool AudioFileReader::OpenDecoder(std::unique_ptr<AudioDecoder> aac_decoder) {
+   AudioDecoderConfig config;
+   if (!AVCodecContextToAudioDecoderConfig(
+           codec_context_.get(), EncryptionScheme::kUnencrypted, &config)) {
+@@ -88,6 +88,10 @@
+       base::FeatureList::IsEnabled(kDirectOpusAudioDecoding)) {
+     decoder_ = std::make_unique<OpusAudioDecoder>(
+         nullptr, OpusAudioDecoder::ExecutionMode::kSynchronous);
++  }
++
++  if (config.codec() == AudioCodec::kAAC && aac_decoder) {
++    decoder_ = std::move(aac_decoder);
+   }
+
+   // By default, use the FFmpegAudioDecoder.
+diff --git a/media/filters/audio_file_reader.h b/media/filters/audio_file_reader.h
+--- a/media/filters/audio_file_reader.h
++++ b/media/filters/audio_file_reader.h
+@@ -46,7 +46,8 @@
+   // Open() reads the audio data format so that the sample_rate(),
+   // channels(), GetDuration(), and GetNumberOfFrames() methods can be called.
+   // It returns `true` on success.
+-  bool Open();
++  // The optional decoder delivers AAC output and completion inline.
++  bool Open(std::unique_ptr<AudioDecoder> aac_decoder = nullptr);
+   void Close();
+
+   // After a call to Open(), attempts to decode up to `packets_to_read` amount
+@@ -95,7 +96,7 @@
+
+  private:
+   bool OpenDemuxer();
+-  bool OpenDecoder();
++  bool OpenDecoder(std::unique_ptr<AudioDecoder> aac_decoder);
+   bool ReadPacket(AVPacket* output_packet);
+   bool DecodePacket(const ScopedAVPacket& packet);
+   void FinalizeDecodedBuffer(scoped_refptr<AudioBuffer> buffer,
+diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+--- a/media/filters/ffmpeg_audio_decoder.cc
++++ b/media/filters/ffmpeg_audio_decoder.cc
+@@ -155,7 +155,9 @@
+   }
+
+   // TODO(dalecurtis): Remove this if ffmpeg ever gets xHE-AAC support.
+-  if (config.profile() == AudioCodecProfile::kXHE_AAC) {
++  if (config.profile() == AudioCodecProfile::kXHE_AAC ||
++      ((BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)) &&
++       config.codec() == AudioCodec::kAAC)) {
+     std::move(bound_init_cb)
+         .Run(DecoderStatus(DecoderStatus::Codes::kUnsupportedProfile)
+                  .WithData("decoder", "FFmpegAudioDecoder")
+diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+--- a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+
+ #include "base/metrics/histogram_functions.h"
++#include "base/task/task_traits.h"
+ #include "build/build_config.h"
+ #include "media/base/audio_bus.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
+@@ -431,6 +432,10 @@
+     // with the caller to process the decoding appropriately when finished.
+     worker_pool::PostTask(
+         FROM_HERE,
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++        {base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN,
++         base::WithBaseSyncPrimitives()},
++#endif
+         CrossThreadBindOnce(
+             &DecodeOnBackgroundThread, std::move(audio_data_contents),
+             sampleRate(), MakeCrossThreadHandle(success_callback),
+diff --git a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc b/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
+--- a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
++++ b/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
+@@ -116,7 +116,9 @@
+ }
+
+ bool HasSoftwareFallback(media::VideoCodec video_codec) {
+-  if (video_codec == media::VideoCodec::kHEVC) {
++  if (video_codec == media::VideoCodec::kHEVC ||
++      ((BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)) &&
++       video_codec == media::VideoCodec::kH264)) {
+     return false;
+   }
+ // Software fallback for the H.264 codec is disabled on Android ARM 32‑bit
+diff --git a/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc b/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
+--- a/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
++++ b/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
+@@ -126,7 +126,9 @@
+
+ bool PLATFORM_EXPORT
+ IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder() {
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++#if BUILDFLAG(IS_MAC)
++  return true;
++#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+     BUILDFLAG(IS_ANDROID)
+   return base::FeatureList::IsEnabled(kPlatformH264CbpEncoding);
+ #else
+@@ -135,7 +137,10 @@
+ }
+
+ bool PLATFORM_EXPORT UseH264AcceleratedEncoderForWebRTC() {
+-#if !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  // The factory still requires an advertised platform encoder profile.
++  return true;
++#elif !BUILDFLAG(IS_ANDROID)
+   // On non-Android, H264 HW encoder cannot be used unless SW encoder is also
+   // available because of assumptions that SW fallback is always possible. This
+   // check should be removed when SW implementation is always available.
+diff --git a/media/base/decoder_buffer.h b/media/base/decoder_buffer.h
+--- a/media/base/decoder_buffer.h
++++ b/media/base/decoder_buffer.h
+@@ -32,6 +32,22 @@
+
+ namespace media {
+
++// AudioToolbox and Media Foundation take raw AAC. Transport streams and MSE
++// can retain the ADTS header. Never strip an MP4 packet on a sync word alone.
++constexpr std::optional<size_t> AacAccessUnitOffset(
++    base::span<const uint8_t> bytes) {
++  if (bytes.size() < 7 || bytes[0] != 0xff || (bytes[1] & 0xf6) != 0xf0 ||
++      static_cast<size_t>(((bytes[3] & 3) << 11) | (bytes[4] << 3) |
++                          (bytes[5] >> 5)) != bytes.size()) {
++    return 0;
++  }
++  const size_t header_size = (bytes[1] & 1) ? 7 : 9;
++  if (bytes.size() <= header_size || (bytes[6] & 3)) {
++    return std::nullopt;
++  }
++  return header_size;
++}
++
+ // A specialized buffer for interfacing with audio / video decoders.
+ //
+ // Also includes decoder specific functionality for decryption.

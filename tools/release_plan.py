@@ -49,7 +49,10 @@ MAC = Target(
         "platforms/desktop/chromium/sidebar_playback.h",
         "platforms/desktop/chromium/web_file_input.h",
         "platforms/desktop/chromium/web_prompt_text.h",
+        "platforms/desktop/chromium/ffmpeg-adts.patch",
+        "platforms/desktop/chromium/platform_codecs.patch",
         "tools/engine.py",
+        "tools/platform_codecs.py",
     ),
 )
 

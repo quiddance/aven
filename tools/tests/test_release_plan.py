@@ -162,6 +162,22 @@ class ReleaseHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             rp.freeze(base, self.commit(), "macos/v1.0.0")
 
+    def test_shared_codec_patches_are_native_inputs(self):
+        self.put("changes/media.md", "macos chromium\nUpdate playback.")
+        before, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+        self.assertFalse(before["native_changed"])
+        for name in (
+            "platforms/desktop/chromium/ffmpeg-adts.patch",
+            "platforms/desktop/chromium/platform_codecs.patch",
+            "tools/platform_codecs.py",
+        ):
+            with self.subTest(name=name):
+                self.put(name, "changed")
+                after, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+                self.assertTrue(after["native_changed"])
+                self.assertNotEqual(before["native_inputs_sha256"], after["native_inputs_sha256"])
+                before = after
+
     def test_branch_fallback_and_preserving_edits(self):
         remote = Path(self._temp_dir()) / "remote.git"
         rp.git("init", "-q", "--bare", str(remote))
