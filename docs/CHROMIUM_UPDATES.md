@@ -24,6 +24,19 @@ Run `security find-identity -v -p codesigning` and select your Apple Development
 
 The private key stays in Keychain. The build stages a copy of the runtime and signs nested code and external component libraries before signing the app. It checks the signature and designated requirement. Switching signing identities can require approving Keychain access again. Use separate development data for tests. [Apple code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)
 
+### Provisioning Apple browser passkeys
+
+The organization's Account Holder uses the [macOS Browsers Passkeys form](https://developer.apple.com/contact/request/macos-browsers-passkeys/) to request Apple's [browser public key credential entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential). After approval, enable the [managed capability](https://developer.apple.com/help/account/reference/provisioning-with-managed-capabilities/) for the explicit Mac App ID `dev.aven.browser` and regenerate the appropriate profile with the signing certificate and Aven Keychain access. For local builds point the existing configuration at that profile.
+
+```json
+{
+  "identity": "REPLACE_WITH_YOUR_CERTIFICATE_FINGERPRINT",
+  "provisioning_profile": "/absolute/path/to/Aven.provisionprofile"
+}
+```
+
+[The signing tool](../tools/engine.py) requests `com.apple.developer.web-browser.public-key-credential` only for a validated profile granting boolean true and an Aven browser with HTTP and HTTPS handlers. A wildcard app identifier cannot enable it. Profiles without the grant keep existing Keychain access. After approval, replace the configured profile with the regenerated one and sign a new build. The browser checks its own signed entitlement when it first checks for Apple passkey support. Only Boolean true enables it, without a separate flag or preference. A profile change alone cannot alter an already signed binary. The signer adds this capability only to the main app and checks the resulting signature for missing or stale grants. Inspect the final signed candidate with `codesign -d --entitlements - --xml /path/to/Aven.app` and check that helpers do not acquire the grant. Repeat for each distribution signing path before [device qualification](MACOS_PROMPT_AUDIT.md#apple-platform-passkeys). Keep profiles and signing configuration local.
+
 ## Sync and verify
 
 From the repo root on Apple Silicon macOS with Xcode, Python 3.11 or later, Git, and Rust/Cargo:

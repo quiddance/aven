@@ -5428,3 +5428,315 @@ diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
      },
      {
        route: routes.SITE_SETTINGS_AUTOMATIC_FULLSCREEN,
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -106,6 +106,7 @@
+ #endif
+
+ #if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
+ #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
+ #include "device/fido/mac/credential_metadata.h"
+ #include "ui/views/widget/widget.h"
+@@ -1388,6 +1389,31 @@
+     device::FidoDiscoveryFactory* discovery_factory) {
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(GetRenderFrameHost());
++  if (AvenOwnsWebContents(web_contents)) {
++    // Aven's native page has no Views widget. Never attach a platform
++    // request owner unless the running browser has Apple's grant.
++    if (!device::fido::icloud_keychain::IsSupported()) {
++      return;
++    }
++    const auto window = AvenWebAuthnWindow(web_contents);
++    if (window) {
++      auto cancel = base::BindOnce(
++          [](base::WeakPtr<ChromeAuthenticatorRequestDelegate> delegate,
++             int generation) {
++            // Owner loss ends this request, including passive UI. A normal
++            // user cancellation still follows Chromium's conditional retry.
++            if (delegate && delegate->dialog_model_->generation == generation &&
++                delegate->cancel_callback_) {
++              delegate->OnCancelRequest();
++            }
++          },
++          AsWeakPtr(), dialog_model_->generation);
++      discovery_factory->set_nswindow(
++          window, AvenWatchPlatformPasskey(GetRenderFrameHost(), window,
++                                           std::move(cancel)));
++    }
++    return;
++  }
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+   if (browser && browser->GetType() == BrowserWindowInterface::TYPE_APP) {
+diff --git a/device/fido/fido_discovery_factory.h b/device/fido/fido_discovery_factory.h
+--- a/device/fido/fido_discovery_factory.h
++++ b/device/fido/fido_discovery_factory.h
+@@ -28,6 +28,7 @@
+
+ #if BUILDFLAG(IS_MAC)
+ #include "base/apple/owned_objc.h"
++#include "device/fido/mac/icloud_keychain.h"
+ #include "device/fido/mac/authenticator_config.h"
+ #endif  // BUILDFLAG(IS_MAC)
+
+@@ -109,7 +110,11 @@
+     mac_touch_id_config_ = std::move(mac_touch_id_config);
+   }
+   // Sets the window on top of which macOS will show any iCloud Keychain UI.
+-  void set_nswindow(base::apple::WeakNSWindow window) { nswindow_ = window; }
++  void set_nswindow(base::apple::WeakNSWindow window,
++                    fido::icloud_keychain::RequestGuard request_guard = {}) {
++    nswindow_ = window;
++    request_guard_ = std::move(request_guard);
++  }
+   // Sets a flag to allow for discovery of the authenticator despite having no
+   // NSWindow. For testing use only.
+   void set_allow_no_nswindow_for_testing(bool value) {
+@@ -161,6 +166,7 @@
+ #if BUILDFLAG(IS_MAC)
+   std::optional<fido::mac::AuthenticatorConfig> mac_touch_id_config_;
+   base::apple::WeakNSWindow nswindow_;
++  fido::icloud_keychain::RequestGuard request_guard_;
+   bool allow_no_nswindow_for_testing_ = false;
+ #endif  // BUILDFLAG(IS_MAC)
+   NetworkContextFactory network_context_factory_;
+diff --git a/device/fido/fido_discovery_factory.cc b/device/fido/fido_discovery_factory.cc
+--- a/device/fido/fido_discovery_factory.cc
++++ b/device/fido/fido_discovery_factory.cc
+@@ -210,7 +210,8 @@
+   }
+   if (fido::icloud_keychain::IsSupported() &&
+       (nswindow_ || allow_no_nswindow_for_testing_)) {
+-    ret.emplace_back(fido::icloud_keychain::NewDiscovery(nswindow_));
++    ret.emplace_back(fido::icloud_keychain::NewDiscovery(
++        nswindow_, request_guard_));
+   }
+   return ret;
+ }
+diff --git a/device/fido/mac/icloud_keychain.h b/device/fido/mac/icloud_keychain.h
+--- a/device/fido/mac/icloud_keychain.h
++++ b/device/fido/mac/icloud_keychain.h
+@@ -14,6 +14,7 @@
+ #include "base/apple/owned_objc.h"
+ #include "base/component_export.h"
+ #include "base/containers/flat_set.h"
++#include "base/functional/callback.h"
+ #include "build/build_config.h"
+
+ static_assert(BUILDFLAG(IS_MAC));
+@@ -32,12 +33,18 @@
+ // the lifetime of the process.
+ COMPONENT_EXPORT(DEVICE_FIDO) bool IsSupported();
+
++// An embedder may scope Apple UI to the initiating document. A rejected
++// presentation or result asks the embedder to end its own stale request.
++enum class RequestPhase { kPresent, kComplete, kCancel };
++using RequestGuard = base::RepeatingCallback<bool(RequestPhase)>;
++
+ // NewDiscovery returns a discovery that will immediately find an iCloud
+ // Keychain authenticator. It is only valid to call this if `IsSupported`
+ // returned true.
+ COMPONENT_EXPORT(DEVICE_FIDO)
+ std::unique_ptr<FidoDiscoveryBase> NewDiscovery(
+-    base::apple::WeakNSWindow ns_window);
++    base::apple::WeakNSWindow ns_window,
++    RequestGuard request_guard = {});
+
+ // Returns true if the user has granted passkey enumeration permission, false if
+ // they have denied it, and `nullopt` if the user hasn't made a choice.
+diff --git a/device/fido/mac/icloud_keychain.mm b/device/fido/mac/icloud_keychain.mm
+--- a/device/fido/mac/icloud_keychain.mm
++++ b/device/fido/mac/icloud_keychain.mm
+@@ -310,7 +310,8 @@
+
+ class API_AVAILABLE(macos(13.3)) Authenticator : public FidoAuthenticator {
+  public:
+-  explicit Authenticator(NSWindow* window) : window_(window) {}
++  Authenticator(NSWindow* window, RequestGuard request_guard)
++      : window_(window), request_guard_(std::move(request_guard)) {}
+   Authenticator(const Authenticator&) = delete;
+   Authenticator& operator=(const Authenticator&) = delete;
+
+@@ -323,7 +324,11 @@
+   void MakeCredential(CtapMakeCredentialRequest request,
+                       MakeCredentialOptions options,
+                       MakeCredentialCallback callback) override {
+-    scoped_refptr<SystemInterface> sys_interface = GetSystemInterface();
++    if (cancelled_ ||
++        (request_guard_ && !request_guard_.Run(RequestPhase::kPresent))) {
++      return;
++    }
++    scoped_refptr<SystemInterface> sys_interface = sys_interface_;
+     if (!SupportsLargeBlob()) {
+       options.large_blob_support = LargeBlobSupport::kNotRequested;
+     }
+@@ -363,7 +368,11 @@
+       MakeCredentialOptions options,
+       base::OnceCallback<void(ASAuthorization* authorization, NSError* error)>
+           continuation) {
+-    scoped_refptr<SystemInterface> sys_interface = GetSystemInterface();
++    if (cancelled_ ||
++        (request_guard_ && !request_guard_.Run(RequestPhase::kPresent))) {
++      return;
++    }
++    scoped_refptr<SystemInterface> sys_interface = sys_interface_;
+     if (sys_interface->GetAuthState() != SystemInterface::kAuthAuthorized) {
+       base::UmaHistogramEnumeration(
+           kMetricName, PasskeyPermissionMetric::kDeniedDuringCreate);
+@@ -379,7 +388,11 @@
+   void GetAssertion(CtapGetAssertionRequest request,
+                     CtapGetAssertionOptions options,
+                     GetAssertionCallback callback) override {
+-    scoped_refptr<SystemInterface> sys_interface = GetSystemInterface();
++    if (cancelled_ ||
++        (request_guard_ && !request_guard_.Run(RequestPhase::kPresent))) {
++      return;
++    }
++    scoped_refptr<SystemInterface> sys_interface = sys_interface_;
+
+     // Authentication is not required for this operation, but it's a moment
+     // when we can reasonably ask for it. If the user authorizes Chromium then
+@@ -413,7 +426,11 @@
+   void GetAssertionAfterPermissionRequest(CtapGetAssertionRequest request,
+                                           CtapGetAssertionOptions options,
+                                           GetAssertionCallback callback) {
+-    scoped_refptr<SystemInterface> sys_interface = GetSystemInterface();
++    if (cancelled_ ||
++        (request_guard_ && !request_guard_.Run(RequestPhase::kPresent))) {
++      return;
++    }
++    scoped_refptr<SystemInterface> sys_interface = sys_interface_;
+     if (sys_interface->GetAuthState() != SystemInterface::kAuthAuthorized) {
+       base::UmaHistogramEnumeration("WebAuthentication.MacOS.PasskeyPermission",
+                                     PasskeyPermissionMetric::kDeniedDuringGet);
+@@ -436,7 +453,7 @@
+       const CtapGetAssertionRequest& request,
+       const CtapGetAssertionOptions& options,
+       GetPlatformCredentialInfoForRequestCallback callback) override {
+-    scoped_refptr<SystemInterface> sys_interface = GetSystemInterface();
++    scoped_refptr<SystemInterface> sys_interface = sys_interface_;
+     switch (sys_interface->GetAuthState()) {
+       case SystemInterface::kAuthNotAuthorized:
+       case SystemInterface::kAuthDenied:
+@@ -507,7 +524,10 @@
+
+   void Cancel() override {
+     cancelled_ = true;
+-    GetSystemInterface()->Cancel();
++    if (request_guard_) {
++      request_guard_.Run(RequestPhase::kCancel);
++    }
++    sys_interface_->Cancel();
+     // If a request was outstanding, `OnMakeCredentialComplete` or
+     // `OnGetAssertionComplete` will be called with a generic error.
+   }
+@@ -543,6 +563,10 @@
+       cancelled_ = false;
+       std::move(callback).Run(
+           MakeCredentialStatus::kAuthenticatorResponseInvalid, {});
++      return;
++    }
++
++    if (request_guard_ && !request_guard_.Run(RequestPhase::kComplete)) {
+       return;
+     }
+
+@@ -666,6 +690,10 @@
+       return;
+     }
+
++    if (request_guard_ && !request_guard_.Run(RequestPhase::kComplete)) {
++      return;
++    }
++
+     if (error) {
+       const std::string_view description =
+           error.localizedDescription.UTF8String;
+@@ -766,14 +794,19 @@
+   }
+
+   NSWindow* __strong window_;
++  const RequestGuard request_guard_;
++  // An idle discovery can be cancelled while another tab is authenticating.
++  const scoped_refptr<SystemInterface> sys_interface_ = GetSystemInterface();
+   bool cancelled_ = false;
+   base::WeakPtrFactory<Authenticator> weak_factory_{this};
+ };
+
+ class API_AVAILABLE(macos(13.3)) Discovery : public FidoDiscoveryBase {
+  public:
+-  explicit Discovery(NSWindow* window)
+-      : FidoDiscoveryBase(FidoTransportProtocol::kInternal), window_(window) {}
++  Discovery(NSWindow* window, RequestGuard request_guard)
++      : FidoDiscoveryBase(FidoTransportProtocol::kInternal),
++        window_(window),
++        request_guard_(std::move(request_guard)) {}
+
+   // FidoDiscoveryBase:
+   void Start() override {
+@@ -788,12 +821,14 @@
+
+  private:
+   void AddAuthenticator() {
+-    authenticator_ = std::make_unique<Authenticator>(window_);
++    authenticator_ =
++        std::make_unique<Authenticator>(window_, std::move(request_guard_));
+     observer()->DiscoveryStarted(this, /*success=*/true,
+                                  {authenticator_.get()});
+   }
+
+   NSWindow* __strong window_;
++  RequestGuard request_guard_;
+   std::unique_ptr<Authenticator> authenticator_;
+   base::WeakPtrFactory<Discovery> weak_factory_{this};
+ };
+@@ -813,9 +848,10 @@
+ }
+
+ std::unique_ptr<FidoDiscoveryBase> NewDiscovery(
+-    base::apple::WeakNSWindow ns_window) {
++    base::apple::WeakNSWindow ns_window,
++    RequestGuard request_guard) {
+   if (@available(macOS 13.5, *)) {
+-    return std::make_unique<Discovery>(ns_window.Get());
++    return std::make_unique<Discovery>(ns_window.Get(), std::move(request_guard));
+   }
+
+   NOTREACHED();
+@@ -837,7 +873,7 @@
+
+ API_AVAILABLE(macos(26.2))
+ bool IsConfiguredForPasskeys() {
+-  return GetSystemInterface()->IsConfiguredForPasskeys();
++  return IsSupported() && GetSystemInterface()->IsConfiguredForPasskeys();
+ }
+
+ ScopedApplePasswordsProviderNamesForTesting::
+diff --git a/device/fido/mac/icloud_keychain_sys.mm b/device/fido/mac/icloud_keychain_sys.mm
+--- a/device/fido/mac/icloud_keychain_sys.mm
++++ b/device/fido/mac/icloud_keychain_sys.mm
+@@ -236,7 +236,8 @@
+           task.get(),
+           CFSTR("com.apple.developer.web-browser.public-key-credential"),
+           nullptr));
+-  return !!entitlement_value_cftype;
++  // A present but disabled or malformed entitlement grants nothing.
++  return entitlement_value_cftype.get() == kCFBooleanTrue;
+ }
+
+ API_AVAILABLE(macos(13.3))
+@@ -480,9 +481,8 @@
+
+ API_AVAILABLE(macos(13.3))
+ scoped_refptr<SystemInterface> GetNativeSystemInterface() {
+-  static base::NoDestructor<scoped_refptr<SystemInterface>>
+-      native_sys_interface(base::MakeRefCounted<NativeSystemInterface>());
+-  return *native_sys_interface;
++  // Each authenticator owns its controller pair, including cancellation.
++  return base::MakeRefCounted<NativeSystemInterface>();
+ }
+
+ API_AVAILABLE(macos(13.3))

@@ -780,8 +780,11 @@ def verify_signatures(app, identity):
     )
 
 
+BROWSER_PASSKEYS = "com.apple.developer.web-browser.public-key-credential"
+
+
 def security_entitlements(app, identity):
-    """Validate the configured Mac profile before enabling authenticated Keychain custody."""
+    """Allow only Aven's Keychain group and explicitly provisioned browser capabilities."""
     configuration = LOCAL / "signing.json"
     profile = json.loads(configuration.read_text()).get("provisioning_profile") if configuration.exists() else None
     if not profile:
@@ -812,18 +815,36 @@ def security_entitlements(app, identity):
         not in {hashlib.sha1(cert).hexdigest().upper() for cert in decoded.get("DeveloperCertificates", [])}
     ):
         raise ValueError("Mac profile must authorize this app, signing certificate and Keychain group")
+    entitlements = {
+        "com.apple.application-identifier": identifier,
+        "com.apple.developer.team-identifier": team,
+        "keychain-access-groups": [identifier],
+    }
+    # Only an explicit Boolean grant belongs in the signed browser.
+    if allowed.get(BROWSER_PASSKEYS) is True:
+        schemes = {
+            scheme for handler in info.get("CFBundleURLTypes", []) for scheme in handler.get("CFBundleURLSchemes", [])
+        }
+        if (
+            info["CFBundleIdentifier"] != "dev.aven.browser"
+            or allowed["com.apple.application-identifier"] != identifier
+            or not {"http", "https"}.issubset(schemes)
+        ):
+            raise ValueError("Browser passkeys require an explicit Aven Mac profile and HTTP and HTTPS handlers")
+        entitlements[BROWSER_PASSKEYS] = True
     stage_file(profile, app / "Contents/embedded.provisionprofile")
     destination = LOCAL / "security-signing.entitlements"
-    destination.write_bytes(
-        plistlib.dumps(
-            {
-                "com.apple.application-identifier": identifier,
-                "com.apple.developer.team-identifier": team,
-                "keychain-access-groups": [identifier],
-            }
-        )
-    )
+    destination.write_bytes(plistlib.dumps(entitlements))
     return destination
+
+
+def verify_browser_passkeys(app, entitlements):
+    """A reused runtime must neither retain an old grant nor lose a configured one."""
+    expected = entitlements is not None and plistlib.loads(entitlements.read_bytes()).get(BROWSER_PASSKEYS) is True
+    data = subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", str(app)])
+    signed = plistlib.loads(data) if data else {}
+    if (expected and signed.get(BROWSER_PASSKEYS) is not True) or (not expected and BROWSER_PASSKEYS in signed):
+        raise ValueError("Signed browser passkey capability differs from the configured Mac profile")
 
 
 def sign_code(targets, identity):
@@ -836,7 +857,7 @@ def sign_code(targets, identity):
             "--sign",
             identity,
             "--timestamp=none",
-            "--preserve-metadata=entitlements,flags",
+            "--preserve-metadata=flags" if entitlements else "--preserve-metadata=entitlements,flags",
             "--generate-entitlement-der",
             *(["--entitlements", entitlements] if entitlements else []),
             *(
@@ -846,6 +867,8 @@ def sign_code(targets, identity):
             ),
             target,
         )
+        if target.name == "Aven.app":
+            verify_browser_passkeys(target, entitlements)
 
 
 def sign_browser(app, identity):

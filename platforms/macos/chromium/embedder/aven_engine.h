@@ -8,6 +8,7 @@
 #include "base/functional/callback_helpers.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "device/fido/mac/icloud_keychain.h"
 #include "extensions/browser/extension_install_prompt_client.h"
 #include "ui/gfx/native_ui_types.h"
 #include "content/public/browser/devtools_manager_delegate.h"
@@ -29,6 +30,7 @@ class InstallPromptData;
 namespace content {
 class BrowserContext;
 class NavigationThrottleRegistry;
+class RenderFrameHost;
 class WebContents;
 class WeakDocumentPtr;
 }  // namespace content
@@ -52,6 +54,12 @@ void AvenOfferAddressSave(
     autofill::AutofillClient::AddressProfileSavePromptCallback callback);
 void AvenAddNavigationThrottle(content::NavigationThrottleRegistry& registry);
 bool AvenOwnsWebContents(content::WebContents* contents);
+// Discovery and dispatch must agree on the requesting AppKit window.
+gfx::NativeWindow AvenWebAuthnWindow(content::WebContents* contents);
+device::fido::icloud_keychain::RequestGuard AvenWatchPlatformPasskey(
+    content::RenderFrameHost* initiator,
+    gfx::NativeWindow owner,
+    base::OnceClosure cancel);
 // Keep the returned scope until immediately before destroying the Views widget.
 base::ScopedClosureRunner AvenPresentWebAuthnSheet(
     content::WebContents* contents,

@@ -371,11 +371,13 @@ class AvenDownloads;
 @interface AVPageNativeHost : NSView
 @property(nonatomic, weak) AVPageImpl* page;
 @property(nonatomic, weak) NSWindow* webAuthnSheet;
+@property(nonatomic, copy) void (^invalidatePlatformPasskey)(void);
 @end
 
 @implementation AVPageNativeHost
 @synthesize page = _page;
 @synthesize webAuthnSheet = _webAuthnSheet;
+@synthesize invalidatePlatformPasskey = _invalidatePlatformPasskey;
 - (BOOL)isFlipped {
   return YES;
 }
@@ -384,6 +386,8 @@ class AvenDownloads;
   [self.page layoutContent];
 }
 - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+  if (self.window != newWindow && self.invalidatePlatformPasskey)
+    self.invalidatePlatformPasskey();
   NSWindow* sheet = self.webAuthnSheet;
   if (sheet && self.window != newWindow && sheet.sheetParent == self.window)
     [self.window endSheet:sheet returnCode:NSModalResponseCancel];
@@ -5972,7 +5976,7 @@ class DocumentPromptLifetime : public content::WebContentsObserver {
   __weak NSWindow* sheet = nil;
 
  private:
-  void Cancel() {
+  virtual void Cancel() {
     NSWindow* prompt = sheet;
     Finish();
     [prompt.sheetParent endSheet:prompt returnCode:NSModalResponseCancel];
@@ -6392,6 +6396,118 @@ bool AvenRequestDebuggingConnection(
 }
 
 namespace {
+NSWindow* EligibleWebAuthnWindow(AVPageImpl* page, bool presenting = true) {
+  NSWindow* window = page ? page->_nativeHost.window : nil;
+  if (!window.isVisible ||
+      (presenting && (!window.isKeyWindow || window.attachedSheet)) ||
+      page->_closing || page->_accessLocked || page->_linkPreview ||
+      !page->_visible || page->_nativeHost.isHiddenOrHasHiddenAncestor ||
+      page->_contents->GetVisibility() != content::Visibility::VISIBLE ||
+      page->_contents->GetNativeView().GetNativeNSView().window != window)
+    return nil;
+  return window;
+}
+
+// AuthenticationServices owns its UI. Cancel through Chromium, never by
+// closing an arbitrary system sheet. The scope belongs to one dispatch.
+class PlatformPasskey final : public DocumentPromptLifetime {
+ public:
+  PlatformPasskey(content::RenderFrameHost* initiator,
+                  gfx::NativeWindow owner,
+                  base::OnceClosure cancel)
+      : DocumentPromptLifetime(
+            content::WebContents::FromRenderFrameHost(initiator),
+            initiator->GetWeakDocumentPtr()),
+        owner_(owner),
+        cancel_(std::move(cancel)) {}
+
+  ~PlatformPasskey() override { host_.invalidatePlatformPasskey = nil; }
+
+  // Called at the actual system handoff and again after any asynchronous
+  // permission request. Idle conditional discovery doesn't own a prompt.
+  bool Check(device::fido::icloud_keychain::RequestPhase phase) {
+    using device::fido::icloud_keychain::RequestPhase;
+    if (phase == RequestPhase::kCancel) {
+      Release();
+      return true;
+    }
+    // The Apple sheet can still be key while delivering its result.
+    const bool presenting = phase == RequestPhase::kPresent;
+    AVPageImpl* page = active() ? AvenPageForContents(web_contents()) : nil;
+    if (!owner_ ||
+        EligibleWebAuthnWindow(page, presenting) !=
+            owner_.GetNativeNSWindow() ||
+        (host_ && host_ != page->_nativeHost) ||
+        (!host_ && page->_nativeHost.invalidatePlatformPasskey)) {
+      Invalidate();
+      return false;
+    }
+    if (!presenting) {
+      Release();
+      return true;
+    }
+    if (!host_) {
+      host_ = page->_nativeHost;
+      auto weak = weak_.GetWeakPtr();
+      host_.invalidatePlatformPasskey = ^{
+        if (weak)
+          weak->Invalidate();
+      };
+    }
+    return true;
+  }
+
+ private:
+  void Release() {
+    weak_.InvalidateWeakPtrs();
+    host_.invalidatePlatformPasskey = nil;
+    host_ = nil;
+    Finish();
+  }
+
+  void Cancel() override {
+    if (host_)
+      Invalidate();
+  }
+
+  void Invalidate() {
+    if (!web_contents())
+      return;
+    Finish();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&PlatformPasskey::CancelRequest, weak_.GetWeakPtr()));
+  }
+
+  void CancelRequest() {
+    if (cancel_)
+      std::move(cancel_).Run();
+  }
+
+  const gfx::NativeWindow owner_;
+  __weak AVPageNativeHost* host_ = nil;
+  base::OnceClosure cancel_;
+  base::WeakPtrFactory<PlatformPasskey> weak_{this};
+};
+}  // namespace
+
+gfx::NativeWindow AvenWebAuthnWindow(content::WebContents* contents) {
+  // Conditional discovery may restart while Apple's previous sheet still
+  // has focus. Require a key window with no sheet only for actual UI.
+  return gfx::NativeWindow(EligibleWebAuthnWindow(AvenPageForContents(contents),
+                                                  /*presenting=*/false));
+}
+
+device::fido::icloud_keychain::RequestGuard AvenWatchPlatformPasskey(
+    content::RenderFrameHost* initiator,
+    gfx::NativeWindow owner,
+    base::OnceClosure cancel) {
+  return base::BindRepeating(
+      &PlatformPasskey::Check,
+      std::make_unique<PlatformPasskey>(initiator, owner, std::move(cancel)));
+}
+
+namespace {
 // Chromium owns the request, its steps and the Views widget. AppKit only
 // supplies the sheet parent that a native Aven window cannot supply via Views.
 class WebAuthnSheet {
@@ -6403,7 +6519,7 @@ class WebAuthnSheet {
                   contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
         dialog_(dialog),
         cancel_(std::move(cancel)) {
-    owner_ = EligibleWindow(AvenPageForContents(contents));
+    owner_ = EligibleWebAuthnWindow(AvenPageForContents(contents));
     // AppKit presentation can spin a nested loop. Let the model finish
     // installing its controller and sizing the first step before presenting.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -6419,24 +6535,13 @@ class WebAuthnSheet {
   }
 
  private:
-  static NSWindow* EligibleWindow(AVPageImpl* page) {
-    NSWindow* window = page ? page->_nativeHost.window : nil;
-    if (!window.isKeyWindow || !window.isVisible || window.attachedSheet ||
-        page->_closing || page->_accessLocked || page->_linkPreview ||
-        !page->_visible || page->_nativeHost.isHiddenOrHasHiddenAncestor ||
-        page->_contents->GetVisibility() != content::Visibility::VISIBLE ||
-        page->_contents->GetNativeView().GetNativeNSView().window != window)
-      return nil;
-    return window;
-  }
-
   void Present() {
     AVPageImpl* page = lifetime_.active()
                            ? AvenPageForContents(lifetime_.web_contents())
                            : nil;
     NSWindow* window = owner_;
     NSWindow* dialog = dialog_;
-    if (!window || !dialog || EligibleWindow(page) != window) {
+    if (!window || !dialog || EligibleWebAuthnWindow(page) != window) {
       Cancel();
       return;
     }
