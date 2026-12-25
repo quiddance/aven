@@ -77,6 +77,7 @@ package final class DiagnosticReporter {
     package var enabled: Bool { consent != nil }
     private var choiceWarning: String?
     private var logWarning: String?
+    package private(set) var logPaused = false
     package var warning: String? { choiceWarning ?? logWarning }
     package private(set) var needsRevocation = false
     package var awaitingChoice: Bool { !configured && !needsRevocation }
@@ -130,8 +131,8 @@ package final class DiagnosticReporter {
                 permission = saved
             }
         } catch {
+            // A retired choice must not discard a healthy, independent journal.
             retireInvalidChoice()
-            return
         }
 
         let hasLog = FileManager.default.fileExists(atPath: logFile.path)
@@ -154,6 +155,7 @@ package final class DiagnosticReporter {
         }
 
         guard let permission else {
+            if configured { return }  // The invalid choice was already retired.
             // A journal without a preference represents a previous opt-out.
             configured = hasLog
             if platform == .windows {
@@ -177,6 +179,7 @@ package final class DiagnosticReporter {
         if !installations.contains(installation) && (configured || platform == .windows) {
             persist(enabled, count: nil)
         }
+        logPaused = true
         configured = true
         if enabled {
             // Keep the saved grant intact. Expose an explicit way to revoke it
@@ -255,7 +258,7 @@ package final class DiagnosticReporter {
     }
 
     private func persist(_ sharing: Bool, count: DiagnosticReport.Code?) {
-        guard !needsRevocation || !sharing else { return }
+        guard !sharing || (!needsRevocation && !logPaused) else { return }
         defer { onChange?() }
         let granted = sharing ? (consent ?? now()) : nil
         // No report is sent for copies seen before the user opts in.
@@ -423,6 +426,7 @@ package final class DiagnosticReporter {
 
     @discardableResult
     private func save(_ next: Journal) -> Bool {
+        guard !logPaused else { return false }
         defer { onChange?() }
         do {
             try checkStorage(logFile)

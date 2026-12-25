@@ -149,6 +149,39 @@ final class DiagnosticReporterTests: XCTestCase {
         }
     }
 
+    func testUnreadableHistoryStaysPausedAfterRevocationUntilRestart() throws {
+        for initiallyEnabled in [false, true] {
+            let root = try fixture()
+            let log = root.appendingPathComponent("reports.json")
+            let backup = root.appendingPathComponent("backup")
+            let app = open(root, "A")
+            app.setEnabled(true)
+            app.record(.workspaceWrite)
+            XCTAssertEqual(app.entries.count, 1)
+            if !initiallyEnabled { app.setEnabled(false) }
+            let original = try Data(contentsOf: log)
+            try FileManager.default.moveItem(at: log, to: backup)
+            try FileManager.default.createDirectory(at: log, withIntermediateDirectories: false)
+            let paused = open(root, "A")
+            XCTAssertEqual(paused.needsRevocation, initiallyEnabled)
+            try FileManager.default.removeItem(at: log)
+            try FileManager.default.moveItem(at: backup, to: log)
+            paused.setEnabled(false)
+            XCTAssertFalse(paused.needsRevocation)
+            paused.setEnabled(true)
+            paused.record(.workspaceRead)
+            paused.clearLog()
+            XCTAssertFalse(paused.enabled)
+            XCTAssertNotNil(paused.warning)
+            XCTAssertEqual(try Data(contentsOf: log), original)
+            let restarted = open(root, "A")
+            XCTAssertFalse(restarted.enabled)
+            XCTAssertEqual(restarted.entries.map(\.id), app.entries.map(\.id))
+            restarted.setEnabled(true)
+            XCTAssertTrue(restarted.enabled)
+        }
+    }
+
     func testFailedWriteRevokesImmediatelyAndRequiresRetry() throws {
         let root = try fixture()
         let relay = Relay()

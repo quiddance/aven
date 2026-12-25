@@ -5,6 +5,22 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopDiagnosticsTests: XCTestCase {
+    func testUnreadableHistoryDisablesTheWindowsSwitchEvenAfterRevocation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("reports.json"), withIntermediateDirectories: true)
+        let controls = try XCTUnwrap(
+            DesktopDiagnostics(
+                directory: root, version: "1.2.3", osVersion: "10.0.0", marker: String(repeating: "a", count: 64)))
+        for action in [DiagnosticsAction.read, .disable, .enable] {
+            let state = try XCTUnwrap(controls.apply(action))
+            let value = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
+            XCTAssertEqual(value["paused"] as? Bool, true)
+            XCTAssertEqual(value["enabled"] as? Bool, false)
+        }
+    }
+
     func testWindowsBridgeCanOnlyControlLocalConsentAndReadSanitizedLog() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

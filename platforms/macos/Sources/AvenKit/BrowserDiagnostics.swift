@@ -14,6 +14,7 @@ package final class BrowserDiagnostics: ObservableObject {
     private let reporter: DiagnosticReporter
     package var enabled: Bool { reporter.enabled }
     package var warning: String? { reporter.warning }
+    package var logPaused: Bool { reporter.logPaused }
     package var needsRevocation: Bool { reporter.needsRevocation }
     package var awaitingChoice: Bool { reporter.awaitingChoice }
     @Published package private(set) var entries: [DiagnosticReporter.Entry] = []

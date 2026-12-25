@@ -105,11 +105,12 @@ class DiagnosticsSettings {
           ok && integrations::Object::TryParse(to_hstring(json), state) &&
           state.HasKey(L"enabled") && state.HasKey(L"entries");
       const bool retry = valid && integrations::Flag(state, L"retry");
+      const bool paused = valid && integrations::Flag(state, L"paused");
       const auto warning =
           valid ? integrations::Text(state, L"warning")
                 : hstring(L"Couldn’t read diagnostics. Reopen Settings.");
       toggle_.IsOn(valid && integrations::Flag(state, L"enabled"));
-      toggle_.IsEnabled(valid && !retry);
+      toggle_.IsEnabled(valid && !retry && !paused);
       retry_.Visibility(retry ? Visibility::Visible : Visibility::Collapsed);
       if (!valid || !warning.empty())
         Announce(warning);
@@ -126,7 +127,8 @@ class DiagnosticsSettings {
         retry_.Focus(FocusState::Programmatic);
       if (valid && !retry && action == DiagnosticsAction::kDisable &&
           !toggle_.IsOn())
-        toggle_.Focus(FocusState::Programmatic);
+        (paused ? disclosure_.as<UIElement>() : toggle_.as<UIElement>())
+            .Focus(FocusState::Programmatic);
       if (action == DiagnosticsAction::kClear && rows_.Children().Size() == 0)
         disclosure_.Focus(FocusState::Programmatic);
     } catch (const hresult_error&) {

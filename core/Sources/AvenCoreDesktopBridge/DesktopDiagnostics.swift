@@ -36,7 +36,7 @@ final class DesktopDiagnostics {
         }
         let snapshot: [String: Any] = [
             "enabled": reporter.enabled, "warning": reporter.warning ?? "", "retry": reporter.needsRevocation,
-            "entries": entries,
+            "paused": reporter.logPaused, "entries": entries,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return nil }
         return String(decoding: data, as: UTF8.self)

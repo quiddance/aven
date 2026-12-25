@@ -189,6 +189,7 @@ final class BrowserDiagnosticsTests: XCTestCase {
         let previous = BrowserDiagnostics(root: root, environment: .dev, version: "1.0.0", send: send)
         XCTAssertFalse(previous.enabled)
         XCTAssertNotNil(previous.warning)
+        let retained = try XCTUnwrap(previous.entries.first)
         previous.setEnabled(true)
         await settled(previous)
         XCTAssertTrue(reports.isEmpty)
@@ -196,6 +197,10 @@ final class BrowserDiagnosticsTests: XCTestCase {
         await settled(update)
         XCTAssertEqual(reports.count, 1)
         XCTAssertTrue(reports.first?.contains("release_install") == true)
+        XCTAssertEqual(update.entries.last?.id, retained.id)
+        let reopened = BrowserDiagnostics(root: root, environment: .dev, version: "1.1.0", send: send)
+        XCTAssertEqual(reopened.entries.last?.id, retained.id)
+        XCTAssertEqual(reopened.entries.count, 2)
     }
 
     func testOSNormalizationStripsLabelsAndRejectsUnknownText() {
