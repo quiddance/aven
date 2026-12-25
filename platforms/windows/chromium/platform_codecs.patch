@@ -1,0 +1,444 @@
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -321,7 +321,9 @@
+ }
+
+ bool IsDecoderAACSupported(const AudioType& type) {
++#if !BUILDFLAG(IS_WIN)
+   if (type.profile != AudioCodecProfile::kXHE_AAC) {
+     return true;
+   }
++#endif
+ #if BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && \
+@@ -474,7 +476,13 @@
+     case VideoCodec::kTheora:
+       return IsDecoderBuiltInVideoCodec(type.codec);
+     case VideoCodec::kH264:
++#if BUILDFLAG(IS_WIN)
++      // Without FFmpeg H.264 the D3D decoder must support this profile.
++      return GetSupplementalDecoderVideoProfileCache()->IsProfileSupported(
++          type.profile);
++#else
+       return true;
++#endif
+     case VideoCodec::kVP8:
+       return IsDecoderBuiltInVideoCodec(type.codec)
+                  ? true
+diff --git a/media/filters/win/media_foundation_audio_decoder.h b/media/filters/win/media_foundation_audio_decoder.h
+--- a/media/filters/win/media_foundation_audio_decoder.h
++++ b/media/filters/win/media_foundation_audio_decoder.h
+@@ -30,6 +30,7 @@
+   // Creates a MediaFoundationAudioDecoder if MediaFoundation is supported,
+   // returns nullptr if not.
+   static std::unique_ptr<MediaFoundationAudioDecoder> Create();
++  static bool HasAacDecoder();
+
+   MediaFoundationAudioDecoder();
+
+diff --git a/media/filters/win/media_foundation_audio_decoder.cc b/media/filters/win/media_foundation_audio_decoder.cc
+--- a/media/filters/win/media_foundation_audio_decoder.cc
++++ b/media/filters/win/media_foundation_audio_decoder.cc
+@@ -100,11 +100,12 @@
+ #endif
+ #if BUILDFLAG(USE_PROPRIETARY_CODECS)
+     case AudioCodec::kAAC:
+-      if (config.profile() == AudioCodecProfile::kXHE_AAC &&
+-          base::win::GetVersion() >= base::win::Version::WIN11_22H2) {
++      if (config.profile() == AudioCodecProfile::kUnknown ||
++          (config.profile() == AudioCodecProfile::kXHE_AAC &&
++           base::win::GetVersion() >= base::win::Version::WIN11_22H2)) {
+         return MFT_REGISTER_TYPE_INFO{MFMediaType_Audio, MFAudioFormat_AAC};
+       }
+-      [[fallthrough]];
++      return std::nullopt;
+ #endif
+ #if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
+     case AudioCodec::kAC4:
+@@ -115,7 +116,9 @@
+   }
+ }
+
+-bool PopulateInputSample(IMFSample* sample, const DecoderBuffer& input) {
++bool PopulateInputSample(IMFSample* sample,
++                         const DecoderBuffer& input,
++                         base::span<const uint8_t> payload) {
+   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+   HRESULT hr = sample->GetBufferByIndex(0, &buffer);
+   RETURN_ON_HR_FAILURE(hr, "Failed to get buffer from sample", false);
+@@ -131,11 +134,11 @@
+   auto destination = UNSAFE_BUFFERS(base::span(destination_ptr, max_length));
+
+   RETURN_ON_FAILURE(!current_length, "Input length is zero", false);
+-  RETURN_ON_FAILURE(input.size() <= max_length, "Input length is too long",
++  RETURN_ON_FAILURE(payload.size() <= max_length, "Input length is too long",
+                     false);
+-  destination.copy_prefix_from(input);
+-
+-  hr = buffer->SetCurrentLength(input.size());
++  destination.copy_prefix_from(payload);
++
++  hr = buffer->SetCurrentLength(payload.size());
+   RETURN_ON_HR_FAILURE(hr, "Failed to set buffer length", false);
+
+   hr = buffer->Unlock();
+@@ -164,7 +167,46 @@
+   }
+ }
+
++HRESULT ActivateDecoder(MFT_REGISTER_TYPE_INFO type_info,
++                        IMFTransform** decoder) {
++  // Find the decoder factory.
++  //
++  // Note: It'd be nice if there was an asynchronous MFT (to avoid the need
++  // for a codec pump), but alas MFT_ENUM_FLAG_ASYNC_MFT returns no matches :(
++  base::win::ScopedCoMem<IMFActivate*> acts;
++  UINT32 acts_num = 0;
++  RETURN_IF_FAILED(MFTEnumEx(MFT_CATEGORY_AUDIO_DECODER,
++                             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT |
++                                 MFT_ENUM_FLAG_SORTANDFILTER,
++                             &type_info, nullptr, &acts, &acts_num));
++
++  if (acts_num < 1) {
++    return MF_E_TOPO_CODEC_NOT_FOUND;
++  }
++
++  // Create the decoder from the factory. Activate the first MFT object. We need
++  // to release acts regardless of success or failure.
++  HRESULT hr = acts[0]->ActivateObject(IID_PPV_ARGS(decoder));
++
++  // SAFETY:
++  // https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenumex
++  // The documentation states that `acts` points to a pointer array and
++  // `acts_num` returns the number of elements in the array.
++  for (auto* curr_act : UNSAFE_BUFFERS(base::span(acts.get(), acts_num))) {
++    curr_act->Release();
++  }
++  return hr;
++}
++
+ }  // namespace
++
++// static
++bool MediaFoundationAudioDecoder::HasAacDecoder() {
++  Microsoft::WRL::ComPtr<IMFTransform> decoder;
++  return InitializeMediaFoundation() &&
++         SUCCEEDED(ActivateDecoder({MFMediaType_Audio, MFAudioFormat_AAC},
++                                   &decoder));
++}
+
+ // static
+ std::unique_ptr<MediaFoundationAudioDecoder>
+@@ -263,13 +305,23 @@
+     has_reset_ = false;
+   }
+
+-  auto sample = CreateEmptySampleWithBuffer(buffer->size(), 0);
++  auto payload = base::span<const uint8_t>(*buffer);
++  if (config_.codec() == AudioCodec::kAAC &&
++      config_.profile() != AudioCodecProfile::kXHE_AAC) {
++    const auto offset = AacAccessUnitOffset(payload);
++    if (!offset) {
++      std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
++      return;
++    }
++    payload = payload.subspan(*offset);
++  }
++  auto sample = CreateEmptySampleWithBuffer(payload.size(), 0);
+   if (!sample) {
+     std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
+     return;
+   }
+
+-  if (!PopulateInputSample(sample.Get(), *buffer)) {
++  if (!PopulateInputSample(sample.Get(), *buffer, payload)) {
+     std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
+     return;
+   }
+@@ -349,33 +401,7 @@
+     return kErrorInitializeMediaFoundation;
+   }
+
+-  // Find the decoder factory.
+-  //
+-  // Note: It'd be nice if there was an asynchronous MFT (to avoid the need
+-  // for a codec pump), but alas MFT_ENUM_FLAG_ASYNC_MFT returns no matches :(
+-  base::win::ScopedCoMem<IMFActivate*> acts;
+-  UINT32 acts_num = 0;
+-  RETURN_IF_FAILED(MFTEnumEx(MFT_CATEGORY_AUDIO_DECODER,
+-                             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT |
+-                                 MFT_ENUM_FLAG_SORTANDFILTER,
+-                             &type_info.value(), nullptr, &acts, &acts_num));
+-
+-  if (acts_num < 1) {
+-    return MF_E_TOPO_CODEC_NOT_FOUND;
+-  }
+-
+-  // Create the decoder from the factory. Activate the first MFT object. We need
+-  // to release acts regardless of success/failure hre.
+-  HRESULT hr = acts[0]->ActivateObject(IID_PPV_ARGS(&decoder_));
+-
+-  // SAFETY:
+-  // https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenumex
+-  // The documentation states that `acts` points to a pointer array and
+-  // `acts_num` returns the number of elements in the array.
+-  for (auto* curr_act : UNSAFE_BUFFERS(base::span(acts.get(), acts_num))) {
+-    curr_act->Release();
+-  }
+-  RETURN_IF_FAILED(hr);
++  RETURN_IF_FAILED(ActivateDecoder(*type_info, &decoder_));
+
+   Microsoft::WRL::ComPtr<IMFMediaType> input_type;
+   if (config_.codec() == AudioCodec::kAAC) {
+diff --git a/media/mojo/services/gpu_mojo_media_client_win.cc b/media/mojo/services/gpu_mojo_media_client_win.cc
+--- a/media/mojo/services/gpu_mojo_media_client_win.cc
++++ b/media/mojo/services/gpu_mojo_media_client_win.cc
+@@ -101,9 +101,12 @@
+     }
+ #endif  // BUILDFLAG (ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+
+-    if (base::win::GetVersion() >= base::win::Version::WIN11_22H2 &&
+-        InitializeMediaFoundation()) {
+-      audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kXHE_AAC);
++    if (MediaFoundationAudioDecoder::HasAacDecoder()) {
++      audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kUnknown);
++      if (base::win::GetVersion() >= base::win::Version::WIN11_22H2) {
++        audio_configs.emplace_back(AudioCodec::kAAC,
++                                   AudioCodecProfile::kXHE_AAC);
++      }
+     }
+
+     return audio_configs;
+diff --git a/media/gpu/windows/supported_profile_helpers.cc b/media/gpu/windows/supported_profile_helpers.cc
+--- a/media/gpu/windows/supported_profile_helpers.cc
++++ b/media/gpu/windows/supported_profile_helpers.cc
+@@ -359,22 +359,10 @@
+   TRACE_EVENT0("gpu,startup", "GetSupportedD3DVideoDecoderResolutions");
+   SupportedResolutionRangeMap supported_resolutions;
+
+-  // We always insert support for H.264 regardless of the tests below. It's old
+-  // enough to be ubiquitous.
+-  //
+-  // On Windows 7 the maximum resolution supported by media foundation is
+-  // 1920 x 1088. We use 1088 to account for 16x16 macro-blocks.
+-  constexpr gfx::Size kDefaultMaxH264Resolution(1920, 1088);
+-  SupportedResolutionRange h264_profile;
+-  h264_profile.min_resolution = kMinResolution;
+-  h264_profile.max_landscape_resolution = kDefaultMaxH264Resolution;
+-
+   // We don't have a way to map DXVA support to specific H.264 profiles, so just
+   // mark all the common ones with the same level of support.
+   constexpr VideoCodecProfile kSupportedH264Profiles[] = {
+       H264PROFILE_BASELINE, H264PROFILE_MAIN, H264PROFILE_HIGH};
+-  for (const auto profile : kSupportedH264Profiles)
+-    supported_resolutions[profile] = h264_profile;
+
+   if (!video_device_wrapper) {
+     return supported_resolutions;
+@@ -388,8 +376,8 @@
+     if (profile_id == D3D11_DECODER_PROFILE_H264_VLD_NOFGT) {
+       auto result = GetResolutionsForGUID(video_device_wrapper, profile_id);
+
+-      // Unlike the other codecs, H.264 support is assumed up to 1080p, even if
+-      // our initial queries fail. If they fail, we use the defaults set above.
++      // No bundled H.264 decoder. Require the D3D device and a successful
++      // resolution query before exposing any hardware profiles.
+       if (result) {
+         // All profiles of H.264 share the same minimum supported resolution, so
+         // we only query with one H.264 profile. Similar for other codec types.
+diff --git a/media/gpu/windows/supported_profile_helpers_unittest.cc b/media/gpu/windows/supported_profile_helpers_unittest.cc
+--- a/media/gpu/windows/supported_profile_helpers_unittest.cc
++++ b/media/gpu/windows/supported_profile_helpers_unittest.cc
+@@ -37,7 +37,6 @@
+ constexpr PciId kRecentAmdGpu = {0x1022, 0x130e};
+
+ constexpr gfx::Size kMinResolution(64, 64);
+-constexpr gfx::Size kFullHd(1920, 1088);
+ constexpr gfx::Size kSquare4k(4096, 4096);
+ constexpr gfx::Size kSquare8k(8192, 8192);
+
+@@ -119,16 +118,12 @@
+             DoAll(SetArgPointee<0>(mock_adapter_desc_), Return(S_OK)));
+   }
+
+-  void AssertDefaultSupport(
++  void AssertNoH264Support(
+       const SupportedResolutionRangeMap& supported_resolutions,
+-      size_t expected_size = 3u) {
++      size_t expected_size = 0u) {
+     ASSERT_EQ(expected_size, supported_resolutions.size());
+     for (const auto profile : kSupportedH264Profiles) {
+-      auto it = supported_resolutions.find(profile);
+-      ASSERT_NE(it, supported_resolutions.end());
+-      EXPECT_EQ(kMinResolution, it->second.min_resolution);
+-      EXPECT_EQ(kFullHd, it->second.max_landscape_resolution);
+-      EXPECT_FALSE(it->second.max_portrait_resolution);
++      EXPECT_FALSE(supported_resolutions.contains(profile));
+     }
+   }
+
+@@ -142,8 +137,7 @@
+
+     const auto supported_resolutions = GetSupportedD3D11VideoDecoderResolutions(
+         mock_d3d11_device_, gpu_workarounds_);
+-    AssertDefaultSupport(supported_resolutions,
+-                         std::size(kSupportedH264Profiles) + 1);
++    AssertNoH264Support(supported_resolutions, 1u);
+
+     auto it = supported_resolutions.find(profile);
+     ASSERT_NE(it, supported_resolutions.end());
+@@ -181,16 +175,16 @@
+   ASSERT_EQ(av1_supported_res, supported_resolutions.end());
+ }
+
+-TEST_F(SupportedResolutionResolverTest, HasH264SupportByDefault) {
+-  AssertDefaultSupport(
++TEST_F(SupportedResolutionResolverTest, NoH264WithoutDeviceOrProfile) {
++  AssertNoH264Support(
+       GetSupportedD3D11VideoDecoderResolutions(nullptr, gpu_workarounds_));
+
+   SetGpuProfile(kLegacyIntelGpu);
+-  AssertDefaultSupport(GetSupportedD3D11VideoDecoderResolutions(
++  AssertNoH264Support(GetSupportedD3D11VideoDecoderResolutions(
+       mock_d3d11_device_, gpu_workarounds_));
+
+   SetGpuProfile(kLegacyAmdGpu);
+-  AssertDefaultSupport(GetSupportedD3D11VideoDecoderResolutions(
++  AssertNoH264Support(GetSupportedD3D11VideoDecoderResolutions(
+       mock_d3d11_device_, gpu_workarounds_));
+ }
+
+@@ -199,7 +193,7 @@
+   EnableDecoders({D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
+                   D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2});
+
+-  AssertDefaultSupport(GetSupportedD3D11VideoDecoderResolutions(
++  AssertNoH264Support(GetSupportedD3D11VideoDecoderResolutions(
+       mock_d3d11_device_, gpu_workarounds_));
+ }
+
+@@ -219,6 +213,13 @@
+   // vp9.0 should still be available.
+   ASSERT_NE(supported_resolutions.find(VP9PROFILE_PROFILE0),
+             supported_resolutions.end());
++}
++
++TEST_F(SupportedResolutionResolverTest, NoH264WhenResolutionQueryFails) {
++  EnableDecoders({D3D11_DECODER_PROFILE_H264_VLD_NOFGT});
++  SetMaxResolution(D3D11_DECODER_PROFILE_H264_VLD_NOFGT, gfx::Size());
++  AssertNoH264Support(GetSupportedD3D11VideoDecoderResolutions(
++      mock_d3d11_device_, gpu_workarounds_));
+ }
+
+ TEST_F(SupportedResolutionResolverTest, H264Supports4k) {
+diff --git a/media/base/supported_types_unittest.cc b/media/base/supported_types_unittest.cc
+--- a/media/base/supported_types_unittest.cc
++++ b/media/base/supported_types_unittest.cc
+@@ -25,7 +25,56 @@
+ const bool kPropCodecsEnabled = false;
+ #endif
+
++#if BUILDFLAG(IS_WIN)
++namespace {
++
++// Explicitly supply a decoder for tests of color and metadata handling.
++class ScopedH264DecoderProfile {
++ public:
++  explicit ScopedH264DecoderProfile(VideoCodecProfile profile) {
++    UpdateDefaultDecoderSupportedVideoProfiles({profile});
++  }
++
++  ~ScopedH264DecoderProfile() { UpdateDefaultDecoderSupportedVideoProfiles({}); }
++};
++
++}  // namespace
++
++TEST(SupportedTypesTest, WindowsH264RequiresAdvertisedProfile) {
++  const auto supported = [](VideoCodecProfile profile) {
++    return IsDecoderSupportedVideoType(
++        {VideoCodec::kH264, profile, 1, VideoColorSpace::REC709()});
++  };
++  UpdateDefaultDecoderSupportedVideoProfiles({});
++  EXPECT_FALSE(supported(H264PROFILE_BASELINE));
++  {
++    ScopedH264DecoderProfile baseline(H264PROFILE_BASELINE);
++    EXPECT_EQ(kPropCodecsEnabled, supported(H264PROFILE_BASELINE));
++    EXPECT_FALSE(supported(H264PROFILE_MAIN));
++    EXPECT_FALSE(supported(H264PROFILE_HIGH10PROFILE));
++  }
++  EXPECT_FALSE(supported(H264PROFILE_BASELINE));
++}
++
++TEST(SupportedTypesTest, WindowsAacRequiresAdvertisedProfile) {
++  const AudioType ordinary{AudioCodec::kAAC, AudioCodecProfile::kUnknown, false};
++  const AudioType xhe{AudioCodec::kAAC, AudioCodecProfile::kXHE_AAC, false};
++  UpdateDefaultDecoderSupportedAudioTypes({});
++  EXPECT_FALSE(IsDecoderSupportedAudioType(ordinary));
++  UpdateDefaultDecoderSupportedAudioTypes({ordinary});
++  EXPECT_EQ(kPropCodecsEnabled && BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER),
++            IsDecoderSupportedAudioType(ordinary));
++  EXPECT_FALSE(IsDecoderSupportedAudioType(xhe));
++  UpdateDefaultDecoderSupportedAudioTypes({xhe});
++  EXPECT_FALSE(IsDecoderSupportedAudioType(ordinary));
++  UpdateDefaultDecoderSupportedAudioTypes({});
++}
++#endif  // BUILDFLAG(IS_WIN)
++
+ TEST(SupportedTypesTest, IsDecoderSupportedVideoTypeBasics) {
++#if BUILDFLAG(IS_WIN)
++  ScopedH264DecoderProfile decoder(H264PROFILE_BASELINE);
++#endif
+   // Default to common 709.
+   const VideoColorSpace kColorSpace = VideoColorSpace::REC709();
+
+@@ -355,6 +404,9 @@
+ #endif  // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && (BUILDFLAG(IS_ANDROID) ||
+         // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN))
+       IsDecoderSupportedAudioType(aac));
++#if BUILDFLAG(IS_WIN)
++  UpdateDefaultDecoderSupportedAudioTypes({});
++#endif
+ }
+
+ TEST(SupportedTypesTest, IsDecoderSupportedVideoTypeWithHdrMetadataBasics) {
+@@ -693,10 +745,12 @@
+ }
+ #endif  // BUILDFLAG(ENABLE_AV1_DECODER)
+
+-// H264 does not call IsColorSpaceSupported() — it returns true unconditionally
+-// (when proprietary codecs are enabled). Verify this behavior, including that
+-// H264 accepts color spaces that other codecs would reject.
++// With a matching decoder, H264 accepts color spaces that other codecs
++// would reject.
+ TEST(SupportedTypesTest, ColorSpaceSupport_H264_BypassesColorSpaceCheck) {
++#if BUILDFLAG(IS_WIN)
++  ScopedH264DecoderProfile decoder(H264PROFILE_BASELINE);
++#endif
+   constexpr int kLevel = 1;
+
+   // H264 accepts EBU_3213_E primaries.
+@@ -985,6 +1039,9 @@
+ #endif  // BUILDFLAG(ENABLE_AV1_DECODER)
+
+ TEST(SupportedTypesTest, ProfileColorSpace_H264High10WithBT2020) {
++#if BUILDFLAG(IS_WIN)
++  ScopedH264DecoderProfile decoder(H264PROFILE_HIGH10PROFILE);
++#endif
+   constexpr int kLevel = 1;
+
+   // H264 High 10 profile with BT2020 primaries. H264 doesn't check
+@@ -1040,10 +1097,12 @@
+ // Gap 2: H264 + HDR metadata. H264 bypasses color space checks but
+ // IsDecoderSupportedHdrMetadata still runs before codec dispatch.
+ TEST(SupportedTypesTest, HdrMetadata_H264) {
++#if BUILDFLAG(IS_WIN)
++  ScopedH264DecoderProfile decoder(H264PROFILE_BASELINE);
++#endif
+   constexpr int kLevel = 1;
+
+-  // H264 + SmpteSt2086 + PQ transfer: metadata check passes, H264 returns
+-  // true unconditionally.
++  // H264 + SmpteSt2086 + PQ passes with a matching decoder.
+   EXPECT_EQ(kPropCodecsEnabled,
+             IsDecoderSupportedVideoType(
+                 {VideoCodec::kH264, H264PROFILE_BASELINE, kLevel,

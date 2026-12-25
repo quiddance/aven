@@ -619,6 +619,8 @@ class UpdateVerificationTests(unittest.TestCase):
                 "platforms/ios/Sources/AvenWebKit/WebKitDriver.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
                 *engine.SHARED_EMBEDDER_FILES,
+                engine.PLATFORM_CODECS,
+                engine.FFMPEG_ADTS,
                 "platforms/macos/chromium/args.gn",
                 "assets/aven-icon/fold/ivory.icns",
             ]:
@@ -657,7 +659,7 @@ class UpdateVerificationTests(unittest.TestCase):
                         (root / name).write_bytes(b"source change")
                         self.assertNotEqual(previous, engine.inputs(self.lock))
                         self.assertEqual(native, engine.native_inputs(self.lock))
-                    for shared in engine.SHARED_EMBEDDER_FILES:
+                    for shared in (*engine.SHARED_EMBEDDER_FILES, engine.PLATFORM_CODECS, engine.FFMPEG_ADTS):
                         previous = engine.inputs(self.lock)
                         (root / shared).write_text("updated shared Chromium input")
                         self.assertNotEqual(previous, engine.inputs(self.lock))

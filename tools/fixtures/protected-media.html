@@ -62,65 +62,112 @@ async function playEncrypted(element, type, path, video) {
 // Local media only. No STUN service, camera, microphone or speaker.
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function playClear(path, video) {
+async function playClear(path, video, {signal, verify} = {}) {
   const element = document.createElement('video');
   element.muted = true;
   element.playsInline = true;
   document.body.append(element);
-  try {
-    element.src = path;
-    await element.play();
-    for (let i = 0; i < 70; i++) {
-      if (element.error) throw new Error(element.error.message);
-      if (element.currentTime > 0.25 &&
-          (!video || (element.videoWidth === 320 && element.getVideoPlaybackQuality().totalVideoFrames >= 2))) return;
-      await delay(75);
-    }
-    throw new Error('No decoded playback for ' + path);
-  } finally {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     element.pause();
     element.removeAttribute('src');
     element.load();
     element.remove();
+  };
+  signal?.addEventListener('abort', release, {once: true});
+  try {
+    signal?.throwIfAborted();
+    element.src = path;
+    await element.play();
+    for (let i = 0; i < 70; i++) {
+      signal?.throwIfAborted();
+      if (element.error) throw new Error(element.error.message);
+      if (element.currentTime > 0.25 &&
+          (!video || (element.videoWidth === 320 && element.getVideoPlaybackQuality().totalVideoFrames >= 2))) {
+        if (verify) return await verify(element, signal);
+        return {seconds: element.currentTime};
+      }
+      await delay(75);
+    }
+    throw new Error('No decoded playback for ' + path);
+  } finally {
+    signal?.removeEventListener('abort', release);
+    release();
   }
 }
 
-async function decodeAudio(path) {
+async function decodeAudio(path, signal) {
   const context = new OfflineAudioContext(2, 44100, 44100);
-  const pcm = await context.decodeAudioData(await (await fetch(path)).arrayBuffer());
+  const pcm = await context.decodeAudioData(await (await fetch(path, {signal})).arrayBuffer());
   if (pcm.numberOfChannels !== 2 || pcm.duration < 1.8 ||
-      !pcm.getChannelData(0).some(sample => Math.abs(sample) > 0.0001)) {
+      ![0, 1].every(channel => pcm.getChannelData(channel).some(sample => Math.abs(sample) > 0.0001))) {
     throw new Error('Missing decoded AAC samples for ' + path);
   }
+  return {channels: pcm.numberOfChannels, samplesPerChannel: pcm.length};
 }
 
-async function loopback(codec) {
-  const sender = new RTCPeerConnection({iceServers: []});
-  const receiver = new RTCPeerConnection({iceServers: []});
-  const video = new MediaStreamTrackGenerator({kind: 'video'});
-  const audio = new MediaStreamTrackGenerator({kind: 'audio'});
-  const frames = video.writable.getWriter();
-  const samples = audio.writable.getWriter();
-  const canvas = new OffscreenCanvas(640, 360);
-  const ctx = canvas.getContext('2d');
+// Keep only bounded codec evidence. Never export the raw fmtp line or SDP.
+function h264Parameters(line = '') {
+  const profile = /(?:^|;)\s*profile-level-id=([0-9a-f]{6})\s*(?:;|$)/i.exec(line);
+  const mode = /(?:^|;)\s*packetization-mode=([01])\s*(?:;|$)/i.exec(line);
+  return {profileLevelId: profile?.[1].toLowerCase() ?? null, packetizationMode: mode ? Number(mode[1]) : null};
+}
+
+function isConstrainedBaseline(parameters) {
+  return parameters.profileLevelId?.startsWith('42e0') && parameters.packetizationMode === 1;
+}
+
+async function loopback(codec, signal, {constrainedBaseline = true} = {}) {
   const incoming = [];
   const errors = [];
-  let timer;
+  const result = {};
+  let sender, receiver, video, audio, timer;
+  let released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+    sender?.close();
+    receiver?.close();
+    video?.stop();
+    audio?.stop();
+    for (const sink of incoming.splice(0)) {
+      sink.srcObject = null;
+      sink.remove();
+    }
+  }
+  signal?.addEventListener('abort', release, {once: true});
   try {
+    signal?.throwIfAborted();
+    sender = new RTCPeerConnection({iceServers: []});
+    receiver = new RTCPeerConnection({iceServers: []});
+    video = new MediaStreamTrackGenerator({kind: 'video'});
+    audio = new MediaStreamTrackGenerator({kind: 'audio'});
+    const frames = video.writable.getWriter();
+    const samples = audio.writable.getWriter();
+    const canvas = new OffscreenCanvas(640, 360);
+    const ctx = canvas.getContext('2d');
     const send = sender.addTransceiver(video, {direction: 'sendonly'});
     const sendAudio = sender.addTransceiver(audio, {direction: 'sendonly'});
     for (const api of [RTCRtpSender, RTCRtpReceiver]) {
+      // The platform case offers every H.264 format. Let the native offer and
+      // answer select a mutually supported profile and packetization mode.
       const formats = api.getCapabilities('video').codecs.filter(c =>
-        c.mimeType === 'video/' + codec && (codec !== 'H264' ||
-          (/packetization-mode=1/i.test(c.sdpFmtpLine) && /profile-level-id=42e0/i.test(c.sdpFmtpLine))));
+        c.mimeType.toLowerCase() === 'video/' + codec.toLowerCase() &&
+        (codec !== 'H264' || !constrainedBaseline || isConstrainedBaseline(h264Parameters(c.sdpFmtpLine))));
       const opus = api.getCapabilities('audio').codecs.filter(c => c.mimeType.toLowerCase() === 'audio/opus');
-      if (!formats.length || !opus.length) throw new Error('Missing ' + codec + '/Opus capability');
+      if (!formats.length || !opus.length) {
+        throw new DOMException('Missing ' + codec + '/Opus capability', 'NotSupportedError');
+      }
       if (api === RTCRtpSender) {
         send.setCodecPreferences(formats);
         sendAudio.setCodecPreferences(opus);
       }
     }
     receiver.ontrack = event => {
+      if (released) return;
       // A muted sink keeps the receive stream active, including on a hidden page.
       const sink = document.createElement('video');
       sink.muted = true;
@@ -145,6 +192,7 @@ async function loopback(codec) {
       await to.setRemoteDescription(from.localDescription);
       for (const candidate of pending) await to.addIceCandidate(candidate);
     }
+    signal?.throwIfAborted();
     let ticks = 0;
     timer = setInterval(() => {
       const timestamp = ticks++ * 20000;
@@ -161,27 +209,41 @@ async function loopback(codec) {
     let progress;
     for (let attempt = 0; attempt < 100; attempt++) {
       await delay(100);
+      signal?.throwIfAborted();
       if (errors.length) throw errors[0];
       const stats = await receiver.getStats();
       const inbound = [...stats.values()].filter(s => s.type === 'inbound-rtp');
       const received = mime => inbound.find(s => stats.get(s.codecId)?.mimeType.toLowerCase() === mime);
       const picture = received('video/' + codec.toLowerCase());
       const sound = received('audio/opus');
-      if (picture?.framesDecoded >= 3 && sound?.packetsReceived >= 3 && sound?.totalSamplesReceived > 0) return;
+      if (picture?.framesDecoded >= 3 && sound?.packetsReceived >= 3 && sound?.totalSamplesReceived > 0) {
+        const negotiated = stats.get(picture.codecId);
+        if (codec === 'H264') {
+          const parameters = h264Parameters(negotiated.sdpFmtpLine);
+          if (constrainedBaseline && negotiated.sdpFmtpLine && !isConstrainedBaseline(parameters)) {
+            throw new Error('Unexpected negotiated H.264 profile');
+          }
+          Object.assign(result, parameters);
+        }
+        result.video = negotiated.mimeType;
+        result.audio = stats.get(sound.codecId).mimeType;
+        result.framesDecoded = picture.framesDecoded;
+        result.samplesReceived = sound.totalSamplesReceived;
+        result.decoder = picture.decoderImplementation ?? null;
+        result.powerEfficientDecoder = picture.powerEfficientDecoder ?? null;
+        return result;
+      }
       progress = [receiver.connectionState, picture?.framesDecoded, sound?.packetsReceived, sound?.totalSamplesReceived];
     }
     // Log counts only. ICE addresses and SDP stay inside the fixture.
     const states = [sender, receiver].map(pc => [pc.iceGatheringState, pc.iceConnectionState]);
     throw new Error(codec + ' loopback stalled ' + JSON.stringify({states, gathered, progress}));
   } finally {
-    clearInterval(timer);
-    sender.close();
-    receiver.close();
-    video.stop();
-    audio.stop();
-    for (const sink of incoming) {
-      sink.srcObject = null;
-      sink.remove();
+    signal?.removeEventListener('abort', release);
+    release();
+    if (result.video) {
+      result.peersClosed = [sender, receiver].every(peer => peer.signalingState === 'closed');
+      result.tracksEnded = [video, audio].every(track => track.readyState === 'ended');
     }
   }
 }
@@ -197,6 +259,11 @@ async function check(name, action) {
 }
 
 (async () => {
+  if (location.pathname === '/media-probe') {
+    const probe = await import('/media-probe.mjs');
+    probe.install();
+    return;
+  }
   // Aven omits Widevine until licensed provisioning is configured.
   let widevineActive = false;
   try {

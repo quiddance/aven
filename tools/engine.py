@@ -32,6 +32,8 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/web_file_input.h"),
     Path("platforms/desktop/chromium/web_prompt_text.h"),
 )
+PLATFORM_CODECS = Path("platforms/desktop/chromium/platform_codecs.patch")
+FFMPEG_ADTS = Path("platforms/desktop/chromium/ffmpeg-adts.patch")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
 DOCK_PLUGIN = "AvenDockTile.docktileplugin"
@@ -305,7 +307,7 @@ def inputs(lock):
         "tools/fixtures",
     ):
         files += sorted(p for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    files.extend(ROOT / path for path in SHARED_EMBEDDER_FILES)
+    files.extend(ROOT / path for path in (*SHARED_EMBEDDER_FILES, PLATFORM_CODECS, FFMPEG_ADTS))
     files += [ROOT / MAC_CHROMIUM / "args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"]
     files += sorted((ROOT / "assets/aven-icon/fold").glob("*.png"))
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
@@ -326,7 +328,7 @@ def inputs(lock):
 
 
 def native_inputs(lock):
-    files = [ROOT / path for path in SHARED_EMBEDDER_FILES]
+    files = [ROOT / path for path in (*SHARED_EMBEDDER_FILES, PLATFORM_CODECS, FFMPEG_ADTS)]
     files.append(ROOT / MAC_CHROMIUM / "args.gn")
     for directory in (MAC_CHROMIUM / "bridge", MAC_CHROMIUM / "embedder", "chromium/adblock", MAC_CHROMIUM / "patches"):
         files += sorted(path for path in (ROOT / directory).rglob("*") if path.is_file())
@@ -426,34 +428,21 @@ def sync(lock):
 
 
 def verify_ffmpeg_patch(work, state):
-    """Allow only the four reviewed ADTS demuxer edits in this nested checkout."""
+    """Allow only the reviewed ADTS demuxer edits in this nested checkout."""
     repo = work / "src/third_party/ffmpeg"
-    changed = run("git", "diff", "--no-renames", "HEAD", "--name-only", "-z", cwd=repo, capture=True)
     if not state or "ffmpeg_patch" not in state:
-        if changed:
+        if run("git", "diff", "--no-renames", "HEAD", "--name-only", "-z", cwd=repo, capture=True):
             raise ValueError("FFmpeg checkout has unrecognized edits")
         return None
     saved = work / "applied-ffmpeg.patch"
     if digest(saved) != state["ffmpeg_patch"]:
         raise ValueError("Modified FFmpeg patch receipt")
-    expected = {
-        name: blob
-        for blob, name in re.findall(
-            r"^index [0-9a-f]{40}\.\.([0-9a-f]{40}) 100644\n--- a/[^\n]+\n\+\+\+ b/([^\n]+)$",
-            saved.read_text(),
-            re.MULTILINE,
-        )
-    }
-    if not expected or set(changed.split("\0")[:-1]) != set(expected):
-        raise ValueError("Unexpected FFmpeg file set")
-    for name, blob in expected.items():
-        path = repo / name
-        if (
-            path.is_symlink()
-            or path.stat().st_mode & 0o111
-            or run("git", "hash-object", "--no-filters", "--", name, cwd=repo, capture=True).strip() != blob
-        ):
-            raise ValueError(f"Unexpected FFmpeg edit at {name}")
+    if __package__:
+        from . import platform_codecs
+    else:
+        import platform_codecs
+
+    platform_codecs.verify_ffmpeg_edits(repo, saved)
     return saved
 
 
@@ -467,7 +456,7 @@ def unpatch_ffmpeg(work):
 
 def prepare_ffmpeg(work, state):
     repo = work / "src/third_party/ffmpeg"
-    patch = ROOT / MAC_CHROMIUM / "patches/ffmpeg-adts.patch"
+    patch = ROOT / FFMPEG_ADTS
     saved = verify_ffmpeg_patch(work, state)
     if saved and saved.read_bytes() == patch.read_bytes():
         return digest(saved)
@@ -496,15 +485,16 @@ def prepare(lock):
     difference_hash = hashlib.sha256(difference.encode()).hexdigest()
     if difference and (state is None or difference_hash != state["diff"]):
         raise ValueError("Chromium has unrecognized source edits; preserve them before preparing this checkout")
-    patch = (ROOT / MAC_CHROMIUM / "patches/native-ui.patch").read_bytes()
+    patches = [ROOT / MAC_CHROMIUM / "patches/native-ui.patch", ROOT / PLATFORM_CODECS]
+    patch = b"".join(path.read_bytes() for path in patches)
     saved_patch = work / "applied.patch"
     if state is None or state["patch"] != hashlib.sha256(patch).hexdigest():
         if state:
             run("git", "apply", "--reverse", "--check", saved_patch, cwd=src)
             run("git", "apply", "--reverse", saved_patch, cwd=src)
         try:
-            run("git", "apply", "--check", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
-            run("git", "apply", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
+            run("git", "apply", "--check", *patches, cwd=src)
+            run("git", "apply", *patches, cwd=src)
         except subprocess.CalledProcessError:
             if state:
                 run("git", "apply", saved_patch, cwd=src)
