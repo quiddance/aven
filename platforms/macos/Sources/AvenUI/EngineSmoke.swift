@@ -2741,6 +2741,26 @@ final class EngineSmoke {
         else {
             finish(error: "Extension badge state leaked into another profile"); return false
         }
+        let (panel, panelError) = await perform(buttonID)
+        guard let panel, panel.sidePanel == true, store.selectedPage === page,
+            let target = store.extensionPanelTarget
+        else {
+            panel?.close()
+            finish(error: panelError ?? "Expected a panel for the selected extension tab")
+            return false
+        }
+        store.toggleExtensionPanel(panel, id: buttonID, name: "Button fixture", from: target)
+        defer { store.closeExtensionPanel() }
+        guard
+            await waitFor({
+                panel.closed && store.extensionPanel == nil && store.selectedPage === page
+                    && page.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
+                        == "DOCK"
+            })
+        else {
+            finish(error: "The tab-specific panel failed to load or close when disabled")
+            return false
+        }
         checks.append("native-extension-actions")
         return true
     }

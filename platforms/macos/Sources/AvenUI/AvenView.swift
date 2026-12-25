@@ -982,7 +982,7 @@ struct AvenView: View {
     }
 
     private var content: some View {
-        webContent
+        ExtensionPanelLayout(store: store) { webContent }
             .onChange(of: store.selectedTab?.id) { cancelStaleDeveloperCapture() }
             .background {
                 DeveloperNavigationObserver(store: store, cancelStaleCapture: cancelStaleDeveloperCapture)

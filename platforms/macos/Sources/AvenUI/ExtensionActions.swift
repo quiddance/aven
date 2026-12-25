@@ -183,16 +183,27 @@ private struct ExtensionActionButton: View {
 
     var body: some View {
         Button {
-            guard let page = store.selectedPage, item.descriptor.available(hasPage: true) else { return }
+            guard let target = store.extensionPanelTarget, let page = store.selectedPage,
+                item.descriptor.available(hasPage: true)
+            else { return }
             let request = lifetime.begin(page: ObjectIdentifier(page), profile: store.selectedProfileID)
             page.performExtensionAction(item.id) { result, failure in
                 MainActor.assumeIsolated {
                     switch lifetime.finish(
-                        request, page: store.selectedPage.map(ObjectIdentifier.init), profile: store.selectedProfileID,
+                        request, page: store.extensionPanelTarget == target ? target.page : nil,
+                        profile: store.selectedProfileID,
                         popup: result.map(ObjectIdentifier.init))
                     {
                     case .accept:
-                        if let failure { store.error = failure } else { onAction(result) }
+                        if let failure {
+                            result?.close()
+                            store.error = failure
+                        } else if let result, result.sidePanel == true {
+                            store.toggleExtensionPanel(result, id: item.id, name: item.name, from: target)
+                            onAction(nil)
+                        } else {
+                            onAction(result)
+                        }
                     case .discard: result?.close()
                     case .ignore: break
                     }
@@ -222,7 +233,7 @@ private struct ExtensionActionButton: View {
         }
         .buttonStyle(AvenButtonStyle(layout: .row, radius: 9))
         .help(item.title).accessibilityLabel(item.name).accessibilityValue(item.badge)
-        .disabled(!item.descriptor.available(hasPage: store.selectedPage != nil))
+        .disabled(!item.descriptor.available(hasPage: store.extensionPanelTarget != nil))
         .onDisappear { lifetime.cancel() }
     }
 }
@@ -330,7 +341,7 @@ struct ExtensionPopupContent: View {
     }
 }
 
-private struct ExtensionPopupHost: NSViewRepresentable {
+struct ExtensionPopupHost: NSViewRepresentable {
     let popup: AVExtensionPopup
 
     func makeNSView(context: Context) -> HostView { HostView(popup: popup) }
@@ -372,7 +383,7 @@ private struct ExtensionPopupHost: NSViewRepresentable {
             // SwiftUI can swap the popover's content before AppKit finishes attaching the renderer.
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.window === window, !popup.closed else { return }
-                if !window.isKeyWindow { window.makeKey() }
+                if popup.sidePanel != true && !window.isKeyWindow { window.makeKey() }
                 popup.setVisible(true)
             }
         }
