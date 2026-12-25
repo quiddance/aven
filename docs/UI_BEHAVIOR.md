@@ -6749,8 +6749,10 @@ Finishing**, closing the last regular window while a Glance keeps Aven
 running still allows a link to open in Glance or a regular window. The
 pending setup waits for a fresh launch.
 
-- **Bring your bookmarks** offers the same file or local browser source,
-  destination Space, preview, explicit import and results as Windows Settings.
+- **Bring your bookmarks** accepts a bookmark file or one local Chromium
+  profile with bookmarks. Pick a folder or find Chrome, Edge, Brave or
+  Vivaldi. Review the pins, then explicitly import into an existing Space.
+  History, new profiles and other browser formats remain in Settings.
   **Continue** works without importing. Leaving the page cancels an uncommitted
   preview. Previously imported pins stay in their Space. This flow creates no
   extra profiles and does not import credentials or restore backups.

@@ -476,7 +476,8 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
                 L"without importing.");
         if (callbacks_.bookmarks) {
           import_ = std::make_shared<BrowserImport>(
-              hwnd_, callbacks_.context, callbacks_.bookmarks, life_);
+              hwnd_, callbacks_.context, callbacks_.bookmarks, life_,
+              BrowserImport::Scope::kBookmarksOnly);
           StackPanel section;
           import_->Mount(section);
           body_.Children().Append(section);

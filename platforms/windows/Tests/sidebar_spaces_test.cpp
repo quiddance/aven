@@ -8193,6 +8193,7 @@ struct SidebarSpacesTest {
     struct State {
       int closes = 0;
       bool refused = false;
+      int previews = 0, imports = 0;
     } state;
     SetupCallbacks callbacks{};
     callbacks.context = &state;
@@ -8217,6 +8218,31 @@ struct SidebarSpacesTest {
     callbacks.closed = [](void* context, HWND) {
       ++static_cast<State*>(context)->closes;
     };
+    auto& bookmarks = callbacks.bookmarks;
+    bookmarks.parse = [](int32_t format, const uint8_t*,
+                         int32_t size) -> void* {
+      return format == AVEN_BOOKMARK_CHROMIUM && size ? new int(1) : nullptr;
+    };
+    bookmarks.close = [](void* draft) { delete static_cast<int*>(draft); };
+    bookmarks.targets = [](void*, HWND, void* sink,
+                           AvenBookmarkDestination visit) {
+      visit(sink, "space", "profile", "Home", "Personal");
+      return true;
+    };
+    bookmarks.apply = [](void* context, HWND, void*, const char* space,
+                         const char* profile, bool commit, void* sink,
+                         AvenBookmarkSummary visit) {
+      if (std::string(space) != "space" || std::string(profile) != "profile")
+        return false;
+      auto& fixture = *static_cast<State*>(context);
+      ++(commit ? fixture.imports : fixture.previews);
+      visit(sink, 1, 0, 0, 0);
+      return true;
+    };
+    bookmarks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    bookmarks.add = [](auto...) -> int32_t { return 0; };
+    bookmarks.release = [](void*) {};
+    bookmarks.apply_profiles = [](auto...) { return false; };
     const HWND shown = Onboarding::Show(nullptr, callbacks);
     auto setup = Onboarding::Current();
     Check(shown && setup, "Getting Started could not be presented");
@@ -8229,6 +8255,41 @@ struct SidebarSpacesTest {
               setup == Onboarding::Current() && setup->ads_ &&
               !setup->trackers_,
           "Setup duplicated its owner or lost independent blocker values");
+    setup->Render(SetupPage::kBookmarks, false);
+    {
+      auto picker = setup->import_;
+      Check(bookmarks.profiles() && picker && picker->Begin() &&
+                picker->source_.Items().Size() == 3,
+            "Setup must limit import to bookmark sources");
+      picker->source_.SelectedIndex(2);
+      Check(picker->Choice() == BrowserImport::Source::kInstalled,
+            "Setup mapped installed browsers to an unsupported format");
+      wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
+      const auto length = GetTempPathW(MAX_PATH, folder);
+      Check(length && length < MAX_PATH &&
+                GetTempFileNameW(folder, L"avn", 0, file),
+            "Could not allocate a disposable bookmarks file");
+      std::ofstream(std::filesystem::path(file), std::ios::binary) << "{}";
+      picker->ShowSources(
+          {{{L"Edge", file, AVEN_BROWSER_CHROMIUM, {}, true, true},
+            {L"No bookmarks", file, AVEN_BROWSER_CHROMIUM, {}, true, false},
+            {L"Zen", file, AVEN_BROWSER_ZEN, {}, true, true}},
+           {}});
+      Check(picker->rows_.size() == 1 && picker->action_.IsEnabled() &&
+                picker->existing_.Visibility() == Visibility::Collapsed &&
+                picker->history_.Visibility() == Visibility::Collapsed &&
+                picker->spaces_.Visibility() == Visibility::Visible,
+            "Setup must append one supported source to an existing Space");
+      picker->Advance();
+      PumpUntil([&] { return !picker->busy(); });
+      Check(DeleteFileW(file) && picker->Reviewing("space") &&
+                state.previews == 1 && !state.imports,
+            "Installed browser bookmarks did not reach a read-only preview");
+      picker->Advance();
+      Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone,
+            "Explicit import did not add the reviewed bookmarks");
+      picker->Dismiss(false);
+    }
     setup->Render(SetupPage::kSearch, false);
     RadioButtons engines{nullptr};
     for (const auto& item : setup->body_.Children()) {

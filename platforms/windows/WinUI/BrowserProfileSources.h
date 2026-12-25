@@ -117,7 +117,8 @@ inline BrowserSources FindBrowserProfiles(
 
 inline BrowserSources AvailableBrowserProfiles(
     BookmarkImportCallbacks callbacks,
-    const std::shared_ptr<std::atomic_bool>& cancelled) {
+    const std::shared_ptr<std::atomic_bool>& cancelled,
+    bool bookmarks_only = false) {
   struct Location {
     const wchar_t* name;
     const wchar_t* folder;
@@ -133,6 +134,8 @@ inline BrowserSources AvailableBrowserProfiles(
       {L"Zen", L"zen", AVEN_BROWSER_ZEN}};
   BrowserSources result;
   for (const auto& location : locations) {
+    if (bookmarks_only && location.format != AVEN_BROWSER_CHROMIUM)
+      continue;
     if (cancelled->load())
       return {};
     std::array<wchar_t, MAX_PATH> base{};
