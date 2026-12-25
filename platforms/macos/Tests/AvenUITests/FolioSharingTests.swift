@@ -64,6 +64,23 @@
             let invite = try await client.invite(local, editor: false)
             XCTAssertNil(invite.query)
             XCTAssertTrue(invite.fragment?.hasPrefix("invite=") == true)
+            let duplicate = try library.duplicate(local)
+            XCTAssertNil(try client.publication(duplicate))
+            XCTAssertNil(library.entry(duplicate)?.objectIDs)
+            accessible = false
+            try store.trashFolio(local)
+            XCTAssertThrowsError(
+                try library.deletePermanently(local, generation: library.generation(local)) {
+                    try client.publication(local) != nil
+                })
+            accessible = true
+            XCTAssertEqual(try client.publication(local)?.id, record.id)
+            XCTAssertThrowsError(
+                try library.deletePermanently(local, generation: library.generation(local)) {
+                    try client.publication(local) != nil
+                })
+            try library.restore(local)
+            XCTAssertEqual(requests, ["publish", "invite"])
             try await client.makePrivate(local)
             XCTAssertEqual(requests, ["publish", "invite", "unshare"])
             XCTAssertTrue(try vault.load().documents.isEmpty)

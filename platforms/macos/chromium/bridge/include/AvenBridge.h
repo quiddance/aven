@@ -238,6 +238,10 @@ NS_SWIFT_UI_ACTOR
                       page:(id<AVPage>)page
                    profile:(NSString*)profile
     NS_SWIFT_NAME(recordProfileVisit(_:title:visited:page:profile:));
+- (BOOL)shouldReuseQuickView:(id<AVPage>)page
+                  forNewLink:(NSURL*)URL
+                   modifiers:(NSUInteger)modifiers
+    NS_SWIFT_NAME(shouldReuseQuickView(_:for:modifiers:));
 - (void)openNetworkFlowForSpace:(NSString*)space
                      generation:(uint64_t)generation
                       operation:(NSString*)operation

@@ -4084,6 +4084,20 @@ final class EngineSmoke {
             })
         else { return fail("Quick View did not occupy 75% by 95% of the web content area") }
         checks.append("quick-view-layout")
+        let originalSessions = Set(coordinator.sessions.keys)
+        let originalTabs = store.space.tabs.map(\.id)
+        guard await clickWebPage(preview, x: 80, y: 160),
+            await waitFor({
+                coordinator.quickView?.page === preview && preview.title == "quick-view-child"
+                    && !preview.loading && preview.canGoBack
+            }),
+            Set(coordinator.sessions.keys) == originalSessions, store.space.tabs.map(\.id) == originalTabs,
+            store.selectedPage === source, source.title == "quick-view-links"
+        else { return fail("A new-tab link escaped Quick View or lost its history") }
+        guard coordinator.perform(.back), await ready(), coordinator.quickView?.page === preview else {
+            return fail("Back did not restore the preceding page inside Quick View")
+        }
+        checks.append("quick-view-new-tab-link")
         guard await escape(), await waitFor({ coordinator.quickView == nil }), source.title == "quick-view-links" else {
             return fail(
                 "Quick View Escape lost the source page: overlay=\(coordinator.quickView?.id.uuidString ?? "nil"), active=\(coordinator.activeSession?.id.uuidString ?? "nil"), source=\(source.title), URL=\(source.url?.absoluteString ?? "nil"), key=\(NSApp.keyWindow?.title ?? "nil")"

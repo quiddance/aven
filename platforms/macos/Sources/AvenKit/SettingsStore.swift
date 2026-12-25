@@ -160,13 +160,15 @@ extension AvenStore {
         guard NavigationInput.isAllowed(url), workspace.spaces.contains(where: { $0.id == id }) else { return }
         selectSpace(id); librarySection = nil; commandBarEditsCurrentTab = false; navigate(url.absoluteString)
     }
-    public func adoptPage(_ page: AVPage, profileID: UUID, inSpace id: UUID) -> Bool {
+    public func adoptPage(
+        _ page: AVPage, profileID: UUID, inSpace id: UUID, splitSource: UUID? = nil
+    ) -> Bool {
         guard !isSpaceLocked(id), isProfileAccessible(profileID), workspace.canUseProfile(profileID, inSpace: id),
             let tabID = UUID(uuidString: page.identifier),
             applyWorkspace({
                 $0.adoptAuxiliaryTab(
                     tabID, url: page.url, title: page.title, profile: profileID, inSpace: id, isPrivate: isPrivate,
-                    visitedAt: Date())
+                    visitedAt: Date(), splitSource: splitSource)
             })
         else { return false }
         engineOwner.pages[tabID] = page

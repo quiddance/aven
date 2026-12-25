@@ -41,6 +41,17 @@
             XCTAssertEqual(saved.drawing, newer)
             XCTAssertNotNil(FolioSession(saved.drawing))
             XCTAssertEqual(notifications, 2)
+            let stale = try XCTUnwrap(FolioSession(saved.drawing))
+            stale.bindDrawing(to: library, entry: saved) { notifications += 1 }
+            stale.importing = true
+            XCTAssertFalse(FolioSession.prepareForLibraryAction(id, in: library))
+            stale.importing = false
+            XCTAssertTrue(FolioSession.prepareForLibraryAction(id, in: library))
+            try store.trashFolio(id)
+            try library.restore(id)
+            stale.save?(page("before trash"))
+            XCTAssertEqual(library.entry(id)?.drawing, newer)
+            XCTAssertEqual(notifications, 2)
         }
 
         @MainActor

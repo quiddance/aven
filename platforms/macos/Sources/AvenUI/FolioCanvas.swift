@@ -77,12 +77,35 @@
         @Published var importing = false
         var fileImport: Task<Void, Never>?
 
+        private static let editors = NSHashTable<FolioSession>.weakObjects()
+        private weak var library: FolioLibrary?
+        private var documentID: UUID?
+        private var generation: UUID?
+
+        /// Finish composition in every pane before snapshotting or detaching the
+        /// document. A media task may still be writing after a pane disappears.
+        static func prepareForLibraryAction(_ id: UUID, in library: FolioLibrary) -> Bool {
+            let panes = editors.allObjects.filter {
+                $0.library === library && $0.documentID == id && $0.generation == library.generation(id)
+            }
+            guard !panes.contains(where: \.importing) else { return false }
+            for session in panes { session.textEditor?.input.canvas?.finishTextEditing() }
+            return true
+        }
+
         func bindDrawing(to library: FolioLibrary, entry: FolioLibrary.Entry, onSave: @escaping () -> Void) {
             // Opening a legacy drawing can normalize its bytes before the first edit.
             let id = entry.id
+            let generation = library.generation(id)
+            self.library = library
+            documentID = id
+            self.generation = generation
+            Self.editors.add(self)
             var expected = entry.drawing
             save = { [weak library] data in
-                guard let library, library.entry(id)?.drawing == expected else { return }
+                guard let library, library.generation(id) == generation, library.entry(id)?.drawing == expected else {
+                    return
+                }
                 expected = data
                 library.update(id, drawing: data)
                 onSave()

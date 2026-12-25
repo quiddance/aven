@@ -93,6 +93,7 @@
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/bind_post_task.h"
 #include "base/json/string_escape.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -233,6 +234,7 @@
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/stop_find_action.h"
 #include "content/public/common/url_utils.h"
 #include "net/base/net_errors.h"
@@ -980,18 +982,22 @@ class PageDelegate : public content::WebContentsObserver,
 
   bool PreHandleMouseEvent(content::WebContents*,
                            const blink::WebMouseEvent& event) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseDown ||
+        event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
+      const int flags = event.GetModifiers();
+      activation_modifiers_ = 0;
+      if (flags & blink::WebInputEvent::kShiftKey)
+        activation_modifiers_ |= NSEventModifierFlagShift;
+      if (flags & blink::WebInputEvent::kControlKey)
+        activation_modifiers_ |= NSEventModifierFlagControl;
+      if (flags & blink::WebInputEvent::kAltKey)
+        activation_modifiers_ |= NSEventModifierFlagOption;
+      if (flags & blink::WebInputEvent::kMetaKey)
+        activation_modifiers_ |= NSEventModifierFlagCommand;
+    }
     if (event.GetType() == blink::WebInputEvent::Type::kMouseDown) {
       page_->_lastClick = NSEvent.mouseLocation;
-      const int flags = event.GetModifiers();
-      page_->_lastClickModifiers = 0;
-      if (flags & blink::WebInputEvent::kShiftKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagShift;
-      if (flags & blink::WebInputEvent::kControlKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagControl;
-      if (flags & blink::WebInputEvent::kAltKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagOption;
-      if (flags & blink::WebInputEvent::kMetaKey)
-        page_->_lastClickModifiers |= NSEventModifierFlagCommand;
+      page_->_lastClickModifiers = activation_modifiers_;
       page_->_lastClickTime = base::TimeTicks::Now();
     }
     return false;
@@ -1251,6 +1257,8 @@ class PageDelegate : public content::WebContentsObserver,
       content::WebContents*,
       const input::NativeWebKeyboardEvent& event) override {
     NSEvent* native = event.os_event.Get();
+    if (native.type == NSEventTypeKeyDown)
+      activation_modifiers_ = native.modifierFlags;
     if (native.keyCode != 53 ||
         (native.modifierFlags &
          (NSEventModifierFlagShift | NSEventModifierFlagControl |
@@ -1314,6 +1322,21 @@ class PageDelegate : public content::WebContentsObserver,
         [page->_engine.eventSink pageRequestedClose:page.identifier];
     });
   }
+  void WebContentsCreated(content::WebContents* source,
+                          const content::GlobalRenderFrameHostId& opener,
+                          const std::string& frame_name,
+                          const GURL& url,
+                          content::WebContents* child) override {
+    if (source && source == web_contents() && child && !child->HasOpener() &&
+        url.SchemeIsHTTPOrHTTPS() &&
+        source->GetPrimaryMainFrame()->GetGlobalId() == opener &&
+        (frame_name.empty() ||
+         base::EqualsCaseInsensitiveASCII(frame_name, "_blank"))) {
+      link_child_ = child->GetWeakPtr();
+      link_document_ = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    }
+  }
+
   content::WebContents* OpenURLFromTab(
       content::WebContents* source,
       const content::OpenURLParams& params,
@@ -1409,6 +1432,17 @@ class PageDelegate : public content::WebContentsObserver,
         *blocked = true;
       return nullptr;
     }
+    // With a suppressed opener Chromium has not started the request. Returning
+    // the preview after releasing the unused child lets Chromium load the
+    // original request (including referrer, initiator and body) exactly once.
+    if (blocked && contents && contents.get() == link_child_.get() &&
+        link_document_.AsRenderFrameHostIfValid() ==
+            web_contents()->GetPrimaryMainFrame() &&
+        !contents->HasOpener() &&
+        base::FeatureList::IsEnabled(features::kPwaNavigationCapturing) &&
+        ShouldReuseQuickView(source, target_url, disposition)) {
+      return web_contents();
+    }
     content::WebContents* result = contents.get();
     [page_->_engine
         adoptContents:std::move(contents)
@@ -1426,9 +1460,33 @@ class PageDelegate : public content::WebContentsObserver,
   }
 
  private:
+  bool ShouldReuseQuickView(content::WebContents* source,
+                            const GURL& url,
+                            WindowOpenDisposition disposition) const {
+    AVPageImpl* page = page_;
+    if (!page || page->_closing || !page->_visible ||
+        source != web_contents() ||
+        disposition != WindowOpenDisposition::kNewForegroundTab ||
+        !url.SchemeIsHTTPOrHTTPS())
+      return false;
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (![sink
+            respondsToSelector:@selector(
+                                   shouldReuseQuickView:forNewLink:modifiers:)])
+      return false;
+    NSURL* target = [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())];
+    return target && [sink shouldReuseQuickView:page
+                                     forNewLink:target
+                                      modifiers:activation_modifiers_];
+  }
+
   void ClearMediaPlayers() { playback_ = {}; }
 
   __weak AVPageImpl* page_;
+  // Mouse release and keyboard activation may differ from the last mouse down.
+  NSUInteger activation_modifiers_ = 0;
+  base::WeakPtr<content::WebContents> link_child_;
+  content::WeakDocumentPtr link_document_;
   GURL history_url_;
   base::Time visit_time_;
   bool profile_visit_ = false;

@@ -124,6 +124,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     package var auxiliarySourceClosed: ((UUID) -> Void)?
     public var auxiliaryPageActivated: ((String) -> Void)?
     public var auxiliaryPageCreated: ((AVPage, String, String) -> Bool)?
+    package var reuseQuickViewLink: ((AVPage, URL, Bool) -> Bool)?
     public var ownsAuxiliaryPage: ((String) -> Bool)?
     public var hoveredLinkChanged: ((UUID, URL?) -> Void)?
     public var hoverPreviewPageID: UUID?
@@ -1785,6 +1786,13 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 showToast("Opened tab in background", symbol: "plus.square.on.square", tabID: id)
             }
         }
+    }
+
+    public func shouldReuseQuickView(_ page: AVPage, for url: URL, modifiers: UInt) -> Bool {
+        guard !page.accessLocked else { return false }
+        let owner = regularWindows?.eventStore(for: page.identifier) ?? self
+        let flags = NSEvent.ModifierFlags(rawValue: modifiers).intersection(ShortcutBinding.modifierMask)
+        return owner.reuseQuickViewLink?(page, url, !flags.isEmpty) == true
     }
 
     public func openLink(_ url: URL, opener: String, modifiers: UInt, screenPoint: NSPoint) -> Bool {

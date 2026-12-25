@@ -15,6 +15,8 @@ package final class FolioLibrary: ObservableObject {
     package var directory: URL { files.directory }
     @Published package private(set) var recoveries = [FolioFiles.Recovery]()
     @Published package private(set) var entries = [Entry]()
+    @Published package private(set) var trash = [Entry]()
+    private var generations = [UUID: UUID]()
     @Published package private(set) var failure: String?
     @Published package private(set) var unsaved = Set<UUID>()
     private var loaded = false
@@ -41,6 +43,7 @@ package final class FolioLibrary: ObservableObject {
         do {
             let result = try files.load()
             entries = result.entries
+            trash = result.trash
             recoveries = result.recoveries
             failure = result.unreadable ? "Some Folios or media couldn’t be read. The original files were kept." : nil
             loaded = true
@@ -64,6 +67,59 @@ package final class FolioLibrary: ObservableObject {
     }
 
     package func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
+
+    // Editors and confirmation dialogs from a previous visit must expire even
+    // when the restored drawing has exactly the same bytes.
+    package func generation(_ id: UUID) -> UUID { generations[id] ?? id }
+
+    nonisolated package static var sharingJournal: String { FolioFiles.sharingJournal }
+
+    package func needsSharingClient(_ entry: Entry) throws -> Bool {
+        try files.needsSharingClient(entry)
+    }
+
+    package func duplicate(_ id: UUID) throws -> UUID {
+        guard let source = entry(id) else { throw CocoaError(.fileReadNoSuchFile) }
+        let copy = try files.duplicate(source)
+        entries.insert(copy, at: 0)
+        return copy.id
+    }
+
+    fileprivate func moveToTrash(_ id: UUID) throws {
+        guard let current = entry(id) else { throw CocoaError(.fileReadNoSuchFile) }
+        if unsaved.contains(id) {
+            try write(current)
+            unsaved.remove(id)
+        }
+        try files.moveToTrash(id)
+        generations[id] = UUID()
+        entries.removeAll { $0.id == id }
+        recoveries.removeAll { $0.id == id }
+        trash.insert(current, at: 0)
+    }
+
+    package func restore(_ id: UUID) throws {
+        guard let item = trash.first(where: { $0.id == id }) else { throw CocoaError(.fileReadNoSuchFile) }
+        let intact = try files.restore(id)
+        generations[id] = UUID()
+        trash.removeAll { $0.id == id }
+        entries.insert(item, at: 0)
+        if !intact {
+            failure = "Some media is missing from this Folio."
+            if let recovery = files.recovery(id, excluding: entries + trash) { recoveries.insert(recovery, at: 0) }
+        }
+    }
+
+    package func deletePermanently(_ id: UUID, generation: UUID, isShared: () throws -> Bool) throws {
+        guard self.generation(id) == generation, trash.contains(where: { $0.id == id }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        guard try !isShared() else { throw CocoaError(.fileWriteNoPermission) }
+        let complete = try files.deletePermanently(id)
+        generations[id] = nil
+        trash.removeAll { $0.id == id }
+        if !complete { failure = "Folio deleted. Aven will retry removing its local files on relaunch." }
+    }
 
     package func create(drawing: Data) throws -> UUID {
         load()
@@ -131,6 +187,30 @@ package final class FolioLibrary: ObservableObject {
 }
 
 extension AvenStore {
+    package func trashFolio(_ id: UUID) throws {
+        guard let folios, !isPrivate, !isSpaceLocked(space.id) else { throw CocoaError(.fileWriteNoPermission) }
+        // First secure the current revision. A failed write leaves every pane open for retry.
+        try folios.moveToTrash(id)
+        if selectedFolioID == id { selectedFolioID = nil }
+        regularWindows?.clearFolioSelection(id)
+        let tabs = workspace.spaces.flatMap(\.tabs).filter { $0.folioID == id }
+        for tab in tabs {
+            // Other windows keep their own selection. Hand them the surviving
+            // split pane before publishing the removal of their selected tab.
+            if let windows = regularWindows, let location = workspace.tabLocation(tab.id),
+                let split = workspace.spaces[location.space].split(containing: tab.id),
+                let neighbor = split.tabIDs.first(where: { $0 != tab.id })
+            {
+                windows.replaceSelection(tab.id, with: neighbor, outside: self)
+            }
+            finishClosing(tab, refresh: false)
+        }
+        if !tabs.isEmpty {
+            refreshWindowPages()
+            persist(deferWrite: true)
+        }
+    }
+
     package static func folioSearch(_ query: String) -> String? {
         let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         guard let first = parts.first, ["folio", "folios"].contains(first.lowercased()) else { return nil }
