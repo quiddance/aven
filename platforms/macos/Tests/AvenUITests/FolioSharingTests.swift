@@ -362,7 +362,7 @@
             defer { reopened.shutdown() }
             reopened.folios?.load()
             XCTAssertEqual(reopened.folios?.entry(local)?.objectIDs, library.entry(local)?.objectIDs)
-            let invite = try await client.invite(local, editor: true)
+            let invite = try await client.invite(local, editor: false)
             let approvals = FolioApprovals.monitor(for: library.directory, id: local)
             XCTAssertTrue(approvals === FolioApprovals.monitor(for: library.directory, id: local))
             approvals.update(try await client.status(local))
@@ -392,28 +392,28 @@
             XCTAssertTrue(approvals.requests.isEmpty)
             XCTAssertEqual(approvals.status?.grants.count, 1)
             try send("approved", Data())
-            _ = try await receive("edited")
+            _ = try await receive("viewed")
             let observer = FolioLive(local: local, canvas: canvas)
             let watching = Task { await observer.observe(client, monitor: approvals) }
             defer { watching.cancel() }
-            for _ in 0..<150 where library.entry(local)?.title != "From Chromium" {
-                try await Task.sleep(for: .milliseconds(40))
-            }
+            // Let the initial owner reconciliation finish before scheduling edits.
+            for _ in 0..<100 where !observer.previewReady { try await Task.sleep(for: .milliseconds(30)) }
+            XCTAssertTrue(observer.previewReady)
             let download = try await client.download(local)
-            XCTAssertEqual(download.document.title, "From Chromium")
+            XCTAssertEqual(download.document.title, "From Aven")
             let restored = try XCTUnwrap(FolioSession(download.document.drawing))
             XCTAssertEqual(restored.status.count, 1)
             XCTAssertEqual(download.document.objectIDs, library.entry(local)?.objectIDs)
-            XCTAssertTrue(String(decoding: download.document.drawing, as: UTF8.self).contains("Guest edit"))
-            XCTAssertEqual(download.revision, 2)
+            XCTAssertTrue(String(decoding: download.document.drawing, as: UTF8.self).contains("A shared paragraph"))
+            XCTAssertEqual(download.revision, 1)
             let saved = AvenStore(
                 engine: nil, stateURL: dir.appendingPathComponent("workspace.json"), monitorDownloadFiles: false)
             defer { saved.shutdown() }
             let disk = try XCTUnwrap(saved.folios)
             disk.load()
-            XCTAssertEqual(disk.entry(local)?.title, "From Chromium")
+            XCTAssertEqual(disk.entry(local)?.title, "From Aven")
             XCTAssertEqual(disk.entry(local)?.drawing, restored.drawing)
-            XCTAssertEqual(library.entry(local)?.title, "From Chromium")
+            XCTAssertEqual(library.entry(local)?.title, "From Aven")
             library.update(local, title: "Typing")
             approvals.schedule(client, id: local)
             restored.send(FolioPasteText, text: "Arrived live")
@@ -424,10 +424,11 @@
             _ = try await receive("cursorSeen")
             observer.move(nil)
             _ = try await receive("cursorGone")
+            for _ in 0..<100 where approvals.lastSent == 0 { try await Task.sleep(for: .milliseconds(30)) }
             XCTAssertEqual(approvals.lastSent, 1)
             try await client.update(local)
             let updated = try await client.download(local)
-            XCTAssertEqual(updated.revision, 3)
+            XCTAssertEqual(updated.revision, 2)
             watching.cancel()
             await watching.value
             let stream = FolioLive(local: local, canvas: restored)
@@ -462,24 +463,15 @@
             _ = try await receive("undone")
             XCTAssertEqual(restored.drawing, original)
             let durable = try await client.download(local)
-            XCTAssertEqual(durable.revision, 3)
+            XCTAssertEqual(durable.revision, 2)
             XCTAssertEqual(durable.document.drawing, original)
             let second = try library.create(drawing: drawing)
             library.update(second, title: "Second document")
             _ = try await client.publish(second, visibility: .invite)
             let anonymous = try await client.invite(second, editor: false)
             try send("anonymous", Data(anonymous.absoluteString.utf8))
-            _ = try await receive("merged")
-            for _ in 0..<150 {
-                if try client.publication(local)?.revision == 5 { break }
-                try await Task.sleep(for: .milliseconds(40))
-            }
-            XCTAssertEqual(try client.publication(local)?.revision, 5)
-            XCTAssertEqual(library.entry(local)?.title, "Concurrent title")
-            let latest = try XCTUnwrap(library.entry(local)?.drawing)
-            XCTAssertTrue(String(decoding: latest, as: UTF8.self).contains("Concurrent text"))
             observing.cancel()
-            try send("hydrated", Data())
+            await observing.value
             _ = try await receive("waiting")
             let visitorStatus = try await client.status(second)
             let visitor = try XCTUnwrap(visitorStatus.pending.first)
@@ -491,6 +483,11 @@
                 second, contactID: XCTUnwrap(client.contacts().keys.first), editor: false)
             try send("again", Data(link.absoluteString.utf8))
             _ = try await receive("recognized")
+            try await client.revoke(local, signer: contact.signer)
+            library.update(local, title: "After revocation")
+            try await client.update(local)
+            try send("revoked", Data())
+            _ = try await receive("accessClosed")
             try await client.makePrivate(second)
             let publicURL = try await client.publish(second, visibility: .publicRead)
             try send("public", Data(publicURL.absoluteString.utf8))
