@@ -101,7 +101,7 @@ struct ShortcutSettings: View {
             ) { binding in
                 do { try store.setShortcut(command, binding: binding) } catch ShortcutError.conflict(let owner) {
                     store.error =
-                        "That shortcut is already assigned to “\(owner.title)”. Change or disable that binding first."
+                        "That shortcut is already assigned to “\(owner.title(on: .macOS))”. Change or disable that binding first."
                 } catch { store.error = "Use a key with Command, Control, or Option." }
             }
             .frame(width: 142, height: 28)

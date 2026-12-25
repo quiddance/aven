@@ -2,19 +2,21 @@ import Foundation
 
 extension BrowserCommand {
     package func pageLink(_ address: URL, title originalTitle: String) -> (text: String, confirmation: String)? {
-        guard [.copyURL, .copyMarkdown, .copyQuote].contains(self) else { return nil }
         let url = address.absoluteString
-        let title = originalTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
-            of: "[", with: "\\["
-        ).replacingOccurrences(of: "]", with: "\\]")
-        let markdownURL = url.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
-        let text =
-            self == .copyURL
-            ? url : self == .copyMarkdown ? "[\(title)](\(markdownURL))" : "> \(originalTitle)\n\(url)"
-        let confirmation =
-            self == .copyURL
-            ? "Link copied" : self == .copyMarkdown ? "Link copied as Markdown" : "Link copied as quote"
-        return (text, confirmation)
+        switch self {
+        case .copyURL:
+            let clean = PageLink.clean(address)
+            return (clean, clean == url ? "Link copied" : "Clean link copied")
+        case .copyExactURL: return (url, "Exact URL copied")
+        case .copyQuote: return ("> \(originalTitle)\n\(url)", "Link copied as quote")
+        case .copyMarkdown:
+            let title = originalTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
+                of: "[", with: "\\["
+            ).replacingOccurrences(of: "]", with: "\\]")
+            let markdownURL = url.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+            return ("[\(title)](\(markdownURL))", "Link copied as Markdown")
+        default: return nil
+        }
     }
 }
 
@@ -83,7 +85,7 @@ extension Workspace {
         case .resetPin:
             guard let tab, tab.pinned else { return .none }
             return .tabAction(command, tab.id)
-        case .pinTab, .duplicateTab, .muteTab, .replacePin, .copyURL, .copyMarkdown, .copyQuote:
+        case .pinTab, .duplicateTab, .muteTab, .replacePin, .copyURL, .copyExactURL, .copyMarkdown, .copyQuote:
             return tab.map { .tabAction(command, $0.id) } ?? .none
         case .clearTabs: return .clearTabs(space.id)
         case .resetSpacePins: return .resetPins(space.pinResetIDs)

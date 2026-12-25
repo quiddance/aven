@@ -55,7 +55,7 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | [Tab Handoff][arc23] | Show in New Window | Detach a tab or drag it to another compatible window. A detached tab belongs to the window that displays it. |
 | Links from pinned tabs | Quick View | Choose whether links that request a new tab or window from a pin open in Quick View. |
 | Paste and Go | Paste as New Tab | Press ⌥⌘V to open a copied address in a new tab. |
-| Copy URL | Copy Current URL | ⇧⌘C copies the current address, including its query parameters. |
+| Copy URL | Copy Clean Link / Copy Exact URL | ⇧⌘C removes common tracking fields from eligible links. Use Edit → Copy Exact URL to keep the whole address. |
 | Copy URL as Markdown | Copy URL as Markdown | ⇧⌥⌘C copies a Markdown link using the tab title. |
 | Share Page | Share Page | Send a page through the macOS share menu. |
 | [Share Quote][arc23] | Copy URL as Quote | Aven copies the page title and URL as text. It doesn’t create an image or a link to a selected passage. |

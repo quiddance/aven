@@ -140,7 +140,8 @@ struct DeveloperToolbar: View {
 
     private var actions: some View {
         HStack(spacing: 3) {
-            button("link", "Copy URL", needsPage: false) { store.performCommand(.copyURL) }
+            button("link", BrowserCommand.copyURL.title(on: .macOS), needsPage: false) { store.copyLink(tabID) }
+                .disabled(store.tab(tabID)?.canCopyPageLink != true || page?.accessLocked == true)
             Divider().frame(height: 15).padding(.horizontal, 2)
             button("camera", "Capture Visible Area") {
                 if let page { capture.capture(page: page, store: store) }

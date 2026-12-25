@@ -35,7 +35,7 @@ struct AddressBar: View {
             }.buttonStyle(AvenButtonStyle(layout: .row, radius: store.selectedTab == nil ? 12 : 8))
                 .accessibilityLabel("Address bar")
                 .accessibilityHint(insecure ? "Connection is not secure" : "")
-            if store.selectedTab != nil && store.selectedTab?.folioID == nil {
+            if let tab = store.selectedTab, tab.folioID == nil {
                 if store.readerAvailable {
                     let reading = store.readerArticle?.tabID == store.selectedTab?.id
                     let title = reading ? "Exit Reader Mode" : "Enter Reader Mode"
@@ -52,12 +52,16 @@ struct AddressBar: View {
                     .modifier(SidebarSecondaryControl(presented: presented.wrappedValue))
                 }
                 Button {
-                    if let id = store.selectedTab?.id { store.copyLink(id) }
+                    store.copyLink(tab.id)
                 } label: {
                     Image(avenSymbol: "link")
                 }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(
-                    store.shortcutHelp("Copy Current URL", .copyURL)
-                ).accessibilityLabel("Copy Current URL")
+                    store.shortcutHelp(BrowserCommand.copyURL.title(on: .macOS), .copyURL)
+                ).accessibilityLabel(BrowserCommand.copyURL.title(on: .macOS))
+                    .contextMenu {
+                        Button(BrowserCommand.copyExactURL.title) { store.copyLink(tab.id, format: .copyExactURL) }
+                    }
+                    .disabled(!tab.canCopyPageLink)
                     .modifier(FolioAddressDrag(store: store))
                     .modifier(SidebarSecondaryControl(presented: presented.wrappedValue))
                 PermissionSiteButton(request: permissionRequest, actionsPresented: presented.wrappedValue) {

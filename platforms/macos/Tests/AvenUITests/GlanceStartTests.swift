@@ -56,6 +56,75 @@ final class GlanceStartTests: XCTestCase {
     }
 
     @MainActor
+    func testCleanAndExactGlanceLinksUseLivePageAndIndependentBindings() throws {
+        try withSession { store, session, page, board in
+            let original = "https://glance.test/next?utm_source=ad&q=one#part"
+            page.url = try XCTUnwrap(URL(string: original))
+            let clean = try XCTUnwrap(store.shortcuts(for: .copyURL).first)
+            XCTAssertTrue(store.shortcuts(for: .copyExactURL).isEmpty)
+            let exact = ShortcutBinding("j", [.control, .option, .command])
+            try store.setShortcut(.copyExactURL, binding: exact)
+            XCTAssertTrue(session.handleCopyShortcut(clean, in: store, repeating: false))
+            XCTAssertEqual(board.string(forType: .string), "https://glance.test/next?q=one#part")
+            XCTAssertEqual(session.copyFeedback?.message, "Clean link copied")
+            XCTAssertTrue(session.handleCopyShortcut(exact, in: store, repeating: false))
+            XCTAssertEqual(board.string(forType: .string), original)
+            XCTAssertEqual(session.copyFeedback?.message, "Exact URL copied")
+            let change = board.changeCount
+            page.accessLocked = true
+            session.copyLink(.copyExactURL, in: store)
+            XCTAssertEqual(board.changeCount, change)
+        }
+    }
+
+    @MainActor
+    func testPendingWebNavigationCannotReplaceClipboardBeforeCommit() throws {
+        try withSession { store, session, page, board in
+            let destination = try XCTUnwrap(page.url)
+            session.record.pendingWebNavigation = true
+            board.setString("unchanged", forType: .string)
+            for action in [BrowserCommand.copyURL, .copyExactURL, .copyMarkdown] {
+                session.copyLink(action, in: store)
+                XCTAssertEqual(board.string(forType: .string), "unchanged")
+                XCTAssertNil(session.copyFeedback)
+            }
+            session.record.pageChanged(
+                url: destination, title: "Test", committedURL: destination, loading: false, failed: false)
+            session.copyLink(.copyExactURL, in: store)
+            XCTAssertEqual(board.string(forType: .string), destination.absoluteString)
+        }
+    }
+
+    @MainActor
+    func testQuickViewCopiesAfterCommitAndReportsToItsOwnWindow() throws {
+        try withSession { store, parent, _, board in
+            let destination = try XCTUnwrap(URL(string: "https://child.test/path?gclid=ad#part"))
+            var record = GlanceRecord(url: destination, title: "Child", profileID: store.space.profileID)
+            record.pendingWebNavigation = true
+            let preview = GlanceSession(
+                record: record, quickView: true, sourceID: parent.id, lifecycle: store.auxiliarySessions)
+            let page = QuickViewTestPage(preview.id.uuidString)
+            page.url = destination
+            preview.page = page
+            store.showToast("Main window")
+            let count = board.changeCount
+            preview.copyLink(.copyURL, in: store, source: parent)
+            XCTAssertEqual(board.changeCount, count)
+            XCTAssertNil(parent.copyFeedback)
+            preview.record.pageChanged(
+                url: destination, title: "Child", committedURL: destination, loading: false, failed: false)
+            preview.copyLink(.copyURL, in: store, source: parent)
+            XCTAssertEqual(board.string(forType: .string), "https://child.test/path#part")
+            XCTAssertEqual(parent.copyFeedback?.message, "Clean link copied")
+            XCTAssertNil(preview.copyFeedback)
+            XCTAssertEqual(store.toast?.message, "Main window")
+            preview.copyLink(.copyExactURL, in: store)
+            XCTAssertEqual(store.toast?.message, "Exact URL copied")
+            XCTAssertEqual(board.string(forType: .string), destination.absoluteString)
+        }
+    }
+
+    @MainActor
     func testShortcutFollowsSettingsAndRecording() throws {
         try withSession { store, session, _, board in
             let original = try XCTUnwrap(store.shortcuts(for: .copyURL).first)

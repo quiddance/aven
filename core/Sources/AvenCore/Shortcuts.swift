@@ -48,7 +48,7 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
     case nextTab, previousTab, recentTab, previousRecentTab, nextSpace, previousSpace
     case tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, lastTab
     case addSplit, moveSplitLeft, moveSplitRight, moveSplitUp, moveSplitDown, rotateSplits, closeSplit
-    case copyURL, copyMarkdown, copyQuote, pasteAsTab
+    case copyURL, copyExactURL, copyMarkdown, copyQuote, pasteAsTab
     case sidebar, library, downloads, media, spaces, archive, history, viewSource, reader
     case back, forward, reload, forceReload, stop, find, findNext, findPrevious
     case zoomIn, zoomOut, resetZoom, printPage, savePage, developerMode, developerTools, console, inspectElements
@@ -83,6 +83,10 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
         .moveSplitLeft, .moveSplitRight, .moveSplitUp, .moveSplitDown, .rotateSplits, .closeSplit,
     ]
     public static let legacySpaceEditorCommands: [Self] = [.spaceTheme, .spaceIcon]
+
+    package func title(on platform: ShortcutPlatform) -> String {
+        self == .copyURL && platform == .macOS ? "Copy Clean Link" : title
+    }
 
     public var title: String {
         if let index = Self.numberedSpaces.firstIndex(of: self) { return "Go to Space \(index + 1)" }
@@ -132,6 +136,7 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
         case .rotateSplits: return "Rotate Splits Clockwise"
         case .closeSplit: return "Unsplit Pane"
         case .copyURL: return "Copy Current URL"
+        case .copyExactURL: return "Copy Exact URL"
         case .copyMarkdown: return "Copy URL as Markdown"
         case .copyQuote: return "Copy URL as Quote"
         case .pasteAsTab: return "Paste as New Tab"

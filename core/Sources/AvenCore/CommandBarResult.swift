@@ -46,8 +46,7 @@ public enum CommandBarResult: Equatable {
         if parts.path.isEmpty { parts.path = "/" }
         if let query = parts.percentEncodedQueryItems {
             let destinationItems = query.filter { item in
-                let name = item.name.lowercased()
-                return !name.hasPrefix("utm_") && !["fbclid", "gclid"].contains(name)
+                !PageLink.isTrackingParameter(item.name.lowercased())
             }
             if destinationItems.count != query.count {
                 parts.percentEncodedQueryItems = destinationItems.isEmpty ? nil : destinationItems

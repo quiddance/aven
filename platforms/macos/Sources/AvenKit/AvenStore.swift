@@ -483,9 +483,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func copyLink(_ id: UUID, format: BrowserCommand = .copyURL) {
-        guard [.copyURL, .copyMarkdown, .copyQuote].contains(format), let tab = tab(id), tab.folioID == nil else {
-            return
-        }
+        guard !isShutDown, windowTabIDs?.contains(id) != false, regularWindows?.canDisplayTab(id, in: self) != false,
+            let tab = tab(id), tab.canCopyPageLink, pages[id]?.accessLocked != true
+        else { return }
         copyLink(tab.url, title: tab.displayTitle, format: format)
     }
 
@@ -789,7 +789,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             case .muteTab: toggleMute(id)
             case .resetPin: closeTab(id)
             case .replacePin: replacePinnedURL(id)
-            case .copyURL, .copyMarkdown, .copyQuote: copyLink(id, format: command)
+            case .copyURL, .copyExactURL, .copyMarkdown, .copyQuote: copyLink(id, format: command)
             default: break
             }
         case .clearTabs(let space): clearTabs(inSpace: space)

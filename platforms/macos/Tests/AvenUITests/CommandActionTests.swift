@@ -31,7 +31,10 @@ final class CommandActionTests: XCTestCase {
         XCTAssertEqual(rebound.shortcut, "⌘K")
         XCTAssertEqual(rebound.target, enabled.target)
         XCTAssertEqual(CommandAction.matches(actions, query: "close").first?.target, .command(.closeTab))
-        XCTAssertEqual(CommandAction.matches(actions, query: "copy link").first?.target, .command(.copyURL))
+        for query in ["copy link", "copy clean link", "copy current url"] {
+            XCTAssertEqual(CommandAction.matches(actions, query: query).first?.target, .command(.copyURL))
+        }
+        XCTAssertEqual(CommandAction.matches(actions, query: "copy exact url").first?.target, .command(.copyExactURL))
     }
 
     @MainActor

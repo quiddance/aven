@@ -55,7 +55,7 @@ package enum ShortcutCategory: String, CaseIterable {
             self = .page
         case .sidebar, .library, .downloads, .media, .archive, .clearArchive, .history, .dismissFeature:
             self = .library
-        case .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll, .copyURL,
+        case .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll, .copyURL, .copyExactURL,
             .copyMarkdown, .copyQuote, .pasteAsTab:
             self = .editing
         }
@@ -109,15 +109,16 @@ extension Workspace {
         return WebsiteProfile.allowsAssignment(for: host)
     }
 
-    package func shortcutTitle(_ command: BrowserCommand) -> String {
+    package func shortcutTitle(_ command: BrowserCommand, on platform: ShortcutPlatform = .current) -> String {
         if let index = BrowserCommand.numberedSpaces.firstIndex(of: command), spaces.indices.contains(index) {
             return "Go to “\(spaces[index].name)”"
         }
-        return command.title
+        return command.title(on: platform)
     }
 
     package func matchingShortcuts(
-        _ query: String, bindings: [BrowserCommand: [ShortcutBinding]], display: (ShortcutBinding) -> String
+        _ query: String, on platform: ShortcutPlatform = .current, bindings: [BrowserCommand: [ShortcutBinding]],
+        display: (ShortcutBinding) -> String
     ) -> [BrowserCommand] {
         BrowserCommand.catalogCommands.filter { command in
             guard !command.isMobileOnly else { return false }
@@ -129,7 +130,8 @@ extension Workspace {
             if let index = BrowserCommand.numberedSpaces.firstIndex(of: command), !spaces.indices.contains(index) {
                 return false
             }
-            return query.isEmpty || shortcutTitle(command).localizedCaseInsensitiveContains(query)
+            return query.isEmpty || shortcutTitle(command, on: platform).localizedCaseInsensitiveContains(query)
+                || (command == .copyURL && command.title.localizedCaseInsensitiveContains(query))
                 || ShortcutCategory(command).rawValue.localizedCaseInsensitiveContains(query)
                 || bindings[command]?.contains(where: { display($0).localizedCaseInsensitiveContains(query) }) == true
         }
