@@ -93,7 +93,7 @@ final class BrowserImportReviewTests: XCTestCase {
             importer: source, preview: preview, destination: "Personal",
             checkedCategories: Binding(get: { categories }, set: { categories = $0 }),
             checkedExtensions: Binding(get: { extensions }, set: { extensions = $0 }),
-            extensionSettings: Binding(get: { settings }, set: { settings = $0 }),
+            extensionSettings: Binding(get: { settings }, set: { settings = $0 }), diaPins: .constant([]),
             onBack: {}, onCancel: {}, onImport: {})
         XCTAssertFalse(view.allExtensionsChecked)
         view.toggleAllExtensions()
@@ -151,7 +151,7 @@ final class BrowserImportReviewTests: XCTestCase {
             importer: source, preview: metadata, destination: "Personal",
             checkedCategories: .constant(selected ?? Set(source.categories)),
             checkedExtensions: .constant(Set(metadata.extensions.filter { $0.unavailableReason == nil }.map(\.id))),
-            extensionSettings: .constant(false), onBack: {}, onCancel: {}, onImport: {})
+            extensionSettings: .constant(false), diaPins: .constant([]), onBack: {}, onCancel: {}, onImport: {})
     }
 
     @MainActor
@@ -168,13 +168,13 @@ final class BrowserImportReviewTests: XCTestCase {
             importer: source, preview: nil, destination: "Personal",
             checkedCategories: .constant([.extensions]),
             checkedExtensions: .constant(Set(preview.extensions.map(\.id))),
-            extensionSettings: .constant(false), onBack: {}, onCancel: {}, onImport: {})
+            extensionSettings: .constant(false), diaPins: .constant([]), onBack: {}, onCancel: {}, onImport: {})
         XCTAssertFalse(view.canImport)
         let unavailable = try XCTUnwrap(preview.extensions.first { $0.unavailableReason != nil })
         view = BrowserImportReview(
             importer: source, preview: preview, destination: "Personal",
             checkedCategories: .constant([.extensions]), checkedExtensions: .constant([unavailable.id]),
-            extensionSettings: .constant(false), onBack: {}, onCancel: {}, onImport: {})
+            extensionSettings: .constant(false), diaPins: .constant([]), onBack: {}, onCancel: {}, onImport: {})
         XCTAssertFalse(view.canImport)
         view = review(source, selected: [.extensions]); view.applying = true
         XCTAssertFalse(view.canImport)
@@ -200,7 +200,8 @@ final class BrowserImportReviewTests: XCTestCase {
             importer: arc, preview: preview, destination: "Personal",
             checkedCategories: .constant(Set(arc.categories)),
             checkedExtensions: .constant(Set(preview.extensions.prefix(2).map(\.id))),
-            extensionSettings: .constant(true), cancelTitle: "Skip Import", onBack: {}, onCancel: {}, onImport: {})
+            extensionSettings: .constant(true), diaPins: .constant([]), cancelTitle: "Skip Import", onBack: {},
+            onCancel: {}, onImport: {})
         try await capture(partial, name: "onboarding-partial", size: OnboardingView.windowSize, bottom: true)
         try await capture(
             partial, name: "onboarding-partial-narrow", size: NSSize(width: 640, height: 540), bottom: true)
@@ -210,7 +211,7 @@ final class BrowserImportReviewTests: XCTestCase {
         let preparing = BrowserImportReview(
             importer: chrome, preview: nil, destination: "Personal",
             checkedCategories: .constant([.extensions]), checkedExtensions: .constant([]),
-            extensionSettings: .constant(false),
+            extensionSettings: .constant(false), diaPins: .constant([]),
             onBack: {}, onCancel: {}, onImport: {})
         try await capture(preparing, name: "loading", size: OnboardingView.windowSize)
     }
@@ -230,7 +231,7 @@ final class BrowserImportReviewTests: XCTestCase {
                 importer: source, preview: preview, destination: "Personal",
                 checkedCategories: Binding(get: { categories }, set: { categories = $0 }),
                 checkedExtensions: Binding(get: { extensions }, set: { extensions = $0 }),
-                extensionSettings: .constant(false), applying: applying, cancelTitle: cancel,
+                extensionSettings: .constant(false), diaPins: .constant([]), applying: applying, cancelTitle: cancel,
                 onBack: {}, onCancel: {}, onImport: {})
             let (window, host) = mount(view, size: OnboardingView.windowSize)
             defer { window.contentView = nil; window.close() }
@@ -263,6 +264,66 @@ final class BrowserImportReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testDiaPinBindingKeepsDuplicatesIndependentAcrossPages() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = root.appendingPathComponent("dia.md")
+        let text = "# Work\n## Tabs\n" + String(repeating: "- https://example.test/\n", count: 11)
+        try Data(text.utf8).write(to: export)
+        let source = LocalBrowserImport(source: .dia, library: root, includeProfileData: false, diaExport: export)
+        let review = try XCTUnwrap(source.preview().diaPinReview)
+        var pins = Set<UUID>()
+        let picker = DiaPinPicker(review: review, selection: Binding(get: { pins }, set: { pins = $0 }))
+        let first = picker.checked(try XCTUnwrap(review.entries.first))
+        let last = picker.checked(try XCTUnwrap(review.entries.last))
+        XCTAssertFalse(first.wrappedValue)
+        last.wrappedValue = true
+        first.wrappedValue = true
+        XCTAssertEqual(pins.count, 2)
+        first.wrappedValue = false
+        XCTAssertTrue(last.wrappedValue)
+        XCTAssertEqual(pins.count, 1)
+        XCTAssertNil(try chromium(root, source: .chrome, count: 1).preview().diaPinReview)
+    }
+
+    @MainActor
+    func testDiaPinPickerFitsNarrowReviewWithoutAWindow() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = root.appendingPathComponent("dia.md")
+        let text = """
+            # Personal
+            ## Tabs
+            - https://news.example.test/today
+            - https://books.example.test/reading-list
+            # Work
+            ## Tabs
+            - https://docs.example.test/projects/summer-release/design-and-engineering/notes/overview?tab=latest
+            - https://calendar.example.test/week
+            """
+        try Data(text.utf8).write(to: export)
+        let source = LocalBrowserImport(source: .dia, library: root, includeProfileData: false, diaExport: export)
+        let review = try XCTUnwrap(source.preview().diaPinReview)
+        let selected = try XCTUnwrap(review.entries.last?.id)
+        for width in [CGFloat(420), 640] {
+            let host = NSHostingView(
+                rootView: DiaPinPicker(review: review, selection: .constant([selected]), expanded: true)
+                    .padding(20).frame(width: width).onboardingSurface())
+            XCTAssertNil(host.window)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
+            XCTAssertGreaterThan(host.bounds.height, 200)
+            if let path = ProcessInfo.processInfo.environment["AVEN_IMPORT_REVIEW_RENDERS"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let url = URL(fileURLWithPath: path).appendingPathComponent("dia-pins-\(Int(width)).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            }
+        }
+    }
+
+    @MainActor
     func testDiaReviewFitsProfileNoticeAndExportLimits() async throws {
         let library = try scratch()
         defer { try? FileManager.default.removeItem(at: library) }
@@ -273,7 +334,7 @@ final class BrowserImportReviewTests: XCTestCase {
         }
         let export = library.appendingPathComponent("dia.md")
         try Data(
-            "# Home\n## Favorites\n- https://example.test\n## Tabs\n### Project\n- https://example.test/project\n# Work\n## Tabs\n"
+            "# Home\n## Favorites\n- https://example.test\n## Tabs\n- https://example.test/ordinary\n### Project\n- https://example.test/project\n# Work\n## Tabs\n"
                 .utf8
         ).write(to: export)
         let importer = LocalBrowserImport(source: .dia, library: library, includeProfileData: true, diaExport: export)
@@ -346,7 +407,7 @@ final class BrowserImportReviewTests: XCTestCase {
         let view = BrowserImportReview(
             importer: source, preview: source.preview(), destination: "Personal",
             checkedCategories: .constant([.spaces]), checkedExtensions: .constant([]),
-            extensionSettings: .constant(false),
+            extensionSettings: .constant(false), diaPins: .constant([]),
             onBack: { back += 1 }, onCancel: {}, onImport: { imported += 1 })
         let (window, _) = mount(view, size: OnboardingView.windowSize)
         defer { window.contentView = nil; window.close() }

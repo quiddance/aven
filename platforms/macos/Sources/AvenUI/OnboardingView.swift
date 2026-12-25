@@ -116,6 +116,7 @@ struct OnboardingView: View {
     @State private var localImport: LocalBrowserImport?
     @State private var checkedCategories = Set<LocalBrowserImport.Category>()
     @State private var checkedExtensions = Set<String>()
+    @State private var diaPins = Set<UUID>()
     @State private var extensionSettings = false
     @State private var importActivity = ImportActivity()
     @State private var importReport: BrowserImportReport?
@@ -244,7 +245,7 @@ struct OnboardingView: View {
                 BrowserImportReview(
                     importer: localImport, preview: importPreview, destination: store.space.name,
                     checkedCategories: $checkedCategories, checkedExtensions: $checkedExtensions,
-                    extensionSettings: $extensionSettings, applying: importing,
+                    extensionSettings: $extensionSettings, diaPins: $diaPins, applying: importing,
                     cancelTitle: importOnly ? "Cancel" : "Skip Import",
                     onBack: backFromReview,
                     onCancel: skipReview, onImport: importLocalData)
@@ -535,6 +536,7 @@ struct OnboardingView: View {
     private func requestScan() {
         checkedCategories.removeAll()
         checkedExtensions.removeAll()
+        diaPins.removeAll()
         extensionSettings = false
         wrongFolder = false
         localImport = nil
@@ -575,7 +577,7 @@ struct OnboardingView: View {
         guard !categories.isEmpty, target.space != nil,
             let request = importActivity.begin(.applying(target))
         else { return }
-        let ids = checkedExtensions, settings = extensionSettings
+        let ids = checkedExtensions, settings = extensionSettings, pins = diaPins
         preferencesOnly = false
         movingForward = true
         importProgress = BrowserImportProgress(source: source, categories: categories, extensions: ids)
@@ -586,7 +588,7 @@ struct OnboardingView: View {
         Task {
             let report = await importSelectedData(
                 source, categories: categories, target: target,
-                extensions: ids, settings: settings, observer: observer)
+                extensions: ids, settings: settings, diaPins: pins, observer: observer)
             if importActivity.finish(request) {
                 setupProfiles.formUnion(report.destinationProfiles)
                 setupProfiles.insert(target.profile)
@@ -621,13 +623,13 @@ struct OnboardingView: View {
 
     private func importSelectedData(
         _ source: LocalBrowserImport, categories: [LocalBrowserImport.Category],
-        target: ImportDestination, extensions: Set<String>, settings: Bool,
+        target: ImportDestination, extensions: Set<String>, settings: Bool, diaPins: Set<UUID>,
         observer: @escaping BrowserImportObserver
     ) async -> BrowserImportReport {
         if let arc = source.arc ?? source.chrome {
             return await store.importArc(
                 arc, categories: categories, extensions: extensions,
-                extensionSettings: settings, progress: observer)
+                extensionSettings: settings, diaPins: diaPins, progress: observer)
         }
         if let zen = source.zen { return await store.importZen(zen, categories: categories, progress: observer) }
         var report = BrowserImportReport(source: source.name)

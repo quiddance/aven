@@ -52,6 +52,7 @@ public struct BrowserImportPreview: Sendable {
     public let source: String
     public let createsProfiles: Bool
     public let spaces: [Space]
+    package let diaPinReview: DiaPinReview?
     public let extensions: [Extension]
     public let profiles: [LocalBrowserImport.Category: [String]]
     public let bookmarks: Bookmarks?
@@ -125,7 +126,8 @@ extension LocalBrowserImport {
         }
         return BrowserImportPreview(
             source: name, createsProfiles: chromium != nil || zen != nil,
-            spaces: spaces, extensions: extensions, profiles: profiles, bookmarks: bookmarksReadable ? counts : nil,
+            spaces: spaces, diaPinReview: chromium?.diaPinReview, extensions: extensions, profiles: profiles,
+            bookmarks: bookmarksReadable ? counts : nil,
             issues: issues, profileNotice: chromium?.profileNotice, skippedOrganizationItems: organization?.skipped ?? 0
         )
     }
