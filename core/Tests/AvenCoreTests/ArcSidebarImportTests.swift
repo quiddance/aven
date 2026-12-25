@@ -20,8 +20,10 @@ final class ArcSidebarImportTests: XCTestCase {
         XCTAssertEqual(result.spaces[0].tabs.map(\.isEssential), [true, false, false])
         XCTAssertEqual(result.spaces[1].tabs.map(\.title), ["My Mail"])
         XCTAssertFalse(result.spaces[2].tabs.contains { $0.isEssential })
-        XCTAssertEqual(result.spaces[0].folders.map(\.name), ["Projects", "Projects › Research", "Projects › Empty"])
+        XCTAssertEqual(result.spaces[0].folders.map(\.name), ["Projects", "Research", "Empty"])
         XCTAssertTrue(result.spaces[0].folders.allSatisfy(\.collapsed))
+        XCTAssertEqual(result.spaces[0].folders[1].parentID, result.spaces[0].folders[0].id)
+        XCTAssertEqual(result.spaces[0].folders[2].parentID, result.spaces[0].folders[0].id)
         XCTAssertEqual(result.spaces[0].tabs[1].folderID, result.spaces[0].folders[1].id)
         XCTAssertEqual(imported.skipped, 1)
         XCTAssertTrue(
@@ -119,7 +121,7 @@ final class ArcSidebarImportTests: XCTestCase {
         ).spaces[0]
         XCTAssertEqual(imported.skipped, 3)
         XCTAssertEqual(
-            space.folders.map(\.name), ["Projects", "Projects › Research", "Projects › Empty", "Pull Requests"])
+            space.folders.map(\.name), ["Projects", "Research", "Empty", "Pull Requests"])
         XCTAssertTrue(space.folders.allSatisfy(\.collapsed))
         XCTAssertEqual(
             space.tabs.compactMap { $0.url.host },

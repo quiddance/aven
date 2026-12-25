@@ -126,7 +126,8 @@ struct TabSelectionMenu: View {
             destination("Tabs", .tabs)
             if !space.folders.isEmpty {
                 Divider()
-                ForEach(space.folders) { folder in destination(folder.name, .folder(folder.id)) }
+                let tree = FolderTree(pathsIn: space)
+                ForEach(space.folders) { folder in destination(tree.label(folder.id), .folder(folder.id)) }
             }
         }
         if !store.isPrivate {

@@ -15,11 +15,17 @@ package struct SidebarRows {
     package let connections: [UUID: Connection]
 
     package private(set) var roots: [AvenSpace.PinnedItem] = []
+    package private(set) var depths: [TabStackItem: Int] = [:]
+    package private(set) var nestedRoots = Set<UUID>()
+    package private(set) var partialFolders = Set<UUID>()
+    package private(set) var lastBranchPins = Set<UUID>()
     package private(set) var folderTabs: [UUID: [AvenTab]] = [:]
 
     package init(
         space: AvenSpace, manager: Bool, openTabIDs: Set<UUID> = [], disclosure: [UUID: Bool] = [:]
     ) {
+        let rows = space.sidebarTabRows
+        connections = Self.connections(in: rows)
         if manager || !space.pinsCollapsed {
             roots = space.pinnedItems
             let folders = Dictionary(space.folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -28,11 +34,33 @@ package struct SidebarRows {
                     if let id = tab.folderID { folderTabs[id, default: []].append(tab) }
                 }
             }
+            let nested = space.nestedOrder != nil || space.folders.contains { $0.parentID != nil }
+            let tree = nested ? FolderTree(space) : nil
+            let byID =
+                nested ? Dictionary(space.standaloneTabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
             for item in roots {
                 switch item {
                 case .tab(let id): pins.append(.tab(id))
                 case .folder(let id):
                     guard let folder = folders[id] else { continue }
+                    if let tree,
+                        tree.children[id]?.contains(where: {
+                            if case .folder = $0 { return true }
+                            return false
+                        }) == true
+                    {
+                        nestedRoots.insert(id)
+                        project(
+                            id, tree: tree, tabs: byID, open: openTabIDs, disclosure: disclosure, depth: 0,
+                            hidden: false)
+                        continue
+                    }
+                    if let tree {
+                        folderTabs[id] = tree.children[id]?.compactMap { item in
+                            if case .tab(let key) = item { return byID[key] }
+                            return nil
+                        }
+                    }
                     pins.append(.folder(id))
                     let members = folderTabs[id] ?? []
                     let visible = Self.visiblePins(
@@ -45,10 +73,46 @@ package struct SidebarRows {
         items = pins
         if !manager || space.tabs.contains(where: \.pinned) || !space.folders.isEmpty { items.append(.divider) }
         if !manager { items.append(.newTab) }
-        let rows = space.sidebarTabRows
-        connections = Self.connections(in: rows)
         regular = rows.map { .tab($0.id) }
         items += regular
+    }
+
+    /// A collapsed ancestor exposes the path to open pins, never closed siblings.
+    private mutating func project(
+        _ id: UUID, tree: FolderTree, tabs: [UUID: AvenTab], open: Set<UUID>,
+        disclosure: [UUID: Bool], depth: Int, hidden: Bool
+    ) {
+        guard depth < FolderTree.maximumLevels, let folder = tree.folders[id] else { return }
+        let start = pins.count
+        pins.append(.folder(id))
+        depths[.folder(id)] = depth
+        let partial = hidden || (disclosure[id] ?? folder.collapsed)
+        var descendants = [AvenTab]()
+        for item in tree.children[id] ?? [] {
+            switch item {
+            case .tab(let tab):
+                guard let member = tabs[tab] else { continue }
+                descendants.append(member)
+                if !partial || open.contains(tab) {
+                    pins.append(.tab(tab))
+                    depths[.tab(tab)] = depth + 1
+                }
+            case .folder(let child):
+                project(
+                    child, tree: tree, tabs: tabs, open: open, disclosure: disclosure, depth: depth + 1, hidden: partial
+                )
+                descendants += folderTabs[child] ?? []
+            }
+        }
+        folderTabs[id] = descendants
+        if case .tab(let tab) = pins.last, tabs[tab]?.folderID == id {
+            lastBranchPins.insert(tab)
+        }
+        if partial && pins.count > start + 1 { partialFolders.insert(id) }
+        if hidden && pins.count == start + 1 {
+            pins.removeLast()
+            depths[.folder(id)] = nil
+        }
     }
 
     fileprivate static func visiblePins(_ tabs: [AvenTab], collapsed: Bool, open: Set<UUID>) -> [AvenTab] {
@@ -62,9 +126,15 @@ extension AvenSpace {
     package func sidebarFolderTabs(
         _ folder: AvenFolder, openTabIDs: Set<UUID>, collapsed: Bool? = nil
     ) -> [AvenTab] {
-        SidebarRows.visiblePins(
-            standaloneTabs.filter { $0.folderID == folder.id }, collapsed: collapsed ?? folder.collapsed,
-            open: openTabIDs)
+        var pins = standaloneTabs.filter { $0.folderID == folder.id }
+        if nestedOrder != nil {
+            let byID = Dictionary(pins.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            pins = (FolderTree(self).children[folder.id] ?? []).compactMap {
+                if case .tab(let id) = $0 { return byID[id] }
+                return nil
+            }
+        }
+        return SidebarRows.visiblePins(pins, collapsed: collapsed ?? folder.collapsed, open: openTabIDs)
     }
 
     package func sidebarTabIDs(openTabIDs: Set<UUID>) -> [UUID] {

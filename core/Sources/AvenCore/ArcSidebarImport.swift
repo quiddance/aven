@@ -43,6 +43,13 @@ public struct ArcSidebarImport: Sendable {
         var skipped = 0
         func fill(_ rootID: String, in space: inout AvenSpace, pinned: Bool, essential: Bool = false) throws {
             var visited = Set<String>()
+            var roots = space.pinnedOrder ?? []
+            var nested = space.nestedOrder ?? []
+            space.pinnedOrder = nil
+            space.nestedOrder = nil
+            func record(_ item: AvenSpace.PinnedItem, in parent: UUID?) {
+                if parent == nil { roots.append(item) } else { nested.append(item) }
+            }
             var essentialCount = space.tabs.filter(\.isEssential).count
             func visit(_ id: String, parent: String, path: [String], folderID: UUID?, ancestors: Set<String>) throws {
                 guard !ancestors.contains(id), ancestors.count < 32 else {
@@ -66,19 +73,21 @@ public struct ArcSidebarImport: Sendable {
                     }
                     let title = Self.label(item["title"] as? String ?? tab["savedTitle"] as? String ?? "")
                     var imported = AvenTab(url: url, title: title.isEmpty ? url.host ?? address : title, pinned: pinned)
-                    imported.essential = essential && essentialCount < AvenSpace.essentialsLimit
+                    imported.essential = folderID == nil && essential && essentialCount < AvenSpace.essentialsLimit
                     if imported.isEssential { essentialCount += 1 }
                     imported.folderID = folderID
                     space.tabs.append(imported)
+                    if pinned && !imported.isEssential { record(.tab(imported.id), in: folderID) }
                 } else {
                     let isFolder = payload["list"] != nil
                     let nextPath = isFolder && pinned ? path + [Self.label(item["title"] as? String ?? "Folder")] : path
                     var nextFolder = folderID
-                    // shortcut: Aven folders are flat; retain nested paths until nested folders are supported.
                     if isFolder, pinned {
                         let name = nextPath.joined(separator: " › ")
                         guard name.utf8.count <= 4096 else { throw WorkspaceMigrationError.oversizedFile }
-                        var folder = AvenFolder(name: name)
+                        var folder = AvenFolder(name: nextPath.last ?? "Folder")
+                        folder.parentID = folderID
+                        record(.folder(folder.id), in: folderID)
                         folder.collapsed = !expanded.contains(id)
                         space.folders.append(folder)
                         nextFolder = folder.id
@@ -93,6 +102,8 @@ public struct ArcSidebarImport: Sendable {
             for child in try childIDs(rootID) {
                 try visit(child, parent: rootID, path: [], folderID: nil, ancestors: [rootID])
             }
+            if !roots.isEmpty { space.pinnedOrder = roots }
+            if !nested.isEmpty { space.nestedOrder = nested }
         }
         var favorites = [String: [String]]()
         for (id, item) in orderedItems {

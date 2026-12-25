@@ -83,6 +83,22 @@ final class DesktopFolderDisclosureTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
+    func testLoadedPinInExpandedChildUnderCollapsedParent() throws {
+        var workspace = Workspace()
+        var root = AvenFolder(name: "Work")
+        root.collapsed = true
+        var child = AvenFolder(name: "Docs")
+        child.parentID = root.id
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/")), pinned: true)
+        tab.folderID = child.id
+        workspace.spaces[0].folders = [root, child]
+        workspace.spaces[0].tabs = [tab]
+        let loaded: DesktopTabLoaded = { _, _ in 1 }
+        let open = workspace.openFolderTabs(context: nil, loaded: loaded)
+        XCTAssertEqual(open, [tab.id])
+        XCTAssertEqual(workspace.spaces[0].sidebarTabIDs(openTabIDs: open), [tab.id])
+    }
+
     func testPartialRowsExcludeSplitMembersAndRespectSectionCollapse() throws {
         var workspace = Workspace()
         var folder = AvenFolder(name: "Saved")

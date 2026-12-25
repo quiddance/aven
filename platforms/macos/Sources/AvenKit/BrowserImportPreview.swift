@@ -6,12 +6,12 @@ public struct BrowserImportPreview: Sendable {
     public struct Bookmarks: Sendable {
         public let pins: Int
         public let folders: Int
-        public let flattened: Bool
+        public let hasNestedFolders: Bool
 
         init(_ summaries: [BookmarkImport.Summary]) {
             pins = summaries.reduce(0) { $0 + $1.pins }
             folders = summaries.reduce(0) { $0 + $1.folders }
-            flattened = summaries.contains(where: \.flattened)
+            hasNestedFolders = summaries.contains(where: \.hasNestedFolders)
         }
     }
     public struct Space: Identifiable, Sendable {

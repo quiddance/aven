@@ -36,13 +36,14 @@ package struct BrowserOrganizationImport: Sendable {
                 var space = imported.space
                 space.id = UUID()
                 space.profileID = profile
-                let pinnedOrder = space.pinnedOrder
-                var folderIDs = [UUID: UUID]()
+                space.pinnedOrder = nil
+                space.nestedOrder = nil
+                let folderIDs = Dictionary(space.folders.map { ($0.id, UUID()) }, uniquingKeysWith: { a, _ in a })
                 var tabIDs = [UUID: UUID]()
                 for index in space.folders.indices {
-                    let id = UUID()
-                    folderIDs[space.folders[index].id] = id
-                    space.folders[index].id = id
+                    let original = space.folders[index]
+                    space.folders[index].id = folderIDs[original.id] ?? UUID()
+                    space.folders[index].parentID = original.parentID.flatMap { folderIDs[$0] }
                 }
                 for index in space.tabs.indices {
                     space.tabs[index].profileID = imported.tabProfiles[space.tabs[index].id].flatMap {
@@ -53,12 +54,14 @@ package struct BrowserOrganizationImport: Sendable {
                     tabIDs[original] = space.tabs[index].id
                     space.tabs[index].folderID = space.tabs[index].folderID.flatMap { folderIDs[$0] }
                 }
-                space.pinnedOrder = pinnedOrder?.compactMap { item in
+                func remap(_ item: AvenSpace.PinnedItem) -> AvenSpace.PinnedItem? {
                     switch item {
                     case .tab(let id): tabIDs[id].map(AvenSpace.PinnedItem.tab)
                     case .folder(let id): folderIDs[id].map(AvenSpace.PinnedItem.folder)
                     }
                 }
+                space.pinnedOrder = imported.space.pinnedOrder?.compactMap(remap)
+                space.nestedOrder = imported.space.nestedOrder?.compactMap(remap)
                 spaces.append(space)
             }
         }

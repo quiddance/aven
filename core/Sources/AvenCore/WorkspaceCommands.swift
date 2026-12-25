@@ -118,6 +118,9 @@ extension Workspace {
         detachSmartFolders(inSpace: index)
         spaces[index].profileID = profileID
         let order = spaces[index].pinnedOrder
+        let nested = spaces[index].nestedOrder
+        spaces[index].pinnedOrder = nil
+        spaces[index].nestedOrder = nil
         var replaced: [(UUID, UUID)] = []
         for tab in spaces[index].tabs.indices where spaces[index].tabs[tab].profileID == nil {
             let previous = spaces[index].tabs[tab].id
@@ -128,10 +131,12 @@ extension Workspace {
             replaced.append((previous, replacement))
         }
         let replacements = Dictionary(uniqueKeysWithValues: replaced)
-        spaces[index].pinnedOrder = order?.map { item in
+        func remap(_ item: AvenSpace.PinnedItem) -> AvenSpace.PinnedItem {
             if case .tab(let id) = item { return .tab(replacements[id] ?? id) }
             return item
         }
+        spaces[index].pinnedOrder = order?.map(remap)
+        spaces[index].nestedOrder = nested?.map(remap)
         return replaced
     }
 
@@ -150,22 +155,7 @@ extension Workspace {
         guard id != target, let source = spaceIndex(id).map({ spaces[$0] }), canExportSpace(source),
             let index = spaceIndex(target)
         else { return false }
-        let folder = AvenFolder(name: source.name)
-        spaces[index].folders.append(folder)
-        let exportedTabs =
-            source.pinnedOrder == nil
-            ? source.tabs
-            : source.selectionOrder(includingHidden: true).compactMap { id in source.tabs.first { $0.id == id } }
-        // shortcut: export flattens pin folders; preserve their hierarchy when nested folders are supported.
-        spaces[index].tabs += exportedTabs.filter { $0.folioID == nil }.map { tab in
-            var copy = AvenTab(url: tab.pinnedURL ?? tab.url, title: tab.displayTitle, pinned: true)
-            copy.customTitle = tab.activeCustomTitle
-            copy.icon = tab.icon
-            copy.faviconData = tab.faviconData
-            copy.folderID = folder.id
-            return copy
-        }
-        return true
+        return spaces[index].importFolderTree(from: source)
     }
 
     package mutating func renameTab(_ id: UUID, name: String) -> Bool {
@@ -218,10 +208,7 @@ extension Workspace {
     }
 
     package mutating func addFolder(name: String, inSpace id: UUID?, isPrivate: Bool) -> Bool {
-        let name = BrowserEditorInput.name(name)
-        guard !isPrivate, !name.isEmpty, let index = spaceIndex(id ?? selectedSpaceID) else { return false }
-        spaces[index].folders.append(AvenFolder(name: name))
-        return true
+        createFolder(name: name, parent: nil, inSpace: id ?? selectedSpaceID, isPrivate: isPrivate) != nil
     }
 
     package mutating func togglePinnedSection(inSpace id: UUID?) -> Bool {
@@ -239,7 +226,14 @@ extension Workspace {
 
     package mutating func toggleFolder(_ id: UUID, inSpace spaceID: UUID?) -> Bool {
         guard let location = folderLocation(id, inSpace: spaceID) else { return false }
-        spaces[location.space].folders[location.folder].collapsed.toggle()
+        let space = spaces[location.space]
+        if space.folders[location.folder].parentID != nil,
+            FolderTree(pathsIn: space).path(to: id)?.dropLast().contains(where: \.collapsed) == true
+        {
+            spaces[location.space].revealFolder(id)
+        } else {
+            spaces[location.space].folders[location.folder].collapsed.toggle()
+        }
         return true
     }
 
@@ -262,19 +256,8 @@ extension Workspace {
     }
 
     package mutating func removeFolder(_ id: UUID, inSpace spaceID: UUID?) -> Bool {
-        guard let space = spaceIndex(spaceID ?? selectedSpaceID),
-            spaces[space].folders.first(where: { $0.id == id })?.live == nil
-        else { return false }
-        let order = spaces[space].pinnedOrder.map { _ in spaces[space].pinnedItems }
-        let children = spaces[space].tabs.filter { $0.folderID == id }.map { AvenSpace.PinnedItem.tab($0.id) }
-        spaces[space].folders.removeAll { $0.id == id }
-        for index in spaces[space].tabs.indices where spaces[space].tabs[index].folderID == id {
-            spaces[space].tabs[index].folderID = nil
-        }
-        if let order {
-            spaces[space].pinnedOrder = order.flatMap { $0 == .folder(id) ? children : [$0] }
-        }
-        return true
+        guard let index = spaceIndex(spaceID ?? selectedSpaceID) else { return false }
+        return spaces[index].dissolveFolder(id)
     }
 
     package mutating func reorderSplit(_ anchor: UUID, before: UUID?, inSpace spaceID: UUID) -> Bool {

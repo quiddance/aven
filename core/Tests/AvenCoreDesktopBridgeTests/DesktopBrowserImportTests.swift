@@ -43,7 +43,7 @@ final class DesktopBrowserImportTests: XCTestCase {
                     sink, title, profile, essentials, pins, tabs, folders, profiles, duplicates, skipped in
                     XCTAssertEqual(String(cString: title), String(cString: profile))
                     XCTAssertEqual(
-                        [essentials, pins, tabs, folders, profiles, duplicates, skipped], [0, 1, 0, 1, 2, 2, 2])
+                        [essentials, pins, tabs, folders, profiles, duplicates, skipped], [0, 1, 0, 2, 2, 2, 2])
                     sink?.assumingMemoryBound(to: [String].self).pointee.append(String(cString: title))
                 }
             }
@@ -61,7 +61,7 @@ final class DesktopBrowserImportTests: XCTestCase {
             XCTAssertEqual(saved.spaces.first, original.spaces.first)
             XCTAssertEqual(saved.selectedSpaceID, original.selectedSpaceID)
             XCTAssertEqual(saved.spaces.dropFirst().map(\.profileID), saved.profiles.dropFirst().map(\.id))
-            XCTAssertEqual(saved.spaces.last?.folders.first?.name, "Bar › Work")
+            XCTAssertEqual(saved.spaces.last?.folders.map(\.name), ["Bar", "Work"])
             XCTAssertEqual(saved.spaces.last?.tabs.count, 1)
             let fresh = try XCTUnwrap(saved.profiles.last?.id.uuidString)
             XCTAssertEqual(desktopBrowserImportHistory(workspace, handle, saved.profiles[0].id.uuidString), 0)

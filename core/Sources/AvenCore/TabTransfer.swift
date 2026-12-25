@@ -41,7 +41,8 @@ public struct TabTransfer: Equatable, Sendable {
             return .rejected(.unavailable)
         }
         if let beforeFolder {
-            guard placement == .pins, before == nil, targetSpace.folders.contains(where: { $0.id == beforeFolder })
+            guard before == nil, let anchor = targetSpace.folders.first(where: { $0.id == beforeFolder }),
+                placement == (anchor.parentID.map(TabPlacement.folder) ?? .pins)
             else { return .rejected(.unavailable) }
         }
         guard workspace.acceptsLiveFolderMove(tab: tabID, toSpace: destinationID, placement: placement) else {
@@ -146,6 +147,16 @@ public struct TabTransfer: Equatable, Sendable {
                 workspace.spaces[destinationIndex].positionRootPin(
                     moving.id, before: request.before, beforeFolder: request.beforeFolder)
             }
+            if let parent = moving.folderID, moving.liveItem == nil {
+                let anchor =
+                    request.beforeFolder.map(AvenSpace.PinnedItem.folder)
+                    ?? request.before.map(AvenSpace.PinnedItem.tab)
+                if workspace.spaces[destinationIndex].nestedOrder != nil
+                    || workspace.spaces[destinationIndex].folders.contains(where: { $0.parentID == parent })
+                {
+                    workspace.spaces[destinationIndex].positionNested(.tab(moving.id), before: anchor)
+                }
+            }
             if request.activate {
                 workspace.selectedSpaceID = request.destinationID
                 workspace.spaces[destinationIndex].selectedTabID = moving.id
@@ -212,7 +223,7 @@ package struct TabGrouping {
 
     package func addFolder(to workspace: inout Workspace) -> UUID {
         let folder = AvenFolder(name: name)
-        let order = workspace.spaces[destinationIndex].pinnedItems
+        let order = workspace.spaces[destinationIndex].orderedRootItems
         workspace.spaces[destinationIndex].folders.append(folder)
         workspace.spaces[destinationIndex].pinnedOrder = order.map { $0 == .tab(targetPin) ? .folder(folder.id) : $0 }
         return folder.id

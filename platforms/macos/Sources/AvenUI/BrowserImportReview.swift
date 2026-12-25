@@ -221,8 +221,8 @@ struct BrowserImportReview: View {
     private func detail(_ category: LocalBrowserImport.Category, preview: BrowserImportPreview) -> String {
         switch category {
         case .bookmarks:
-            return preview.bookmarks?.flattened == true
-                ? "Pins with full folder paths."
+            return preview.bookmarks?.hasNestedFolders == true
+                ? "Pins and nested folders."
                 : "Saved links and folders."
         case .history:
             return "Your visited pages."

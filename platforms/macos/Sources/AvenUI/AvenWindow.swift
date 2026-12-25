@@ -1562,10 +1562,11 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if tab?.liveItem != nil {
             actions.append(CommandAction(.keepPin, "Keep as Regular Pin"))
         }
+        let tree = FolderTree(pathsIn: space)
         for folder in space.folders where folder.live == nil && folder.id != tab?.folderID {
             actions.append(
                 CommandAction(
-                    .folder(folder.id), "Move Tab to \(folder.name)", category: "Folder",
+                    .folder(folder.id), "Move Tab to \(tree.label(folder.id))", category: "Folder",
                     keywords: "move to folder pin", unavailable: reason))
         }
         if tab?.folderID != nil {

@@ -6,7 +6,7 @@ On macOS, open **Aven → Import from Another Browser…** or **Settings → Adv
 
 For file-based import, choose **Advanced → Import from Files…** in this chooser or onboarding. Choose **Bookmarks**, **History**, **Passwords**, or **Cookies** and select a local export. Bookmarks go into a Space. History, passwords, and cookies go into a profile, so Spaces that use that profile share the imported data. Each category has its own confirmation and result.
 
-Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips duplicate destinations among the Space's existing pins and within the file. It reuses matching folder names and flattens nested paths into folder names such as `Work › Research`. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
+Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips duplicate destinations among the Space's existing pins and within the file. It reuses ordinary folders with matching names under the same parent and keeps nested paths intact. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
 
 ## Windows bookmarks
 
@@ -52,8 +52,8 @@ single standard Chromium profile, you can also choose to add its bookmarks
 to an existing Space.
 
 Aven adds HTTP and HTTPS links as pins. It skips unsafe links and existing
-pinned destinations. Matching folders are reused. Nested names become a
-single path such as **Work › Research**. New folders start collapsed.
+pinned destinations. Matching folders under the same parent are reused.
+Nested folders remain separate levels. New folders start collapsed.
 The source remains unchanged. Import does not open the links or switch
 the current Space. Only regular, unprotected Spaces are offered.
 
@@ -80,7 +80,7 @@ does not create a folder or a backup.
 
 A fresh workspace opens the setup flow. **Help → Getting Started with Aven…** reopens it. Choose a detected browser for direct import, **Advanced** for file import or backup restore, or **Skip Import** to continue without migrating data. Only onboarding follows import results (or Skip Import) with blocking, default-browser and search-engine choices before the tour. Standalone migration keeps browser → summary → import → results and leaves browsing preferences alone. [First-run behavior](UI_BEHAVIOR.md#first-run-and-reopening-the-tour)
 
-Direct Arc import now includes Spaces, Favorites, pins, folders and open tabs, plus available standard bookmarks/history and optional saved passwords and persistent cookies. It creates new destination profiles, preserves source profile separation, and keeps existing Aven data. Passwords/cookies require explicit selection and macOS may request Keychain access. Aven’s flat folders retain nested paths in their names. Repeating import creates another copy; unsupported encrypted/scope entries are skipped and partial failures are reported. [Arc import details and checks](ARC_IMPORT.md).
+Direct Arc import now includes Spaces, Favorites, pins, folders and open tabs, plus available standard bookmarks/history and optional saved passwords and persistent cookies. It creates new destination profiles, preserves source profile separation, and keeps existing Aven data. Passwords/cookies require explicit selection and macOS may request Keychain access. Aven retains nested folders and keeps existing path-like names literal. Repeating import creates another copy; unsupported encrypted/scope entries are skipped and partial failures are reported. [Arc import details and checks](ARC_IMPORT.md).
 
 Direct Zen import now preserves current saved Spaces, Essentials, pins, folders and tabs with separate destination profiles for containers; shared history/bookmarks go to the source profile’s new Default destination and cookies are container-filtered. Arc and Chrome also offer individually selected Web Store extension reinstall and optional Storage API settings migration. See [local migration behavior, limits and provenance](BROWSER_IMPORT.md). Other direct imports support Firefox bookmarks/history and compatible Firefox cookies. Safari bookmarks are offered when macOS already allows Aven to read them. Arc and Chrome discover all standard profiles relevant to the selected data. Zen inspects standard profile directories independently; Firefox uses the identifiable default or a single standard profile. The flow works locally with normal filesystem permissions. On macOS, Browse lets you select a moved browser directory or one profile. Use Advanced for other browsers and separate export files. [Chromium profile locations](https://chromium.googlesource.com/chromium/src/+/refs/heads/lkgr/docs/mac/flavors_of_chrome.md) · [Mozilla profile files](https://support.mozilla.org/en-US/kb/profiles-where-firefox-stores-user-data) · [Apple Privacy & Security settings](https://support.apple.com/guide/mac-help/mchl211c911f/mac)
 

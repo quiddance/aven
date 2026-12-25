@@ -154,7 +154,9 @@ extension Workspace {
         tab.faviconData = nil
         tab.lastVisitedAt = visitedAt
         let pinnedOrder = spaces[position.space].pinnedOrder
+        let nested = spaces[position.space].nestedOrder
         spaces[position.space].tabs[position.tab] = tab
+        spaces[position.space].nestedOrder = nested?.map { $0 == .tab(id) ? .tab(tab.id) : $0 }
         spaces[position.space].pinnedOrder = pinnedOrder?.map { $0 == .tab(id) ? .tab(tab.id) : $0 }
         spaces[position.space].replaceSplitTab(id, with: tab.id)
         if spaces[position.space].selectedTabID == id { spaces[position.space].selectedTabID = tab.id }

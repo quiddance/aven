@@ -108,18 +108,20 @@ public struct AvenFolder: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     public var collapsed = false
     public var icon = "📁"
+    public var parentID: UUID?
     public var live: LiveFolderSource?
     public init(name: String) { self.name = name }
     static func validIcon(_ value: String) -> Bool {
         SpaceSymbols.accepts(value)
     }
-    private enum CodingKeys: String, CodingKey { case id, name, collapsed, icon, live }
+    private enum CodingKeys: String, CodingKey { case id, name, collapsed, icon, parentID, live }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
         name = try values.decode(String.self, forKey: .name)
         collapsed = try values.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         icon = try values.decodeIfPresent(String.self, forKey: .icon) ?? "📁"
+        parentID = try values.decodeIfPresent(UUID.self, forKey: .parentID)
         live = try values.decodeIfPresent(LiveFolderSource.self, forKey: .live)
     }
 }
@@ -142,6 +144,7 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
     public var selectedTabID: UUID?
     public var folders: [AvenFolder] = [] { didSet { prunePinnedOrder() } }
     public var pinnedOrder: [PinnedItem]?
+    public var nestedOrder: [PinnedItem]?
     public var pinsCollapsed = false
     public var splits: [AvenSplit] = []
     public init(id: UUID = UUID(), name: String, symbol: String = "circle.fill", profileID: UUID) {
@@ -151,7 +154,7 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, symbol, themeColor, theme, profileID, tabs, selectedTabID, folders, pinsCollapsed
-        case splits, protection, pinnedOrder, dynamicEssentials
+        case splits, protection, pinnedOrder, nestedOrder, dynamicEssentials
     }
     private enum LegacySplitKeys: String, CodingKey { case splitTabIDs, splitLayout }
 
@@ -170,6 +173,7 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
         folders = try values.decodeIfPresent([AvenFolder].self, forKey: .folders) ?? []
         pinsCollapsed = (try? values.decode(Bool.self, forKey: .pinsCollapsed)) ?? false
         pinnedOrder = try values.decodeIfPresent([PinnedItem].self, forKey: .pinnedOrder)
+        nestedOrder = try values.decodeIfPresent([PinnedItem].self, forKey: .nestedOrder)
         if let saved = try values.decodeIfPresent([AvenSplit].self, forKey: .splits) {
             splits = saved
         } else {
@@ -424,9 +428,9 @@ public struct Workspace: Codable, Equatable, Sendable {
                 space.dynamicEssentials?.isValid != false,
                 space.themeColor == nil
                     || space.themeColor?.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil,
-                folderIDs.count == space.folders.count,
+                folderIDs.count == space.folders.count, space.hasValidFolderTree,
                 space.pinnedOrder.map({
-                    Set($0).count == $0.count && Set($0).isSubset(of: Set(space.defaultPinnedItems))
+                    Set($0).count == $0.count && Set($0).isSubset(of: Set(space.rootPinMembers))
                 }) ?? true,
                 space.folders.allSatisfy({ AvenFolder.validIcon($0.icon) }),
                 space.folders.allSatisfy({ folder in
@@ -469,7 +473,16 @@ public struct Workspace: Codable, Equatable, Sendable {
             tab.customTitleURL = tab.customTitleURL.map(strip)
         }
         for si in spaces.indices {
-            for ti in spaces[si].tabs.indices { stripTab(&spaces[si].tabs[ti]) }
+            var tabs = spaces[si].tabs
+            for ti in tabs.indices { stripTab(&tabs[ti]) }
+            // A metadata-only pass must not prune saved order before validation.
+            if tabs != spaces[si].tabs {
+                let root = spaces[si].pinnedOrder
+                let nested = spaces[si].nestedOrder
+                spaces[si].tabs = tabs
+                spaces[si].pinnedOrder = root
+                spaces[si].nestedOrder = nested
+            }
         }
         if var archive = archivedTabs {
             for index in archive.indices { stripTab(&archive[index].tab) }

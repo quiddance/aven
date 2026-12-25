@@ -168,8 +168,8 @@ struct WorkspaceMigrationView: View {
                         Text(summary.sampleTitles.joined(separator: " · "))
                             .font(.caption).foregroundStyle(OnboardingStyle.secondary).lineLimit(3)
                     }
-                    if summary.flattened {
-                        Text("Nested folders appear as single folders named with their full path.")
+                    if summary.hasNestedFolders {
+                        Text("Nested folders keep their hierarchy.")
                             .font(.caption).foregroundStyle(OnboardingStyle.secondary)
                     }
                 }

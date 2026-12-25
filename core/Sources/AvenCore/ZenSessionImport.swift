@@ -108,10 +108,21 @@ package struct ZenSessionImport: Sendable {
                     .map { Self.label(folderMap[$0]?["name"], fallback: "Folder") }
                 let name = names.joined(separator: " › ")
                 guard name.utf8.count <= 4096 else { throw WorkspaceMigrationError.oversizedFile }
-                var imported = AvenFolder(name: name)
+                var imported = AvenFolder(name: names.last ?? "Folder")
                 imported.collapsed = folder["collapsed"] as? Bool ?? true
                 folderIDs[folderID] = imported.id
                 space.folders.append(imported)
+            }
+            // A child may precede its parent in the session. Skip non-folder split groups.
+            let parents = Dictionary(
+                uniqueKeysWithValues: folderIDs.compactMap { key, id -> (UUID, UUID)? in
+                    guard let parent = paths[key]?.dropLast().reversed().compactMap({ folderIDs[$0] }).first else {
+                        return nil
+                    }
+                    return (id, parent)
+                })
+            for index in space.folders.indices {
+                space.folders[index].parentID = parents[space.folders[index].id]
             }
             for tab in orderedTabs {
                 let essential = tab["zenEssential"] as? Bool == true

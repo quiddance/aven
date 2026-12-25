@@ -28,8 +28,7 @@ public struct BookmarkImport: Sendable {
         let url: URL
         let key: String
         let title: String
-        let folder: String?
-        let nested: Bool
+        let path: [String]
     }
 
     public struct Summary: Equatable, Sendable {
@@ -38,7 +37,7 @@ public struct BookmarkImport: Sendable {
         public fileprivate(set) var reusedFolders = 0
         public fileprivate(set) var duplicates = 0
         public fileprivate(set) var skipped = 0
-        public fileprivate(set) var flattened = false
+        public fileprivate(set) var hasNestedFolders = false
         public fileprivate(set) var sampleTitles = [String]()
     }
 
@@ -83,11 +82,13 @@ public struct BookmarkImport: Sendable {
             else { skipped += 1; return }
             let name = Self.label(title)
             let folder = path.joined(separator: " › ")
-            guard folder.utf8.count <= 4096 else { throw WorkspaceMigrationError.oversizedFile }
+            guard folder.utf8.count <= 4096, path.count <= FolderTree.maximumLevels else {
+                throw WorkspaceMigrationError.oversizedFile
+            }
             entries.append(
                 Entry(
                     url: url, key: Self.urlKey(url), title: name.isEmpty ? url.host ?? address : name,
-                    folder: folder.isEmpty ? nil : folder, nested: path.count > 1))
+                    path: path.filter { !$0.isEmpty }))
         }
         try readEntries(collect)
         guard allowEmpty || !entries.isEmpty || skipped > 0 else { throw WorkspaceMigrationError.invalidBookmarks }
@@ -99,44 +100,58 @@ public struct BookmarkImport: Sendable {
         plan(for: space).summary
     }
 
-    private func plan(for space: AvenSpace) -> (additions: [Entry], summary: Summary) {
+    private struct FolderKey: Hashable {
+        let parent: UUID?
+        let name: String
+    }
+
+    private func plan(for space: AvenSpace) -> (tabs: [AvenTab], folders: [AvenFolder], summary: Summary) {
         var summary = Summary()
         summary.skipped = skipped
-        var additions = [Entry]()
         var pinned = Set(space.tabs.filter(\.pinned).map { Self.urlKey($0.pinnedURL ?? $0.url) })
-        let existingNames = Set(space.folders.map(\.name))
-        var usedNames = Set<String>()
+        let existing = space.folders.filter { $0.live == nil }
+        var ids = Dictionary(
+            existing.map { (FolderKey(parent: $0.parentID, name: $0.name), $0.id) },
+            uniquingKeysWith: { first, _ in first })
+        var reused = Set<UUID>()
+        var created = Set<UUID>()
+        var folders = [AvenFolder]()
+        var tabs = [AvenTab]()
         for entry in entries {
             guard pinned.insert(entry.key).inserted else { summary.duplicates += 1; continue }
-            if let name = entry.folder, usedNames.insert(name).inserted {
-                if existingNames.contains(name) { summary.reusedFolders += 1 } else { summary.folders += 1 }
+            var parent: UUID?
+            for name in entry.path {
+                let key = FolderKey(parent: parent, name: name)
+                if let id = ids[key] {
+                    if !created.contains(id) { reused.insert(id) }
+                    parent = id
+                } else {
+                    var folder = AvenFolder(name: name)
+                    folder.parentID = parent
+                    folder.collapsed = true
+                    ids[key] = folder.id
+                    created.insert(folder.id)
+                    folders.append(folder)
+                    parent = folder.id
+                }
             }
-            summary.flattened = summary.flattened || entry.nested
-            additions.append(entry)
+            var tab = AvenTab(url: entry.url, title: entry.title, pinned: true)
+            tab.folderID = parent
+            tabs.append(tab)
+            summary.hasNestedFolders = summary.hasNestedFolders || entry.path.count > 1
         }
-        summary.pins = additions.count
-        summary.sampleTitles = additions.prefix(4).map(\.title)
-        return (additions, summary)
+        summary.folders = folders.count
+        summary.reusedFolders = reused.count
+        summary.pins = tabs.count
+        summary.sampleTitles = tabs.prefix(4).map(\.title)
+        return (tabs, folders, summary)
     }
 
     package func addPins(to space: inout AvenSpace) -> Summary {
-        let (additions, summary) = plan(for: space)
-        var folders = Dictionary(
-            space.folders.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
-        for entry in additions {
-            var tab = AvenTab(url: entry.url, title: entry.title, pinned: true)
-            if let name = entry.folder {
-                if folders[name] == nil {
-                    var folder = AvenFolder(name: name)
-                    folder.collapsed = true
-                    space.folders.append(folder)
-                    folders[name] = folder.id
-                }
-                tab.folderID = folders[name]
-            }
-            space.tabs.append(tab)
-        }
-        return summary
+        let additions = plan(for: space)
+        space.folders += additions.folders
+        space.tabs += additions.tabs
+        return additions.summary
     }
 
     private static func urlKey(_ url: URL) -> String {

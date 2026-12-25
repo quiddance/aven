@@ -107,14 +107,14 @@ final class WorkspaceMigrationTests: XCTestCase {
         XCTAssertEqual(preview.reusedFolders, 1)
         XCTAssertEqual(preview.duplicates, 1)
         XCTAssertEqual(preview.skipped, 3)
-        XCTAssertTrue(preview.flattened)
+        XCTAssertTrue(preview.hasNestedFolders)
         XCTAssertEqual(try store.importBookmarks(bookmarks, into: destination.id), preview)
 
         let imported = try XCTUnwrap(Workspace.load(from: state).spaces.last)
         XCTAssertEqual(imported.tabs[1].title, "Café")
         XCTAssertEqual(imported.tabs[1].url.query, "one=1&two=2")
         XCTAssertEqual(imported.tabs[1].folderID, existingFolder.id)
-        XCTAssertEqual(imported.folders.last?.name, "Work & Study › Reading")
+        XCTAssertEqual(imported.folders.last?.name, "Reading")
         XCTAssertEqual(imported.folders.map(\.collapsed), [false, true])
         XCTAssertEqual(store.workspace.selectedSpaceID, original)
         XCTAssertTrue(store.pages.isEmpty)
@@ -143,7 +143,7 @@ final class WorkspaceMigrationTests: XCTestCase {
         XCTAssertEqual(summary.pins, 2)
         XCTAssertEqual(summary.skipped, 1)
         XCTAssertEqual(space.tabs.first?.title, "A named link")
-        XCTAssertEqual(space.folders.map(\.name), ["Personal", "Personal › Reading"])
+        XCTAssertEqual(space.folders.map(\.name), ["Personal", "Reading"])
         XCTAssertTrue(space.folders.allSatisfy(\.collapsed))
     }
 

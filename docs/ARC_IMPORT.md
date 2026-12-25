@@ -8,7 +8,7 @@ The available choices are Spaces, Favorites, Pins & Tabs; standard bookmarks whe
 
 A confirmed import appends new Aven profiles and Spaces. Spaces belonging to the same Arc profile share one new Aven profile; different source profiles remain separate. Existing Aven profiles, protected profiles, Spaces, tabs, selected Space and onboarding state are retained. A later import creates another copy rather than silently merging identities. Only source profiles relevant to the selected categories receive destinations. Imported tabs remain unloaded until used.
 
-Source Space order, empty Spaces, saved tab names, Favorites, pins, open tabs and folders are retained. Favorites are copied into each Space using their source profile because Aven stores Essentials per Space. More than twelve Favorites continue as ordinary pins. Tab order is preserved within the groups Aven can represent. Aven currently uses flat pinned folders after root pins, so nested folders retain their full path in their names and arbitrary folder/root-pin interleaving is not reconstructed. Empty folders are retained. Split children become adjacent tabs. This import does not recreate source themes, split geometry, extensions, Easels, Boosts, site local storage or browser-specific settings.
+Source Space order, empty Spaces, saved tab names, Favorites, pins, open tabs and folders are retained. Favorites are copied into each Space using their source profile because Aven stores Essentials per Space. More than twelve Favorites continue as ordinary pins. Nested folders retain their parents. At each level, pins and folders keep the order supplied by the source. Empty folders are retained. Split children become adjacent tabs. This import does not recreate source themes, split geometry, extensions, Easels, Boosts, site local storage or browser-specific settings.
 
 An unidentified profile relationship is kept in a separate destination without assigning another profile's sign-ins. The chooser explains this limitation. Unknown or malformed sidebar data does not hide other readable categories: it shows a retry/export explanation instead. The existing Markdown/file importer remains available under Advanced.
 
@@ -34,7 +34,7 @@ Behavioral sources:
 
 - Arc's public [export documentation](https://resources.arc.net/hc/en-us/articles/25583851606039-How-Do-I-Export-My-Data-from-Arc): source Spaces, Favorites, pins, folders and sidebar tabs can be retained as links. The separate file path was already supported by Aven.
 - Arc's public [migration description](https://resources.arc.net/hc/en-us/articles/44413129117591-Move-from-Arc-to-Dia): source profiles define which Spaces share browsing data. This is behavioral context, not an implementation reference or an assertion that Aven has identical coverage.
-- Aven's existing workspace, profile isolation, bookmark parser, import validation, native password/cookie bridge and current flat-folder UI provide destination behavior.
+- Aven's existing workspace, profile isolation, bookmark parser, import validation, native password/cookie bridge and folder UI provide destination behavior.
 
 Permitted implementation references are independently published, MIT-licensed data-migration source, not Arc binaries, extracted code, private class declarations or disassembly:
 

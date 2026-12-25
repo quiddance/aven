@@ -53,9 +53,9 @@ final class DesktopBookmarkImportTests: XCTestCase {
             XCTAssertEqual(original.spaces[0], saved.spaces[0])
             let target = saved.spaces[1]
             XCTAssertNil(target.selectedTabID)
-            XCTAssertEqual(target.folders.first?.name, "Work & Tools › Docs")
+            XCTAssertEqual(target.folders.map(\.name), ["Work & Tools", "Docs"])
             XCTAssertEqual(target.tabs.first?.title, "One & Two")
-            XCTAssertEqual(target.tabs.first?.folderID, target.folders.first?.id)
+            XCTAssertEqual(target.tabs.first?.folderID, target.folders.last?.id)
             XCTAssertEqual(target.tabs.first?.pinned, true)
             XCTAssertThrowsError(try plan.save(in: owner, space: space.id, profile: space.profileID))
             XCTAssertEqual(plan.bookmarks.preview(in: target).pins, 0)

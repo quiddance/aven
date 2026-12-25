@@ -59,7 +59,11 @@ extension Workspace {
     }
 
     package func canExportSpace(_ space: AvenSpace) -> Bool {
-        space.protection == nil && spaces.count >= 2 && space.tabs.contains { $0.folioID == nil }
+        guard space.protection == nil, spaces.count >= 2, space.tabs.contains(where: { $0.folioID == nil }) else {
+            return false
+        }
+        let tree = FolderTree(pathsIn: space)
+        return space.folders.allSatisfy { tree.canContain($0.id) || $0.live != nil }
     }
     package var canDeleteSpace: Bool { spaces.count >= 2 }
 

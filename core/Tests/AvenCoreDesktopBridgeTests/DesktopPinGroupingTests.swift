@@ -5,6 +5,31 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopPinGroupingTests: XCTestCase {
+    func testNestedFolderEdgesAndFirstPositionFollowSiblingOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Workspace.json")
+        var workspace = Workspace()
+        let root = AvenFolder(name: "Work")
+        var child = AvenFolder(name: "Docs")
+        child.parentID = root.id
+        let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/")))
+        workspace.spaces[0].folders = [root, child]
+        workspace.spaces[0].tabs = [tab]
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        func place(_ kind: Int32, _ anchor: UUID) throws -> [AvenSpace.PinnedItem]? {
+            try owner.regularSidebarAction(
+                in: nil, expectedSpace: workspace.selectedSpaceID, kind: kind, item: tab.id, anchor: anchor)
+            let space = try XCTUnwrap(owner.snapshot?.spaces.first)
+            return FolderTree(space).children[root.id]
+        }
+        XCTAssertEqual(try place(6, root.id), [.tab(tab.id), .folder(child.id)])
+        XCTAssertEqual(try place(9, child.id), [.folder(child.id), .tab(tab.id)])
+        XCTAssertEqual(try place(8, child.id), [.tab(tab.id), .folder(child.id)])
+    }
+
     func testFolderEdgesAndPinEdgesUseTheSameRootOrder() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

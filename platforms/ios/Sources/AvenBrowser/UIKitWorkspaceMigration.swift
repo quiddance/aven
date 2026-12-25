@@ -262,8 +262,8 @@
                         ForEach(Array(summary.sampleTitles.enumerated()), id: \.offset) { _, title in
                             Text(title).lineLimit(2)
                         }
-                        if summary.flattened {
-                            Text("Nested folders use their full path as the folder name.").foregroundStyle(.secondary)
+                        if summary.hasNestedFolders {
+                            Text("Nested folders keep their hierarchy.").foregroundStyle(.secondary)
                         }
                     }
                 }
