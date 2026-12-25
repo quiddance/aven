@@ -1233,6 +1233,7 @@ final class AvenStoreTests: XCTestCase {
             XCTAssertEqual(store.backgroundOpacity, 1)
             store.updatePreferences { $0.transparentWebContent = true }
             try store.setSiteTransparency(SiteTransparencyRule(host: "github.com", enabled: true))
+            XCTAssertNil(store.siteTransparencyRule(for: "github.com"))
             XCTAssertTrue(engine.transparencyStyles.isEmpty)
             XCTAssertTrue(engine.transparencyOverrides.isEmpty)
 
