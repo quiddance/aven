@@ -2541,6 +2541,24 @@ class AvenWindow {
                             std::move(view_source));
     return true;
   }
+  bool ShowWebsite(ShortcutRouteKey key, const WebsiteFullscreenDisplay& data) {
+    if (!view_ || key.scope || key.generation || key.parent ||
+        !OwnsPinnedTabFocus(key.context, key.window))
+      return false;
+    const bool closing = data.event == WebsiteFullscreenEvent::kExit;
+    if (!closing && (primary_close_queued_ || regular_close_queued_ ||
+                     settings_.open() || unload_dialog_))
+      return false;
+    const auto app = native_ ? native_.AppWindow() : primary_app_window_;
+    bool handled = view_->ShowWebsite(key, data, app);
+    if (handled && view_ &&
+        (closing || data.event == WebsiteFullscreenEvent::kEnter)) {
+      UpdateTitleBarRegions();
+      Resize();
+    }
+    return handled;
+  }
+
   bool BindShortcutRoute(ShortcutRouteKey key) {
     if (key.scope != 0 || key.generation || key.parent ||
         !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
@@ -2550,6 +2568,8 @@ class AvenWindow {
     return true;
   }
   bool CanShortcutRoute(ShortcutRouteKey key, const char* command) const {
+    if (view_ && view_->website)
+      return false;
     if (!command || primary_close_queued_ || regular_close_queued_ ||
         unload_dialog_)
       return false;
@@ -4247,8 +4267,9 @@ class AvenWindow {
   }
 
   bool RememberPrimaryFrame() {
-    if (detached_provisional_ || !placement_moved_ || !primary_ready_ ||
-        !IsWindowVisible(hwnd_) || IsIconic(hwnd_) || IsZoomed(hwnd_)) {
+    if ((view_ && view_->website) || detached_provisional_ ||
+        !placement_moved_ || !primary_ready_ || !IsWindowVisible(hwnd_) ||
+        IsIconic(hwnd_) || IsZoomed(hwnd_)) {
       return false;
     }
     using Microsoft::UI::Windowing::AppWindowPresenterKind;
@@ -4273,6 +4294,8 @@ class AvenWindow {
       if (const auto window = owner.lock();
           window && window->view_ &&
           args.WindowActivationState() == WindowActivationState::Deactivated) {
+        if (window->view_->website)
+          return window->view_->website.Exit();
         window->view_->Deactivate();
       }
     });
@@ -4336,6 +4359,11 @@ class AvenWindow {
       if (!GetClientRect(host.hwnd_, &client) || client.right <= 0 ||
           client.bottom <= 0 || width <= 0 || height <= 0) {
         host.callbacks_.layout(host.callbacks_.context, 0, 0, 0, 0, false);
+        return;
+      }
+      if (host.view_ && host.view_->website) {
+        host.callbacks_.layout(host.callbacks_.context, 0, 0, client.right,
+                               client.bottom, visible);
         return;
       }
       const double scale = host.Scale();
@@ -4504,6 +4532,8 @@ class AvenWindow {
   }
 
   void Resize() {
+    if (view_ && view_->website && hwnd_ && IsIconic(hwnd_))
+      return view_->website.Exit();
     // Minimized windows keep their last usable island and renderer geometry.
     // A zero-size pass would also detach the pane starting automatic PiP.
     if (!view_ || !hwnd_ || IsIconic(hwnd_))
@@ -4576,6 +4606,9 @@ class AvenWindow {
       return;
     using namespace Microsoft::UI::Input;
     try {
+      if (view_->website.ClearTitle(title_input_, title_caption_,
+                                    title_regions_))
+        return;
       RECT client{};
       if (!GetClientRect(hwnd_, &client))
         return;
@@ -4716,6 +4749,10 @@ class AvenWindow {
   }
 
   void HandlePrimaryDeactivation(HWND next) {
+    if (view_ && view_->website) {
+      view_->website.Exit();
+      return;
+    }
     StopWatchingLibraryPopup();
     const bool owned = PrimaryOwnsActivation(next);
     // A popup can pass activation outside the owner chain without the host
@@ -9288,6 +9325,32 @@ extern "C" __declspec(dllexport) bool AvenDeveloperCapture1(
   } catch (...) {
     return false;
   }
+}
+
+extern "C" __declspec(dllexport) bool AvenWebsiteFullscreen1(
+    aven::ShortcutRouteKey key,
+    const aven::WebsiteFullscreenDisplay& data) {
+  try {
+    if (!key.window || !key.context)
+      return false;
+    if (key.scope == 0 && !key.parent && !key.generation) {
+      const auto target = aven::FindPinnedRegularOwner(key.window, key.context);
+      return target && target->ShowWebsite(key, data);
+    }
+    if (key.scope == 1) {
+      const auto target = aven::FindPrivateWindow({key.window, key.generation});
+      return target && GetWindow(key.window, GW_OWNER) == key.parent &&
+             target->OwnsRecentOwner(key.window, key.context) &&
+             target->ShowWebsite(key, data);
+    }
+    if (key.scope == 2) {
+      const auto target = aven::FindPinnedGlance(
+          key.context, {key.parent, key.window, key.generation});
+      return target && target->ShowWebsite(key, data);
+    }
+  } catch (...) {
+  }
+  return false;
 }
 
 extern "C" __declspec(dllexport) bool AvenSetDeveloperMode1(

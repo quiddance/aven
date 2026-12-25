@@ -26,6 +26,7 @@
 #include "CommandScrim.h"
 #include "GlancePermission.h"
 #include "ShortcutUi.h"
+#include "WebsiteFullscreen.h"
 #include "PassiveBackdrop.h"
 
 namespace aven::winui {
@@ -644,15 +645,24 @@ class PinnedGlanceWindow
       if (auto self = weak.lock())
         self->Layout();
     });
+    window_.Activated([weak](auto&&, const auto& args) {
+      if (args.WindowActivationState() == WindowActivationState::Deactivated) {
+        if (auto self = weak.lock())
+          self->website_.Exit();
+      }
+    });
     window_.AppWindow().Closing([weak](auto&&, const auto& args) {
       if (auto self = weak.lock(); self && !self->state_.retiring()) {
         args.Cancel(true);
-        self->QueueClose();
+        self->website_.Exit();
+        if (self->window_)
+          self->QueueClose();
       }
     });
     window_.Closed([weak](auto&&, auto&&) {
       if (auto self = weak.lock()) {
         const auto key = self->state_.key();
+        self->website_.Exit();
         self->RestoreSiteRegion();
         self->page_backdrop_.Close();
         self->title_input_ = nullptr;
@@ -702,6 +712,8 @@ class PinnedGlanceWindow
     if (!key || (application_quit_key_ && application_quit_key_ != key) ||
         (pending && composing_))
       return false;
+    if (pending)
+      website_.Exit();
     application_quit_key_ = pending ? key : PreparedCloseKey{};
     root_.IsHitTestVisible(!pending);
     header_.IsHitTestVisible(!pending);
@@ -712,11 +724,37 @@ class PinnedGlanceWindow
     if (window_)
       window_.Activate();
   }
+  bool ShowWebsite(ShortcutRouteKey key, const WebsiteFullscreenDisplay& data) {
+    using Event = WebsiteFullscreenEvent;
+    const PinnedGlanceKey target{key.parent, key.window, key.generation};
+    if (key.scope != 2 || !window_ || !Matches(key.context, target))
+      return false;
+    const bool enter = data.event == Event::kEnter;
+    const bool check = enter || data.event == Event::kCheck;
+    if (!website_.Show(key, data, window_.AppWindow(), chrome_,
+                       check && !close_queued_ && !application_quit_key_ &&
+                           !editing_ && !composing_ && !dialog_ &&
+                           !setting_region_ && region_site_ &&
+                           PagePresented() && CanInteract()))
+      return false;
+    if (enter || data.event == Event::kExit) {
+      Layout();
+      if (!window_ || !Matches(key.context, target) ||
+          (enter && (!website_ || !region_site_)))
+        return false;
+    }
+    return true;
+  }
+
   void BindBrowserShortcutRouting() {
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
   }
   bool CanBrowserShortcut(std::string_view command) const {
+    if (website_)
+      return !application_quit_key_ && !close_queued_ &&
+             GetForegroundWindow() == state_.key().window &&
+             (command == "fullscreen" || command == "dismissFeature");
     return !application_quit_key_ && browser_shortcut_routing_ &&
            CanInteract(true) && !composing_ && !state_.prompt() &&
            (IsShortcutEditing(command) || !editing_ ||
@@ -728,6 +766,10 @@ class PinnedGlanceWindow
   bool PerformBrowserShortcut(std::string_view command) {
     if (!CanBrowserShortcut(command))
       return false;
+    if (website_) {
+      website_.Exit();
+      return true;
+    }
     if (IsShortcutEditing(command))
       return PerformShortcutEditing(root_, command);
     if (PerformShortcutWindow(window_.AppWindow(), command))
@@ -765,6 +807,8 @@ class PinnedGlanceWindow
                      const SitePermissionDisplay* display,
                      bool auto_open,
                      GlancePermissionCallback reply) {
+    if (display && auto_open)
+      website_.Exit();
     if (state_.retiring() || state_.busy || state_.prompt() ||
         quick_view_presented_ || editing_ || dialog_ || !window_)
       display = nullptr;
@@ -794,6 +838,10 @@ class PinnedGlanceWindow
     RECT client{};
     if (!GetClientRect(state_.key().window, &client))
       return false;
+    if (website_) {
+      *bounds = client;
+      return client.right > 0 && client.bottom > 0;
+    }
     const auto dpi = std::max(96u, GetDpiForWindow(state_.key().window));
     const int top = static_cast<int>(std::ceil(header_height_ * dpi / 96.0)) +
                     (state_.status.empty()
@@ -898,6 +946,7 @@ class PinnedGlanceWindow
       }
       return true;
     }
+    website_.Exit();
     if (!CanInteract(true) || dialog_ || !root_.XamlRoot() ||
         prompt_serial_ == std::numeric_limits<uint64_t>::max() ||
         !state_.BeginPrompt(prompt))
@@ -948,6 +997,7 @@ class PinnedGlanceWindow
     return true;
   }
   bool Retire() {
+    website_.Exit();
     if (!window_ || !state_.BeginRetire())
       return false;
     RestoreSiteRegion();
@@ -1069,6 +1119,8 @@ class PinnedGlanceWindow
     if (!title_input_ || !window_ || !root_.XamlRoot())
       return;
     try {
+      if (website_.ClearTitle(title_input_, title_caption_, title_regions_))
+        return;
       RECT client{};
       if (!GetClientRect(opening_key_.window, &client))
         return;
@@ -1309,7 +1361,8 @@ class PinnedGlanceWindow
     backdrop_.IsHitTestVisible(false);
     Automation::AutomationProperties::SetAccessibilityView(
         backdrop_, Automation::Peers::AccessibilityView::Raw);
-    root_.Children().Append(header_);
+    root_.Children().Append(chrome_);
+    chrome_.Children().Append(header_);
     status_.FontSize(15);
     status_.TextAlignment(TextAlignment::Center);
     status_.TextWrapping(TextWrapping::Wrap);
@@ -1317,7 +1370,7 @@ class PinnedGlanceWindow
     status_.Margin({16, kHeaderHeight, 16, 0});
     Automation::AutomationProperties::SetLiveSetting(
         status_, Automation::Peers::AutomationLiveSetting::Polite);
-    root_.Children().Append(status_);
+    chrome_.Children().Append(status_);
     Theme();
     Render();
   }
@@ -1540,7 +1593,17 @@ class PinnedGlanceWindow
   void Layout() {
     if (setting_region_ || !window_)
       return;
-    UpdateTitleMetrics();
+    if (website_) {
+      if (!PagePresented()) {
+        website_.Exit();
+        return;
+      }
+      website_.Resize();
+      if (!website_ || !window_)
+        return;
+    } else {
+      UpdateTitleMetrics();
+    }
     UpdateTitleRegions();
     page_backdrop_.Resize();
     RECT bounds{};
@@ -1561,8 +1624,10 @@ class PinnedGlanceWindow
     RECT current{};
     if (state_.key() != key || !PagePresented() || !Viewport(&current) ||
         !PresentPinnedPage(current)) {
-      if (!weak.expired())
-        RestoreSiteRegion();
+      if (auto self = weak.lock()) {
+        self->RestoreSiteRegion();
+        self->website_.Exit();
+      }
     }
   }
   static LRESULT CALLBACK Subclass(HWND hwnd,
@@ -1573,6 +1638,11 @@ class PinnedGlanceWindow
                                    DWORD_PTR value) {
     auto* self = reinterpret_cast<PinnedGlanceWindow*>(value);
     const auto weak = self->weak_from_this();
+    if (message == WM_KEYDOWN && first == VK_ESCAPE && self->website_) {
+      if (auto owner = weak.lock())
+        owner->website_.Exit();
+      return 0;
+    }
     if (message == WM_THEMECHANGED || message == WM_SETTINGCHANGE)
       self->Theme();
     if (message == WM_NCDESTROY)
@@ -1603,7 +1673,8 @@ class PinnedGlanceWindow
   bool quick_view_presented_ = false;
   bool setting_region_ = false;
   Window window_{nullptr};
-  Grid root_, header_;
+  WebsitePresentation website_;
+  Grid root_, chrome_, header_;
   Border backdrop_;
   PassiveBackdrop page_backdrop_;
   SidebarStyle style_;

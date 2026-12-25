@@ -34,6 +34,7 @@
 #include "QuickView.h"
 #include "PrivateSplitSurface.h"
 #include "ShortcutUi.h"
+#include "WebsiteFullscreen.h"
 #include "TitleBar.h"
 #include "Toast.h"
 #include "PageActions.h"
@@ -122,6 +123,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
           return;
         if (args.WindowActivationState() ==
             WindowActivationState::Deactivated) {
+          self->website_.Exit();
+          if (!self->window_ || self->close_queued_)
+            return;
           if (self->library_)
             self->library_->CancelReturn();
           if (self->split_surface_)
@@ -156,6 +160,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     app_window.Closing([weak](auto&&, const auto& args) {
       if (auto self = weak.lock(); self && !self->close_queued_) {
         args.Cancel(true);
+        self->website_.Exit();
+        if (!self->window_ || self->close_queued_)
+          return;
         if (!self->close_request_queued_) {
           self->close_request_queued_ =
               self->window_.DispatcherQueue().TryEnqueue([weak] {
@@ -205,6 +212,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
     if (!key || (application_quit_key_ && application_quit_key_ != key))
       return false;
+    if (pending)
+      website_.Exit();
     if (command_ && !command_->SetApplicationQuit(key, pending))
       return false;
     application_quit_key_ = pending ? key : PreparedCloseKey{};
@@ -334,11 +343,38 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (split_surface_)
       split_surface_->SetNewTabShortcut(title_bar_->ShortcutLabel("newTab"));
   }
+  bool ShowWebsite(ShortcutRouteKey key, const WebsiteFullscreenDisplay& data) {
+    using Event = WebsiteFullscreenEvent;
+    if (key.scope != 1 || !key.parent || key.generation != key_.generation ||
+        !OwnsRecentOwner(key.window, key.context) ||
+        GetWindow(key.window, GW_OWNER) != key.parent)
+      return false;
+    const bool enter = data.event == Event::kEnter;
+    const bool check = enter || data.event == Event::kCheck;
+    if (!website_.Show(key, data, window_.AppWindow(), browsing_,
+                       check && WebsiteAvailable()))
+      return false;
+    if (enter || data.event == Event::kExit) {
+      Layout();
+      if (!window_ || key_.window != key.window ||
+          key_.generation != key.generation)
+        return false;
+      UpdateTitleInputRegions();
+      if (enter && (!website_ || !region_site_ || !native_page_visible_))
+        return false;
+    }
+    return true;
+  }
+
   void BindBrowserShortcutRouting() {
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
   }
   bool CanBrowserShortcut(std::string_view command) const {
+    if (website_)
+      return !application_quit_key_ && !close_queued_ &&
+             GetForegroundWindow() == key_.window &&
+             (command == "fullscreen" || command == "dismissFeature");
     if (command_open_ &&
         (command == "zoomIn" || command == "zoomOut" || command == "resetZoom"))
       return false;
@@ -375,6 +411,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   bool PerformBrowserShortcut(std::string_view command) {
     if (!CanBrowserShortcut(command))
       return false;
+    if (website_) {
+      website_.Exit();
+      return true;
+    }
     if (IsShortcutEditing(command))
       return PerformShortcutEditing(root_, command);
     if (quick_view_) {
@@ -956,6 +996,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   }
 
   void Close() {
+    website_.Exit();
     if (!window_ || close_queued_)
       return;
     if (copy_toast_)
@@ -1270,6 +1311,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       Layout();
       return;
     }
+    website_.Exit();
     if (!window_ || prompt_)
       return;
     prompt_ = token;
@@ -1620,6 +1662,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
                                          UINT_PTR id,
                                          DWORD_PTR state) {
     auto* window = reinterpret_cast<PrivateWindow*>(state);
+    if (message == WM_KEYDOWN && wparam == VK_ESCAPE && window->website_) {
+      const auto self = window->weak_from_this().lock();
+      if (self)
+        self->website_.Exit();
+      return 0;
+    }
     if (message == WM_SETTINGCHANGE || message == WM_THEMECHANGED)
       window->ApplyTheme();
     const bool constrain_size =
@@ -1992,6 +2040,8 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (!title_input_ || !key_.window || close_queued_ || !root_.XamlRoot())
       return;
     try {
+      if (website_.ClearTitle(title_input_, title_caption_, title_regions_))
+        return;
       RECT client{};
       if (!GetClientRect(key_.window, &client))
         return;
@@ -2294,12 +2344,43 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     }
   }
 
+  bool WebsiteAvailable() const {
+    if (!ready_ || !mounted_ || !native_page_presentation_ ||
+        !native_page_visible_ || !region_site_ || setting_region_ ||
+        sidebar_motion_ || application_quit_key_ || !CanUseTitleMenu() ||
+        quick_view_ || dialog_ || find_open_ || pinned_recent_.generation ||
+        !command_ || command_->presented() || command_->composing() ||
+        (recent_ && recent_->open()) || (library_ && library_->presented()) ||
+        (page_actions_ && page_actions_->open()) || !root_.XamlRoot())
+      return false;
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root_.XamlRoot())) {
+      if (split_surface_ && split_surface_->OwnsIdlePopup(key_.window, popup))
+        continue;
+      const auto child = popup.Child();
+      if (!child || !child.try_as<ToolTip>())
+        return false;
+    }
+    return true;
+  }
+
   void Layout() {
     if (!key_.window || !command_)
       return;
     RECT bounds{};
     if (!GetClientRect(key_.window, &bounds))
       return;
+    if (website_) {
+      if (!mounted_ || prompt_ || close_queued_ || pinned_recent_.generation ||
+          IsIconic(key_.window) || !IsWindowVisible(key_.window)) {
+        website_.Exit();
+        return;
+      }
+      website_.Resize();
+      if (website_ && !setting_region_ && window_ && key_.window)
+        PublishPageBounds(bounds, true);
+      return;
+    }
     const auto dpi = std::max(96u, GetDpiForWindow(key_.window));
     const double scale = dpi / 96.0;
     if (recent_)
@@ -2375,19 +2456,26 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       downloads_->SetPageBounds({page_x, top, page_right, bounds.bottom},
                                 visible);
     }
+    PublishPageBounds({page_x, top, page_right, bounds.bottom}, visible);
+  }
+
+  void PublishPageBounds(const RECT& page_bounds, bool visible) {
     const bool show_region = pinned_ && visible && !close_queued_;
-    const RECT page_bounds{page_x, top, page_right, bounds.bottom};
     const bool changed_bounds = !EqualRect(&native_page_bounds_, &page_bounds);
     native_page_bounds_ = page_bounds;
     native_page_visible_ = show_region;
+    const auto weak = weak_from_this();
+    const auto key = key_;
     if (!show_region || (native_page_presentation_ && changed_bounds))
       RestoreSiteRegion();
-    const auto weak = weak_from_this();
+    if (weak.expired() || key_ != key ||
+        !EqualRect(&native_page_bounds_, &page_bounds))
+      return;
     // Private pages reject bounds outside the owner, even mid-slide.
     callbacks_.browser.layout(
-        callbacks_.browser.context, page_x, top,
-        std::max(0, page_right - page_x),
-        std::max(0, static_cast<int>(bounds.bottom) - top), visible);
+        callbacks_.browser.context, page_bounds.left, page_bounds.top,
+        std::max<LONG>(0, page_bounds.right - page_bounds.left),
+        std::max<LONG>(0, page_bounds.bottom - page_bounds.top), visible);
     if (auto self = weak.lock();
         show_region && self && !self->native_page_presentation_ &&
         self->key_.window && self->mounted_ &&
@@ -2493,6 +2581,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   }
 
   void OnClosed() {
+    website_.Exit();
     RetirePageActions();
     HideFind(callbacks_.browser.context);
     if (quick_view_)
@@ -2545,6 +2634,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   const bool pinned_;
   Window window_{nullptr};
   PrivateWindowKey key_{};
+  WebsitePresentation website_;
   bool native_page_presentation_ = false, native_page_visible_ = false;
   RECT native_page_bounds_{};
   Grid root_, browsing_, sidebar_frame_, footer_;

@@ -254,6 +254,16 @@
 WEB_CONTENTS_USER_DATA_KEY_IMPL(aven::tools::Players);
 
 namespace aven {
+WebsiteFullscreen::WebsiteFullscreen() = default;
+WebsiteFullscreen::~WebsiteFullscreen() = default;
+uint64_t WebsiteFullscreen::next_serial_ = 0;
+PublishWebsiteFullscreen WebsiteFullscreen::publisher_ = nullptr;
+
+base::WeakPtr<WebsiteFullscreen>& WebsiteFullscreen::Current() {
+  static base::NoDestructor<base::WeakPtr<WebsiteFullscreen>> current;
+  return *current;
+}
+
 ExtensionRoutes extension_routes;
 const content::OpenURLParams* extension_open = nullptr;
 }  // namespace aven
@@ -382,6 +392,30 @@ PrivateSplitBoard::PrivateSplitBoard(
 }
 
 PrivateSplitBoard::~PrivateSplitBoard() = default;
+
+void PrivateSplitBoard::SetWebsiteFullscreen(bool active) {
+  website_fullscreen_ = active;
+  const auto lifetime = weak_.GetWeakPtr();
+  for (auto& slot : slots_) {
+    auto* page = slot.web->web_contents();
+    const bool selected = page && page == selected_.get();
+    const bool visible = page && (!active || selected);
+    slot.frame->SetVisible(visible);
+    if (!lifetime || website_fullscreen_ != active)
+      return;
+    slot.web->SetVisible(visible);
+    if (!lifetime || website_fullscreen_ != active)
+      return;
+    slot.selection->SetVisible(!active && selected && layout_);
+    if (!lifetime || website_fullscreen_ != active)
+      return;
+    slot.web->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(
+        active ? 0 : desktop::appearance::kPageCornerRadius));
+  }
+  Block(blocked_);
+  if (lifetime && website_fullscreen_ == active)
+    Arrange(false);
+}
 
 void PrivateSplitBoard::Layout(PassKey) {
   if (bounds_ != GetLocalBounds()) {
@@ -1204,6 +1238,9 @@ SpaceStyleDisplay WinUISpaceBackdrop(const SpaceBackdropStyle& backdrop,
 
 class SmartPageDelegate final : public content::WebContentsDelegate {
  public:
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override {
+    return false;
+  }
   bool ShouldSuppressDialogs(content::WebContents*) override;
   void CanDownload(const GURL&, const std::string&,
                    base::OnceCallback<void(bool)> callback) override;
@@ -1243,6 +1280,7 @@ class WindowsWindow final : public Desktop,
   }
 
   ~WindowsWindow() override {
+    website_fullscreen_.Retire();
     RetirePresentation();
     StopSmartRead();
     DebuggingSession::Get().OwnerClosed(host_);
@@ -1576,6 +1614,60 @@ class WindowsWindow final : public Desktop,
               Preview() ? preview_key_.view.generation : key_.generation,
               Preview() ? 5 : 2};
     }
+    WebsiteFullscreen website_fullscreen_;
+
+    content::WebContents* WebsitePage() const {
+      // Quick View shares this controller but is never a fullscreen owner.
+      if (Preview() || phase_ != Phase::kLive || retire_running_ ||
+          application_hold_ || !PresentableDocument() || !widget_ ||
+          widget_->IsClosed() || !widget_->IsVisible() || !web_ ||
+          !web_->GetVisible() || web_->web_contents() != page_.get() ||
+          preview_child_ || prepared_ ||
+          (!website_fullscreen_.active() && !CanInteract()))
+        return nullptr;
+      const auto viewport = views::HWNDForWidget(widget_.get());
+      const auto focus = GetFocus();
+      return viewport && GetParent(viewport) == Window() && focus &&
+                     (focus == viewport || IsChild(viewport, focus))
+                 ? page_.get()
+                 : nullptr;
+    }
+
+    bool CanEnterFullscreenModeForTab(
+        content::RenderFrameHost* frame) override {
+      const auto self = Pin(ContextToken());
+      return self && website_fullscreen_.CanEnter(frame, this, WebsitePage(),
+                                                  QuitRoute());
+    }
+
+    void EnterFullscreenModeForTab(
+        content::RenderFrameHost* frame,
+        const blink::mojom::FullscreenOptions&) override {
+      const auto self = Pin(ContextToken());
+      if (!self)
+        return;
+      website_fullscreen_.Enter(
+          frame, this, WebsitePage(), QuitRoute(),
+          base::BindRepeating(
+              [](std::weak_ptr<PinnedGlanceController> weak) {
+                if (auto owner = weak.lock();
+                    owner && owner->Current() && owner->AccessAllowed())
+                  owner->Layout();
+              },
+              weak_from_this()));
+    }
+
+    void ExitFullscreenModeForTab(content::WebContents* page) override {
+      const auto self = Pin(ContextToken());
+      if (self)
+        website_fullscreen_.End(page);
+    }
+
+    bool IsFullscreenForTabOrPending(
+        const content::WebContents* page) override {
+      return website_fullscreen_.Owns(page);
+    }
+
     std::optional<PreparedCloseKey> application_hold_;
     std::optional<Document> application_document_;
     std::optional<content::WebContents::ScopedIgnoreInputEvents>
@@ -2969,6 +3061,9 @@ class WindowsWindow final : public Desktop,
     api_ = get_api();
     if (!api_)
       return false;
+    WebsiteFullscreen::Bind(reinterpret_cast<PublishWebsiteFullscreen>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kWebsiteFullscreenSymbol)));
     const auto get_capture = reinterpret_cast<GetDeviceCaptureApi>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kGetDeviceCaptureApiSymbol));
@@ -4360,6 +4455,8 @@ class WindowsWindow final : public Desktop,
                 [](base::RepeatingCallback<
                        std::vector<base::WeakPtr<Desktop>>()> dispatch,
                    const MSG& message) {
+                  if (WebsiteFullscreen::Escape(message))
+                    return true;
                   // An island or page may still hold keyboard focus behind
                   // the prompt. Resolve it before browser shortcuts run.
                   if (message.message == WM_KEYDOWN &&
@@ -7965,6 +8062,7 @@ class WindowsWindow final : public Desktop,
 #include "aven_desktop/developer_toolbar.h"
 #include "aven_desktop/developer_capture.h"
 #include "aven_desktop/shortcut_native.h"
+#include "aven_desktop/regular_website_fullscreen.h"
 #include "aven_desktop/application_quit_native.h"
 
   void RefreshApplicationIcon() {
@@ -11669,6 +11767,17 @@ class WindowsWindow final : public Desktop,
   }
 
   void UpdatePanes(const SplitGroup* split) {
+    if (website_fullscreen_.active()) {
+      auto* source = website_fullscreen_.page();
+      if (source != active() || !website_fullscreen_.Owns(source) ||
+          !IsWorkspacePageAccessible(source) || !InActiveSpace(source) ||
+          (split && split->selected != source)) {
+        website_fullscreen_.Exit();
+        return;
+      }
+      // Rebuild the current split on exit, even if its other tabs changed.
+      return;
+    }
     const auto resize_window = weak_factory_.GetWeakPtr();
     ValidatePinnedSplitResize();
     if (!resize_window)
@@ -11777,10 +11886,10 @@ class WindowsWindow final : public Desktop,
         return;
       pane.frame->SetVisible(present);
       const bool selected = present && split && retained.get() == active();
-      if (selected != pane.selected) {
-        pane.selected = selected;
-        pane.selection->SetVisible(selected);
-      }
+      pane.selected = selected;
+      pane.selection->SetVisible(selected);
+      if (!lifetime)
+        return;
     }
     board_->InvalidateLayout();
     if (lifetime && from && split)
@@ -11805,6 +11914,8 @@ class WindowsWindow final : public Desktop,
   void LayoutPanes() {
     if (!board_)
       return;
+    if (website_fullscreen_.active())
+      return LayoutWebsite();
     const auto bounds = board_->GetLocalBounds();
     const auto resize_window = weak_factory_.GetWeakPtr();
     if (pinned_split_resize_ && pinned_split_resize_->bounds != bounds)
@@ -12462,7 +12573,8 @@ class WindowsWindow final : public Desktop,
 
   bool CanPresentPinnedSplit(
       const PinnedSplitClose* own_group_preparation = nullptr) const {
-    return pinned_split_bound_ && pinned_split_api_ && full_regular_ui_ &&
+    return !website_fullscreen_.active() && pinned_split_bound_ &&
+           pinned_split_api_ && full_regular_ui_ &&
            SupportsRegularSplitActions() && IsPinnedRegularOwner() &&
            !parked_ && !primary_ready_ && !regular_child_ready_ &&
            !pinned_close_queued_ && !pinned_retire_failed_ && !command_open_ &&
@@ -16042,6 +16154,11 @@ class WindowsWindow final : public Desktop,
 
   void PrivateSpaceAccessChanged() override {
     const auto resize_window = weak_factory_.GetWeakPtr();
+    if (website_fullscreen_.active() &&
+        !IsWorkspacePageAccessible(website_fullscreen_.page()))
+      website_fullscreen_.Exit();
+    if (!resize_window)
+      return;
     CancelPinnedSplitResize();
     if (!resize_window)
       return;
@@ -20764,12 +20881,26 @@ class WindowsWindow final : public Desktop,
     if (window && !reader_ && current->url.SchemeIsHTTPOrHTTPS() &&
         !pinned_permission_ && !pinned_password_)
       RequestReader(*current, false);
-    if (window &&
-        ((pinned_permission_ && !pinned_permission_->shown() &&
-          !pinned_permission_->quiet()) ||
-         (pinned_password_ && !pinned_password_->shown())) &&
-        !pinned_page_action_target_ && GetForegroundWindow() == host_ &&
-        can_use_page_history_ && can_use_page_history_(host_))
+    if (!window)
+      return;
+    const auto needs_prompt = [&] {
+      return ((pinned_permission_ && !pinned_permission_->shown() &&
+               !pinned_permission_->quiet()) ||
+              (pinned_password_ && !pinned_password_->shown())) &&
+             !pinned_page_action_target_ && GetForegroundWindow() == host_;
+    };
+    if (!needs_prompt())
+      return;
+    if (website_fullscreen_.Owns(current->page.get())) {
+      website_fullscreen_.Exit();
+      if (!window || website_fullscreen_.active() || !needs_prompt())
+        return;
+      const auto ready = CurrentPinnedPanelTarget(/*allow_information=*/true);
+      if (!ready || !SamePinnedPageActionTarget(*current, *ready))
+        return;
+    }
+    if (can_use_page_history_ && can_use_page_history_(host_) && window &&
+        needs_prompt())
       RunPinnedPageAction(PageAction::kOpen);
   }
 
@@ -21886,6 +22017,8 @@ class WindowsWindow final : public Desktop,
       const input::NativeWebKeyboardEvent& event) override {
     using Result = content::KeyboardEventProcessingResult;
     using Key = blink::WebInputEvent;
+    if (website_fullscreen_.HandleEscape(page, event))
+      return Result::HANDLED;
     if (native_spaces_.pin_prompt || LocalFormSession::IsPresenting(*this))
       return Result::HANDLED;
     if (page && page == active() && page->GetDelegate() == this &&
@@ -22412,6 +22545,7 @@ class WindowsWindow final : public Desktop,
     if (bind_tabs) {
       tab_context->key = key;
       private_tab_context_ = std::move(tab_context);
+      private_page_->BindWebsiteRoute(private_tab_context_.get());
       const auto weak = weak_factory_.GetWeakPtr();
       private_page_->SetFaviconsApi(sidebar_favicons_.get());
       bool bound = private_page_->BindTabs(
@@ -25433,6 +25567,10 @@ class WindowsWindow final : public Desktop,
       return;
     }
     if (renderer_) {
+      if (website_fullscreen_.active()) {
+        ApplyWebsiteLayout(layout);
+        return;
+      }
       if (ApplyLayout(layout) && pinned_quick_view_surface_) {
         const auto lifetime = weak_factory_.GetWeakPtr();
         const auto key = pinned_quick_view_surface_->key;
@@ -25457,6 +25595,20 @@ class WindowsWindow final : public Desktop,
       if (primary_ready_)
         QueuePrimaryAttachment();
     }
+  }
+
+  void ApplyWebsiteLayout(const NativeLayout& layout) {
+    const auto lifetime = weak_factory_.GetWeakPtr();
+    const auto serial = website_fullscreen_.serial();
+    const bool applied = layout.visible && ApplyLayout(layout);
+    if (!lifetime || website_fullscreen_.serial() != serial)
+      return;
+    RECT client{};
+    if (!applied || !renderer_ || renderer_->IsClosed() ||
+        !GetClientRect(host_, &client) || layout.x || layout.y ||
+        layout.width != client.right || layout.height != client.bottom ||
+        ReadSettingsDockLayout(views::HWNDForWidget(renderer_.get())) != layout)
+      website_fullscreen_.Exit();
   }
 
   bool ApplyLayout(const NativeLayout& layout) {
@@ -25915,6 +26067,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnClosed() {
+    website_fullscreen_.Retire();
     DebuggingSession::Get().OwnerClosed(host_);
     StopShortcutRecording();
     shortcut_settings_window_ = nullptr;
@@ -26100,6 +26253,8 @@ class WindowsWindow final : public Desktop,
     raw_ptr<SplitSelectionOverlay> selection;
     base::CallbackListSubscription focus;
     base::CallbackListSubscription tools_focus;
+    std::unique_ptr<views::WebView::ScopedAxDisconnectLock> website_ax;
+    std::unique_ptr<views::WebView::ScopedAxDisconnectLock> website_tools_ax;
     bool selected = false;
   };
 
@@ -26629,6 +26784,7 @@ WindowsWindow::PinnedGlanceController::PinnedGlanceController(
       selected_space_(session_->selected_space) {}
 
 WindowsWindow::PinnedGlanceController::~PinnedGlanceController() {
+  website_fullscreen_.Retire();
   Observe(nullptr);
   if (page_)
     page_->SetDelegate(nullptr);
@@ -27301,6 +27457,8 @@ void WindowsWindow::PinnedGlanceController::ParkAccess() {
   const auto self = Pin(ContextToken());
   if (!self || !Current(phase_ == Phase::kCommitted))
     return;
+  if (website_fullscreen_.Exit() && !Current(phase_ == Phase::kCommitted))
+    return;
   const bool first = !access_parked_;
   if (first) {
     access_was_visible_ = IsWindowVisible(Window());
@@ -27469,6 +27627,15 @@ void WindowsWindow::PinnedGlanceController::RefreshPermission() {
   if (!prompt) {
     permission_ui_(QuitRoute(), nullptr, false, nullptr);
     return;
+  }
+  if (!prompt->quiet() && website_fullscreen_.active()) {
+    const auto self = Pin(ContextToken());
+    if (!self)
+      return;
+    website_fullscreen_.Exit();
+    if (!prompt || website_fullscreen_.active() ||
+        CurrentPermission().get() != prompt.get() || !permission_ui_)
+      return;
   }
   const bool auto_open = !prompt->quiet() && CanInteract();
   if (prompt)
@@ -28062,8 +28229,13 @@ bool WindowsWindow::PinnedGlanceController::PreTranslatePreviewShortcut(
 
 bool WindowsWindow::PinnedGlanceController::PreTranslateBrowserShortcut(
     const MSG& message) {
-  if (!shortcuts_ui_ || !session_->browser_shortcuts || !CanInteract() ||
-      composing_ ||
+  // The trusted fullscreen cue itself is a windowed popup. While present,
+  // allow the configured fullscreen shortcut to exit, without admitting
+  // unrelated shortcuts through the normal popup guard.
+  const auto serial = website_fullscreen_.serial();
+  const bool fullscreen = serial != 0;
+  if (!shortcuts_ui_ || !session_->browser_shortcuts ||
+      (!fullscreen && !CanInteract()) || composing_ ||
       (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) ||
       ((GetKeyState(VK_RMENU) & 0x8000) && (GetKeyState(VK_CONTROL) & 0x8000)))
     return false;
@@ -28079,18 +28251,38 @@ bool WindowsWindow::PinnedGlanceController::PreTranslateBrowserShortcut(
   const auto self = Pin(ContextToken());
   const ShortcutRouteKey key{key_.window, key_.owner, ContextToken(),
                              key_.generation, 2};
-  if (!self || !shortcuts_ui_->bind_route(key) || !self->CanInteract())
+  if (!self || (!fullscreen &&
+                (!shortcuts_ui_->bind_route(key) || !self->CanInteract())))
     return false;
   const auto bindings = session_->browser_shortcuts.Run(2);
-  if (!bindings || !self->CanInteract())
+  if (!bindings || (fullscreen ? website_fullscreen_.serial() != serial ||
+                                     !WebsiteFullscreen::IsCurrent(key)
+                               : !self->CanInteract()))
     return false;
   for (const auto& binding : *bindings) {
+    if (fullscreen && binding.command != "fullscreen" &&
+        !IsBrowserShortcutEditing(binding.command))
+      continue;
     if (!MatchesDesktopShortcut(base::UTF8ToUTF16(binding.key),
                                 binding.modifiers, message))
       continue;
     if ((message.lParam & (1L << 30)) &&
         !IsBrowserShortcutEditing(binding.command))
       return true;
+    if (fullscreen) {
+      if (binding.command == "fullscreen")
+        return WebsiteFullscreen::ExitCommand(key, binding.command);
+      auto* page = WebsitePage();
+      if (page && WebsiteFullscreen::IsCurrent(key, page) &&
+          website_fullscreen_.serial() == serial &&
+          GetForegroundWindow() == key.window && IsWindowEnabled(key.window) &&
+          !GetCapture() &&
+          !javascript_dialogs::AppModalDialogQueue::GetInstance()
+               ->HasActiveDialog() &&
+          page->ContainsOrIsFocusedWebContents())
+        windows::PerformShortcutPageAction(*page, binding.command);
+      return true;
+    }
     if (binding.command == "quit") {
       if (session_->application_quit)
         session_->application_quit.Run(key);
@@ -28419,6 +28611,10 @@ void WindowsWindow::PinnedGlanceController::ArchiveInactiveAll() {
 }
 
 void WindowsWindow::PinnedGlanceController::RequestClose(bool archive) {
+  const auto lifetime = Pin(ContextToken());
+  if (!lifetime ||
+      (website_fullscreen_.Exit() && !Current(phase_ == Phase::kCommitted)))
+    return;
   if (!archive) {
     if (phase_ == Phase::kCommitted)
       FinishPromotion();
@@ -28944,6 +29140,7 @@ void WindowsWindow::PinnedGlanceController::Retire() {
   const auto self = Pin(ContextToken());
   if (!self || std::exchange(retire_running_, true))
     return;
+  website_fullscreen_.Retire();
   base::ScopedClosureRunner reset(base::BindOnce(
       [](std::shared_ptr<PinnedGlanceController> self) {
         self->retire_running_ = false;
@@ -29277,6 +29474,8 @@ void WindowsWindow::PinnedGlanceController::CancelReload(std::u16string error) {
 
 void WindowsWindow::PinnedGlanceController::Promote(std::string space) {
   const auto self = Pin(ContextToken());
+  if (self)
+    website_fullscreen_.Exit();
   if (!self || !CanInteract())
     return;
   if (phase_ == Phase::kCommitted) {
@@ -30201,6 +30400,8 @@ WindowsWindow::PinnedGlanceController::PreHandleKeyboardEvent(
     const input::NativeWebKeyboardEvent& event) {
   const auto self = Pin(ContextToken());
   using Result = content::KeyboardEventProcessingResult;
+  if (self && website_fullscreen_.HandleEscape(page, event))
+    return Result::HANDLED;
   if (!self || page != page_.get() ||
       (event.GetModifiers() & blink::WebInputEvent::kIsComposing) ||
       !event.os_event || !event.os_event->HasNativeEvent())

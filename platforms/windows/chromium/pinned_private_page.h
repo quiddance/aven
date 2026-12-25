@@ -33,6 +33,7 @@
 #include "aven_desktop/split_resize_native.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
 #include "aven_desktop/sidebar_favicon_bridge.h"
+#include "aven_desktop/website_fullscreen.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -104,6 +105,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       base::RepeatingCallback<std::wstring(const GURL&)> address_label);
 
   ~PinnedPrivatePage() override;
+
+  void BindWebsiteRoute(void* context) {
+    website_route_ = {key_.window, owner_, context, key_.generation, 1};
+  }
 
   void SetFindApi(const PrivateFindApi* api) { find_api_ = api; }
   bool RunFind(bool focus, bool forward);
@@ -1016,6 +1021,44 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
   }
 
   bool browser_shortcut_routing_ = false;
+  WebsiteFullscreen website_fullscreen_;
+  ShortcutRouteKey website_route_;
+
+  content::WebContents* WebsitePage() const {
+    const auto page = BrowserShortcutPage();
+    if (!page || Desktop::ApplicationQuitPending() ||
+        !profile_->IsOffTheRecord() || !split_board_ ||
+        split_board_->rearranging() || split_resize_ || split_gesture_ ||
+        command_open_ || tab_command_ || !web_ ||
+        web_->web_contents() != page.get() ||
+        split_board_->selected_view() != web_.get())
+      return nullptr;
+    const auto endpoint = MountedPrivateRenderer(page.get());
+    const auto focus = GetFocus();
+    return endpoint && focus &&
+                   (focus == endpoint || focus == GetParent(endpoint))
+               ? page.get()
+               : nullptr;
+  }
+
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost* frame) override;
+
+  void EnterFullscreenModeForTab(
+      content::RenderFrameHost* frame,
+      const blink::mojom::FullscreenOptions&) override;
+
+  void ExitFullscreenModeForTab(content::WebContents* page) override;
+
+  bool IsFullscreenForTabOrPending(const content::WebContents* page) override;
+
+  void RefreshWebsiteLayout() {
+    if (!split_board_ || !IsOwnedWindow())
+      return;
+    const auto weak = weak_.GetWeakPtr();
+    split_board_->SetWebsiteFullscreen(website_fullscreen_.active());
+    if (weak)
+      PublishSplit();
+  }
 
   bool CanAcceptTabInput() const {
     return CanAcceptInput() && tabs_ && !tabs_->busy() &&
@@ -1966,6 +2009,7 @@ inline PinnedPrivatePage::PinnedPrivatePage(
       address_label_(std::move(address_label)) {}
 
 inline PinnedPrivatePage::~PinnedPrivatePage() {
+  website_fullscreen_.Retire();
   DismissFind(false);
   CancelSplitResize(0, false);
   if (split_resize_ui_)
@@ -2135,6 +2179,12 @@ inline bool PinnedPrivatePage::BindTabs(
               (!owner->widget_ && !owner->EnsureTabbedViewport()) ||
               !owner->split_board_)
             return nullptr;
+          if (owner->website_fullscreen_.active() &&
+              !owner->website_fullscreen_.Owns(selected)) {
+            owner->website_fullscreen_.Exit();
+            if (!owner || !owner->split_board_ || !owner->IsOwnedWindow())
+              return nullptr;
+          }
           if (!owner->split_board_->Present(pages, layout, selected, animate,
                                             sizing) ||
               !owner)
@@ -3356,6 +3406,8 @@ PinnedPrivatePage::PreHandleKeyboardEvent(
     const input::NativeWebKeyboardEvent& event) {
   using Key = blink::WebInputEvent;
   using Result = content::KeyboardEventProcessingResult;
+  if (website_fullscreen_.HandleEscape(page, event))
+    return Result::HANDLED;
   const int modifiers = event.GetModifiers();
   if (page == CurrentPage() && !(modifiers & Key::kIsComposing) &&
       recent_key_ && recent_key_.Run(page, event))
@@ -3496,6 +3548,31 @@ inline void PinnedPrivatePage::ExitPictureInPicture() {
   if (current && current->GetDelegate() == this)
     DeferPictureExit(current);
 }
+inline bool PinnedPrivatePage::CanEnterFullscreenModeForTab(
+    content::RenderFrameHost* frame) {
+  return website_fullscreen_.CanEnter(frame, this, WebsitePage(),
+                                      website_route_);
+}
+
+inline void PinnedPrivatePage::EnterFullscreenModeForTab(
+    content::RenderFrameHost* frame,
+    const blink::mojom::FullscreenOptions&) {
+  website_fullscreen_.Enter(
+      frame, this, WebsitePage(), website_route_,
+      base::BindRepeating(&PinnedPrivatePage::RefreshWebsiteLayout,
+                          weak_.GetWeakPtr()));
+}
+
+inline void PinnedPrivatePage::ExitFullscreenModeForTab(
+    content::WebContents* page) {
+  website_fullscreen_.End(page);
+}
+
+inline bool PinnedPrivatePage::IsFullscreenForTabOrPending(
+    const content::WebContents* page) {
+  return website_fullscreen_.Owns(page);
+}
+
 }  // namespace aven
 
 #include "aven_desktop/pinned_private_split.h"

@@ -43,6 +43,8 @@ namespace aven {
 class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
                                      private content::WebContentsObserver {
  public:
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override;
+
   struct Callbacks {
     base::RepeatingCallback<std::optional<int32_t>()> modifier;
     base::RepeatingCallback<bool()> shift_click;
@@ -763,6 +765,11 @@ inline bool PinnedLinkHoverPreview::CheckMediaAccessPermission(
 }
 
 inline bool PinnedLinkHoverPreview::IsPictureInPictureEnabled() const {
+  return false;
+}
+
+inline bool PinnedLinkHoverPreview::CanEnterFullscreenModeForTab(
+    content::RenderFrameHost*) {
   return false;
 }
 

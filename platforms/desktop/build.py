@@ -177,6 +177,18 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
                 "chrome/browser/resources/settings/site_settings/site_settings_page.ts",
             ),
         )
+        # An approved child frame may reuse an already presented fullscreen
+        # surface without another Chromium visual-properties change.
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch"],
+            include=(
+                "chrome/app/chrome_main_delegate.cc",
+                "third_party/blink/renderer/core/frame/fullscreen_controller.cc",
+                "third_party/blink/renderer/core/frame/fullscreen_controller.h",
+                "third_party/blink/renderer/core/fullscreen/fullscreen.cc",
+            ),
+        )
         # Reuse the same per-player content type hook as macOS. The exact
         # allowlists above and below exclude Mac-specific implementation.
         apply_patch_series(

@@ -565,6 +565,8 @@ struct Resize{WidgetWeak widget;gfx::Rect bounds{0,0,900,600};uint64_t ticket=7,
  unsigned dpi=192;POINT origin{900,0};Resize():draft(SplitLayout::kSideBySide,SplitDividers({0,0,900,600},SplitLayout::kSideBySide,{}).front(),{}){}};
 struct Api{int invalidations=0;void invalidate(HWND,void*,uint64_t){++invalidations;}};
 struct Owner{
+ struct {bool active()const{return false;}}website_fullscreen_;
+ void LayoutWebsite(){assert(false);}
  HWND host_=1;Factory weak_factory_;Board owned_board;Board*board_=&owned_board;Api api;Api*pinned_split_resize_api_=&api;
  std::optional<Resize>pinned_split_resize_=Resize{};std::optional<Intent>pinned_split_resize_subject_=Intent{};
  uint64_t pinned_split_resize_generation_=3;std::optional<SplitLayout>split_layout_=SplitLayout::kSideBySide;SplitSizing split_sizing_;

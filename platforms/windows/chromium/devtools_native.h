@@ -150,6 +150,8 @@ void FocusDockRenderer(size_t index,
 }
 
 bool UpdateDockedTools(content::WebContents* inspected, bool focus) {
+  if (website_fullscreen_.active())
+    return false;
   if (!board_ || !renderer_ || !host_ || pinned_close_queued_)
     return false;
   for (size_t index = 0; index < panes_.size(); ++index) {
@@ -170,6 +172,8 @@ bool UpdateDockedTools(content::WebContents* inspected, bool focus) {
 }
 
 void LayoutPaneContents(size_t index) {
+  if (website_fullscreen_.active())
+    return;
   auto& pane = panes_[index];
   const auto window = weak_factory_.GetWeakPtr();
   auto* page = pane.web->web_contents();

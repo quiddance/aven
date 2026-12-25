@@ -139,6 +139,7 @@ struct Window {
   HWND host_ = 1;
   size_t selection = 0;
   int pinned_split_hover_accepted_ = 0, hides = 0, commands = 0;
+  struct {bool showing=false;bool active()const{return showing;}} website_fullscreen_;
   bool owner = true, board_ = true, pinned_split_bound_ = true, full_regular_ui_ = true;
   bool pinned_split_drop_bound_ = true, pinned_split_drop_ = false;
   bool parked_ = false, primary_ready_ = false, regular_child_ready_ = false;
@@ -214,6 +215,13 @@ int main() {
   assert(window.api.hovered == "second" && window.api.updates == 6);
   assert(window.PreTranslateSplitShortcut(shortcut));
   assert(window.api.available_calls == 1 && window.commands == 1);
+
+  window.website_fullscreen_.showing = true;
+  window.PublishPinnedSplitControls();
+  assert(window.api.ids.empty() && !window.CanRunPinnedSplit());
+  window.website_fullscreen_.showing = false;
+  window.PublishPinnedSplitControls();
+  assert(window.api.ids.size() == 2);
 
   // Publication while the owner is inactive clears WinUI's pane cache.
   // Returning and moving over a live pane must recover it without a click.

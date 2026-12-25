@@ -711,6 +711,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                         const std::string& command,
                         uint64_t share_token = 0,
                         const MSG* native_input = nullptr) {
+  if (WebsiteFullscreen::ExitCommand(key, command))
+    return true;
   if (ApplicationQuitPending() || archive_confirmation_ ||
       (key.scope == 0 && native_spaces_.pin_reset))
     return false;
@@ -1159,6 +1161,21 @@ bool PreTranslateBrowserShortcut(const MSG& message,
                              *route, binding.command.c_str()) ||
                          !weak))
       return false;
+    // The fullscreen cue blocks normal WinUI shortcut admission. Keep the
+    // effective editing bindings on the focused document, including remaps.
+    if (IsBrowserShortcutEditing(binding.command) &&
+        WebsiteFullscreen::IsCurrent(*route)) {
+      if (ApplicationQuitPending() || archive_confirmation_ ||
+          (route->scope == 0 && native_spaces_.pin_reset))
+        return true;
+      const auto page = ShortcutPage(*route);
+      if (weak && page && GetForegroundWindow() == route->window &&
+          IsWindowEnabled(route->window) &&
+          WebsiteFullscreen::IsCurrent(*route, page.get()) &&
+          ShortcutPageHasFocus(*route, *page))
+        windows::PerformShortcutPageAction(*page, binding.command);
+      return true;
+    }
     if (const auto dock = DispatchDockShortcut(*route, binding.command,
                                                message.lParam & (1L << 30)))
       return *dock;

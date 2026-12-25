@@ -355,7 +355,7 @@ struct View {
   bool OwnsReader(UIElement)const{return false;}
   bool TabMenuOwnsPopup(UIElement)const{return false;}
   bool FolderOwnsPopup(UIElement)const{return false;}
- } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_;
+ } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_,website;
  bool blocked=false,find_open_=true;
  int native_=7;
  bool (*owns_form_popup_)(int,int,UIElement)=[](int owner,int root,UIElement child){
@@ -776,6 +776,14 @@ struct WindowsWindow{
  void ReplaceRenderer(){renderer_.reset();for(auto&pane:panes_)pane.web->SetWebContents(nullptr);storage.clear();renderer_=std::make_unique<views::Widget>();for(auto&pane:panes_){auto f=std::make_unique<views::View>();auto w=std::make_unique<views::WebView>();auto s=std::make_unique<views::View>();pane={f.get(),w.get(),s.get(),false};storage.push_back(std::move(f));storage.push_back(std::move(w));storage.push_back(std::move(s));}slot.widget=renderer_.get();slot.visible=false;}
  struct DropApi{bool(*captured)(HWND,void*,uint64_t,HWND,bool)=nullptr;};
  bool pinned_split_drop_bound_=false;DropApi*pinned_split_drop_api_=nullptr;
+ struct {
+  content::WebContents*source=nullptr;
+  bool active()const{return source;}
+  bool Owns(content::WebContents*p)const{return p==source;}
+  content::WebContents*page(){return source;}
+  void Exit(){source=nullptr;}
+ }website_fullscreen_;
+ bool InActiveSpace(content::WebContents*p)const{return p==model;}
  bool pinned_split_bound_=true,full_regular_ui_=true,parked_=false,primary_ready_=false,
   regular_child_ready_=false,pinned_close_queued_=false,pinned_retire_failed_=false,
   command_open_=false,pinned_recent_=false,pinned_library_=false;
@@ -884,6 +892,10 @@ int main(){
  CheckReleasedDrop("bottomRow",{"second","third","tab"},0);
  for(int refusal=1;refusal<=4;++refusal)CheckReleasedDrop("bottomRow",{"second","third","tab"},refusal);
  {Reset();content::WebContents page;auto owner=std::make_shared<WindowsWindow>(&page);focus=H(4);assert(!owner->PinnedSplitDragFocusTarget(page));focus=H(3);assert(owner->PinnedSplitDragFocusTarget(page));auto state=Make(owner,page);assert(owner->AttachPinnedSplitDragPage(state,11));state->busy=false;assert(owner->CurrentPinnedSplitDragPreview()&&owner->PositionPinnedSplitDragPreview({300,400}));assert(owner->PositionPinnedSplitDragPreview({300,400})&&state->widget->shows==1);const int x=native_x,y=native_y;assert(native_width==800&&native_height==600);assert(state->web->bounds==(gfx::Rect{250,0,300,400}));assert(owner->PositionPinnedSplitDragPreview({700,150}));assert(native_x==x&&native_y==y&&native_width==800&&native_height==600&&state->web->bounds==(gfx::Rect{50,0,700,150}));assert(owner->PositionPinnedSplitDragPreview({150,550}));assert(native_x==x&&native_y==y&&native_width==800&&native_height==600&&state->web->bounds==(gfx::Rect{325,0,150,550}));const int before=positions;assert(!owner->PositionPinnedSplitDragPreview({900,400})&&positions==before);assert(state->web->page==&page&&page.draft=="retained draft");assert(owner->panes_[0].frame->bounds==(gfx::Rect{}));owner->CancelPinnedSplitDrop(7,false);assert(!owner->pinned_split_drop_&&!owner->pinned_split_preview_&&!owner->slot.visible&&!owner->pinned_split_motion_.running&&owner->panes_[0].web->page==&page&&!inputs&&!axes&&page.draft=="retained draft"&&page.history=="retained history");Clean(owner,state);}
+ {Reset();content::WebContents page,newer;WindowsWindow owner(&page);
+  owner.website_fullscreen_.source=&page;
+  owner.UpdatePanes(nullptr);assert(owner.website_fullscreen_.active());
+  owner.model=&newer;owner.UpdatePanes(nullptr);assert(!owner.website_fullscreen_.active());}
  for(int event=0;event<2;++event){for(int change=0;change<4;++change){Reset();content::WebContents page,newer;auto owner=std::make_shared<WindowsWindow>(&page);newer.owner=owner.get();newer.view.endpoint=H(4);auto state=Make(owner,page);auto weak=owner->weak_factory_.GetWeakPtr();auto callback=[&]{if(change==0)owner.reset();else if(change==1)owner->pinned_split_drop_.reset();else if(change==2){owner->pinned_split_drop_->ticket=99;++page.frame.document;const auto group=owner->GetActiveSplit();owner->UpdatePanes(&*group);}else{owner->model=&newer;const auto group=owner->GetActiveSplit();owner->UpdatePanes(&*group);}};
  if(event==0)source_detach=callback;else preview_attach=callback;assert(!owner->AttachPinnedSplitDragPage(state,11));state->busy=false;if(owner){owner->RestorePinnedSplitDragPreview(state);owner->CancelPinnedSplitDrop(0,false);assert(!owner->pinned_split_preview_&&!owner->pinned_split_drop_&&!owner->slot.visible&&!owner->pinned_split_motion_.running&&owner->panes_[0].web->page==owner->model);}else assert(!weak);Clean(owner,state);assert(!inputs&&!axes);}}
  {Reset();content::WebContents page;auto owner=std::make_shared<WindowsWindow>(&page);auto state=Make(owner,page);assert(owner->AttachPinnedSplitDragPage(state,11));state->busy=false;preview_detach=[&]{++page.frame.document;const auto group=owner->GetActiveSplit();owner->UpdatePanes(&*group);assert(!owner->panes_[0].web->page);};owner->CancelPinnedSplitDrop(7,false);assert(!owner->pinned_split_drop_&&!owner->pinned_split_preview_&&!owner->slot.visible&&!owner->pinned_split_motion_.running&&owner->panes_[0].web->page==&page);Clean(owner,state);}

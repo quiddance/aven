@@ -75,6 +75,7 @@
     <ClInclude Include="..\chromium\link_hover_bridge.h" />
     <ClInclude Include="PrivateWindow.h" />
     <ClInclude Include="GlanceWindow.h" />
+    <ClInclude Include="WebsiteFullscreen.h" />
     <ClInclude Include="RecentTabs.h" />
     <ClInclude Include="SettingsWindow.h" />
     <ClInclude Include="ProfileSearchSettings.h" />

@@ -101,7 +101,13 @@ int main() {
 ENGINE = r"""
 #define FROM_HERE 0
 namespace base {
-template<class T> using WeakPtr=T*;
+template<class T> struct WeakPtr{
+  T* value;
+  WeakPtr(T* p):value(p){}
+  T* get()const{return value;}
+  T* operator->()const{return value;}
+  explicit operator bool()const{return value!=nullptr;}
+};
 template<class... T>auto BindOnce(T... args){return std::bind_front(args...);}
 struct ScopedClosureRunner{
   std::function<void()> task;
@@ -196,6 +202,11 @@ struct View:std::enable_shared_from_this<View>{
 struct WindowsWindow {
   struct PinnedGlanceController:std::enable_shared_from_this<PinnedGlanceController>{
     bool focus_running_=false,composing_=false,published_ready_=false,registered=true;
+    struct {
+      bool showing=false;
+      bool active()const{return showing;}
+      void Exit(){showing=false;}
+    } website_fullscreen_;
     void* ContextToken(){return this;}
     static std::shared_ptr<PinnedGlanceController> Pin(void* p){
       auto* self=static_cast<PinnedGlanceController*>(p);
@@ -235,7 +246,7 @@ struct WindowsWindow {
     base::WeakPtr<SitePermissionPrompt> CurrentPermission()const;
     void RefreshPermission();
     static bool PermissionReply(ShortcutRouteKey,uint64_t,const SitePermissionDecision*,bool);
-    static void WithPermissionDisplay(SitePermissionPrompt* prompt,auto publish){
+    static void WithPermissionDisplay(base::WeakPtr<SitePermissionPrompt> prompt,auto publish){
       SitePermissionDisplay d{};d.token=prompt->token();publish(d);
     }
   };
@@ -257,8 +268,11 @@ int main(){
     if (d)assert(d->token==21);
     action=reply;auto_open=open;return true;
   };
-  c.RefreshPermission();assert(auto_open&&action);
+  c.website_fullscreen_.showing=true;
+  c.RefreshPermission();assert(auto_open&&action&&!c.website_fullscreen_.active());
+  c.website_fullscreen_.showing=true;
   request.quiet_ui=true;c.RefreshPermission();assert(!auto_open&&action);
+  assert(c.website_fullscreen_.active());
   request.quiet_ui=false;c.admitted=false;c.RefreshPermission();assert(!auto_open&&action);
   auto late=action;
   auto route=c.route;

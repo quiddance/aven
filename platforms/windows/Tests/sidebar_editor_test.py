@@ -228,6 +228,7 @@ struct Window {
   HWND hwnd_ = 1;
   bool primary_close_queued_ = false, regular_close_queued_ = false, unload_dialog_ = false;
   bool owned = true, panel_focus = true;
+  bool website = false;
   Window* view_ = this;
   struct Settings {
     bool CanShortcutInput(HWND, int, const char*) const { return false; }
@@ -244,6 +245,9 @@ int main() {
   ShortcutRouteKey key{1, 3, 4, 0, 0};
   const auto can_switch = [&] { return owner.CanShortcutRoute(key, "nextSpace"); };
   assert(can_switch());
+  owner.website = true;
+  assert(!can_switch());
+  owner.website = false;
   front = popup;
   assert(can_switch());
   for (auto* guard : {&owner.owned, &owner.panel_focus, &enabled, &visible}) {

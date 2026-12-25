@@ -265,6 +265,7 @@ struct View{
  int native_=1;
  Peer root_,command_bar_,spaces_,recent_tabs_,library_,page_actions_,toast_,split_board_,split_resize_,find_bar_;
  Peer store_,space_editor_;
+ struct {bool OwnsPopup(UIElement child) const {return child.id==91;}} website;
  bool pinned_sidebar_pointer_=true,resizing_=false,application_quit_key_=false;
  std::shared_ptr<int> sidebar_motion_lifetime_=std::make_shared<int>();
  int sidebar_motion_generation_=0, layouts=0, stops=0;
@@ -290,6 +291,12 @@ struct View{
 int main(){
  View view;
  assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ // Only the browser-owned fullscreen exit can coexist with page paint.
+ popups.push_back({{91}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ popups.push_back({{92}});
+ assert(!view.CanPresentRegularPages());
+ popups.clear();
  // No special permission for a menu, nested popup or unknown child.
  // The last admitted frame stays painted until all blockers leave.
  for (bool dock : {false,true}) {

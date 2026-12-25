@@ -803,7 +803,7 @@ struct View {
   Preview* folder_preview_=&preview;
   HELD
   ESCAPE
- } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_,store_,background_,find_bar_;
+ } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_,website,store_,background_,find_bar_;
  bool blocked=false,find_open_=false;
  int native_=7;
  bool (*owns_form_popup_)(int,int,UIElement)=nullptr;

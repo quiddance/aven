@@ -36,6 +36,11 @@ struct Shell {
   };
   Title Caption() const { return {}; }
   struct View {
+    struct {
+      bool active=false;
+      explicit operator bool() const { return active; }
+      void Exit() { active=false; }
+    } website;
     int calls=0;
     void SetCaptionMetrics(double,double) {}
     void Resize(double width,double height,double) {
@@ -50,6 +55,9 @@ int main() {
   Shell window;
   window.Resize();
   window.iconic=true;
+  window.view.website.active=true;
+  window.Resize();
+  assert(!window.view.website.active);
   window.Resize();
   window.client={};
   window.Resize();

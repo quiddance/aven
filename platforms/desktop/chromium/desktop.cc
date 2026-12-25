@@ -9706,6 +9706,9 @@ class Desktop::QuickViewSession final : public content::WebContentsDelegate,
   content::WebContents* page() const;
   bool Current() const;
   bool Presented() const;
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override {
+    return false;
+  }
   bool CanPromote() const;
   bool CanNavigate(const GURL&) const;
   bool StartClose(bool approved);

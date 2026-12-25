@@ -6,7 +6,8 @@
 namespace aven {
 
 inline bool PinnedPrivatePage::SplitAvailable(bool resize) const {
-  return split_ui_ && tabs_ && !tabs_->busy() &&
+  return !website_fullscreen_.active() && split_ui_ && tabs_ &&
+         !tabs_->busy() &&
          (resize ? CanAcceptTabCommandInput() : CanAcceptTabInput()) &&
          !command_open_ && !tab_command_ && !recent_presented_ &&
          !page_library_ && (!split_board_ || !split_board_->blocked());
@@ -330,8 +331,8 @@ inline bool PinnedPrivatePage::PublishSplit() {
     }
   }
   std::vector<PinnedSplitPaneDisplay> panes;
-  if (split_board_ && !split_board_->rearranging() && widget_ &&
-      !widget_->IsClosed()) {
+  if (!website_fullscreen_.active() && split_board_ &&
+      !split_board_->rearranging() && widget_ && !widget_->IsClosed()) {
     const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
       return tabs_->selected_id() &&
              std::ranges::find(item.panes, *tabs_->selected_id()) !=
