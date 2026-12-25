@@ -194,7 +194,17 @@ extension AvenStore {
         if selectedFolioID == id { selectedFolioID = nil }
         regularWindows?.clearFolioSelection(id)
         let tabs = workspace.spaces.flatMap(\.tabs).filter { $0.folioID == id }
-        for tab in tabs { finishClosing(tab, refresh: false) }
+        for tab in tabs {
+            // Other windows keep their own selection. Hand them the surviving
+            // split pane before publishing the removal of their selected tab.
+            if let windows = regularWindows, let location = workspace.tabLocation(tab.id),
+                let split = workspace.spaces[location.space].split(containing: tab.id),
+                let neighbor = split.tabIDs.first(where: { $0 != tab.id })
+            {
+                windows.replaceSelection(tab.id, with: neighbor, outside: self)
+            }
+            finishClosing(tab, refresh: false)
+        }
         if !tabs.isEmpty {
             refreshWindowPages()
             persist(deferWrite: true)

@@ -52,6 +52,27 @@ final class FolioManagementTests: XCTestCase {
         XCTAssertTrue(store.openFolio(id, split: false))
     }
 
+    func testTrashFromAnotherRegularWindowKeepsSplitNeighborSelected() throws {
+        let store = fixture()
+        let group = RegularWindows(primary: store)
+        let library = try XCTUnwrap(store.folios)
+        let id = try library.create(drawing: testFolioPage("Sketch"))
+        store.navigate("https://example.test/")
+        let web = try XCTUnwrap(store.selectedTab?.id)
+        XCTAssertTrue(store.openFolio(id, split: true))
+        XCTAssertEqual(store.selectedTab?.folioID, id)
+        let other = store.makeRegularWindowStore()
+        group.add(other)
+        defer { group.remove(other); other.shutdown() }
+        other.librarySection = .folios
+        other.selectedFolioID = id
+        try other.trashFolio(id)
+        XCTAssertEqual(store.visibleTabIDs, [web])
+        XCTAssertEqual(store.selectedTab?.id, web)
+        XCTAssertNil(other.selectedFolioID)
+        XCTAssertTrue(store.space.splits.isEmpty)
+    }
+
     func testFailedSaveLeavesCurrentRevisionAndTabsOpenUntilRetry() throws {
         let store = fixture()
         let library = try XCTUnwrap(store.folios)

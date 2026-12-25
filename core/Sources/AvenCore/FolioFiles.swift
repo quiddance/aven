@@ -2,6 +2,9 @@ import Foundation
 
 #if os(Windows)
     import WinSDK
+    // WinSDK also exports the Windows RPC UUID.
+    // swiftlint:disable:next duplicate_imports
+    import struct Foundation.UUID
 #elseif canImport(Darwin)
     import Darwin
 #elseif canImport(Glibc)
@@ -447,7 +450,7 @@ package final class FolioFiles {
     static func removeSingleItem(_ url: URL, directory: Bool = false) throws {
         #if os(Windows)
             let removed = url.path.withCString(encodedAs: UTF16.self) {
-                directory ? RemoveDirectoryW($0) != 0 : DeleteFileW($0) != 0
+                directory ? RemoveDirectoryW($0) : DeleteFileW($0)
             }
         #else
             let removed = url.withUnsafeFileSystemRepresentation { path in
