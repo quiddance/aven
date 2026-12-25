@@ -9,7 +9,7 @@ import Foundation
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
-        BrowserCommand.newDocument, .hideOthers, .reader, .hideApp,
+        BrowserCommand.newDocument, .copyExactURL, .hideOthers, .reader, .hideApp,
     ].contains(command)
 }
 
@@ -131,14 +131,15 @@ public func desktopShortcutCatalog(
     let recent = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .recentTabs)
     var bindings = regular
     bindings[.closeRecentTab] = recent[.closeRecentTab]
-    let commands = workspace.matchingShortcuts(query, bindings: bindings, display: desktopShortcutDisplay)
+    func title(_ command: BrowserCommand) -> String { workspace.shortcutTitle(command, on: .windows) }
+    let commands = workspace.matchingShortcuts(query, on: .windows, bindings: bindings, display: desktopShortcutDisplay)
         .filter(desktopWindowsShortcutImplemented)
     let rows = ShortcutCategory.allCases.flatMap { category in
         commands.filter { ShortcutCategory($0) == category }.sorted {
-            workspace.shortcutTitle($0).localizedStandardCompare(workspace.shortcutTitle($1)) == .orderedAscending
+            title($0).localizedStandardCompare(title($1)) == .orderedAscending
         }.map { command in
             DesktopShortcutCatalog.Row(
-                id: command.rawValue, title: workspace.shortcutTitle(command), category: category.rawValue,
+                id: command.rawValue, title: title(command), category: category.rawValue,
                 customized: workspace.shortcutOverrides(for: .windows)?[command.rawValue] != nil,
                 available: desktopWindowsShortcutImplemented(command),
                 explanation: command == .hideOthers

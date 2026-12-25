@@ -173,7 +173,8 @@ package struct BrowserMenuState {
         case .reopenTab, .clearArchive: status.enabled = hasArchive
         case .resetSpacePins: status.enabled = hasPins
         case .addSplit: status.enabled = canAddSplit
-        case .duplicateTab, .copyURL, .copyMarkdown, .copyQuote: status.enabled = selectedTab != nil
+        case .duplicateTab: status.enabled = selectedTab != nil
+        case .copyURL, .copyExactURL, .copyMarkdown, .copyQuote: status.enabled = selectedTab?.canCopyPageLink == true
         case .resetPin, .replacePin: status.enabled = selectedTab?.pinned == true
         default:
             if BrowserCommand.splitPaneCommands.contains(command) {

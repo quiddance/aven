@@ -9,7 +9,8 @@ extension CommandAction {
     ) -> Self? {
         guard command.isAvailableOnMac else { return nil }
         return browser(
-            command, state: state, shortcutLabels: bindings.map(\.display), title: title, restriction: restriction)
+            command, state: state, shortcutLabels: bindings.map(\.display),
+            title: title ?? (command == .copyURL ? command.title(on: .macOS) : nil), restriction: restriction)
     }
 
     var symbol: String {

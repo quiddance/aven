@@ -951,7 +951,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return submenu
         }
         @discardableResult func command(_ command: BrowserCommand, in submenu: NSMenu, responderAction: String? = nil) -> NSMenuItem {
-            let entry = NSMenuItem(title: command.title, action: responderAction.map(NSSelectorFromString) ?? #selector(runCommand(_:)), keyEquivalent: "")
+            let entry = NSMenuItem(
+                title: command.title(on: .macOS),
+                action: responderAction.map(NSSelectorFromString) ?? #selector(runCommand(_:)), keyEquivalent: "")
             entry.target = responderAction == nil ? self : nil
             entry.representedObject = command.rawValue
             entry.identifier = NSUserInterfaceItemIdentifier(command.rawValue)
@@ -1002,7 +1004,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         command(.pasteMatchingStyle, in: edit)
         native("Delete", NSSelectorFromString("delete:"), in: edit)
         edit.addItem(.separator())
-        for action in [BrowserCommand.copyURL, .copyMarkdown, .copyQuote, .pasteAsTab] { command(action, in: edit) }
+        for action in [BrowserCommand.copyURL, .copyExactURL, .copyMarkdown, .copyQuote, .pasteAsTab] {
+            command(action, in: edit)
+        }
         let find = nested("Find", in: edit)
         for action in [BrowserCommand.find, .findNext, .findPrevious] { command(action, in: find) }
         edit.addItem(.separator())
@@ -1448,7 +1452,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return false
         }
         if let session = activeGlances.activeSession {
-            if !session.quickView, command == .copyURL || command == .copyMarkdown {
+            if [.copyURL, .copyExactURL, .copyMarkdown].contains(command) {
                 return session.copyableURL(in: activeGlances.store) != nil
                     && (key?.firstResponder as? NSTextView)?.hasMarkedText() != true
             }

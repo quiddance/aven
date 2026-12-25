@@ -1287,7 +1287,10 @@ private struct TabContextMenu: View {
             Divider()
             Button("Close Tab") { store.closeTab(tab.id) }
         } else {
-            Button("Copy Link") { store.copyLink(tab.id) }
+            Button(BrowserCommand.copyURL.title(on: .macOS)) { store.copyLink(tab.id) }
+                .disabled(!tab.canCopyPageLink)
+            Button(BrowserCommand.copyExactURL.title) { store.copyLink(tab.id, format: .copyExactURL) }
+                .disabled(!tab.canCopyPageLink)
             Menu("Share") {
                 let services = NSSharingService.sharingServices(forItems: [tab.url])
                 ForEach(Array(services.enumerated()), id: \.offset) { _, service in

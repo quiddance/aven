@@ -45,21 +45,27 @@ final class GlanceSession: ObservableObject, Identifiable {
     }
 
     func copyableURL(in store: AvenStore) -> URL? {
-        guard !closing, store.isProfileAccessible(record.profileID), let page, !page.accessLocked,
-            let url = page.url, NavigationInput.isAllowed(url), url.absoluteString != "about:blank"
+        guard !closing, record.pendingWebNavigation != true, store.isProfileAccessible(record.profileID),
+            let page, !page.accessLocked, let url = page.url, NavigationInput.isAllowed(url),
+            url.absoluteString != "about:blank"
         else { return nil }
         return url
     }
 
-    func copyLink(_ command: BrowserCommand, in store: AvenStore) {
+    func copyLink(_ command: BrowserCommand, in store: AvenStore, source: GlanceSession? = nil) {
         guard let url = copyableURL(in: store) else { return }
-        store.copyLink(url, title: record.title, format: command) { [weak self] in self?.copyFeedback = $0 }
+        // Quick View shares its host window's notification surface.
+        if let owner = quickView ? source : self {
+            store.copyLink(url, title: record.title, format: command) { [weak owner] in owner?.copyFeedback = $0 }
+        } else {
+            store.copyLink(url, title: record.title, format: command)
+        }
     }
 
     func handleCopyShortcut(_ binding: ShortcutBinding, in store: AvenStore, repeating: Bool) -> Bool {
         guard !quickView, !store.shortcutRecording, binding.isValid,
             let command = store.shortcutController(scope: .glance).command(matching: binding),
-            command == .copyURL || command == .copyMarkdown
+            [.copyURL, .copyExactURL, .copyMarkdown].contains(command)
         else { return false }
         if !repeating { copyLink(command, in: store) }
         return true
@@ -630,7 +636,11 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         return windows.first { $0.value.window === NSApp.keyWindow }.flatMap { sessions[$0.key] }
     }
     func handles(_ command: BrowserCommand) -> Bool {
-        [.closeTab, .openLocation, .newTab, .back, .forward, .reload, .forceReload, .stop, .copyURL, .copyMarkdown, .zoomIn, .zoomOut, .resetZoom, .printPage, .savePage, .developerTools, .console, .inspectElements].contains(command)
+        [
+            .closeTab, .openLocation, .newTab, .back, .forward, .reload, .forceReload, .stop, .copyURL, .copyExactURL,
+            .copyMarkdown, .zoomIn, .zoomOut, .resetZoom, .printPage, .savePage, .developerTools, .console,
+            .inspectElements,
+        ].contains(command)
     }
     func perform(_ command: BrowserCommand) -> Bool {
         guard let session = activeSession, handles(command) else { return false }
@@ -644,12 +654,8 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         case .forward: session.page?.goForward()
         case .reload: session.page?.reload()
         case .stop: session.page?.stop()
-        case .copyURL, .copyMarkdown:
-            if session.quickView {
-                store.copyLink(session.record.url, title: session.record.title, format: command)
-            } else {
-                session.copyLink(command, in: store)
-            }
+        case .copyURL, .copyExactURL, .copyMarkdown:
+            session.copyLink(command, in: store, source: session.sourceID.flatMap { sessions[$0] })
         default:
             let actions: [BrowserCommand: AVPageAction] = [.forceReload: .reloadBypassingCache, .zoomIn: .zoomIn, .zoomOut: .zoomOut, .resetZoom: .resetZoom, .printPage: .print, .savePage: .savePage, .developerTools: .developerTools, .console: .javaScriptConsole, .inspectElements: .inspectElements]
             if let action = actions[command] { session.page?.perform(action) }

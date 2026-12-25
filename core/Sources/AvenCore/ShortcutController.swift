@@ -11,7 +11,7 @@ public enum ShortcutScope: Int32, CaseIterable, Sendable {
         case .glance:
             return [
                 .glance, .newTab, .openLocation, .closeTab, .back, .forward, .reload, .forceReload, .stop,
-                .copyURL, .copyMarkdown, .zoomIn, .zoomOut, .resetZoom, .printPage, .savePage,
+                .copyURL, .copyExactURL, .copyMarkdown, .zoomIn, .zoomOut, .resetZoom, .printPage, .savePage,
                 .developerTools, .console, .inspectElements, .dismissFeature,
                 .newWindow, .privateWindow, .closeWindow, .settings, .minimize, .fullscreen, .quit,
                 .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll,
