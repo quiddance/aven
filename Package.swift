@@ -128,8 +128,16 @@ if downloadsEnabled {
         } else if sdk != nil {
             fatalError("Missing the pinned Eidos host. Run tools/folio_build.py.")
         }
+        let fileSupport = FileManager.default.fileExists(atPath: "\(canvas)/render/src/export/mod.rs")
+        if fileSupport {
+            uiFlags.append(.define("AVEN_FOLIO_FILES"))
+            if let digest = ProcessInfo.processInfo.environment["AVEN_FOLIO_ARCHIVE_DIGEST"] {
+                uiFlags.append(.define("AVEN_FOLIO_ARCHIVE_" + digest))
+            }
+        }
+        let archive = fileSupport ? "libaven_folio.a" : "libcanvas_render_native.a"
         canvasLinker = [
-            .unsafeFlags(["-Xlinker", "\(canvas)/target/release/libcanvas_render_native.a"]),
+            .unsafeFlags(["-Xlinker", "\(canvas)/target/release/\(archive)"]),
             .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("CoreText"),
         ]
     }

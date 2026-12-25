@@ -342,6 +342,16 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func openExternal(_ url: URL, flags: NSEvent.ModifierFlags) {
         guard !startup.deferExternalOpen(.init(url: url, modifiers: flags.rawValue)) else { return }
+        #if AVEN_FOLIO_FILES
+            // Finder opens belong to a regular Library, regardless of the
+            // active Glance or private window. Keep mixed batches in order.
+            let browser = activeBrowser
+            let owner = browser.store.isPrivate ? self : browser
+            if FolioDocuments.accept(url, in: owner.store) {
+                owner.presentBrowserWindow()
+                return
+            }
+        #endif
         activeGlances.openExternal(url, flags: flags)
     }
 

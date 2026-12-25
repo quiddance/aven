@@ -82,6 +82,7 @@ class CheckPlanTests(unittest.TestCase):
             ("tools/folio-eidos/pins.json", {"folio", "tooling"}),
             ("tools/folio_build.py", {"folio", "tooling"}),
             ("core/Sources/AvenCore/FolioFiles.swift", {"core", "mac", "folio"}),
+            ("core/folio-files/bridge.rs", {"core", "mac", "folio"}),
             ("core/Sources/AvenCore/LocalFolios.swift", {"core", "mac", "folio"}),
             ("platforms/macos/Sources/AvenUI/FolioPane.swift", {"mac", "folio"}),
             ("platforms/macos/Sources/AvenKit/AvenStore.swift", {"mac", "folio"}),

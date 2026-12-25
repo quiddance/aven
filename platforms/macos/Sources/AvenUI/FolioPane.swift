@@ -53,6 +53,21 @@ struct FolioList: View {
                     Spacer()
                 }.padding(10).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
             }.buttonStyle(AvenButtonStyle(layout: .row))
+            #if AVEN_FOLIO_FILES
+                if store.folioFileActivity != nil {
+                    FolioFileProgress(store: store)
+                } else {
+                    Button {
+                        FolioDocuments.choose(in: store)
+                    } label: {
+                        HStack {
+                            Image(avenSymbol: "arrow.down.to.line").accessibilityHidden(true)
+                            Text("Import Folio…")
+                            Spacer()
+                        }.padding(.horizontal, 10)
+                    }.buttonStyle(AvenButtonStyle(layout: .row)).disabled(!available)
+                }
+            #endif
             if let failure = library.failure {
                 Text(failure).font(.callout).foregroundStyle(.secondary)
             }
@@ -202,6 +217,10 @@ struct FolioList: View {
         } else {
             Button("Open in Tab") { store.openFolio(entry.id, split: false) }
             Button("Add to Split View") { store.openFolio(entry.id, split: true) }.disabled(!store.canAddSplit)
+            #if AVEN_FOLIO_FILES
+                Menu("Export") { FolioExportActions(store: store, id: entry.id) }
+                    .disabled(!available || store.folioFileActivity != nil)
+            #endif
             Divider()
             Button("Duplicate") { duplicate(entry.id) }
             Button("Move to Trash…", role: .destructive) { ask(entry) }
@@ -394,6 +413,19 @@ struct FolioPane: View {
                             FolioShareButton(store: store, entry: entry, approvals: approvals, session: session)
                         }.id(entry.id)
                             .disabled(store.isPrivate || store.isSpaceLocked(store.space.id) || session == nil)
+                    #endif
+                    #if AVEN_FOLIO_FILES
+                        if store.folioFileActivity == nil {
+                            Menu {
+                                FolioExportActions(store: store, id: entry.id)
+                            } label: {
+                                Image(avenSymbol: "square.and.arrow.up")
+                            }.menuStyle(.borderlessButton).fixedSize()
+                                .accessibilityLabel("Export Folio").help("Export Folio")
+                                .disabled(!FolioDocuments.available(store))
+                        } else if tabID != nil {
+                            FolioFileProgress(store: store)
+                        }
                     #endif
                     if tabID == nil {
                         Button("Open in Tab") { store.openFolio(entry.id, split: false) }

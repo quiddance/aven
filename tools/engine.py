@@ -143,6 +143,8 @@ def canvas_inputs():
         paths.append(root / crate / "Cargo.toml")
         paths.extend((root / crate / "src").rglob("*.rs"))
     sources = {str(path.relative_to(root)): digest(path) for path in sorted(paths)}
+    if (root / "render/src/export/mod.rs").is_file():
+        sources["folio-files"] = digest(ROOT / "core/folio-files/bridge.rs")
     canvas_files = [gpu / "Cargo.toml", gpu / "apple/Package.swift"]
     canvas_files.extend((gpu / "src").rglob("*.rs"))
     canvas_files.extend((gpu / "apple/Sources").rglob("*.swift"))
@@ -173,6 +175,30 @@ def build_canvas():
         env={**environment(), "MACOSX_DEPLOYMENT_TARGET": "14.0"},
         check=True,
     )
+    if "folio-files" in before:
+        # Link the host ABI and the exact Canvas rlib into one archive so
+        # Swift still links only one copy of the renderer and Rust runtime.
+        output = canvas_root() / "target/release"
+        subprocess.run(
+            [
+                "rustc",
+                "--edition=2024",
+                "--crate-type=staticlib",
+                "-O",
+                "--extern",
+                f"canvas_render_native={output}/libcanvas_render_native.rlib",
+                "-L",
+                f"dependency={output}/deps",
+                ROOT / "core/folio-files/bridge.rs",
+                "-o",
+                output / "libaven_folio.a",
+            ],
+            cwd=canvas_root(),
+            env={**environment(), "MACOSX_DEPLOYMENT_TARGET": "14.0"},
+            check=True,
+        )
+        # SwiftPM doesn't track the contents of archives named by linker flags.
+        os.environ["AVEN_FOLIO_ARCHIVE_DIGEST"] = digest(output / "libaven_folio.a")
     if any(key.startswith("eidos/") for key in before):
         folder = (FOLIO_SDK or LOCAL) / "folio-eidos"
         stamp = folder / "inputs.json"
@@ -629,6 +655,35 @@ def stage_dock_tile(app):
     return changed
 
 
+def configure_folio_documents(info, enabled):
+    identifier = "dev.aven.folio"
+    for key, field, value in (
+        ("UTExportedTypeDeclarations", "UTTypeIdentifier", identifier),
+        ("CFBundleDocumentTypes", "LSItemContentTypes", [identifier]),
+    ):
+        if key in info:
+            info[key] = [item for item in info[key] if item.get(field) != value]
+            if not info[key]:
+                del info[key]
+    if enabled:
+        info.setdefault("UTExportedTypeDeclarations", []).append(
+            {
+                "UTTypeIdentifier": identifier,
+                "UTTypeDescription": "Aven Folio",
+                "UTTypeConformsTo": ["public.data", "public.content"],
+                "UTTypeTagSpecification": {"public.filename-extension": ["folio"]},
+            }
+        )
+        info.setdefault("CFBundleDocumentTypes", []).append(
+            {
+                "CFBundleTypeName": "Aven Folio",
+                "CFBundleTypeRole": "Viewer",
+                "LSHandlerRank": "Owner",
+                "LSItemContentTypes": [identifier],
+            }
+        )
+
+
 def stage_browser_branding(app, lock, *, development=False):
     bundles = [app]
     for helper in sorted(app.rglob("*.app")):
@@ -662,6 +717,8 @@ def stage_browser_branding(app, lock, *, development=False):
         info["CFBundleIconName"] = "AppIcon"
         info["CFBundleIconFile"] = "Aven.icns"
         if bundle == app:
+            canvas = canvas_root()
+            configure_folio_documents(info, bool(canvas and (canvas / "render/src/export/mod.rs").is_file()))
             for key in ("UTExportedTypeDeclarations", "UTImportedTypeDeclarations"):
                 for declaration in info.get(key, []):
                     badge = declaration.get("UTTypeIcons", {}).get("UTTypeIconBadgeName")

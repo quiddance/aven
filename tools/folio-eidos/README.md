@@ -15,7 +15,11 @@ python3.14 tools/folio_build.py --test
 
 The optional preparation step fetches detached Canvas, Eidos and Custos checkouts under `.local/folio-sdk`. [The build tool](../folio_build.py) verifies the [exact commits and Rust version](pins.json). It stops on a different revision or local changes. Move an outdated checkout aside after checking for work you want to keep, then rerun preparation. Keep the SDK variable private to the build tool. The normal sibling workflow below remains available.
 
-The default command builds the native Canvas library, Eidos toolbar and host, Custos, then optimized AvenUI and CustosGuardian under `.local/folio-sdk/swift`. This is a developer build of the local editor. It does not install or launch a browser, enable sharing or Orbit, or change release settings. The test command builds the debug editor and runs five windowless tests. The Native Folio editor CI job uses this command and fails if a required test is absent or skipped.
+The default command builds the native Canvas library, Eidos toolbar and host, Custos, then optimized AvenUI and CustosGuardian under `.local/folio-sdk/swift`. This is a developer build of the local editor. It does not install or launch a browser, enable sharing or Orbit, or change release settings. The test command builds the debug editor and runs nine windowless tests. The Native Folio editor CI job uses this command and fails if a required test is absent or skipped.
+
+### Portable documents
+
+The Canvas pin includes the portable document codec and Eidos snapshot renderer. The build links the [file adapter](../../core/folio-files/bridge.rs) against that same Rust library. Only the main browser bundle with file support advertises `dev.aven.folio` to macOS. File panels and Finder opens both use the private Library importer. The standalone test command checks this path without installing an app or changing Launch Services defaults.
 
 ### Chromium validation
 

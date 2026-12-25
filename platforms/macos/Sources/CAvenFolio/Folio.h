@@ -3,6 +3,32 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Independent export handles are single-use and may run on a worker thread.
+// Inputs live for the call. Copy read results before mutating/freeing the
+// handle.
+typedef struct AvenFile AvenFile;
+typedef struct {
+  const uint8_t* ptr;
+  size_t count;
+} AvenFileBytes;
+typedef struct {
+  AvenFileBytes name, url, summary, data;
+} AvenFilePart;
+AvenFile* aven_file_new(void);
+void aven_file_free(AvenFile* file);
+uint32_t aven_file_unpack(AvenFile* file, AvenFileBytes input);
+size_t aven_file_missing(const AvenFile* file);
+bool aven_file_read(const AvenFile* file, size_t index, AvenFilePart* output);
+uint32_t aven_file_add(AvenFile* file,
+                       AvenFilePart part,
+                       uint32_t id,
+                       uint32_t width,
+                       uint32_t height);
+uint32_t aven_file_export(AvenFile* file,
+                          uint32_t format,
+                          AvenFileBytes title,
+                          AvenFileBytes drawing);
+
 // Native canvas ABI v1. All calls are serialized on the main thread.
 // Null input creates a new document. Otherwise the input is borrowed for the
 // call.

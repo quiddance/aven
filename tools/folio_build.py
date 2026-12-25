@@ -87,6 +87,10 @@ EDITOR_TESTS = (
     "testEditorMountsToRightOfLibraryWithoutWindow",
     "testTwoPalettesAndMenus",
     "testFileImportAndHistory",
+    "testFinderOpensIndependentPrivateCopiesWithoutNavigation",
+    "testCancelAndInvalidFilesLeaveLibraryIntact",
+    "testFinderOpenWhileCancellingImportOrExport",
+    "testMixedBatchReportsOmissionsAndFailures",
     "testInvalidNestedDrawingUsesTheNativeReader",
 )
 
@@ -101,7 +105,7 @@ def check_results(output):
 
 NATIVE_INPUTS = (
     "custos/target/release/libcustos.a",
-    "aven-canvas/target/release/libcanvas_render_native.a",
+    "aven-canvas/target/release/libaven_folio.a",
     "folio-eidos/host/libEidosHost.a",
     "folio-eidos/host/EidosHost.swiftmodule",
     "folio-eidos/host/eidos_ui.h",

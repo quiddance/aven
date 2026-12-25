@@ -186,6 +186,12 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public let clipboard: ClipboardHistory
     @Published package var selectedFolioID: UUID?
     package let folios: FolioLibrary?
+    #if canImport(CAvenFolio)
+        package enum FolioFileActivity { case importing, exporting }
+        @Published package var folioFileActivity: FolioFileActivity?
+        package var folioFileTask: Task<Void, Never>?
+        package var pendingFolioFiles = [URL]()
+    #endif
     public let mediaLibrary: MediaLibrary
     public let privateSpaces: PrivateSpaces
     var privateStorage: SpaceStorage?
@@ -1964,6 +1970,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func shutdown() {
+        #if canImport(CAvenFolio)
+            pendingFolioFiles.removeAll()
+            folioFileTask?.cancel()
+        #endif
         if shared == nil && canPersist { Workspace.finishDeferredWrites() }
         if shared == nil && !isPrivate && !workspace.unsealedSpaces.isEmpty {
             do { _ = try SpaceStorageFiles.snapshot(workspace, at: workspaceURL) } catch {
