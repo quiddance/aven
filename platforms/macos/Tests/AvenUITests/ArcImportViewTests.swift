@@ -27,7 +27,7 @@ final class ArcImportViewTests: XCTestCase {
             rootView: BrowserImportReview(
                 importer: importer, preview: importer.preview(), destination: "Personal",
                 checkedCategories: .constant(Set(importer.defaultCategories)), checkedExtensions: .constant([]),
-                extensionSettings: .constant(false), onBack: {}, onCancel: {}, onImport: {}
+                extensionSettings: .constant(false), diaPins: .constant([]), onBack: {}, onCancel: {}, onImport: {}
             )
             .frame(width: OnboardingView.windowSize.width, height: OnboardingView.windowSize.height)
             .environment(\.colorScheme, .dark).background(Color(red: 0.055, green: 0.075, blue: 0.095)))

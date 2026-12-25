@@ -8,6 +8,7 @@ struct BrowserImportReview: View {
     @Binding var checkedCategories: Set<LocalBrowserImport.Category>
     @Binding var checkedExtensions: Set<String>
     @Binding var extensionSettings: Bool
+    @Binding var diaPins: Set<UUID>
     var applying = false
     var cancelTitle = "Cancel"
     let onBack: () -> Void
@@ -76,6 +77,9 @@ struct BrowserImportReview: View {
                             DisclosureGroup("Review Spaces (\(preview.spaces.count))") {
                                 spaceList(preview).padding(.top, 10)
                             }.font(.system(size: 12))
+                            if let review = preview.diaPinReview {
+                                DiaPinPicker(review: review, selection: $diaPins)
+                            }
                         }
                         if importer.categories.contains(.extensions) {
                             if !categories.isEmpty { Divider() }
@@ -243,7 +247,8 @@ struct BrowserImportReview: View {
     }
 
     private func spaceList(_ preview: BrowserImportPreview) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let counts = preview.diaPinReview?.selectedCounts(diaPins) ?? [:]
+        return VStack(alignment: .leading, spacing: 10) {
             LazyVGrid(columns: columns(preview.spaces.count), alignment: .leading, spacing: 10) {
                 ForEach(allSpaces ? preview.spaces : Array(preview.spaces.prefix(6))) { space in
                     HStack(alignment: .top, spacing: 10) {
@@ -251,7 +256,8 @@ struct BrowserImportReview: View {
                             .foregroundStyle(OnboardingStyle.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(space.name).font(.system(size: 13, weight: .medium)).lineLimit(2).help(space.name)
-                            Text(spaceCounts(space)).font(.system(size: 12)).foregroundStyle(OnboardingStyle.secondary)
+                            Text(spaceCounts(space, additionalPins: counts[space.id] ?? 0)).font(.system(size: 12))
+                                .foregroundStyle(OnboardingStyle.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             if Set(preview.spaces.map(\.profileID)).count > 1 {
                                 Text(space.profile).font(.system(size: 11)).foregroundStyle(OnboardingStyle.secondary)
@@ -278,8 +284,8 @@ struct BrowserImportReview: View {
         }
     }
 
-    private func spaceCounts(_ space: BrowserImportPreview.Space) -> String {
-        var parts = [quantity(space.pins, "pin"), quantity(space.tabs, "tab")]
+    private func spaceCounts(_ space: BrowserImportPreview.Space, additionalPins: Int) -> String {
+        var parts = [quantity(space.pins + additionalPins, "pin"), quantity(space.tabs - additionalPins, "tab")]
         if space.essentials > 0 { parts.insert(quantity(space.essentials, "essential"), at: 0) }
         if space.folders > 0 { parts.append(quantity(space.folders, "folder")) }
         return parts.joined(separator: " · ")

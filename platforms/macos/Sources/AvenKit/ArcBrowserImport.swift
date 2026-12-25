@@ -16,7 +16,21 @@ public struct ArcBrowserImport: Sendable {
     public let organizationIssue: String?
     public let profileNotice: String?
     public let name: String
-    package let layout: BrowserOrganizationImport?
+    package private(set) var layout: BrowserOrganizationImport?
+
+    var diaPinReview: DiaPinReview? {
+        guard source == .dia, let layout else { return nil }
+        let review = DiaPinReview(layout)
+        return review.entries.isEmpty ? nil : review
+    }
+
+    fileprivate func selectingDiaPins(_ ids: Set<UUID>) -> Self {
+        guard source == .dia, let layout, !ids.isEmpty else { return self }
+        var copy = self
+        copy.layout = DiaPinReview.applying(ids, to: layout)
+        return copy
+    }
+
     let keychainService: String
     public var categories: [LocalBrowserImport.Category] {
         LocalBrowserImport.Category.allCases.filter { category in
@@ -197,14 +211,15 @@ public struct ArcBrowserImport: Sendable {
 
 extension AvenStore {
     public func importArc(
-        _ source: ArcBrowserImport, categories selection: [LocalBrowserImport.Category],
+        _ plan: ArcBrowserImport, categories selection: [LocalBrowserImport.Category],
         extensions selectionIDs: Set<String>? = nil, extensionSettings: Bool = false,
-        progress: BrowserImportObserver? = nil
+        diaPins: Set<UUID> = [], progress: BrowserImportObserver? = nil
     ) async
         -> BrowserImportReport
     {
-        var report = BrowserImportReport(source: source.name)
-        var categories = BrowserImportCategory.selected(selection, available: source.categories)
+        var report = BrowserImportReport(source: plan.name)
+        var categories = BrowserImportCategory.selected(selection, available: plan.categories)
+        let source = categories.contains(.spaces) ? plan.selectingDiaPins(diaPins) : plan
         guard !categories.isEmpty else { return report }
         do { try validateArcImport(categories) } catch {
             report.failure = error.localizedDescription

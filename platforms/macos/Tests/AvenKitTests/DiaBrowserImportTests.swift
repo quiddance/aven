@@ -111,6 +111,40 @@ final class DiaBrowserImportTests: XCTestCase {
         XCTAssertEqual(try Workspace.load(from: store.workspaceURL).spaces, store.workspace.spaces)
     }
 
+    @MainActor
+    func testReviewedPinsStayInTheChosenSpaceAfterReload() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = try fixture(root)
+        let link = "https://example.test/visit?source=review#top"
+        let bytes = Data("# Home\n## Tabs\n- \(link)\n- \(link)\n# Work\n## Tabs\n- \(link)\n".utf8)
+        try bytes.write(to: export)
+        let plan = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
+        let source = try XCTUnwrap(plan.chrome)
+        let choices = try XCTUnwrap(plan.preview().diaPinReview?.entries)
+        XCTAssertEqual(choices.count, 3)
+        XCTAssertEqual(plan.preview().diaPinReview?.entries.map(\.id), choices.map(\.id))
+        let store = AvenStore(engine: TestEngine(), stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let before = store.workspace
+        let ids = Set([choices[1].id])
+        let cancelled = await store.importArc(source, categories: [], diaPins: ids)
+        XCTAssertTrue(cancelled.rows.isEmpty)
+        XCTAssertEqual(store.workspace.spaces, before.spaces)
+        let report = await store.importArc(source, categories: [.spaces], diaPins: ids)
+        XCTAssertFalse(report.hasFailures)
+        let restored = try Workspace.load(from: store.workspaceURL)
+        XCTAssertEqual(restored.selectedSpaceID, before.selectedSpaceID)
+        XCTAssertEqual(Array(restored.spaces.prefix(before.spaces.count)), before.spaces)
+        let added = Array(restored.spaces.dropFirst(before.spaces.count))
+        XCTAssertEqual(added.map(\.name), ["Home", "Work"])
+        XCTAssertEqual(added.map { $0.tabs.map(\.pinned) }, [[false, true], [false]])
+        XCTAssertEqual(added.first?.tabs.last?.pinnedURL?.absoluteString, link)
+        XCTAssertEqual(Set(added.map(\.profileID)).count, 1)
+        XCTAssertEqual(plan.preview().spaces.map(\.pins), [0, 0])
+        XCTAssertEqual(try Data(contentsOf: export), bytes)
+    }
+
     func testMultipleStoresDoNotGuessExportBindingsAndBadExportKeepsOtherDataAvailable() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
