@@ -2358,7 +2358,8 @@ class PageDelegate : public content::WebContentsObserver,
     completion(NO);
     return;
   }
-  // Limit contact or card fill to one same-origin form with explicit autocomplete hints.
+  // Limit contact or card fill to one same-origin form with explicit
+  // autocomplete hints.
   using Field = std::pair<autofill::FieldGlobalId, std::u16string>;
   std::vector<Field> targets;
   int matches = 0;
@@ -3706,7 +3707,8 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
 }
 
 // Publish a user-entered edit only to its existing local record. Never create a
-// native item, replace an unrelated credential or assign a different card number.
+// native item, replace an unrelated credential or assign a different card
+// number.
 - (void)updateLinkedItem:(NSString*)itemKey
                 revision:(NSString*)revision
                  profile:(NSString*)identifier
@@ -3817,26 +3819,31 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
           callback(value);
       };
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-          FROM_HERE, base::BindOnce(^{ complete(nil); }), base::Seconds(10));
-      store->UpdateLogin(std::move(login), base::BindOnce(^{
-        Profile* active = current();
-        if (!active) {
-          complete(nil);
-          return;
-        }
-        AvenLoginQuery::Start(active, realm, ^(AvenLogins* fresh) {
-          if (fresh && current()) {
-            for (const auto& row : *fresh) {
-              if (MatchesAvenRealm(row, realm) && [LoginKey(row) isEqual:itemKey] &&
-                  [LoginRevision(row) isEqual:expected]) {
-                complete(expected);
-                return;
-              }
+          FROM_HERE, base::BindOnce(^{
+            complete(nil);
+          }),
+          base::Seconds(10));
+      store->UpdateLogin(
+          std::move(login), base::BindOnce(^{
+            Profile* active = current();
+            if (!active) {
+              complete(nil);
+              return;
             }
-          }
-          complete(nil);
-        });
-      }));
+            AvenLoginQuery::Start(active, realm, ^(AvenLogins* fresh) {
+              if (fresh && current()) {
+                for (const auto& row : *fresh) {
+                  if (MatchesAvenRealm(row, realm) &&
+                      [LoginKey(row) isEqual:itemKey] &&
+                      [LoginRevision(row) isEqual:expected]) {
+                    complete(expected);
+                    return;
+                  }
+                }
+              }
+              complete(nil);
+            });
+          }));
       return;
     }
     reply(nil);
@@ -6236,10 +6243,10 @@ void AvenOfferAddressSave(
   };
   NSString* message =
       original_profile
-          ? [NSString stringWithFormat:
-                          @"Update this address on this Mac?\n\nSaved "
-                          @"address:\n%@\n\nNew address:\n%@",
-                          summary(*original_profile), summary(profile)]
+          ? [NSString
+                stringWithFormat:@"Update this address on this Mac?\n\nSaved "
+                                 @"address:\n%@\n\nNew address:\n%@",
+                                 summary(*original_profile), summary(profile)]
           : [NSString stringWithFormat:@"Save this address on this Mac?\n%@",
                                        summary(profile)];
   NSMutableDictionary* contact = [NSMutableDictionary dictionary];

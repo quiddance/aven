@@ -221,12 +221,13 @@ NS_SWIFT_UI_ACTOR
                      page:(id<AVPage>)page
                   profile:(NSString*)profile
     NS_SWIFT_NAME(saveProfileFields(_:url:page:profile:));
-// Called only for a previously selected, authenticated item in the same Aven profile.
-- (void)acceptProfileItem:(NSDictionary<NSString*,NSString*>*)fields
-                     key:(NSString*)key
-                 profile:(NSString*)profile
-                    page:(id<AVPage>)page
-              completion:(void (^)(BOOL))completion
+// Called only for a previously selected, authenticated item in the same Aven
+// profile.
+- (void)acceptProfileItem:(NSDictionary<NSString*, NSString*>*)fields
+                      key:(NSString*)key
+                  profile:(NSString*)profile
+                     page:(id<AVPage>)page
+               completion:(void (^)(BOOL))completion
     NS_SWIFT_NAME(acceptProfileItem(_:key:profile:page:completion:));
 - (void)profileItemRemoved:(NSString*)key
                   revision:(NSString*)revision
@@ -285,7 +286,8 @@ NS_SWIFT_UI_ACTOR
 - (void)invalidate;
 @end
 
-// Short-lived, origin-bound choice. No password getter or arbitrary destination.
+// Short-lived, origin-bound choice. No password getter or arbitrary
+// destination.
 NS_SWIFT_UI_ACTOR
 @protocol AVProfileLogin <NSObject>
 @property(nonatomic, readonly, copy) NSString* username;
