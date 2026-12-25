@@ -253,7 +253,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var acceptsTabWindowDrop: Bool {
         window?.isVisible == true && window?.attachedSheet == nil && !checkingQuit && onboardingWindow == nil
             && !store.commandBarPresented && store.librarySection == nil && glances?.quickView == nil
-            && store.mediaLibrary.preview == nil && !store.selectingScreenshotRegion
+            && store.mediaLibrary.preview == nil && !store.selectingPageContent
     }
     private var activeBrowser: AvenWindowController {
         if let privateWindow, NSApp.keyWindow === privateWindow.window { return privateWindow }

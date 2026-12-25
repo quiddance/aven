@@ -183,8 +183,10 @@ struct SplitBoard: View {
                     }
                     .id(article.sourceURL)
                 } else {
+                    let picker = store.sitePicker.flatMap { $0.tab == id && store.selectedTab?.id == id ? $0 : nil }
                     let selecting =
-                        developerCapture != nil && store.selectingScreenshotRegion && store.selectedTab?.id == id
+                        picker != nil
+                        || (developerCapture != nil && store.selectingScreenshotRegion && store.selectedTab?.id == id)
                     PageHost(
                         page: page,
                         retainedPages: store.space.activeSplit == nil ? store.pagesForTabSwitching : [],
@@ -192,7 +194,10 @@ struct SplitBoard: View {
                         acceptsInput: !selecting, rounded: false
                     )
                     if let failure = page?.failureNotice { Text(failure).padding(20).background(.regularMaterial) }
-                    if let developerCapture, let page, selecting {
+                    if let picker, let page {
+                        SitePickerOverlay(store: store, page: page, session: picker)
+                            .id(ObjectIdentifier(picker))
+                    } else if let developerCapture, let page, selecting {
                         RegionCaptureOverlay(page: page) { bounds in
                             guard store.selectingScreenshotRegion else { return }
                             developerCapture.capture(page: page, bounds: bounds, store: store)
@@ -219,7 +224,7 @@ struct SplitBoard: View {
                     load: showStatus && page != nil ? store.pageLoad(for: id) : nil
                 ) {
                     if store.spaceVPN.available, store.space.selectedTabID == id,
-                        !store.commandBarPresented, !store.selectingScreenshotRegion
+                        !store.commandBarPresented, !store.selectingPageContent
                     {
                         VPNButton(store: store, vpn: store.spaceVPN)
                     }

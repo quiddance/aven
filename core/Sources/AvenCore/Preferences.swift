@@ -211,10 +211,8 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
         let rules = (try? values.decode([SiteTransparencyRule].self, forKey: .siteTransparencyRules)) ?? []
         var hosts = Set<String>()
         siteTransparencyRules = rules.compactMap { rule in
-            guard let host = SiteTransparencyRule.normalizedHost(rule.host), rule.hasValidContent,
-                hosts.insert(host).inserted
-            else { return nil }
-            return SiteTransparencyRule(host: host, enabled: rule.enabled, css: rule.css, cleanup: rule.cleanup)
+            guard let normalized = rule.normalized(), hosts.insert(normalized.host).inserted else { return nil }
+            return normalized
         }
         restoreSession = (try? values.decode(Bool.self, forKey: .restoreSession)) ?? true
         warnBeforeQuitting = (try? values.decode(Bool.self, forKey: .warnBeforeQuitting)) ?? true

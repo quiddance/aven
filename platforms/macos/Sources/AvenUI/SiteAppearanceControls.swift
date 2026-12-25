@@ -4,14 +4,13 @@ import SwiftUI
 struct SiteAppearanceControls: View {
     @ObservedObject var store: AvenStore
     let host: String
+    let dismiss: () -> Void
     let back: () -> Void
     @State private var editingCSS = false
     @State private var validation: String?
 
     private var rule: SiteTransparencyRule {
-        var rule = store.siteTransparencyRule(for: host) ?? SiteTransparencyRule(host: host)
-        rule.host = host
-        return rule
+        store.styleUpdates.catalog.appearanceDraft(for: host, inheriting: store.siteTransparencyRule(for: host))
     }
 
     private var features: [SiteCleanupFeature] { store.styleUpdates.catalog.cleanupFeatures(for: host) }
@@ -86,6 +85,29 @@ struct SiteAppearanceControls: View {
                 }.frame(height: min(340, CGFloat(features.count) * 66))
             }
             Divider()
+            if let session = SiteStyleSession(store: store, host: host), store.selectedPage?.siteElement != nil {
+                Button("Hide Element…") {
+                    guard session.current(in: store) else { return }
+                    store.sitePicker = session
+                    dismiss()
+                }
+                .disabled((rule.hiddenElements?.count ?? 0) >= 50)
+            } else {
+                Text("Element selection needs an active, unprotected page in a supported Chromium build.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let elements = rule.hiddenElements {
+                HiddenSiteElements(elements: elements) { element in
+                    update { $0.restore(element) }
+                }
+            }
+            if !rule.css.isEmpty {
+                SettingsToggle(
+                    "Use custom CSS",
+                    isOn: Binding(
+                        get: { rule.appliesCustomCSS(transparent: store.preferences.transparentWebContent) },
+                        set: { value in update { $0.customCSSEnabled = value } }))
+            }
             HStack {
                 Button("Custom CSS…") { editingCSS = true }
                 Spacer()
@@ -96,7 +118,7 @@ struct SiteAppearanceControls: View {
                 }
                 .disabled(store.preferences.customTransparencyRule(for: host) == nil)
             }.font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
-            Text("Changes apply immediately and are saved for this site.")
+            Text("Saved rules also apply to subdomains.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 4)
             StyleUpdateControls(updates: store.styleUpdates)
             if let validation { Text(validation).font(.system(size: 11)).foregroundStyle(.red) }

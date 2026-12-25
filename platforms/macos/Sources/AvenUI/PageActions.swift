@@ -38,7 +38,7 @@ struct PageActions: View {
     private var controls: some View {
         ZStack(alignment: .topLeading) {
             if showingTransparency, let host = transparencyHost {
-                SiteAppearanceControls(store: store, host: host) { showingTransparency = false }
+                SiteAppearanceControls(store: store, host: host, dismiss: dismiss) { showingTransparency = false }
                     .id(host)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             } else {

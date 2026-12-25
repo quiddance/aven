@@ -46,13 +46,10 @@ public enum TransparencyCatalog {
 
 extension AvenStore {
     public func setSiteTransparency(_ rule: SiteTransparencyRule) throws {
-        guard let host = SiteTransparencyRule.normalizedHost(rule.host), rule.hasValidContent else {
-            throw WorkspaceError.invalid
-        }
+        guard !isPrivate, let rule = rule.normalized() else { throw WorkspaceError.invalid }
         updatePreferences {
-            $0.siteTransparencyRules.removeAll { $0.host == host }
-            $0.siteTransparencyRules.append(
-                SiteTransparencyRule(host: host, enabled: rule.enabled, css: rule.css, cleanup: rule.cleanup))
+            $0.siteTransparencyRules.removeAll { $0.host == rule.host }
+            $0.siteTransparencyRules.append(rule)
         }
     }
 

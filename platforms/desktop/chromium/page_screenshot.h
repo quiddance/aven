@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -147,6 +148,54 @@ inline void ProbeElement(content::WebContents& page,
                                     : Element{});
           },
           page.GetWeakPtr(), frame->GetWeakDocumentPtr(), std::move(done)),
+      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+
+// Return only a bounded structural selector. The browser validates it again
+// before preview or storage. Never activate or edit the underlying element.
+inline void ProbeSiteElement(content::WebContents& page,
+                             double x,
+                             double y,
+                             base::OnceCallback<void(std::string)> done) {
+  auto* frame = page.GetPrimaryMainFrame();
+  if (!frame || !Allowed(page) ||
+      !page.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+    return std::move(done).Run(std::string());
+  const auto script = base::StringPrintf(R"JS(
+    (() => {
+      const at = document.elementFromPoint(%.9f * innerWidth, %.9f * innerHeight);
+      if (!at || !document.body || at === document.body) return null;
+      const parts = [];
+      for (let node = at; node !== document.body; node = node.parentElement) {
+        const parent = node.parentElement, tag = node.localName;
+        if (!parent || parts.length >= 20 || !/^[a-z][a-z0-9-]{0,39}$/.test(tag))
+          return null;
+        const siblings = parent.children;
+        if (siblings.length > 99999) return null;
+        const index = Array.prototype.indexOf.call(siblings, node);
+        parts.unshift(tag + ':nth-child(' + (index + 1) +
+                      '):nth-last-child(' + (siblings.length - index) + ')');
+      }
+      const selector = 'body>' + parts.join('>');
+      return selector.length <= 1024 && document.querySelector(selector) === at
+          ? selector : null;
+    })()
+    )JS",
+                                         x, y);
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(script),
+      base::BindOnce(
+          [](content::WeakDocumentPtr document,
+             base::OnceCallback<void(std::string)> done, base::Value value) {
+            auto* frame = document.AsRenderFrameHostIfValid();
+            const auto* path = value.GetIfString();
+            std::move(done).Run(frame && frame->IsActive() && path &&
+                                        path->size() <= 1024
+                                    ? *path
+                                    : std::string());
+          },
+          frame->GetWeakDocumentPtr(), std::move(done)),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
 

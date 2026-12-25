@@ -88,7 +88,7 @@ struct AvenPrompt {
     static func resetSite(_ host: String) -> Self {
         Self(
             title: "Reset appearance for \(host)?",
-            message: "Your custom CSS and cleanup choices for this site will be removed.",
+            message: "Your custom CSS, hidden elements and cleanup choices for this site will be removed.",
             accept: "Reset Site", destructive: true)
     }
 

@@ -33,6 +33,16 @@ public struct SiteStyleCatalog: Equatable, Sendable {
         return []
     }
 
+    /// Adding CSS or hiding a node must not turn a previously opaque page transparent.
+    package func appearanceDraft(for host: String, inheriting rule: SiteTransparencyRule?) -> SiteTransparencyRule {
+        if var rule {
+            rule.host = host
+            return rule
+        }
+        let supported = Self.css(for: host, in: styles) != nil || !cleanupFeatures(for: host).isEmpty
+        return SiteTransparencyRule(host: host, enabled: supported)
+    }
+
     public func resolvedCSS(for rule: SiteTransparencyRule, transparent: Bool) -> String {
         var parts: [String] = []
         if transparent && rule.enabled {
@@ -40,7 +50,10 @@ public struct SiteStyleCatalog: Equatable, Sendable {
         }
         parts += cleanupFeatures(for: rule.host).filter { rule.cleanupEnabled($0, defaultEnabled: transparent) }.map(
             \.css)
-        if transparent && rule.enabled && !rule.css.isEmpty { parts.append(rule.css) }
+        if let elements = rule.hiddenElements {
+            parts += elements.map { "\($0.selector) { display: none !important; }" }
+        }
+        if rule.appliesCustomCSS(transparent: transparent) { parts.append(rule.css) }
         return parts.joined(separator: "\n")
     }
 
@@ -64,9 +77,13 @@ public struct SiteStyleCatalog: Equatable, Sendable {
             uniqueKeysWithValues: preferences.siteTransparencyRules.map { rule in
                 (rule.host, resolvedCSS(for: rule, transparent: enabled))
             }
-        ).filter { enabled || !$0.value.isEmpty }
+        )
+        // An empty child override must still stop an active parent stylesheet.
+        // Keep the no-style fast path when every rule is inactive.
+        let active = enabled || overrides.values.contains { !$0.isEmpty }
         let opaqueHosts = preferences.siteTransparencyRules.filter { !enabled || !$0.enabled }.map(\.host)
-        return RendererStyles(defaults: enabled ? defaultStyles : [:], overrides: overrides, opaqueHosts: opaqueHosts)
+        return RendererStyles(
+            defaults: enabled ? defaultStyles : [:], overrides: active ? overrides : [:], opaqueHosts: opaqueHosts)
     }
 
     package static func parse(_ data: Data) throws -> SiteStyleCatalog {

@@ -296,6 +296,7 @@ class AvenDownloads;
   NSString* _identifier;
   NSString* _profileID;
   NSString* _profileDocument;
+  NSString* _sitePreviewToken;
   NSURL* _openingURL;
   NSUInteger _openingModifiers;
   NSValue* _openingScreenPoint;
@@ -1057,6 +1058,11 @@ class PageDelegate : public content::WebContentsObserver,
     if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
       UpdateTargetURL(web_contents(), GURL());
       [page_ cancelPasswordPrompt];
+      if (page_->_sitePreviewToken) {
+        [page_ applyTransparencyToFrame:web_contents()->GetPrimaryMainFrame()
+                                    URL:web_contents()->GetLastCommittedURL()
+                        forNextDocument:NO];
+      }
       [page_ applyTransparencyBackgroundToFrame:web_contents()
                                                     ->GetPrimaryMainFrame()
                                             URL:handle->GetURL()];
@@ -1599,6 +1605,8 @@ class PageDelegate : public content::WebContentsObserver,
                  forNextDocument:(BOOL)forNextDocument {
   if (!_contents || !_engine)
     return;
+  if (!forNextDocument)
+    _sitePreviewToken = nil;
   NSString* css = [self applyTransparencyBackgroundToFrame:frame URL:url];
   if (!frame || !frame->IsRenderFrameLive())
     return;
@@ -1797,6 +1805,57 @@ class PageDelegate : public content::WebContentsObserver,
         completion(bitmap.drawsNothing()
                        ? nil
                        : gfx::Image::CreateFrom1xBitmap(bitmap).AsNSImage());
+      }));
+}
+- (BOOL)canPreviewSiteStyle:(NSString*)document token:(NSString*)token {
+  return (!token || [_sitePreviewToken isEqual:token]) && _contents &&
+         _engine && !_closing && _visible && !_accessLocked &&
+         !_ignoresSiteStyles && !_linkPreview && !_failure &&
+         !_contents->GetBrowserContext()->IsOffTheRecord() &&
+         _contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+         _contents->GetContentsMimeType() == "text/html" &&
+         !_contents->GetController().GetPendingEntry() &&
+         [_profileDocument isEqual:document] &&
+         _contents->GetPrimaryMainFrame()->IsRenderFrameLive();
+}
+- (BOOL)previewSiteStyle:(NSString*)css
+             transparent:(BOOL)transparent
+                document:(NSString*)document
+                   token:(NSString*)token {
+  if (!css) {
+    if ([_sitePreviewToken isEqual:token])
+      [self applyTransparency];
+    return YES;
+  }
+  if (![self canPreviewSiteStyle:document token:nil] ||
+      (_sitePreviewToken && ![_sitePreviewToken isEqual:token]))
+    return NO;
+  _sitePreviewToken = [token copy];
+  auto* frame = _contents->GetPrimaryMainFrame();
+  _contents->SetPageBaseBackgroundColor(
+      transparent ? std::make_optional(SK_ColorTRANSPARENT) : std::nullopt);
+  if (auto* view = frame->GetView())
+    view->SetBackgroundColor(transparent ? SK_ColorTRANSPARENT : SK_ColorWHITE);
+  mojo::AssociatedRemote<aven::mojom::Transparency> receiver;
+  frame->GetRemoteAssociatedInterfaces()->GetInterface(&receiver);
+  receiver->SetStyle(base::SysNSStringToUTF8(css), false);
+  return YES;
+}
+- (void)siteElementAtPoint:(NSPoint)point
+                  document:(NSString*)document
+                completion:(void (^)(NSString*))completion {
+  if (![self canPreviewSiteStyle:document token:nil] ||
+      NSIsEmptyRect(self.screenshotViewport)) {
+    completion(nil);
+    return;
+  }
+  __weak AVPageImpl* weakPage = self;
+  aven::screenshot::ProbeSiteElement(
+      *_contents, point.x, point.y, base::BindOnce(^(std::string path) {
+        completion(!path.empty() && [weakPage canPreviewSiteStyle:document
+                                                            token:nil]
+                       ? base::SysUTF8ToNSString(path)
+                       : nil);
       }));
 }
 - (void)screenshotElementAtPoint:(NSPoint)point
@@ -2746,6 +2805,8 @@ class PageDelegate : public content::WebContentsObserver,
     return;
   }
   visible = visible && !_accessLocked;
+  if (!visible && _sitePreviewToken)
+    [self applyTransparency];
   // Each selection reconciles every page. A hidden tab that has already
   // completed this transition needs neither a second WasHidden nor a layout.
   // Keep window attachment and automatic PiP eligibility up to date.

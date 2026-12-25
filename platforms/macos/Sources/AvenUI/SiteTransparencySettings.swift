@@ -1,3 +1,4 @@
+import AvenCore
 import AvenKit
 import SwiftUI
 
@@ -22,7 +23,7 @@ struct SiteTransparencySettings: View {
                 {
                     Button("Edit Current Site…") { editing = rule(for: host) }
                 }
-                Button("Add Site…") { editing = SiteTransparencyRule(host: "") }
+                Button("Add Site…") { editing = SiteTransparencyRule(host: "", enabled: false) }
             }
             if store.styleUpdates.catalog.hosts.isEmpty {
                 Text("The bundled site styles could not be loaded.")
@@ -84,7 +85,13 @@ struct SiteTransparencySettings: View {
                 Text(host)
                 Spacer()
                 if let custom = store.preferences.customTransparencyRule(for: host) {
-                    Text(custom.enabled ? "Custom" : "Off").foregroundStyle(.secondary)
+                    if custom.appliesCustomCSS(transparent: store.preferences.transparentWebContent) {
+                        Text("Custom CSS").foregroundStyle(.secondary)
+                    } else if custom.hiddenElements?.isEmpty == false {
+                        Text("Hidden elements").foregroundStyle(.secondary)
+                    } else {
+                        Text(custom.enabled ? "Custom" : "Off").foregroundStyle(.secondary)
+                    }
                 }
                 Image(avenSymbol: "chevron.right").foregroundStyle(.tertiary)
             }.padding(.horizontal, 10).padding(.vertical, 9)
@@ -92,7 +99,7 @@ struct SiteTransparencySettings: View {
     }
 
     private func rule(for host: String) -> SiteTransparencyRule {
-        SiteTransparencyRule.draft(for: host, inheriting: store.siteTransparencyRule(for: host))
+        store.styleUpdates.catalog.appearanceDraft(for: host, inheriting: store.siteTransparencyRule(for: host))
     }
 }
 
@@ -101,30 +108,57 @@ struct SiteTransparencyEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var rule: SiteTransparencyRule
     @State private var validation: String?
+    @State private var preview: SiteStyleSession?
+
+    init(store: AvenStore, rule: SiteTransparencyRule) {
+        self.store = store
+        _rule = State(initialValue: rule.editingCSS(transparent: store.preferences.transparentWebContent))
+    }
+
+    private var previewTarget: SiteStyleSession? {
+        guard let host = SiteTransparencyRule.normalizedHost(rule.host) else { return nil }
+        return SiteStyleSession(store: store, host: host)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Site Transparency").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Site Appearance").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             TextField("Domain or website URL", text: $rule.host).textFieldStyle(.roundedBorder)
             Toggle("Use transparency for this site", isOn: $rule.enabled)
             if !store.preferences.transparentWebContent {
                 Text("Web transparency is currently off for all sites.").foregroundStyle(.secondary)
                 Button("Enable Web Transparency") { store.updatePreferences { $0.transparentWebContent = true } }
             }
-            Text("Additional CSS").font(.headline)
+            if let elements = rule.hiddenElements {
+                HiddenSiteElements(elements: elements) { rule.restore($0) }
+            }
+            Divider()
+            HStack {
+                Toggle(
+                    "Use custom CSS",
+                    isOn: Binding(
+                        get: { rule.customCSSEnabled == true },
+                        set: { rule.customCSSEnabled = $0 }))
+                Spacer()
+                Button("Clear CSS") { rule.css = "" }.disabled(rule.css.isEmpty)
+            }
             Text(
-                "Applies to this domain and its subdomains, after the bundled style. For an unsupported site, target the elements covering its background."
+                "Applies to this domain and its subdomains, even on opaque pages. Only add CSS you trust."
             )
             .font(.callout).foregroundStyle(.secondary)
             TextEditor(text: $rule.css)
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
-                .frame(height: 212)
+                .frame(minHeight: 100, idealHeight: 188, maxHeight: 188)
                 .padding(6)
                 .settingsSurface()
-                .accessibilityLabel("Additional transparency CSS")
-            Text("Example: main, .page-background { background: transparent !important; }")
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .accessibilityLabel("Custom CSS")
+            Text(
+                previewTarget == nil
+                    ? "To preview, open this site in a supported, unprotected Chromium tab."
+                    : "Preview affects only the current page. Chromium ignores invalid CSS."
+            )
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let validation { Text(validation).foregroundStyle(.red) }
             HStack {
                 if let host = SiteTransparencyRule.normalizedHost(rule.host),
@@ -138,6 +172,16 @@ struct SiteTransparencyEditor: View {
                     }
                 }
                 Spacer()
+                Button(preview == nil ? "Preview" : "End Preview") {
+                    if preview != nil {
+                        endPreview()
+                    } else if let session = previewTarget, session.preview(rule, in: store) {
+                        preview = session
+                        validation = nil
+                    } else {
+                        validation = "Can’t preview this page. Check the site and the 100 KB CSS limit."
+                    }
+                }.disabled(preview == nil && previewTarget == nil)
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     do { try store.setSiteTransparency(rule); dismiss() } catch {
@@ -148,6 +192,48 @@ struct SiteTransparencyEditor: View {
         }
         .padding(26)
         .frame(width: 540)
+        .onChange(of: rule) {
+            endPreview(); validation = nil
+        }
+        .onChange(of: store.preferences.transparentWebContent) { endPreview() }
+        .onDisappear { endPreview() }
+        .task(id: preview?.document) {
+            guard let session = preview else { return }
+            while !Task.isCancelled && preview === session {
+                guard session.current(in: store) else { endPreview(); return }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
         .background { SettingsBackdrop(themeColor: store.space.themeColor).ignoresSafeArea() }
+    }
+
+    private func endPreview() {
+        preview?.stop()
+        preview = nil
+    }
+}
+
+struct HiddenSiteElements: View {
+    let elements: [SiteElementPath]
+    let restore: (SiteElementPath) -> Void
+
+    var body: some View {
+        DisclosureGroup("Hidden elements (\(elements.count))") {
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(Array(elements.enumerated()), id: \.element) { index, element in
+                        HStack {
+                            Text("\(index + 1). \(element.label)").lineLimit(1)
+                            Text(element.selector).lineLimit(1).truncationMode(.head)
+                                .font(.caption.monospaced()).foregroundStyle(.secondary).help(element.selector)
+                            Spacer()
+                            Button("Restore") { restore(element) }
+                                .accessibilityLabel("Restore \(element.label) \(index + 1)")
+                        }
+                    }
+                }
+            }.frame(height: min(100, CGFloat(elements.count) * 32))
+        }
+        .font(.callout)
     }
 }

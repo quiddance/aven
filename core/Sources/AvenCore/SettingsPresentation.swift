@@ -250,9 +250,8 @@ extension BrowserPreferences {
 
 extension SiteTransparencyRule {
     package static func draft(for host: String, inheriting rule: SiteTransparencyRule?) -> SiteTransparencyRule {
-        SiteTransparencyRule(
-            host: host, enabled: rule?.enabled ?? true, css: rule?.host == host ? rule?.css ?? "" : "",
-            cleanup: rule?.cleanup ?? [:])
+        if let rule, rule.host == host { return rule }
+        return SiteTransparencyRule(host: host, enabled: rule?.enabled ?? true, cleanup: rule?.cleanup ?? [:])
     }
 }
 

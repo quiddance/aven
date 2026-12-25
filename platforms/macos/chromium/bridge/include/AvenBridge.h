@@ -160,6 +160,18 @@ NS_SWIFT_UI_ACTOR
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
 @property(nonatomic, readonly) NSString* profileDocument;
+- (BOOL)canPreviewSiteStyle:(NSString*)document
+                      token:(nullable NSString*)token
+    NS_SWIFT_NAME(canPreviewSiteStyle(document:token:));
+- (BOOL)previewSiteStyle:(nullable NSString*)css
+             transparent:(BOOL)transparent
+                document:(NSString*)document
+                   token:(NSString*)token
+    NS_SWIFT_NAME(previewSiteStyle(_:transparent:document:token:));
+- (void)siteElementAtPoint:(NSPoint)point
+                  document:(NSString*)document
+                completion:(void (^)(NSString* _Nullable path))completion
+    NS_SWIFT_NAME(siteElement(at:document:completion:));
 - (void)fillProfileFields:(NSDictionary<NSString*, NSString*>*)fields
                       url:(NSURL*)url
                  document:(NSString*)document
