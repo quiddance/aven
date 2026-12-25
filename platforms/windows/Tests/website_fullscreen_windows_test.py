@@ -1,4 +1,4 @@
-"""Compile private and Glance fullscreen routes against controlled WinUI peers.
+"""Compile regular, private and Glance fullscreen routes against controlled WinUI peers.
 
 Use the actual owner gates, viewport geometry and synchronous callbacks.
 Presentation, real HWND clipping and keyboard focus still need guest tests.
@@ -78,6 +78,17 @@ struct Base {
   void RestoreSiteRegion(){region_site_=0;}
   int titles=0;
 };
+namespace Microsoft::UI::Windowing {using AppWindow=int;}
+struct Regular {
+  Presentation website;
+  bool sidebar_motion_=false,resizing_=false,application_quit_key_=false;
+  int root_=1,drawer_width_=0;
+  struct {bool revealed=false;bool sidebar_revealed(){return revealed;}}store_;
+  struct {bool Swiping(){return false;}}spaces_;
+  bool PageFocusAvailable(bool){return true;}
+  bool SidebarEditorOpen(){return false;}
+  REGULAR_METHODS
+};
 struct Private : Base,std::enable_shared_from_this<Private> {
   struct Key{int window=8,generation=3;bool operator==(const Key&)const=default;} key_;
   struct {int XamlRoot()const{return 1;}}root_;
@@ -141,6 +152,19 @@ struct Glance : Base,std::enable_shared_from_this<Glance> {
 int main(){
   auto priv=std::make_shared<Private>();
   ShortcutRouteKey key{1,5,8,3,15};
+  Regular regular;
+  assert(regular.ShowWebsite(key,{Event::kCheck},1));
+  // Ctrl+S can start between Chromium's check and native presentation.
+  regular.sidebar_motion_=true;
+  assert(!regular.ShowWebsite(key,{Event::kCheck},1));
+  assert(!regular.ShowWebsite(key,{Event::kEnter},1)&&!regular.website);
+  regular.sidebar_motion_=false;
+  regular.store_.revealed=true;
+  assert(!regular.ShowWebsite(key,{Event::kEnter},1));
+  regular.store_.revealed=false;
+  assert(regular.ShowWebsite(key,{Event::kEnter},1)&&regular.website);
+  regular.sidebar_motion_=true;
+  assert(regular.ShowWebsite(key,{Event::kExit},1)&&!regular.website);
   auto stale=key;++stale.generation;
   assert(!priv->ShowWebsite(stale,{Event::kCheck}));
   stale=key;stale.context=16;
@@ -189,6 +213,9 @@ int main(){
   assert(!glance->ShowWebsite(key,{Event::kEnter}));
 }
 """
+        source = source.replace(
+            "REGULAR_METHODS", peer.method((ui / "AvenView.h").read_text(), "  bool ShowWebsite(")
+        )
         source = source.replace(
             "PRIVATE_METHODS",
             layout

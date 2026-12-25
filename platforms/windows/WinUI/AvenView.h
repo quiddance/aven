@@ -1034,17 +1034,15 @@ class AvenView {
   bool ShowWebsite(ShortcutRouteKey key,
                    const WebsiteFullscreenDisplay& data,
                    const Microsoft::UI::Windowing::AppWindow& app) {
-    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
-    const bool entering = data.event == WebsiteFullscreenEvent::kEnter;
-    if (entering && !website) {
-      ResetReveal();
-      if (life.expired())
-        return false;
-    }
-    const bool check = entering || data.event == WebsiteFullscreenEvent::kCheck;
+    // Settling a Ctrl+S slide here can publish ordinary page bounds and
+    // synchronously revoke the Chromium grant before Show owns its serial.
+    const bool check = data.event == WebsiteFullscreenEvent::kEnter ||
+                       data.event == WebsiteFullscreenEvent::kCheck;
     return website.Show(key, data, app, root_,
-                        check && !application_quit_key_ &&
-                            !SidebarEditorOpen() && PageFocusAvailable(true));
+                        check && !sidebar_motion_ && !store_.sidebar_revealed() &&
+                            !resizing_ && !spaces_.Swiping() && !drawer_width_ &&
+                            !application_quit_key_ && !SidebarEditorOpen() &&
+                            PageFocusAvailable(true));
   }
 
   Grid TakeBackdrop() { return background_.Detach(root_); }
