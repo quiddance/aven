@@ -185,7 +185,20 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
     public let styleUpdates: SiteStyleUpdates
     public let downloads: DownloadStore
-    public weak var downloadPDFController: AVPDFController?
+    // An outgoing Quick View can outlive dismissal, even when reopening the same file.
+    private weak var previewPDFController: AVPDFController?
+    private var previewPDFID: String?
+    public var downloadPDFController: AVPDFController? {
+        guard let previewPDFID, mediaLibrary.preview?.id == previewPDFID else { return nil }
+        return previewPDFController
+    }
+
+    package func setDownloadPDFController(_ controller: AVPDFController?, previewID: String) {
+        guard mediaLibrary.preview?.id == previewID, mediaLibrary.preview?.download?.isPDF == true else { return }
+        previewPDFID = previewID
+        previewPDFController = controller
+    }
+
     public let clipboard: ClipboardHistory
     @Published package var selectedFolioID: UUID?
     package let folios: FolioLibrary?
@@ -452,7 +465,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             (windowTabIDs?.contains($0) ?? true) && (regularWindows?.canDisplayTab($0, in: self) ?? true)
         }
     }
-    public var browsingContentVisible: Bool { librarySection == nil || librarySection == .media }
+    public var browsingContentVisible: Bool { librarySection?.sharesPage ?? true }
     public var canAddSplit: Bool { selectedTab != nil && visibleTabIDs.count < SplitLayout.limit }
     public var canControlSplit: Bool {
         !showingReleaseNotes && space.activeSplit != nil && browsingContentVisible
@@ -917,6 +930,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func showCommandBar(editCurrent: Bool = false, addingSplit: Bool = false) {
         guard !isSpaceLocked(space.id) else { return }
+        if mediaLibrary.preview != nil { mediaLibrary.closePreview(animated: false) }
         dismissFind(focusPage: false)
         setSidebarRevealed(false)
         if !browsingContentVisible { librarySection = nil }

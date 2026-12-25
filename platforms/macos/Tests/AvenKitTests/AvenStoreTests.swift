@@ -11,6 +11,7 @@ final class TestPage: NSObject, AVPage {
         if acceptsMediaText { insertedMediaText.append(text) }
         return acceptsMediaText
     }
+    var pdfController: AVPDFController?
     var accessLocked = false
     var permissionRequest: AVPermissionRequest? { nil }
     let identifier: String
@@ -500,7 +501,7 @@ final class AvenStoreTests: XCTestCase {
         XCTAssertTrue(SearchSuggestions.parse(Data("not JSON".utf8)).isEmpty)
     }
 
-    func testLibraryHidesAndRetainsPageAndClearTargetsItsSpace() async throws {
+    func testLibraryRetainsPageAndClearTargetsItsSpace() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -517,7 +518,7 @@ final class AvenStoreTests: XCTestCase {
             for section in LibrarySection.allCases {
                 store.librarySection = section
                 XCTAssertTrue(store.sidebarShown)
-                XCTAssertEqual(page.visible, section == .media)
+                XCTAssertEqual(page.visible, section == .media || section == .downloads)
                 XCTAssertTrue(store.selectedPage === page)
             }
             store.clearTabs(inSpace: otherSpace)

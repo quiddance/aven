@@ -7,107 +7,45 @@ struct MediaPreview: View {
     @ObservedObject private var library: MediaLibrary
     @ObservedObject private var clipboard: ClipboardHistory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var origin: CGPoint?
-    @State private var resolvedItemID: String?
-    @FocusState private var closeFocused: Bool
-    init(store: AvenStore) { self.store = store; library = store.mediaLibrary; clipboard = store.clipboard }
+    @State private var displayed: MediaItem?
+    @State private var presentationID = UUID()
+    @State private var phase = QuickViewPhase.origin
+
+    init(store: AvenStore) {
+        self.store = store
+        library = store.mediaLibrary
+        clipboard = store.clipboard
+    }
+
     var body: some View {
-        let presented = library.preview != nil
-        GeometryReader { geometry in
-            let layout = QuickViewLayout(area: geometry.size)
-            let visible =
-                presented
-                && (reduceMotion || library.previewOpeningScreenPoint == nil || resolvedItemID == library.preview?.id)
-            let point = layout.origin(origin)
-            ZStack {
-                if let item = library.preview, visible {
-                    Color.black.opacity(0.45).contentShape(Rectangle()).onTapGesture { library.closePreview() }
-                        .transition(.opacity)
-                    VStack(spacing: 0) {
-                        HStack(spacing: 12) {
-                            Button {
-                                library.closePreview()
-                            } label: {
-                                Image(avenSymbol: "xmark").frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain).focused($closeFocused).help("Close Preview (Esc)").accessibilityLabel(
-                                "Close Media Preview")
-                            Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            Spacer(minLength: 0)
-                            if item.fileURL != nil {
-                                Button("Open in Default App", avenSymbol: "arrow.up.right.square") {
-                                    guard let current = item.fileURL else {
-                                        library.closePreview(animated: false); return
-                                    }
-                                    NSWorkspace.shared.open(current)
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }.padding(.horizontal, 14).frame(height: 48)
-                        Divider()
-                        Group {
-                            switch item.content {
-                            case .image(let bytes):
-                                if let image = NSImage(data: bytes) {
-                                    Image(nsImage: image).resizable().scaledToFit().padding(16)
-                                }
-                            case .file:
-                                if let url = item.fileURL {
-                                    if item.kind == .image, let image = NSImage(contentsOf: url) {
-                                        Image(nsImage: image).resizable().scaledToFit().padding(16)
-                                    } else {
-                                        FilePreview(url: url).id(url)
-                                    }
-                                } else {
-                                    AvenUnavailableView(
-                                        "File Unavailable", avenSymbol: "doc",
-                                        description: Text("The file was moved, removed or replaced."))
-                                }
-                            case .text: EmptyView()
-                            }
-                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }.frame(width: layout.preview.width, height: layout.preview.height)
-                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .shadow(color: .black.opacity(0.25), radius: 22, x: 0, y: 10)
-                        .accessibilityElement(children: .contain).accessibilityLabel("Media Preview")
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity
-                                    .combined(with: .scale(scale: QuickViewLayout.originScale))
-                                    .combined(with: .offset(x: point.x - layout.center.x, y: point.y - layout.center.y))
-                        )
-                        .onAppear { closeFocused = true }
-                        .onExitCommand { library.closePreview() }
-                        .task(id: "\(item.id)-\(item.expiresAt?.timeIntervalSince1970 ?? 0)") {
-                            while !Task.isCancelled {
-                                if item.expiresAt.map({ $0 <= Date() }) == true {
-                                    library.closePreview(animated: false); return
-                                }
-                                if case .file = item.content, item.fileURL == nil {
-                                    library.closePreview(animated: false); return
-                                }
-                                try? await Task.sleep(for: .seconds(1))
-                            }
-                        }
+        ZStack {
+            if let item = displayed, item.isAvailable(in: store) {
+                QuickViewPresentation(
+                    phase: phase, screenPoint: library.previewOpeningScreenPoint,
+                    interactive: phase == .presented && library.preview?.id == item.id,
+                    closeHint: store.shortcutHelp("Close Quick View", .dismissFeature), focusClose: true,
+                    begin: {
+                        guard library.preview?.id == item.id else { return }
+                        withAnimation(reduceMotion ? nil : QuickViewLayout.animation) { phase = .presented }
+                    },
+                    close: { library.closePreview() }
+                ) {
+                    Text(verbatim: item.title).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.secondary).padding(.horizontal, 8).help(item.title)
+                } content: {
+                    preview(item)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(.rect(cornerRadius: BrowserShape.cornerRadius))
+                        .opacity(phase == .presented ? 1 : 0)
+                } actions: {
+                    fileActions(item)
                 }
+                .onExitCommand { library.closePreview() }
+                .task(id: item.expiresAt) { await monitor(item) }
+                .id(presentationID)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .background(
-                QuickViewOrigin(screenPoint: library.previewOpeningScreenPoint) { point in
-                    if origin != point { origin = point }
-                    if let item = library.preview, library.previewOpeningScreenPoint == nil || point != nil {
-                        resolvedItemID = item.id
-                    }
-                }
-            )
-            .animation(
-                reduceMotion || (!presented && !library.previewDismissalAnimated) ? nil : QuickViewLayout.animation,
-                value: visible
-            )
         }
-        .allowsHitTesting(presented).accessibilityHidden(!presented)
+        .allowsHitTesting(library.preview != nil).accessibilityHidden(library.preview == nil)
         .onChange(of: clipboard.entries) {
             if let id = library.previewClipboardID {
                 if let entry = clipboard.visible(in: store).first(where: { $0.id == id }) {
@@ -117,11 +55,98 @@ struct MediaPreview: View {
                 }
             }
         }
-        .onChange(of: presented) {
-            if !presented {
-                resolvedItemID = nil
-                if store.browsingContentVisible { store.selectedPage?.focus() }
+        .onChange(of: library.preview, initial: true) { previous, current in
+            if let current {
+                guard current.isAvailable(in: store) else {
+                    library.closePreview(animated: false)
+                    return
+                }
+                if previous?.id != current.id {
+                    phase = .origin
+                    presentationID = UUID()
+                }
+                displayed = current
+            } else if let previous {
+                if previous.download == nil, store.browsingContentVisible, !store.commandBarPresented {
+                    store.selectedPage?.focus()
+                }
+                // A privacy reset replaces this entire host, including any outgoing frame.
+                withAnimation(reduceMotion || !library.previewDismissalAnimated ? nil : QuickViewLayout.animation) {
+                    phase = .origin
+                } completion: {
+                    if library.preview == nil { displayed = nil }
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func fileActions(_ item: MediaItem) -> some View {
+        if let row = item.download {
+            if !row.isPDF {
+                Button {
+                    guard library.preview?.id == item.id else { return }
+                    guard store.currentPreviewURL(row) != nil else {
+                        library.closePreview(animated: false)
+                        return
+                    }
+                    store.downloadAction("reveal", item: row)
+                } label: {
+                    Image(avenSymbol: "magnifyingglass").frame(width: 28, height: 28)
+                }
+                .help("Show in Finder").accessibilityLabel("Show in Finder")
+            }
+        } else if item.fileURL != nil {
+            Button {
+                guard library.preview?.id == item.id else { return }
+                guard item.isAvailable(in: store), let current = item.fileURL else {
+                    library.closePreview(animated: false)
+                    return
+                }
+                NSWorkspace.shared.open(current)
+            } label: {
+                Image(avenSymbol: "arrow.up.right.square").frame(width: 28, height: 28)
+            }
+            .help("Open in Default App").accessibilityLabel("Open in Default App")
+        }
+    }
+
+    @ViewBuilder private func preview(_ item: MediaItem) -> some View {
+        switch item.content {
+        case .image(let bytes):
+            if let image = NSImage(data: bytes) {
+                Image(nsImage: image).resizable().scaledToFit().padding(16)
+            }
+        case .file:
+            if let row = item.download {
+                DownloadPreview(store: store, downloads: store.downloads, item: row, previewID: item.id)
+            } else if let url = item.fileURL {
+                if item.kind == .image, let image = NSImage(contentsOf: url) {
+                    Image(nsImage: image).resizable().scaledToFit().padding(16)
+                } else {
+                    FilePreview(url: url).id(url)
+                }
+            } else {
+                AvenUnavailableView(
+                    "File Unavailable", avenSymbol: "doc",
+                    description: Text("The file was moved, removed or replaced."))
+            }
+        case .text: EmptyView()
+        }
+    }
+
+    private func monitor(_ item: MediaItem) async {
+        while !Task.isCancelled, library.preview?.id == item.id {
+            if case .file = item.content, item.fileURL == nil {
+                library.closePreview(animated: false)
+                return
+            }
+            if !item.isAvailable(in: store)
+                || item.download.map({ store.currentPreviewURL($0) == nil }) == true
+            {
+                library.closePreview(animated: false)
+                return
+            }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 }

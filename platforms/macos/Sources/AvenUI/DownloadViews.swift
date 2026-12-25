@@ -178,12 +178,15 @@ struct DownloadFilterMenu: View {
                 }
             }
         } label: {
-            Label("Filter", avenSymbol: "line.3.horizontal.decrease.circle").font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 12).frame(height: 42).background(
-                    .primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            ViewThatFits(in: .horizontal) {
+                Label("Filter", avenSymbol: "line.3.horizontal.decrease.circle").padding(.horizontal, 12)
+                Image(avenSymbol: "line.3.horizontal.decrease.circle").frame(width: 36)
+            }
+            .font(.system(size: 13, weight: .medium)).frame(height: 42)
+            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(AvenButtonStyle(layout: .row, radius: 12))
-        .fixedSize()
+        .accessibilityLabel("Filter Downloads").help("Filter Downloads")
     }
 }
 
@@ -192,6 +195,9 @@ struct DownloadList: View {
     @ObservedObject var downloads: DownloadStore
     let media: Bool
     let query: String
+    @ObservedObject var library: MediaLibrary
+    @FocusState private var focusedRow: String?
+
     var body: some View {
         VStack(spacing: 8) {
             if let failure = downloads.failure {
@@ -249,8 +255,21 @@ struct DownloadList: View {
                             }
                             DownloadRow(
                                 store: store, item: item, selected: downloads.selection?.id == item.id,
-                                select: { downloads.select(item) }
-                            ).onAppear { loadAfter(item) }
+                                select: {
+                                    downloads.select(item)
+                                    focusedRow = item.id
+                                }
+                            )
+                            .focusable()
+                            .focused($focusedRow, equals: item.id)
+                            .onKeyPress(.space, phases: .down) { press in
+                                guard press.modifiers.isEmpty, focusedRow == item.id, library.preview == nil else {
+                                    return .ignored
+                                }
+                                store.previewDownload(item)
+                                return .handled
+                            }
+                            .onAppear { loadAfter(item) }
                         }
                     }.padding(.horizontal, 12).padding(.bottom, 20)
                 }
@@ -258,6 +277,13 @@ struct DownloadList: View {
             }.scrollIndicators(.hidden)
         }.onAppear { configure() }.onChange(of: media) { configure() }
             .onChange(of: query, initial: true) { downloads.filter.query = query }
+            .onChange(of: library.preview?.download?.id) { previous, current in
+                if let previous, current == nil, store.librarySection == .downloads,
+                    !store.commandBarPresented, downloads.selection?.id == previous
+                {
+                    focusedRow = previous
+                }
+            }
     }
     private func configure() { downloads.filter.configure(mediaOnly: media) }
     private func loadAfter(_ item: DownloadRecord) {
@@ -271,6 +297,7 @@ struct DownloadRow: View {
     var compact = false
     var selected = false
     var select: (() -> Void)?
+    @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
     private var detail: String {
         item.presentation.detail(
@@ -286,7 +313,16 @@ struct DownloadRow: View {
             } else {
                 row.onTapGesture { activate() }
             }
-        }.contextMenu { DownloadActions(store: store, item: item) }
+        }.overlay {
+            if item.presentation.canOpen {
+                DownloadDragTarget(store: store, row: item, compact: compact, scheme: scheme) { count in
+                    activate()
+                    if !compact, count == 2 { openFile() }
+                }
+                .padding(.trailing, 9 + 28)
+                .accessibilityHidden(true)
+            }
+        }.contextMenu { DownloadActions(store: store, item: item, allowsPreview: !compact) }
             .accessibilityElement(children: .contain).accessibilityLabel(item.name + ", " + detail)
             .accessibilityValue(item.started.formatted(date: .abbreviated, time: .shortened))
             .accessibilityAddTraits(select != nil || item.presentation.canOpen ? .isButton : [])
@@ -371,15 +407,19 @@ struct DownloadRow: View {
 private struct DownloadActions: View {
     @ObservedObject var store: AvenStore
     let item: DownloadRecord
+    var allowsPreview = true
     var body: some View {
-        ForEach(item.presentation.contextActions(isScreenshot: item.isScreenshot), id: \.self) { action in
+        let actions = item.presentation.contextActions(isScreenshot: item.isScreenshot, supportsPreview: allowsPreview)
+        ForEach(actions, id: \.self) { action in
             if action == .remove { Divider() }
             Button(
                 action == .open
                     ? "Open \(item.fileTypeDescription)" : action == .remove ? "Hide from Aven" : action.title
             ) {
                 guard store.isProfileAccessible(item.profile) else { return }
-                if action == .copyLink {
+                if action == .preview {
+                    store.previewDownload(item)
+                } else if action == .copyLink {
                     store.copyLink(item.source)
                 } else {
                     store.downloadAction(action.rawValue, item: item)
@@ -387,6 +427,7 @@ private struct DownloadActions: View {
             }
             .disabled(
                 ((action == .open || action == .reveal) && item.previewURL == nil)
+                    || (action == .preview && store.verifiedDownloadURL(item, recentOnly: false) == nil)
                     || (action == .remove && !item.canHide))
             if action == .open {
                 Button("Copy \(item.fileTypeDescription)") { store.downloadAction("copy", item: item) }

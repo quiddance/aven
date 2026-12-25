@@ -73,7 +73,9 @@ Page-loading feedback belongs to the page or preview that is loading. Keep a com
 
 Meeting Picture in Picture keeps the service's compact interactive interface and the original page's session. Follow links from the floating window in a new active tab in the meeting's Space, even when the meeting itself is an Essential. Use supported website/Chromium PiP routes and expose browser entry according to live capability. Leave unsupported meetings in their tab; do not move the whole page into a substitute meeting panel or duplicate the service's call controls. Keep media/video PiP behavior independent of this meeting path. Treat PiP as an independent auxiliary surface that follows desktop workspaces, outside ordinary window tiling and placement, while retaining accessible controls.
 
-Quick View stays with its source tab or Glance. Switching away hides the preview while preserving its live page; returning restores it immediately without replaying the opening animation or reloading. Keep a persistent indicator on the source tab beside its close action, and include the preview in the source’s unload consent.
+Use one Quick View modal for links, downloads, media and clipboard previews. Keep identity, Close, placement, motion and dismissal consistent. Show actions only when the content supports them. Only a live web preview can move into a tab or split.
+
+A web Quick View stays with its source tab or Glance. Switching away hides the preview while preserving its live page; returning restores it immediately without replaying the opening animation or reloading. Keep a persistent indicator on the source tab beside its close action, and include the preview in the source’s unload consent.
 
 Treat overlays as temporary context. A hidden sidebar can appear over the page without forcing it to relayout. A library can temporarily take over the content area while preserving the browsing session. A command bar should hold its input and list in place as results change. When a panel closes, return to the same useful place in the browsing hierarchy.
 

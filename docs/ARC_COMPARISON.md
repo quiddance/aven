@@ -72,7 +72,7 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | Passwords and autofill | Passwords & Autofill | Manage saved logins, addresses and payment methods for each profile. |
 | Translate Page | Reader Mode → Translate | On macOS 15 or later, translation applies to the article text extracted by Reader. |
 | Library | Library | Browse downloads, media and archived tabs. |
-| Downloads | Downloads | Preview recent downloads from the sidebar or search and filter them in the Library. |
+| Downloads | Downloads | Preview recent downloads from the sidebar or search and filter them in the Library. Downloads stays beside the page. Select a file and press Space for Quick View, or choose Preview from its menu. Drag a completed file from either list to a page or another app. |
 | Media | [Media](MEDIA_PANEL.md) | Browse local media and recent clipboard items. |
 | Picture-in-Picture | Picture in Picture | Float a supported video while browsing another tab. |
 | [Google Meet Picture-in-Picture][arc24] | [Float Meeting](MEETING_PIP.md) | The meeting site supplies the floating window and its controls. Availability depends on the site. |

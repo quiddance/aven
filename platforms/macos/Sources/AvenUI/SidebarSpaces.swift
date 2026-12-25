@@ -207,19 +207,19 @@ struct DrawerTransition: ViewModifier {
         let fraction =
             swipe?.drawerFraction(amount: progress.amount, reduceMotion: reduceMotion)
             ?? (section == nil ? 0 : 1)
+        // A swipe from the first Space previews Downloads before the selection commits.
+        let sharesPage = (section ?? .downloads).sharesPage
         switch layer {
         case .panel:
             content.frame(width: sidebarWidth + (drawerWidth - sidebarWidth) * fraction)
         case .reservation:
-            // A covered page keeps its browser viewport. Only Media shares
-            // the visible content area with the live page.
-            content.frame(width: section == .media ? drawerWidth * fraction : 0)
+            content.frame(width: sharesPage ? drawerWidth * fraction : 0)
         case .sidebar:
             content.opacity(1 - fraction)
         case .drawer:
             content.opacity(fraction)
         case .page:
-            content.opacity(section == .media ? 1 : 1 - fraction)
+            content.opacity(sharesPage ? 1 : 1 - fraction)
         }
     }
 }

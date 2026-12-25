@@ -58,6 +58,7 @@ public final class DownloadStore: ObservableObject {
     private var search: Task<Void, Never>?
     private var reconcile: Task<Void, Never>?
     private var queries = DownloadQueries()
+    private var dragGate = DownloadDragGate()
     private var directoryRequest = UUID()
     private var watchedDirectories = Set<String>()
     private var activation: NSObjectProtocol?
@@ -130,6 +131,22 @@ public final class DownloadStore: ObservableObject {
         else { reload(reset: false) }
         Task { await refreshAuxiliary() }
     }
+    fileprivate func verifiedURL(_ row: DownloadRecord, recentOnly: Bool) -> URL? {
+        let list = recentOnly ? recent : items
+        let accessible =
+            !excludedProfiles.contains(row.profile)
+            && (!protectedProfiles.contains(row.profile) || protectedDirectories[row.profile] != nil)
+        let path = dragGate.file(
+            for: row, in: recentOnly ? .recent : .downloads, current: list.first { $0.id == row.id },
+            hasAccess: accessible, pendingUpdate: updates[row.id] != nil || live[row.id] != nil,
+            acceptsPath: { $0.hasPrefix("/") && !$0.utf8.contains(0) },
+            readableIdentity: { path in
+                guard FileManager.default.isReadableFile(atPath: path) else { return nil }
+                return DownloadIndex.identity(URL(fileURLWithPath: path))
+            })
+        return path.map { URL(fileURLWithPath: $0) }
+    }
+
     public func receive(_ record: DownloadRecord) {
         guard !protectedProfiles.contains(record.profile) || protectedDirectories[record.profile] != nil else { return }
         if selection?.id == record.id, record.blocked { selection = record }
@@ -142,7 +159,9 @@ public final class DownloadStore: ObservableObject {
             guard let self else { return }
             let records = Array(self.updates.values); self.updates.removeAll(); self.flush = nil
             do {
+                for record in records { self.dragGate.begin(record.id) }
                 try await self.index?.upsert(records)
+                for record in records { self.dragGate.finish(record.id, succeeded: true) }
                 // Publish a watch only after its record is durable. A concurrent
                 // removal can otherwise replace the watch with an older index.
                 let refresh = records.contains {
@@ -152,19 +171,27 @@ public final class DownloadStore: ObservableObject {
                 }
                 await self.refreshAuxiliary(refreshDirectories: refresh)
                 self.reload(reset: false)
-            } catch { self.failure = error.localizedDescription }
+            } catch {
+                for record in records { self.dragGate.finish(record.id, succeeded: false) }
+                self.failure = error.localizedDescription
+            }
         }
     }
     public func remove(_ id: String) {
         if selection?.id == id { selection = nil }
         updates.removeValue(forKey: id); live.removeValue(forKey: id)
         active = live.values.filter { !excludedProfiles.contains($0.profile) }.sorted { $0.started < $1.started }
+        dragGate.begin(id)
         Task {
             do {
                 try await index?.remove(id)
+                dragGate.finish(id, succeeded: true)
                 await refreshAuxiliary(refreshDirectories: true)
                 reload(reset: false)
-            } catch { failure = error.localizedDescription }
+            } catch {
+                dragGate.finish(id, succeeded: false)
+                failure = error.localizedDescription
+            }
         }
     }
     public func saveScreenshot(_ png: Data, profile: UUID, host: String?, directory requestedDirectory: URL)
@@ -208,8 +235,10 @@ public final class DownloadStore: ObservableObject {
         search?.cancel()
         search = Task {
             do {
+                let revision = dragGate.revision
                 let rows = try await index?.search(selected, limit: limit, excluding: excluded) ?? []
                 guard !Task.isCancelled, queries.isCurrent(token) else { return }
+                guard dragGate.published(.downloads, at: revision) else { return }
                 items = rows; hasMore = rows.count == limit
             } catch { if queries.isCurrent(token) { failure = error.localizedDescription } }
         }
@@ -253,8 +282,10 @@ public final class DownloadStore: ObservableObject {
                 watcher.watch(directories)
             }
             let token = queries.revision
+            let revision = dragGate.revision
             let recent = try await index?.recent(excluding: excludedProfiles) ?? []
             guard queries.isCurrent(token) else { return }
+            guard dragGate.published(.recent, at: revision) else { return }
             self.recent = recent
             var filter = DownloadFilter()
             filter.mediaOnly = true
@@ -266,5 +297,30 @@ public final class DownloadStore: ObservableObject {
                 if !Task.isCancelled, selection?.id == id { selection = updated }
             }
         } catch { failure = error.localizedDescription }
+    }
+}
+
+extension AvenStore {
+    package func previewDownload(_ row: DownloadRecord) {
+        guard librarySection == .downloads, mediaLibrary.preview == nil,
+            let url = verifiedDownloadURL(row, recentOnly: false),
+            let item = MediaItem(download: row, verifiedURL: url)
+        else { return }
+        downloads.select(row)
+        mediaLibrary.openPreview(item)
+    }
+
+    package func currentPreviewURL(_ row: DownloadRecord) -> URL? {
+        guard librarySection == .downloads, mediaLibrary.preview?.download == row, downloads.selection == row else {
+            return nil
+        }
+        return verifiedDownloadURL(row, recentOnly: false)
+    }
+
+    package func verifiedDownloadURL(_ row: DownloadRecord, recentOnly: Bool) -> URL? {
+        guard !isShutDown, workspace.profiles.contains(where: { $0.id == row.profile }),
+            isProfileAccessible(row.profile)
+        else { return nil }
+        return downloads.verifiedURL(row, recentOnly: recentOnly)
     }
 }
