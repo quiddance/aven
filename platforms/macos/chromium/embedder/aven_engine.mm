@@ -6,6 +6,7 @@
 #include "aven_embedder/picture_in_picture.h"
 #include "aven_embedder/reader_article.h"
 #include "aven_embedder/page_screenshot.h"
+#include "aven_embedder/full_page_capture.inc"
 #include "aven_embedder/sidebar_playback.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
@@ -371,17 +372,21 @@ class AvenDownloads;
 @interface AVPageNativeHost : NSView
 @property(nonatomic, weak) AVPageImpl* page;
 @property(nonatomic, weak) NSWindow* webAuthnSheet;
+@property(nonatomic, readonly) NSUInteger geometryGeneration;
 @property(nonatomic, copy) void (^invalidatePlatformPasskey)(void);
 @end
 
 @implementation AVPageNativeHost
 @synthesize page = _page;
 @synthesize webAuthnSheet = _webAuthnSheet;
+@synthesize geometryGeneration = _geometryGeneration;
 @synthesize invalidatePlatformPasskey = _invalidatePlatformPasskey;
 - (BOOL)isFlipped {
   return YES;
 }
 - (void)setFrameSize:(NSSize)size {
+  if (!NSEqualSizes(self.frame.size, size))
+    ++_geometryGeneration;
   [super setFrameSize:size];
   [self.page layoutContent];
 }
@@ -395,6 +400,7 @@ class AvenDownloads;
 }
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
+  ++_geometryGeneration;
   [self.page layoutContent];
   if (!self.window)
     [self.page presentationHostDetached];
@@ -1738,6 +1744,37 @@ class PageDelegate : public content::WebContentsObserver,
                        completion:(void (^)(NSImage*))completion {
   [self copyRegion:region preview:NO completion:completion];
 }
+- (void)captureFullPageWithProgress:(NSProgress*)progress
+                         completion:(void (^)(NSData*, NSString*))completion {
+  if (!_contents || _closing || _accessLocked || _linkPreview ||
+      NSIsEmptyRect(self.screenshotViewport)) {
+    completion(nil, @"Full page capture unavailable");
+    return;
+  }
+  __weak AVPageImpl* weakPage = self;
+  const NSUInteger generation = _nativeHost.geometryGeneration;
+  aven::screenshot::FullPage::Capture(
+      *_contents, base::BindRepeating(^bool {
+        AVPageImpl* page = weakPage;
+        return page && !page->_closing && !page->_accessLocked &&
+               page->_nativeHost.geometryGeneration == generation &&
+               !page->_linkPreview && !progress.cancelled &&
+               !NSIsEmptyRect(page.screenshotViewport);
+      }),
+      base::BindOnce(^(std::string png, std::string error) {
+        AVPageImpl* page = weakPage;
+        if (page && page->_contents && !page->_closing &&
+            !aven::screenshot::FullPage::InFlight(*page->_contents))
+          [page layoutContent];
+        if (progress.cancelled)
+          return;
+        if (!error.empty()) {
+          completion(nil, base::SysUTF8ToNSString(error));
+          return;
+        }
+        completion([NSData dataWithBytes:png.data() length:png.size()], nil);
+      }));
+}
 - (void)captureTabPreview:(void (^)(NSImage*))completion {
   [self copyRegion:NSMakeRect(0, 0, 1, 1) preview:YES completion:completion];
 }
@@ -1745,6 +1782,7 @@ class PageDelegate : public content::WebContentsObserver,
            preview:(BOOL)preview
         completion:(void (^)(NSImage*))completion {
   if (NSIsEmptyRect(self.screenshotViewport) ||
+      aven::screenshot::FullPage::InFlight(*_contents) ||
       !std::isfinite(NSMinX(region)) || !std::isfinite(NSMinY(region)) ||
       !std::isfinite(NSMaxX(region)) || !std::isfinite(NSMaxY(region)) ||
       NSIsEmptyRect(region) ||
@@ -1935,7 +1973,8 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (void)layoutContent {
   [self updatePresentationRetention];
-  if (!_contents || _layingOut || _fullscreenHost)
+  if (!_contents || _layingOut || _fullscreenHost ||
+      aven::screenshot::FullPage::InFlight(*_contents))
     return;
   base::AutoReset<BOOL> layout(&_layingOut, YES);
   DevToolsContentsResizingStrategy strategy;
