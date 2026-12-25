@@ -242,6 +242,16 @@ class MacRunTests(unittest.TestCase):
         stop.assert_not_called()
         self.assertEqual(RUN.STATE.read_bytes(), before)
 
+    def test_playback_adapter_changes_invalidate_the_mac_ui(self):
+        (self.root / "Package.swift").write_text("package")
+        adapter = self.root / "platforms/ios/Sources/AvenWebKit/WebKitDriver.swift"
+        adapter.parent.mkdir(parents=True)
+        with patch.object(RUN.engine, "canvas_inputs", return_value={}):
+            adapter.write_text("before")
+            before = RUN.product_sources()
+            adapter.write_text("after")
+            self.assertNotEqual(before, RUN.product_sources())
+
     def test_staging_builds_then_reuses_only_source_matching_diagnostic_outputs(self):
         binary = self.local / "swift-bin"
         binary.mkdir()

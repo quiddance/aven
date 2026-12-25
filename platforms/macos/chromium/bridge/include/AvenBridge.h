@@ -159,6 +159,13 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly) NSString* profileDocument;
+- (void)fillProfileFields:(NSDictionary<NSString*, NSString*>*)fields
+                      url:(NSURL*)url
+                 document:(NSString*)document
+          automaticSignIn:(BOOL)automaticSignIn
+               completion:(void (^)(BOOL filled))completion
+    NS_SWIFT_NAME(fillProfileFields(_:url:document:automaticSignIn:completion:));
 - (void)captureTabPreview:(void (^)(NSImage* _Nullable image))completion;
 @property(nonatomic, readonly) BOOL capturingCamera;
 @property(nonatomic, readonly) BOOL capturingMicrophone;
@@ -205,6 +212,32 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (BOOL)canSaveProfileEntry:(NSURL*)url
+                       page:(id<AVPage>)page
+                    profile:(NSString*)profile
+    NS_SWIFT_NAME(canSaveProfileEntry(_:page:profile:));
+- (void)saveProfileFields:(NSDictionary<NSString*, NSString*>*)fields
+                      url:(NSURL*)url
+                     page:(id<AVPage>)page
+                  profile:(NSString*)profile
+    NS_SWIFT_NAME(saveProfileFields(_:url:page:profile:));
+// Called only for a previously selected, authenticated item in the same Aven profile.
+- (void)acceptProfileItem:(NSDictionary<NSString*,NSString*>*)fields
+                     key:(NSString*)key
+                 profile:(NSString*)profile
+                    page:(id<AVPage>)page
+              completion:(void (^)(BOOL))completion
+    NS_SWIFT_NAME(acceptProfileItem(_:key:profile:page:completion:));
+- (void)profileItemRemoved:(NSString*)key
+                  revision:(NSString*)revision
+                   profile:(NSString*)profile
+    NS_SWIFT_NAME(profileItemRemoved(_:revision:profile:));
+- (BOOL)recordProfileVisit:(NSURL*)url
+                     title:(NSString*)title
+                   visited:(double)visited
+                      page:(id<AVPage>)page
+                   profile:(NSString*)profile
+    NS_SWIFT_NAME(recordProfileVisit(_:title:visited:page:profile:));
 - (void)openNetworkFlowForSpace:(NSString*)space
                      generation:(uint64_t)generation
                       operation:(NSString*)operation
@@ -225,6 +258,42 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly) id<AVPDFController> pdfController;
 @property(nonatomic, readonly) NSView* nativeView;
 - (void)close;
+@end
+
+@class WKWebsiteDataStore;
+
+// Endpoints expose only opaque versions and compatibility metadata. The
+// browser process enforces scope and revision for each transfer or deletion.
+typedef void (^AVReplicaSnapshot)(NSUInteger revision,
+                                  NSDictionary<NSString*, NSString*>* versions,
+                                  NSDictionary<NSString*, NSString*>* policies,
+                                  NSArray<NSString*>* excluded);
+NS_SWIFT_UI_ACTOR
+@protocol AVProfileCookieReplica <NSObject>
+- (void)scan:(AVReplicaSnapshot)reply;
+- (void)applyKey:(NSString*)key
+          revision:(NSUInteger)revision
+            source:(nullable id<AVProfileCookieReplica>)source
+    sourceRevision:(NSUInteger)sourceRevision
+             reply:(void (^)(BOOL))reply
+    NS_SWIFT_NAME(apply(key:revision:source:sourceRevision:reply:));
+- (void)discardSnapshot;
+- (void)invalidate;
+@end
+
+// Short-lived, origin-bound choice. No password getter or arbitrary destination.
+NS_SWIFT_UI_ACTOR
+@protocol AVProfileLogin <NSObject>
+@property(nonatomic, readonly, copy) NSString* username;
+@property(nonatomic, readonly) BOOL allowsAutomaticSignIn;
+- (void)fillAutomatically:(BOOL)automatic
+                    valid:(BOOL (^)(void))valid
+               completion:(void (^)(BOOL))completion
+    NS_SWIFT_NAME(fill(automatic:valid:completion:));
+@optional
+@property(nonatomic, readonly, copy) NSString* sourceKey;
+@property(nonatomic, readonly, copy) NSString* sourceRevision;
+@property(nonatomic, readonly) BOOL payment;
 @end
 
 NS_SWIFT_UI_ACTOR
@@ -281,6 +350,49 @@ NS_SWIFT_UI_ACTOR
                                 NSString* _Nullable error))completion
     NS_SWIFT_NAME(importCookies(_:profile:completion:));
 @optional
+@property(nonatomic, readonly) BOOL supportsAvenProfileData;
+// A new, individually authorized entry from Settings, never an import or a
+// vault scan.
+- (void)createLinkedItem:(NSString*)profile
+                    site:(nullable NSString*)site
+                  fields:(NSDictionary<NSString*, NSString*>*)fields
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(NSString* _Nullable key,
+                                   NSString* _Nullable revision))reply
+    NS_SWIFT_NAME(createLinkedItem(_:site:fields:valid:reply:));
+- (void)removeLinkedItem:(NSString*)key
+                revision:(NSString*)revision
+                 profile:(NSString*)profile
+                    site:(nullable NSString*)site
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(BOOL, BOOL conflict))reply
+    NS_SWIFT_NAME(removeLinkedItem(_:revision:profile:site:valid:reply:));
+- (void)updateLinkedItem:(NSString*)key
+                revision:(NSString*)revision
+                 profile:(NSString*)profile
+                    site:(nullable NSString*)site
+                  fields:(NSDictionary<NSString*, NSString*>*)fields
+                   valid:(BOOL (^)(void))valid
+                   reply:(void (^)(NSString* _Nullable revision))reply
+    NS_SWIFT_NAME(updateLinkedItem(_:revision:profile:site:fields:valid:reply:));
+- (void)profileItems:(NSString*)profile
+           passwords:(BOOL)passwords
+               cards:(BOOL)cards
+                page:(id<AVPage>)page
+            document:(NSString*)document
+               reply:(void (^)(NSArray<id<AVProfileLogin>>* _Nullable,
+                               BOOL partial))reply
+    NS_SWIFT_NAME(profileItems(_:passwords:cards:page:document:reply:));
+- (void)
+    connectProfileReplicas:(NSString*)profileID
+                      host:(NSString*)host
+                     store:(WKWebsiteDataStore*)store
+                   changed:(void (^)(NSString* engine,
+                                     NSString* _Nullable deletedKey))changed
+                     reply:(void (^)(NSDictionary<NSString*,
+                                                  id<AVProfileCookieReplica>>*))
+                               reply
+    NS_SWIFT_NAME(connectReplicas(profile:host:store:changed:reply:));
 - (void)importExtension:(NSString*)identifier
                   local:(nullable NSURL*)local
                    sync:(nullable NSURL*)sync

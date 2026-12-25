@@ -84,6 +84,7 @@ def product_sources():
     paths = [ROOT / "Package.swift"]
     for name in (
         "core/Sources/AvenCore",
+        "platforms/ios/Sources/AvenWebKit",
         "platforms/macos/Sources",
         "platforms/macos/chromium",
         "assets/icons",

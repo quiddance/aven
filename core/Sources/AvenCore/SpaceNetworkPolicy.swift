@@ -78,6 +78,36 @@ package struct SpaceNetworkPolicy: Equatable, Sendable {
         return settings.disconnectedTraffic == .allowDirect ? .direct : .blocked(.disconnected)
     }
 
+    package enum DirectRouteRestriction: Equatable, Sendable {
+        case configuration
+        case changing(UUID)
+        case tunnel(UUID)
+        case blocked(NetworkBlockReason, UUID?)
+    }
+
+    // A direct-only engine shares a website data store across a profile. Both the page
+    // and its background traffic must be able to use the ordinary network route.
+    package static func directRouteRestriction(
+        space: UUID?, policies: [SpaceNetworkPolicy], connections: [UUID: VPNConnectionVersion],
+        changing: Set<UUID>
+    ) -> DirectRouteRestriction? {
+        guard !policies.isEmpty, space == nil || policies.contains(where: { $0.spaceID == space }) else {
+            return .blocked(.inaccessibleProfile, nil)
+        }
+        if let pending = policies.first(where: { changing.contains($0.spaceID) }) {
+            return .changing(pending.spaceID)
+        }
+        switch backgroundRoute(policies: policies, connections: connections, accessible: true) {
+        case .direct:
+            return nil
+        case .tunnel(let carrier):
+            return .tunnel(carrier.spaceID)
+        case .blocked(let reason):
+            let source = policies.first { $0.route(connections: connections) == .blocked(reason) }
+            return .blocked(reason, source?.spaceID)
+        }
+    }
+
     // Shared background execution stays profile-owned. A regular Space without
     // VPN imposes no VPN requirement on that shared execution.
     package static func backgroundRoute(

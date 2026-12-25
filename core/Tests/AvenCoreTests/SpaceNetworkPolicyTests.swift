@@ -18,6 +18,32 @@ final class SpaceNetworkPolicyTests: XCTestCase {
             transport: connected ? VPNTransportIdentity(spaceID: space, connection: connection, generation: 17) : nil)
     }
 
+    func testDirectPlaybackChecksProfileRouteAndIdentifiesTheBlockingSpace() {
+        let direct = SpaceNetworkPolicy(spaceID: first, settings: SpaceVPNSettings())
+        let fallback = policy(second, connected: false, fallback: .allowDirect)
+        func restriction(_ policies: [SpaceNetworkPolicy], changing: Set<UUID> = [])
+            -> SpaceNetworkPolicy.DirectRouteRestriction?
+        {
+            SpaceNetworkPolicy.directRouteRestriction(
+                space: first, policies: policies, connections: [vpn.id: vpn], changing: changing)
+        }
+        XCTAssertNil(restriction([direct]))
+        XCTAssertNil(restriction([direct, fallback]))
+        XCTAssertEqual(restriction([fallback]), .blocked(.inaccessibleProfile, nil))
+        XCTAssertEqual(restriction([direct, fallback], changing: [second]), .changing(second))
+        XCTAssertEqual(restriction([direct, policy(second)]), .tunnel(second))
+        XCTAssertEqual(restriction([direct, policy(second, connected: false)]), .blocked(.disconnected, second))
+        let missing = SpaceNetworkPolicy(spaceID: second, settings: SpaceVPNSettings(enabled: true))
+        XCTAssertEqual(restriction([direct, missing]), .blocked(.missingConnection, second))
+        let other = VPNConnectionVersion(id: UUID(), revision: UUID())
+        XCTAssertEqual(
+            SpaceNetworkPolicy.directRouteRestriction(
+                space: nil,
+                policies: [fallback, policy(first, connection: other, connected: false, fallback: .allowDirect)],
+                connections: [vpn.id: vpn, other.id: other], changing: []),
+            .blocked(.conflictingVPNs, nil))
+    }
+
     func testSharedBackgroundUsesTheRequiredVPNWithoutSplittingProfileData() throws {
         let enabled = policy(first)
         let direct = SpaceNetworkPolicy(spaceID: second, settings: SpaceVPNSettings())

@@ -265,6 +265,7 @@ def inputs(lock):
     for directory in (
         "core/Sources",
         "core/Tests",
+        "platforms/ios/Sources/AvenWebKit",
         "platforms/macos/Sources",
         "platforms/macos/Tests",
         MAC_CHROMIUM / "bridge",

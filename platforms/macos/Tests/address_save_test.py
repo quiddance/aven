@@ -103,10 +103,30 @@ security_state::Level GetSecurityLevel(content::WebContents* c) {
  return c->secure ? security_state::SECURE : security_state::INSECURE;
 }
 }
+@protocol AVEngineEvents <NSObject>
+- (BOOL)canSaveProfileEntry:(NSURL*)url page:(id)page profile:(NSString*)profile;
+- (void)saveProfileFields:(NSDictionary*)fields url:(NSURL*)url page:(id)page profile:(NSString*)profile;
+@end
+@interface Engine : NSObject <AVEngineEvents>
+@property BOOL supported;
+@property int saved;
+@property id<AVEngineEvents> eventSink;
+@end
+@implementation Engine
+- (BOOL)canSaveProfileEntry:(NSURL*)url page:(id)page profile:(NSString*)profile {
+ return _supported && [url.host isEqual:@"fixture.test"] && page && [profile isEqual:@"profile"];
+}
+- (void)saveProfileFields:(NSDictionary*)fields url:(NSURL*)url page:(id)page profile:(NSString*)profile {
+ assert([fields[@"email"] isEqual:@"test@example.test"] && [fields[@"country"] isEqual:@"US"]);
+ ++_saved;
+}
+@end
 @interface AVPageImpl : NSObject {
  @public
  BOOL _closing, _accessLocked, _visible, _linkPreview;
  Host* _nativeHost;
+ Engine* _engine;
+ NSString* _profileID;
  std::unique_ptr<content::WebContents> _contents;
 }
 @end
@@ -125,11 +145,13 @@ NSString* SysUTF16ToNSString(const std::u16string& s) {
 NSString* SysUTF8ToNSString(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()]; }
 }
 namespace autofill {
-enum FieldType { EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER };
+enum FieldType { EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER, NAME_FULL, ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2,
+ ADDRESS_HOME_CITY, ADDRESS_HOME_STATE, ADDRESS_HOME_ZIP, ADDRESS_HOME_COUNTRY };
 struct AutofillProfile {
  enum class RecordType { kLocalOrSyncable, kAccount };
  RecordType type = RecordType::kLocalOrSyncable;
  std::u16string address = u"Test Person\nStreet 1\nUnit 2\nCity 12345\nCountry";
+ std::u16string GetRawInfo(FieldType) const { return u"US"; }
  RecordType record_type() const { return type; }
  std::u16string GetInfo(FieldType field, const std::string&) const {
   return field == EMAIL_ADDRESS ? u"test@example.test" : u"+1 555 0100";
@@ -242,7 +264,20 @@ int main() { @autoreleasepool {
  for(int mode: {1,2}) { Fixture f; presentation=mode; f.Present(); f.Check(mode==1?Decision::kIgnored:Decision::kDeclined); }
  { Fixture f; f.Present(); content::observer->OnVisibilityChanged(content::Visibility::VISIBLE);
   content::observer->DidFinishNavigation(nullptr); reply(@""); f.Check(Decision::kAccepted); }
- puts("Address save: 34 actual-source admission, full-detail, save/update, cancellation and lifetime cases passed");
+ for (int scenario = 0; scenario != 4; ++scenario) {
+  Fixture f;
+  Engine* sink = [Engine new];
+  f.page->_engine = [Engine new];
+  f.page->_engine.eventSink = sink;
+  f.page->_profileID = @"profile";
+  sink.supported = scenario != 0;
+  f.Present(scenario == 2);
+  reply(scenario == 1 ? nil : @"");
+  f.Check(scenario == 1 ? Decision::kDeclined : scenario == 3 ? Decision::kIgnored : Decision::kAccepted);
+  reply(@"");
+  assert(sink.saved == (scenario == 3 ? 1 : 0));
+ }
+ puts("Address save: 38 actual-source admission, full-detail, save/update, cancellation and lifetime cases passed");
 } }
 """
     with tempfile.TemporaryDirectory(prefix="aven-address-save-") as directory:

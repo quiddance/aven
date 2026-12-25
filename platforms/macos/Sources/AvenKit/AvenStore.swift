@@ -85,6 +85,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 pages[id].map(ObjectIdentifier.init) == dismissal.page
             }
             if shared == nil {
+                for (id, page) in oldValue where page !== pages[id] {
+                    (page as? StreamingPage)?.retire()
+                }
                 for id in session.tabsAwaitingUnload where oldValue[id] !== pages[id] {
                     session.invalidatePage(forTab: id)
                 }
@@ -219,6 +222,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public var isTabWindow: Bool { windowTabIDs != nil }
     public var hasSpaceSidebar: Bool { !isPrivate && !isTabWindow }
     public var tabWindowDidEmpty: (() -> Void)?
+    let retiringChromiumPages = NSHashTable<AnyObject>.weakObjects()
+    var playbackSuggestions = PlaybackSuggestions()
+    var authorizedProfileItem: ProfileFillChoice?
+    lazy var ownedProfiles = LocalProfiles(workspace: workspaceURL)
     private let stateURL: URL
     package let diagnostics: BrowserDiagnostics?
     public var workspaceURL: URL { stateURL }
@@ -229,6 +236,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     weak var regularWindows: RegularWindows?
     private let shared: AvenStore?
     var engineOwner: AvenStore { shared ?? self }
+    @Published package var historyProfile: AvenProfile?
+    var profileStorageAvailable: Bool { engineOwner.canPersist }
     private var canPersist = true
     var canProtectWorkspace: Bool {
         canPersist && shared == nil && !isPrivate && privateStorage != nil
@@ -350,6 +359,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         // Downloads are actionable across profiles immediately. Delay only
         // the optional settings snapshots of profiles outside the selection.
         observeAccessibleProfiles(deferInactiveSettings: true)
+        resumeCookieSessions()
         if !deferredProfileSettings.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self, !self.isShutDown else { return }
@@ -797,7 +807,12 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         case .openProfileURL(let url, let profile): openProfileURL(url, profileID: profile)
         case .navigate(let address):
             commandBarEditsCurrentTab = false
-            navigate(address)
+            if command == .history, usesProfileData(selectedProfileID) {
+                commandBarPresented = false
+                historyProfile = workspace.profiles.first { $0.id == selectedProfileID }
+            } else {
+                navigate(address)
+            }
         case .reader: toggleReader()
         case .pasteAsTab:
             if let text = pasteboard.string(forType: .string) {
@@ -987,6 +1002,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             }
             if let page { confirmTabUnload(id, page: page, completion: replace) } else { replace() }
         case .load(let binding):
+            if fromProfile == nil, let page, let profile = profile(forTab: id),
+                beginAutomaticPlayback(id, from: page, profile: profile, url: url)
+            {
+                return
+            }
             workspace.prepareNavigation(
                 tab: id, url: url, binding: binding, updatesURL: updateURL || page == nil, visitedAt: Date())
             persist()
@@ -994,7 +1014,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
     }
 
-    private func replaceTabPage(_ id: UUID, url: URL, profile: UUID?, webLink: Bool = false) {
+    private func replaceTabPage(
+        _ id: UUID, url: URL, profile: UUID?, webLink: Bool = false, chromium: Bool = false
+    ) {
         guard location(of: id) != nil else { return }
         if selectedTab?.id == id { dismissFind(focusPage: false) }
         finishRecentTabs(commit: false)
@@ -1010,7 +1032,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             engine?.closePage(id.uuidString)
         }
         persist()
-        ensurePage(tab)
+        ensurePage(tab, chromium: chromium)
     }
 
     public func selectTab(_ id: UUID) {
@@ -1428,7 +1450,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         return true
     }
 
-    private func confirmTabUnload(_ tabID: UUID, page: AVPage, completion: @escaping () -> Void) {
+    func confirmTabUnload(_ tabID: UUID, page: AVPage, completion: @escaping () -> Void) {
         let owner = engineOwner
         guard !isShutDown, !owner.isShutDown, let request = session.beginUnload(forTab: tabID) else { return }
         confirmClose(currentPages: { store in store.pages[tabID].map { [$0] } ?? [] }) {
@@ -1515,6 +1537,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         guard let space = presentationWorkspace.spaces.first(where: { $0.id == id }) else { return [] }
         return space.tabs.filter { tab in
             let page = pages[tab.id]
+            guard !(page is StreamingPage) else { return false }
             return tab.canClear(
                 audible: page?.audible == true, meeting: page?.meeting == true,
                 pictureInPicture: page?.pictureInPicture == true)
@@ -1641,6 +1664,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             engineOwner.pageLoads[id] = nil
             return
         }
+        if !isPrivate, page.mediaKind == .video, page.mediaPlaying {
+            noteWorkingPlayback(id, page: page)
+        }
         updateMediaDismissal(id, page: page)
         guard location(of: id) != nil else {
             publishPageChange(id, page: page)
@@ -1684,6 +1710,12 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
         if !local || navigated || wasLoading != loading || !loading {
             publishPageChange(id, page: page, refreshWindow: !local)
+        }
+        if !loading, (navigated || wasLoading), page.failure == nil,
+            let scheme = page.committedURL?.scheme?.lowercased(), scheme == "https" || scheme == "http",
+            let profile = profile(forTab: id)
+        {
+            maintainProfile(profile)
         }
         if !loading { liveFolders.discoverAvailable() }
     }
@@ -1972,6 +2004,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             return
         }
         closeRequests.removeAll()
+        if !isPrivate { localProfiles.stopSessions { _, _ in true } }
         spaceVPN.shutdown()
         privateSpaces.lockAll()
         protectedSleep?.stop()
@@ -2020,16 +2053,26 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
     }
 
-    private func pageShouldBeVisible(_ id: UUID) -> Bool {
+    func pageShouldBeVisible(_ id: UUID) -> Bool {
         if let regularWindows { return regularWindows.displayStore(for: id) != nil }
         return displaysPage(id)
     }
 
-    private func ensurePage(_ tab: AvenTab) {
-        if let shared { shared.ensurePage(tab); return }
-        guard pages[tab.id] == nil, let engine, engine.bridgeVersion == AVBridgeVersion,
+    func ensurePage(_ tab: AvenTab, chromium: Bool = false) {
+        if let shared { shared.ensurePage(tab, chromium: chromium); return }
+        guard pages[tab.id] == nil, !spaceVPN.defersPlayback(tab.id),
+            let engine, engine.bridgeVersion == AVBridgeVersion,
             let wanted = workspace.createdPage(for: tab.id, isPrivate: isPrivate), isProfileAccessible(wanted.profile),
-            let request = pageCreation.begin(tab: tab.id, profile: wanted.profile)
+            !pageCreation.contains(tab.id)
+        else { return }
+        // Web-originated links must retain Chromium’s initiator and cookie semantics.
+        if !chromium, !wanted.isWebLink, !wanted.changesBinding,
+            automaticPlayback(tab.id, profile: wanted.profile, url: wanted.tab.url),
+            installPlayback(tab.id, profile: wanted.profile, url: wanted.tab.url)
+        {
+            return
+        }
+        guard let request = pageCreation.begin(tab: tab.id, profile: wanted.profile)
         else { return }
         observeProfileIfNeeded(request.profile)
         createNetworkPage(request.tab.uuidString, profile: request.profile, space: workspace.spaces.first(where: { $0.tabs.contains(where: { $0.id == request.tab }) })?.id) { [weak self] page, failure in
@@ -2049,6 +2092,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 }
                 if let failure { self.error = failure; return }
                 guard let page else { self.error = "Chromium did not create the page."; return }
+                // ClosePage is asynchronous. An immediate switch back can return the
+                // retiring object. Give this replacement a fresh native identity so
+                // the delayed CloseContents cannot invalidate its successor.
+                if self.retiringChromiumPages.contains(page) {
+                    self.replaceTabPage(
+                        request.tab, url: current.tab.url, profile: current.replacementBinding,
+                        webLink: current.isWebLink, chromium: true)
+                    return
+                }
                 guard current.profile == request.profile else {
                     engine.closePage(request.tab.uuidString)
                     self.replaceTabPage(
@@ -2078,19 +2130,21 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             return
         }
         engineOwner.deferredProfileSettings.remove(id)
-        engine.profileSettings(id.uuidString, changes: changes) { [weak self] snapshot, failure in
-            MainActor.assumeIsolated {
-                guard let self, self.isProfileAccessible(id), self.workspace.profiles.contains(where: { $0.id == id }) else {
-                    completion?(false)
-                    return
-                }
-                if let failure { self.error = failure; completion?(false); return }
-                guard let snapshot else { completion?(false); return }
-                self.engineProfileSettings[id] = snapshot
-                let preferences = CanonicalProfilePreferences(snapshot)
-                self.updateProfilePreferences(id, preferences.apply(to:))
-                completion?(true)
+        requestSettings(id, engine: engine, changes: changes, background: false) { [weak self] snapshot, failure in
+            guard let self, self.isProfileAccessible(id), self.workspace.profiles.contains(where: { $0.id == id })
+            else {
+                completion?(false)
+                return
             }
+            if let failure { self.error = failure; completion?(false); return }
+            guard let snapshot else { completion?(false); return }
+            self.engineProfileSettings[id] = snapshot
+            let preferences = CanonicalProfilePreferences(snapshot)
+            self.updateProfilePreferences(id, preferences.apply(to:))
+            if self.profileVaultAvailable(id), !self.localProfiles.restrictions(id, snapshot: snapshot).isEmpty {
+                self.maintainProfile(id)
+            }
+            completion?(true)
         }
     }
 

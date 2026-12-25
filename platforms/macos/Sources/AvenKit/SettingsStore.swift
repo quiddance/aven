@@ -186,7 +186,8 @@ extension AvenStore {
             hasProtectedMedia: { id in
                 if let profile = workspace.profile(forTab: id), !isProfileAccessible(profile) { return true }
                 let page = pages[id]
-                return page?.audible == true || page?.meeting == true || page?.pictureInPicture == true
+                return page is StreamingPage || page?.audible == true || page?.meeting == true
+                    || page?.pictureInPicture == true
                     || page?.capturingCamera == true || page?.capturingMicrophone == true
             })
         var changed = false

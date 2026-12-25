@@ -79,6 +79,8 @@ struct AvenView: View {
     @State private var sidebarDropID = UUID()
     @State private var sidebarRevealedForDrag = false
     @State private var popoverPresented = false
+    @State private var playbackPrompt: PlaybackOption?
+    @State private var revealingPlayback = false
     @State private var sidebarPresentations = Set<ObjectIdentifier>()
     @State private var privateSpacePresentation: UUID?
 
@@ -320,6 +322,7 @@ struct AvenView: View {
                 .animation(sidebarAnimation, value: panelPinned)
                 .allowsHitTesting(store.toast != nil)
         }
+        .background { playbackSuggestions }
         .avenPopoverHost(
             enabled: editingSpace == nil && !store.commandBarPresented && store.recentTabIDs.isEmpty
         ) { presented in
@@ -345,6 +348,9 @@ struct AvenView: View {
             Button("OK") { store.error = nil }
         } message: {
             Text(store.error ?? "")
+        }
+        .sheet(item: $store.historyProfile) { profile in
+            ProfileHistorySheet(store: store, profiles: store.localProfiles, profile: profile)
         }
         .sheet(item: $tabEdit) { TabEditor(edit: $0.edit, store: store, spaceID: $0.spaceID) }
         .onChange(of: store.privateSpaces.revision) {
@@ -401,7 +407,10 @@ struct AvenView: View {
             resetSidebarHover(); tabDrag.cancel()
         }
         .onChange(of: store.sidebarShown) {
-            if !store.sidebarShown { downloadHover = DownloadHover() }
+            if !store.sidebarShown {
+                playbackPrompt = nil
+                downloadHover = DownloadHover()
+            }
         }
         .onChange(of: store.librarySection) {
             if store.librarySection != nil { downloadHover = DownloadHover() }
@@ -627,6 +636,40 @@ struct AvenView: View {
         if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
     }
 
+    @ViewBuilder private var playbackSuggestions: some View {
+        if !store.isPrivate {
+            PlaybackSuggestionObserver(
+                store: store, profiles: store.localProfiles, vpn: store.spaceVPN, prompt: $playbackPrompt,
+                available: store.librarySection == nil && !store.commandBarPresented && !quickViewPresented
+                    && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
+                    && !store.selectingScreenshotRegion && store.readerArticle == nil && editingSpace == nil
+                    && creation == nil && tabEdit == nil && mediaLibrary.preview == nil && permissionRequest == nil
+                    && !downloadHover.isPresented && resizeStart == nil && sidebarPresentations.isEmpty
+                    && spaceSwipe.swipe == nil && store.error == nil && store.historyProfile == nil,
+                popoverPresented: popoverPresented, present: presentPlayback
+            )
+            .onChange(of: playbackPrompt) { _, request in
+                if request == nil { scheduleSidebarReveal() }
+            }
+        }
+    }
+
+    private func presentPlayback(_ option: PlaybackOption) {
+        guard !popoverPresented, promptWindow()?.isKeyWindow == true, store.canSwitch(option) else { return }
+        cancelSidebarHover()
+        store.acknowledgePlayback(option)
+        var request = option
+        request.automaticPrompt = true
+        playbackPrompt = request
+        guard !panelPinned, !sidebarRevealed else { return }
+        revealingPlayback = true
+        withAnimation(SidebarSlideSurface.animation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+            store.setSidebarRevealed(true)
+        } completion: {
+            revealingPlayback = false
+        }
+    }
+
     private func cancelSidebarHover() {
         sidebarHoverTask?.cancel()
         sidebarSlide.cancelPreparation()
@@ -638,7 +681,7 @@ struct AvenView: View {
             spaceSwipe.swipe == nil
         else { return }
         let inside = sidebarHovered
-        guard inside || (!popoverPresented && sidebarPresentations.isEmpty) else { return }
+        guard inside || (!popoverPresented && playbackPrompt == nil && sidebarPresentations.isEmpty) else { return }
         sidebarHoverTask = Task { @MainActor in
             let deadline = ContinuousClock.now + .milliseconds(inside ? 100 : 220)
             if inside && !sidebarRevealed && !store.isSpaceLocked(store.space.id) {
@@ -667,6 +710,7 @@ struct AvenView: View {
     }
 
     private func resetSidebarHover() {
+        playbackPrompt = nil
         cancelSidebarHover()
         sidebarHovered = false
         sidebarSlide = .idle
@@ -722,7 +766,10 @@ struct AvenView: View {
                 }.frame(height: 44).padding(.top, 4).padding(.horizontal, 6)
 
                 if !store.isSpaceLocked(store.space.id) {
-                    AddressBar(store: store, permissionRequest: permissionRequest).padding(.horizontal, 6)
+                    AddressBar(
+                        store: store, permissionRequest: permissionRequest,
+                        playback: revealingPlayback ? .constant(nil) : $playbackPrompt
+                    ).padding(.horizontal, 6)
                 }
             }
 
