@@ -27,6 +27,7 @@ struct NativeSpacesState {
   uint64_t pin_reset = 0;
   uintptr_t pin_prompt = 0;
   bool busy = false;
+  bool reset_unlock = false;
   std::optional<WindowsVaultAvailability> storage;
   std::optional<SpaceAuthentication> authentication;
   std::optional<SpaceChange> change;
@@ -572,14 +573,25 @@ void PublishNativeSpaces() {
     text.symbol = base::UTF16ToWide(source.symbol);
     text.profile_name = base::UTF16ToWide(source.profile_name);
     text.tint = base::UTF16ToWide(source.tint);
-    const bool locked =
-        (source.flags & 16) != 0 || !PrivateSpaceStatus(source.id).empty();
+    const bool sealing = !PrivateSpaceStatus(source.id).empty();
+    const bool locked = (source.flags & 16) != 0 || sealing;
     text.labels.reserve(source.rows.size());
     text.images.reserve(source.rows.size());
     text.panes.reserve(data.splits.size());
     text.pane_titles.reserve(data.splits.size());
     uint64_t column_capabilities = 0;
     column_capabilities |= kSpacesStorageRequired;
+    if (native_spaces_.reset_unlock)
+      column_capabilities |= kSpacesResetUnlock;
+    if (sealing)
+      column_capabilities |= kSpacesStorageSealing;
+    if (locked && (source.flags & 128)) {
+      const auto seal = PrivateSealFor(source.id, source.profile);
+      if (seal == PrivateSeal::kRetrying)
+        column_capabilities |= kSpacesStorageRetrying;
+      else if (seal == PrivateSeal::kSealed)
+        column_capabilities |= kSpacesStorageSealed;
+    }
     if (SupportsBundledSDKPrivateSpaces()) {
       if (SupportsSDKPrivateSpaces() && native_spaces_.storage &&
           native_spaces_.storage->state ==
@@ -587,8 +599,6 @@ void PublishNativeSpaces() {
         column_capabilities |= kSpacesStorageReady;
       if (source.flags & 128)
         column_capabilities |= kSpacesStorageEncrypted;
-      if (!PrivateSpaceStatus(source.id).empty())
-        column_capabilities |= kSpacesStorageSealing;
       if (native_spaces_.storage &&
           native_spaces_.storage->state ==
               WindowsVaultAvailability::State::kInstallRequired)
@@ -629,6 +639,9 @@ void PublishNativeSpaces() {
           !native_spaces_.selection_pending && !HasPendingSpaceProfileChange())
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kResetSpacePins);
+      if (source.flags & 8)
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kLockSpace);
       if (source.flags & 32)
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
@@ -642,7 +655,6 @@ void PublishNativeSpaces() {
         column_capabilities |= SpacesManagerCapability(action);
       if (SupportsSDKPrivateSpaces()) {
         for (auto action : {SpacesManagerAction::kProtectSpace,
-                            SpacesManagerAction::kLockSpace,
                             SpacesManagerAction::kRemoveProtection})
           column_capabilities |= SpacesManagerCapability(action);
       }
@@ -857,6 +869,7 @@ void PublishNativeSpaces() {
       native_spaces_.request,
       native_spaces_.busy || native_spaces_.selection_pending,
       native_spaces_.succeeded, native_spaces_.error.c_str()};
+  native_spaces_.reset_unlock = false;
   spaces_manager_api_->update(host_, PinnedLibraryContext(), columns.data(),
                               columns.size(), profiles.data(), profiles.size(),
                               protection, result, native_spaces_.error.c_str());
@@ -1816,11 +1829,9 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     return shown;
   }
   if (request.action == SpacesManagerAction::kLockSpace) {
-    if (SupportsEncryptedSpaces())
-      SealPrivateSpace(space);
-    else
-      LockProtectedSpaces(space);
-    Update();
+    if (!(column->flags & 8) || (column->flags & 16))
+      return false;
+    SealPrivateSpace(space);
     return true;
   }
   if (request.action == SpacesManagerAction::kUnlockSpace && !request.request) {
@@ -2348,11 +2359,9 @@ void LockNativeSpacesForSystem() {
   } else if (native_spaces_.request) {
     CancelNativeSpacesRequest(native_spaces_.request);
   }
-  if (SupportsEncryptedSpaces())
-    SealPrivateSpace({});
-  else
-    LockProtectedSpaces();
-  Update();
+  native_spaces_.reset_unlock = true;
+  // Revoke even when storage availability can no longer be probed.
+  SealPrivateSpace({});
 }
 void RetireNativeSpaces() {
   CancelSpacePinPrompt();

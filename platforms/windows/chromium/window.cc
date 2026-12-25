@@ -16148,6 +16148,27 @@ class WindowsWindow final : public Desktop,
                 static_cast<LONG>(right), static_cast<LONG>(bottom)};
   }
 
+  void CancelPrivateCloseChecks(
+      const std::set<std::string>& profiles) override {
+    const auto affected = [&](const auto& target) {
+      return profiles.contains(target.profile);
+    };
+    if (pinned_split_request_ &&
+        std::ranges::any_of(pinned_split_request_->close_group, affected))
+      pinned_split_request_.reset();
+    if (pinned_split_close_ &&
+        std::ranges::any_of(pinned_split_close_->source.close_group,
+                            affected)) {
+      // A retired document cannot deliver the callback that normally releases
+      // the group. A posted continuation may still hold the request.
+      const auto request = std::exchange(pinned_split_close_, nullptr);
+      request->cancelled = true;
+      request->reservation.RunAndReset();
+      request->input.clear();
+    }
+    Desktop::CancelPrivateCloseChecks(profiles);
+  }
+
   void PrivateSpaceAccessChanged() override {
     const auto resize_window = weak_factory_.GetWeakPtr();
     if (website_fullscreen_.active() &&
@@ -16156,6 +16177,9 @@ class WindowsWindow final : public Desktop,
     if (!resize_window)
       return;
     CancelPinnedSplitResize();
+    if (!resize_window)
+      return;
+    RetireTabWindowDrags();
     if (!resize_window)
       return;
     // Revoke previews, including their bounded closing card, before profile

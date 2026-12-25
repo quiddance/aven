@@ -41,7 +41,14 @@ struct Root {
   bool interactive = true;
   void IsHitTestVisible(bool value) { interactive = value; }
 };
+enum class Visibility { Visible, Collapsed };
 struct View {
+  struct {
+    bool visible = false;
+    auto Visibility() const {
+      return visible ? ::Visibility::Visible : ::Visibility::Collapsed;
+    }
+  } locked;
   Component space_editor_, library_, command_bar_;
   std::shared_ptr<int> sidebar_motion_lifetime_ = std::make_shared<int>(0);
   struct Resize { void Hide() {} } split_resize_;
@@ -79,6 +86,11 @@ int main() {
     assert(view.native_visible);
     view.LayoutPage();
     assert(view.native_visible && !view.root_.interactive);
+    view.locked.visible = true;
+    view.LayoutPage();
+    assert(!view.native_visible && !view.root_.interactive);
+    view.locked.visible = false;
+    view.LayoutPage();
     assert(!view.SetApplicationQuit({1, 8}, false));
     for (auto* part : parts)
       assert(part->key == ticket);

@@ -38,6 +38,7 @@
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
 #include "../WinUI/SpacePicker.h"
+#include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
@@ -207,6 +208,11 @@ struct SidebarSpacesTest {
           return "empty";
         if (value == L"Sealing… Waiting for private storage to close.")
           return "sealing";
+        if (value ==
+            L"Private storage could not close. Aven will retry automatically.")
+          return "retrying";
+        if (value == L"Private storage is sealed.")
+          return "sealed";
         if (value == L"Wrong password. Try again.")
           return "wrong_proof";
         if (value == L"Restart Windows before using Private Spaces.")
@@ -2614,15 +2620,17 @@ struct SidebarSpacesTest {
           "Resize did not retain its authorized gap after suppression");
     controls.serial_ = 40;
     controls.gesture_ =
-        SplitResizeControls::Gesture{handle, 40, 90, 7, true, true};
-    Check(controls.Captured(40, nullptr, true) && !controls.Invalidate(39),
-          "Resize released provenance or stale cancellation changed");
+        SplitResizeControls::Gesture{handle, 40, 90, 7};
+    controls.gesture_->released = controls.gesture_->committing = true;
+    Check(!controls.Captured(40, nullptr, true) && !controls.Invalidate(39),
+          "A synthetic release without pointer provenance was authorized");
     auto grouped = display;
     grouped.kind = SplitResizeKind::kTop;
     Check(
         controls.Update(mounted.XamlRoot(), 2, std::span(&grouped, 1)) &&
-            controls.Captured(40, nullptr, true) && controls.Active(),
-        "Reentrant commit publication retired its genuine released authority");
+            controls.Active() && controls.gesture_->serial == 40 &&
+            controls.gesture_->released && controls.gesture_->committing,
+        "Reentrant commit publication retired the pending gesture");
     Check(controls.Invalidate(40) && observed.cancels == 1 &&
               !controls.Active() && controls.handles_.empty(),
           "Resize cancellation failed exact cleanup");
@@ -7295,7 +7303,7 @@ struct SidebarSpacesTest {
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
-        &state, hwnd, callbacks, ComboBox(), lifetime, [&] { return state.allowed; },
+        &state, hwnd, callbacks, lifetime, [&] { return state.allowed; },
         [&](bool value) { nested = value; });
     Grid host;
     StackPanel controls;
@@ -7910,7 +7918,7 @@ struct SidebarSpacesTest {
     ApplicationIconSettings icons(&state, hwnd, callbacks, life,
                                   [&state] { return state.allowed; });
     owner.value.Content(icons.root());
-    Check(PumpUntil([&] { return icons.root().IsLoaded(); }),
+    PumpUntil([&] { return icons.root().IsLoaded(); },
           "Application Icon controls did not load");
     Check(icons.Refresh() && icons.selected_ == "ivory",
           "Application Icon did not read the persisted selection");
@@ -7987,7 +7995,7 @@ struct SidebarSpacesTest {
     Check(source->Open(hwnd, 17, &display, false) && source->Publish() &&
               source->Show(false),
           "Auxiliary Quick View source did not open");
-    Check(PumpUntil([&] { return !!source->QuickViewRoot(); }),
+    PumpUntil([&] { return !!source->QuickViewRoot(); },
           "Auxiliary Quick View source has no XAML root");
     const auto source_key = source->OpeningKey();
     RECT bounds{};
@@ -8027,8 +8035,8 @@ struct SidebarSpacesTest {
     Check(preview->Update({L"owned.test", L"", true}) &&
               preview->Prompt(1, false),
           "Auxiliary Quick View could not host its normal close prompt");
-    Check(preview->Prompt(0, false) &&
-              PumpUntil([&] { return state.prompts == 1; }),
+    Check(preview->Prompt(0, false), "Quick View refused prompt dismissal");
+    PumpUntil([&] { return state.prompts == 1; },
           "Auxiliary Quick View prompt cancellation did not complete");
     Check(!state.allowed && preview->Matches(&state, key) &&
               source->Matches(&state, source_key),
@@ -8037,9 +8045,8 @@ struct SidebarSpacesTest {
     Check(!preview->Matches(&state, key) &&
               source->Matches(&state, source_key) && state.retired == 0,
           "Auxiliary Quick View close retired its independent source");
-    Check(source->Retire() && PumpUntil([&] {
-            return state.retired == 1 && state.released == 1;
-          }),
+    Check(source->Retire(), "Quick View refused source retirement");
+    PumpUntil([&] { return state.retired == 1 && state.released == 1; },
           "Auxiliary Quick View source did not retire its exact lease");
     Check(!preview->SourceCurrent() && state.retained == 1 &&
               state.closed == 0 && state.promoted == 0,
@@ -12358,6 +12365,20 @@ struct SidebarSpacesTest {
             "A terminal refusal sent a second cancellation");
     }
     result = {};
+    manager.drag_.emplace();
+    manager.drag_->space = column.id;
+    manager.drag_->row = "owned-tab";
+    manager.drag_->started = true;
+    manager.drop_ = drop;
+    TextBlock ghost;
+    ghost.Text(L"Owned private drag");
+    manager.drag_layer_.Children().Append(ghost);
+    column.protected_space = column.locked = true;
+    publish();
+    Check(!manager.drag_ && !manager.drop_ && !ghost.Parent(),
+          "Lock retained a private drag image or drop target");
+    column.protected_space = column.locked = false;
+    publish();
     // Retain the closed popup tree while testing fresh form ownership.
     ContentDialog retired_dialog{nullptr};
     FrameworkElement retired_body{nullptr};
@@ -12708,21 +12729,32 @@ struct SidebarSpacesTest {
     column.protected_space = column.locked = true;
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
-    Check(!manager.lock_unlock_.IsEnabled(), "Empty password enabled Unlock");
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Cold locked Space exposed or required password input");
     bool unmounted_dispatch_drained = false;
     host.DispatcherQueue().TryEnqueue(
         [&] { unmounted_dispatch_drained = true; });
     PumpUntil([&] { return unmounted_dispatch_drained; },
               "Unmounted locked focus did not drain");
     owner.value.Content(host);
-    PumpUntil([&] { return manager.lock_secret_.IsLoaded(); },
-              "Locked password field did not mount");
+    PumpUntil([&] { return manager.lock_unlock_.IsLoaded(); },
+              "Locked Space button did not mount");
+    const auto before_password = provider.submissions;
+    Check(Input::FocusManager::GetFocusedElement(host.XamlRoot()) !=
+                  manager.lock_secret_ &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Cold locked password field received automatic focus");
+    manager.UnlockSelected();
+    Check(provider.submissions == before_password &&
+              !manager.lock_unlock_.IsEnabled(),
+          "Starting password entry submitted authentication");
     PumpUntil(
         [&] {
           return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
                  manager.lock_secret_;
         },
-        "Cold locked password field did not receive automatic focus");
+        "Explicit Unlock did not focus the password field");
     Check(Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
                   manager.lock_secret_ &&
               manager.CanRestoreLockedSpaceFocus(),
@@ -12735,7 +12767,7 @@ struct SidebarSpacesTest {
     Check(competing_focus.Focus(FocusState::Programmatic) &&
               !manager.CanRestoreLockedSpaceFocus(),
           "Locked Space would steal focus from another XAML control");
-    manager.lock_auto_started_ = false;
+    manager.lock_focus_set_ = false;
     publish();
     bool focus_dispatch_drained = false;
     host.DispatcherQueue().TryEnqueue([&] { focus_dispatch_drained = true; });
@@ -12772,8 +12804,9 @@ struct SidebarSpacesTest {
     Check(!manager.HandleLockEscape(),
           "Idle lock surface consumed ordinary Escape");
     manager.lock_secret_.Password(L"");
-    Check(!manager.lock_unlock_.IsEnabled(),
-          "Cleared password retained Unlock authority");
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Escape did not return to the explicit Unlock button");
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
     manager.ProtectionForm(column.id, false);
@@ -12790,9 +12823,23 @@ struct SidebarSpacesTest {
     bool drained = false;
     host.DispatcherQueue().TryEnqueue([&] { drained = true; });
     PumpUntil([&] { return drained; }, "Password entry queue did not drain");
+    Check(manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Switching locked Spaces opened password entry");
+    manager.UnlockSelected();
     Check(provider.submissions == attempts &&
               manager.lock_secret_.Visibility() == Visibility::Visible,
           "Password Space entry started authentication without a secret");
+    manager.lock_secret_.Password(L"owned-passcode");
+    column.capabilities |= kSpacesResetUnlock;
+    publish();
+    Check(manager.lock_secret_.Password().empty() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed &&
+              provider.submissions == attempts,
+          "Session lock retained pending password input");
+    column.capabilities &= ~kSpacesResetUnlock;
+    manager.UnlockSelected();
+    Check(manager.lock_secret_.Visibility() == Visibility::Visible,
+          "A consumed system lock blocked the next explicit Unlock");
     access.supports_device_auth = true;
     publish();
     drained = false;
@@ -13065,10 +13112,28 @@ struct SidebarSpacesTest {
         "Sealing storage claimed completion or admitted another unlock");
     status_peer(manager.lock_error_);
     received(sealing_message);
+    column.capabilities |= kSpacesStorageRetrying;
+    publish();
+    constexpr auto retry_message =
+        L"Private storage could not close. Aven will retry automatically.";
+    received(retry_message);
+    Check(!manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Password().empty(),
+          "Retry released custody or retained input");
+    column.capabilities &= ~kSpacesStorageRetrying;
     column.capabilities &= ~kSpacesStorageSealing;
     publish();
     Check(manager.lock_error_.Text().empty(),
-          "Finished sealing retained its generated explanation");
+          "A missing seal result was reported as success");
+    column.capabilities |= kSpacesStorageSealing;
+    publish();
+    column.capabilities &= ~kSpacesStorageSealing;
+    column.capabilities |= kSpacesStorageSealed;
+    publish();
+    constexpr auto sealed_message = L"Private storage is sealed.";
+    received(sealed_message);
+    column.capabilities &= ~kSpacesStorageSealed;
+    publish();
     quiet(manager.lock_error_);
     constexpr auto retained_reason = L"Private recovery is still required.";
     SpacesManager::SetStatus(manager.lock_error_, retained_reason);
@@ -13076,6 +13141,7 @@ struct SidebarSpacesTest {
     publish();
     Check(manager.lock_error_.Text() == retained_reason,
           "Sealing cleanup cleared a different current recovery reason");
+    manager.UnlockSelected();
     manager.lock_secret_.Password(L"owned-passcode");
     manager.UnlockSelected();
     constexpr auto wrong_proof = L"Wrong password. Try again.";
@@ -13083,6 +13149,9 @@ struct SidebarSpacesTest {
     publish();
     status_peer(manager.lock_error_);
     received(wrong_proof);
+    Check(manager.lock_secret_.IsEnabled() && manager.lock_cancel_.IsEnabled() &&
+              manager.lock_cancel_.Visibility() == Visibility::Visible,
+          "Refused password lost the option to cancel entry");
     column.protected_space = column.locked = false;
     column.method = SpacesManagerProtectionMethod::kNone;
     column.capabilities = actions | kSpacesStorageRequired;
@@ -13173,6 +13242,7 @@ struct SidebarSpacesTest {
               live.NotificationSource(recovery) == form_source,
           "Protection notification used the wrong status source");
     const std::set<std::pair<std::wstring, std::string>> expected{
+        {retry_message, lock_source},   {sealed_message, lock_source},
         {sealing_message, lock_source}, {retained_reason, lock_source},
         {wrong_proof, lock_source},     {guidance, guidance_source},
         {installation, form_source},    {recovery, form_source}};

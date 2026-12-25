@@ -64,7 +64,8 @@ struct Window {
   std::shared_ptr<RegularWindow> regular_window_;
   bool closing_ = false;
   bool IsRegularChild() const { return !!regular_window_; }
-  bool RegularWindowHasForeground() const { return !regular_window_; }
+  bool foreground = false;
+  bool RegularWindowHasForeground() const { return !regular_window_ || foreground; }
   bool RegularBrowsingContainerAvailable() const { return true; }
   struct Weak { Window* self; Window* GetWeakPtr() { return self; } } weak_{this};
   bool supported = true, available = true, busy = false, admit_busy = true;
@@ -105,6 +106,7 @@ struct Window {
 };
 struct Parts {
   bool primary_closed_ = false, restoring_regular_ = false, regular_restore_failed_ = false;
+  bool PrimaryCloseComplete() const { return primary_closed_; }
   bool primary_parked_ = false, external_ready_ = false;
   int primary_frame_ = 0, wake = 0;
   size_t restored_index_ = 0;
@@ -131,7 +133,11 @@ struct RegularWindow {};
 struct Workspace {
   std::optional<int32_t> alternative = 1;
   std::optional<int32_t> RegularPageHost(const std::string&,
-      const std::vector<const RegularWindow*>&, const std::vector<int32_t>& visible, int32_t focused) {
+      const std::vector<const RegularWindow*>& children, const std::vector<int32_t>& visible, int32_t focused) {
+    if(children.size()==2) {
+      assert((visible==std::vector<int32_t>{0,1,1}) && focused==2);
+      return alternative;
+    }
     assert(visible.size() == 2 && visible[1] == 1 && focused == 0);
     return visible[0] ? std::optional<int32_t>{0} : alternative;
   }
@@ -161,6 +167,23 @@ int main() {
   assert(host(false) == 0 && host(true) == -1);
   workspace.alternative = std::nullopt;
   assert(!host(false));
+  // A cold external launch retains the workspace without a primary surface.
+  auto second = std::make_shared<Window>();
+  second->regular_window_ = std::make_shared<RegularWindow>();
+  second->swift_workspace_ = &workspace;
+  second->foreground = true;
+  const auto child_host = [&] {
+    return hidden.window_->RegularPageHost("shared", {peer,second}, false);
+  };
+  assert(!child_host());
+  hidden.primary_closed_ = true;
+  for (int elected : {-1,0,1,2,3}) {
+    workspace.alternative = elected;
+    const auto selected = child_host();
+    if (elected == 0 || elected == 3) assert(!selected);
+    else assert(selected == (elected > 0 ? elected-1 : -1));
+  }
+  hidden.primary_closed_ = false;
   hidden.RegularClosed(1);
   assert(!hidden.primary_parked_ && hidden.window_->raised == 1 && hidden.window_->pages == 1);
   for (bool has_page : {false, true}) {

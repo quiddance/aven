@@ -128,7 +128,7 @@ class SpacesManager {
     if (!focus || !focus.TrySetFocus() || life.expired())
       return;
     if (target.Focus(FocusState::Programmatic) && !life.expired())
-      lock_auto_started_ = true;
+      lock_focus_set_ = true;
   }
   void DismissForms() {
     CancelGroupFocus();
@@ -500,10 +500,12 @@ class SpacesManager {
       return false;
     const bool pending = lock_request_ || lock_result_busy_ ||
                          (busy_ && pending_space_ == lock_space_);
-    lock_secret_.Password(L"");
-    if (pending)
+    if (pending || entering_password_) {
       CancelLockRequest();
-    return pending;
+      UpdateLockedSurface();
+      return true;
+    }
+    return false;
   }
 
   bool CanInvoke(uint64_t request) const {
@@ -849,6 +851,7 @@ class SpacesManager {
       if (life.expired() || !bound())
         return false;
     }
+    bool reset_unlock = false;
     profiles_.clear();
     for (const auto& profile : profiles)
       profiles_.push_back({profile.id, profile.name, profile.icon});
@@ -878,7 +881,9 @@ class SpacesManager {
       column.protected_space = value.protected_space;
       column.locked = value.locked;
       column.method = value.method;
-      column.capabilities = value.capabilities;
+      if (value.selected && (value.capabilities & kSpacesResetUnlock))
+        reset_unlock = true;
+      column.capabilities = value.capabilities & ~kSpacesResetUnlock;
       column.authentication = value.authentication;
       column.authentication_error =
           value.authentication.error ? value.authentication.error : L"";
@@ -971,13 +976,12 @@ class SpacesManager {
     create_.IsEnabled(!busy_ && !ordered_.empty());
     RefreshBrushes();
     RefreshStorageFields();
-    UpdateLockedSurface();
-    if (lock_request_ && result.request == lock_request_) {
+    UpdateLockedSurface(reset_unlock);
+    if (lock_request_ && result.request == lock_request_ &&
+        !lock_storage_sealing_) {
       SetStatus(lock_error_, result.message ? result.message : L"");
       lock_result_busy_ = result.busy;
       RefreshLockedValidity();
-      lock_cancel_.Visibility(result.busy ? Visibility::Visible
-                                          : Visibility::Collapsed);
       if (!result.busy)
         lock_request_ = 0;
     }
@@ -4495,7 +4499,9 @@ class SpacesManager {
     lock_title_.FontWeight(Windows::UI::Text::FontWeight{600});
     lock_title_.TextAlignment(TextAlignment::Center);
     lock_body_.Children().Append(lock_title_);
-    auto explanation = Caption(L"This private Space is locked.");
+    auto explanation = Caption(
+        L"This private Space is locked. Pages reload after unlock. Unsaved "
+        L"form entries may be lost.");
     explanation.TextAlignment(TextAlignment::Center);
     lock_body_.Children().Append(explanation);
     Name(lock_secret_, L"Password or passcode");
@@ -4504,8 +4510,10 @@ class SpacesManager {
     Name(lock_password_, L"Use Aven password instead");
     lock_password_.Content(box_value(L"Use Aven password instead"));
     const auto changed = [this, life](auto&&, auto&&) {
-      if (!life.expired())
+      if (!life.expired()) {
+        entering_password_ = false;
         UpdateLockedSurface();
+      }
     };
     lock_password_.Checked(changed);
     lock_password_.Unchecked(changed);
@@ -4544,7 +4552,7 @@ class SpacesManager {
     lock_cancel_.Visibility(Visibility::Collapsed);
     lock_cancel_.Click([this, life](auto&&, auto&&) {
       if (!life.expired())
-        CancelLockRequest();
+        HandleLockEscape();
     });
     lock_body_.Children().Append(lock_cancel_);
     locked_root_.Children().Append(lock_body_);
@@ -4557,6 +4565,7 @@ class SpacesManager {
   }
 
   void CancelLockRequest() {
+    entering_password_ = false;
     const auto request = std::exchange(lock_request_, 0);
     const auto found = entries_.find(lock_space_);
     if (request && bound() && found != entries_.end()) {
@@ -4576,7 +4585,9 @@ class SpacesManager {
 
   void UnlockSelected() {
     const auto found = entries_.find(lock_space_);
-    if (found == entries_.end() || lock_request_ || !found->second->locked)
+    if (found == entries_.end() || lock_request_ || !found->second->locked ||
+        !lock_unlock_.IsEnabled() ||
+        (found->second->capabilities & kSpacesStorageSealing))
       return;
     if (!StorageReady(lock_space_)) {
       ProtectionForm(lock_space_, true);
@@ -4589,6 +4600,14 @@ class SpacesManager {
     const auto credential = AuthenticationCredential(
         *found->second,
         lock_password_.IsChecked() && lock_password_.IsChecked().Value());
+    if (credential == 1 && !entering_password_ &&
+        found->second->authentication.password_enabled) {
+      entering_password_ = true;
+      lock_secret_.Password(L"");
+      UpdateLockedSurface();
+      FocusLockedSpace();
+      return;
+    }
     if (!CanAuthenticate(*found->second, credential, lock_secret_))
       return;
     lock_result_busy_ = true;
@@ -4625,11 +4644,15 @@ class SpacesManager {
         *found->second,
         lock_password_.IsChecked() && lock_password_.IsChecked().Value());
     const auto retry = AuthenticationRetrySeconds(*found->second, credential);
-    lock_secret_.IsEnabled(!pending && !sealing);
+    const bool start_password = !entering_password_ && options.known &&
+                                options.password_enabled && credential == 1 &&
+                                !retry;
+    lock_secret_.IsEnabled(entering_password_ && !pending && !sealing);
     lock_password_.IsEnabled(!pending && !sealing);
     lock_unlock_.IsEnabled(
         !pending && !sealing &&
-        (setup || (!options.known && !options.recovery_required) ||
+        (setup || start_password ||
+         (!options.known && !options.recovery_required) ||
          CanAuthenticate(*found->second, credential, lock_secret_)));
     lock_unlock_.Content(box_value(sealing          ? L"Sealing…"
                                    : pending        ? L"Authenticating…"
@@ -4641,11 +4664,12 @@ class SpacesManager {
     if (retry && !pending && !sealing)
       lock_unlock_.Content(
           box_value(hstring(L"Try again in " + std::to_wstring(retry) + L"s")));
-    lock_cancel_.Visibility(pending ? Visibility::Visible
-                                    : Visibility::Collapsed);
+    lock_cancel_.Visibility(pending || entering_password_
+                                ? Visibility::Visible
+                                : Visibility::Collapsed);
   }
 
-  void UpdateLockedSurface() {
+  void UpdateLockedSurface(bool reset_unlock = false) {
     const auto selected = std::ranges::find_if(entries_, [](const auto& entry) {
       return entry.second->selected && entry.second->locked;
     });
@@ -4655,7 +4679,7 @@ class SpacesManager {
       lock_space_ = id;
       lock_password_.IsChecked(
           box_value(false).as<Windows::Foundation::IReference<bool>>());
-      lock_auto_started_ = false;
+      lock_focus_set_ = false;
       lock_storage_sealing_ = false;
       SetStatus(lock_error_, L"");
       lock_hint_error_.clear();
@@ -4665,6 +4689,14 @@ class SpacesManager {
     if (id.empty())
       return;
     const auto& column = *selected->second;
+    const bool sealing = column.capabilities & kSpacesStorageSealing;
+    if (sealing || reset_unlock) {
+      // Native has already revoked the ticket. Do not submit it again from
+      // inside a publication, even if a late completion reused the request.
+      lock_request_ = 0;
+      lock_result_busy_ = entering_password_ = false;
+      lock_secret_.Password(L"");
+    }
     lock_title_.Text(column.name);
     const auto& options = column.authentication;
     if (!options.known && options.error && *options.error) {
@@ -4683,26 +4715,37 @@ class SpacesManager {
                 !options.fallback_required && supports_device_auth_
             ? Visibility::Visible
             : Visibility::Collapsed);
-    lock_secret_.Visibility(options.known && credential == 1 &&
-                                    options.password_enabled
-                                ? Visibility::Visible
-                                : Visibility::Collapsed);
+    if (!options.known || credential != 1 || !options.password_enabled)
+      entering_password_ = false;
+    lock_secret_.Visibility(entering_password_ ? Visibility::Visible
+                                               : Visibility::Collapsed);
     if (lock_secret_.Visibility() != Visibility::Visible &&
         !lock_secret_.Password().empty())
       lock_secret_.Password(L"");
     RefreshLockedValidity();
     constexpr auto sealing_message =
         L"Sealing… Waiting for private storage to close.";
-    const bool sealing = column.capabilities & kSpacesStorageSealing;
-    if (sealing && !lock_storage_sealing_)
-      SetStatus(lock_error_, sealing_message);
-    else if (!sealing && lock_error_.Text() == sealing_message)
+    constexpr auto retry_message =
+        L"Private storage could not close. Aven will retry automatically.";
+    constexpr auto sealed_message = L"Private storage is sealed.";
+    const bool retrying = column.capabilities & kSpacesStorageRetrying;
+    if (sealing)
+      SetStatus(lock_error_, retrying ? retry_message : sealing_message);
+    else if (lock_storage_sealing_ &&
+             (column.capabilities & kSpacesStorageSealed) &&
+             (lock_error_.Text() == sealing_message ||
+              lock_error_.Text() == retry_message))
+      SetStatus(lock_error_, sealed_message);
+    else if (lock_error_.Text() == sealing_message ||
+             lock_error_.Text() == retry_message ||
+             (lock_error_.Text() == sealed_message &&
+              !(column.capabilities & kSpacesStorageSealed)))
       SetStatus(lock_error_, L"");
     lock_storage_sealing_ = sealing;
-    if (!lock_auto_started_) {
+    if (!lock_focus_set_) {
       locked_root_.DispatcherQueue().TryEnqueue(
           [this, life = std::weak_ptr<int>(lifetime_), id] {
-            if (life.expired() || lock_space_ != id || lock_auto_started_ ||
+            if (life.expired() || lock_space_ != id || lock_focus_set_ ||
                 locked_root_.Visibility() != Visibility::Visible ||
                 GetForegroundWindow() != owner_)
               return;
@@ -4733,7 +4776,7 @@ class SpacesManager {
   std::string lock_space_;
   std::wstring lock_hint_error_;
   uint64_t lock_request_ = 0;
-  bool lock_auto_started_ = false, submitting_lock_ = false;
+  bool lock_focus_set_ = false, submitting_lock_ = false;
   ScrollViewer scroll_;
   StackPanel columns_;
   Grid create_column_;
@@ -4761,6 +4804,7 @@ class SpacesManager {
   std::optional<CreationTarget> creation_target_;
   bool form_composing_ = false;
   bool lock_storage_sealing_ = false;
+  bool entering_password_ = false;
   std::string form_space_;
   std::optional<RowFormTarget> row_form_;
   weak_ref<Button> sidebar_editor_anchor_;

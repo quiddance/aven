@@ -13154,28 +13154,48 @@ std::optional<int32_t> Desktop::RegularPageHost(
     const std::string& tab,
     const std::vector<base::WeakPtr<Desktop>>& owners,
     bool visible_only) const {
-  if (owners.empty() || !owners.front() || owners.front()->IsRegularChild())
+  if (owners.empty() || !owners.front())
     return std::nullopt;
   std::vector<const RegularWindow*> children;
   std::vector<int32_t> visible;
+  const bool child_only = owners.front()->IsRegularChild();
+#if BUILDFLAG(IS_WIN)
+  if (child_only) {
+    if (!parts_ || !parts_->PrimaryCloseComplete())
+      return std::nullopt;
+    // A windowless primary still occupies slot zero in the Core snapshot.
+    visible.push_back(0);
+  }
+#else
+  if (child_only)
+    return std::nullopt;
+#endif
   int32_t focused = -1;
   for (size_t i = 0; i < owners.size(); ++i) {
     const auto& owner = owners[i];
+    const bool child = child_only || i > 0;
     if (!owner || owner->swift_workspace_ != swift_workspace_ ||
-        (i && !owner->regular_window_))
+        (child && !owner->regular_window_))
       return std::nullopt;
-    if (i)
+    if (child)
       children.push_back(owner->regular_window_.get());
     visible.push_back((visible_only ? owner->RegularBrowsingContainerAvailable()
                                     : !owner->closing_)
                           ? 1
                           : 0);
     if (owner->RegularWindowHasForeground())
-      focused = static_cast<int32_t>(i);
+      focused = static_cast<int32_t>(visible.size() - 1);
   }
   const auto host =
       swift_workspace_->RegularPageHost(tab, children, visible, focused);
 #if BUILDFLAG(IS_WIN)
+  if (child_only) {
+    if (!host || *host < 0)
+      return host;
+    if (!*host || static_cast<size_t>(*host) >= visible.size())
+      return std::nullopt;
+    return *host - 1;
+  }
   // A parked primary cannot hand off a live page. Resolve a shared selection
   // against its children before creating the page, even while the primary
   // still has foreground during startup. Keep primary-only pages reserved.
@@ -14707,6 +14727,13 @@ bool Desktop::CommitSpaceChange(
 bool Desktop::EnableSpaceProtection() {
   space_protection_ready_ =
       swift_workspace_ && swift_workspace_->EnableSpaceProtection();
+#if BUILDFLAG(IS_WIN)
+  // A cold external link can present only a regular child. Its registered
+  // session observer protects the same workspace as the windowless root.
+  if (space_protection_ready_ && primary_ &&
+      primary_->swift_workspace_.get() == swift_workspace_.get())
+    primary_->space_protection_ready_ = true;
+#endif
 #if BUILDFLAG(IS_LINUX)
   if (!primary_ && SupportsEncryptedSpaces() && !private_space_events_) {
     private_space_events_ =
@@ -14974,6 +15001,164 @@ bool Desktop::SupportsEncryptedSpaces() const {
 }
 
 #if BUILDFLAG(IS_WIN)
+bool Desktop::OwnsPrivateShutdown() const {
+  // A child can outlive the primary presentation, which owns the vaults.
+  return !primary_ ||
+         std::ranges::none_of(RegularWindowOwners(), [this](const auto& owner) {
+           return owner && owner.get() != this && !owner->unloading_ &&
+                  owner->swift_workspace_.get() == swift_workspace_.get();
+         });
+}
+
+bool Desktop::PrivateShutdownBlocked() const {
+  const auto* root = primary_ ? primary_.get() : this;
+  return root->opening_encrypted_profile_ ||
+         !root->pending_private_recovery_.empty();
+}
+
+void Desktop::ReleasePrivateTabOwnership(content::WebContents* page) {
+  if (!regular_window_)
+    return;
+  if (const auto* state = TabState::Get(page)) {
+    regular_window_->tab_ids.erase(state->id);
+    regular_window_->borrowed_tab_predecessors.erase(state->id);
+  }
+  if (regular_window_->borrowed_tab.get() == page) {
+    regular_window_->borrowed_tab.reset();
+    regular_window_->borrowed_tab_predecessors.clear();
+    regular_window_->restore_borrowed_focus = false;
+  }
+}
+
+void Desktop::ResumePrivateUnload() {
+  if (unloading_ && tabs_.empty() && QuickViews().empty())
+    CloseWindow();
+}
+
+void Desktop::CancelPrivateCloseChecks(const std::set<std::string>& profiles) {
+  if (profiles.empty())
+    return;
+  const auto affected = [&](content::WebContents* page) {
+    if (!page)
+      return false;
+    if (auto* preview = QuickViewForPage(page);
+        preview && profiles.contains(preview->source_.profile_id))
+      return true;
+    const auto* profile = ProfileID(page);
+    return profile && profiles.contains(*profile);
+  };
+  std::erase_if(tab_closes_, [&](const auto& item) {
+    if (item.second != TabClosePhase::kChecking || !affected(item.first))
+      return false;
+    // Renderer requests release their lease in WebContentsDestroyed. A
+    // regular child close owns an independent Core unload reservation.
+    auto* state = TabState::Get(item.first);
+    if (regular_window_ && state && state->child_close_lease &&
+        !state->renderer_close_profile) {
+      const auto lease = std::exchange(state->child_close_lease, std::nullopt);
+      swift_workspace_->FinishChildTabClose(*regular_window_, state->id,
+                                            state->page_generation,
+                                            lease->token, false);
+    }
+    return true;
+  });
+  if (!closing_ || unloading_ ||
+      (application_close_ && application_close_->normal_tail_started))
+    return;
+  if (!affected(checking_page_) &&
+      !std::ranges::any_of(
+          close_checks_,
+          [&](const auto& page) { return affected(page.get()); }) &&
+      !(application_close_ &&
+        std::ranges::any_of(application_close_->pages,
+                            [&](const auto& item) {
+                              return !item.page || affected(item.page.get());
+                            })) &&
+      !std::ranges::any_of(QuickViews(), [&](const auto* preview) {
+        return preview->phase_ != QuickViewSession::Phase::kLive &&
+               affected(preview->page());
+      }))
+    return;
+  // Cancelling a dialog can synchronously dispatch BeforeUnloadFired. Revoke
+  // its ticket first, including any prepared application-wide consent.
+  CancelRegularRestoreCloseIntent();
+  if (application_close_ && !application_close_->committing) {
+    CancelApplicationClose(application_close_->key);
+    return;
+  }
+  checking_page_ = nullptr;
+  close_checks_.clear();
+  closing_ = false;
+  const auto weak = weak_.GetWeakPtr();
+  if (quick_view_)
+    SetQuickViewPromptPresented(false);
+  if (weak && application_close_)
+    ApplicationCloseRetired(false);
+}
+
+void Desktop::RefreshPrivateSpaceOwners(const std::set<std::string>& profiles) {
+  const auto alive = weak_.GetWeakPtr();
+  auto owners = RegularWindowOwners();
+  if (owners.empty() && !parts_)
+    owners.push_back(alive);
+  for (const auto& owner : owners) {
+    if (!alive)
+      return;
+    if (!owner || owner->swift_workspace_.get() != swift_workspace_.get())
+      continue;
+    owner->CancelPrivateCloseChecks(profiles);
+    if (owner)
+      owner->PrivateSpaceAccessChanged();
+  }
+}
+
+bool Desktop::RestorePrivateSpaceOwners(const std::string& space,
+                                        const std::string& profile) {
+  const auto alive = weak_.GetWeakPtr();
+  auto owners = RegularWindowOwners();
+  if (owners.empty() && !parts_)
+    owners.push_back(alive);
+  for (const auto& owner : owners) {
+    if (!alive || !IsWorkspaceSpaceAccessible(space) ||
+        !PrivateSpaceVault(profile))
+      return false;
+    if (!owner || owner->swift_workspace_.get() != swift_workspace_.get() ||
+        owner->closing_ || owner->unloading_ || owner->switching_space_)
+      continue;
+    const auto current =
+        swift_workspace_->Space({}, owner->regular_window_.get());
+    if (current.space_id == space && current.profile_id == profile)
+      owner->RestoreTabs(false);
+  }
+  return alive && IsWorkspaceSpaceAccessible(space) &&
+         PrivateSpaceVault(profile);
+}
+
+void Desktop::RecordPrivateSeal(const std::string& profile) {
+  const auto& state = encrypted_profiles_.at(profile);
+  if (state.sealing_admitted_profile && !state.provider_exited &&
+      !state.removing && !pending_private_recovery_.contains(profile))
+    sealed_private_spaces_[profile] = state.space;
+}
+
+Desktop::PrivateSeal Desktop::PrivateSealFor(const std::string& space,
+                                             const std::string& profile) const {
+  const auto* root = primary_ ? primary_.get() : this;
+  const auto active = root->encrypted_profiles_.find(profile);
+  if (active != root->encrypted_profiles_.end()) {
+    const auto& state = active->second;
+    if (state.space == space && state.sealing && state.seal_retrying)
+      return PrivateSeal::kRetrying;
+    return PrivateSeal::kUnknown;
+  }
+  const auto proof = root->sealed_private_spaces_.find(profile);
+  return proof != root->sealed_private_spaces_.end() &&
+                 proof->second == space &&
+                 !root->pending_private_recovery_.contains(profile)
+             ? PrivateSeal::kSealed
+             : PrivateSeal::kUnknown;
+}
+
 void Desktop::SetSDKPrivateStorageReady(bool ready, bool bundled_crypto) {
   auto* root = primary_ ? primary_.get() : this;
   root->sdk_private_storage_ready_ = ready && bundled_crypto;
@@ -15646,6 +15831,7 @@ void Desktop::OpenWindowsPrivateSpace(
   }
   root->opening_encrypted_profile_ = true;
   const auto generation = ++root->encrypted_generation_;
+  root->sealed_private_spaces_.erase(request.profile);
   const auto existing = root->encrypted_profiles_.find(request.profile);
   if (existing != root->encrypted_profiles_.end() &&
       (existing->second.space != request.space || !existing->second.vault ||
@@ -16003,19 +16189,20 @@ void Desktop::ContinueWindowsPrivateSpace(
   initiator->LoadWorkspaceProfiles(
       {request.profile},
       base::BindOnce(
-          [](base::WeakPtr<Desktop> initiator,
+          [](base::WeakPtr<Desktop> initiator, SpaceAuthentication request,
              base::OnceCallback<void(std::u16string)> complete,
              std::string error) {
-            if (!initiator || !error.empty()) {
+            if (!initiator || !error.empty() ||
+                !initiator->RestorePrivateSpaceOwners(request.space,
+                                                      request.profile)) {
               std::move(complete).Run(
                   u"The private profile could not be opened.");
               return;
             }
-            initiator->RestoreTabs(false);
             initiator->NotifyOtherWindowOfWorkspaceChange();
             std::move(complete).Run({});
           },
-          initiator, std::move(complete)));
+          initiator, request, std::move(complete)));
 }
 
 void Desktop::BeginWindowsStorageRemoval(
@@ -16297,6 +16484,13 @@ void Desktop::SealPrivateSpace(const std::string& space) {
   for (auto& [profile, state] : encrypted_profiles_) {
     if ((space.empty() || state.space == space) && !state.sealing) {
       state.sealing = true;
+#if BUILDFLAG(IS_WIN)
+      state.sealing_admitted_profile = state.core_admitted;
+      // A notification below can synchronously release the last page hold.
+      // Keep custody until BeginLock replies and every owner is redacted.
+      if (state.vault)
+        ++state.loading;
+#endif
 #if BUILDFLAG(IS_LINUX)
       if (state.vault) state.vault->BeginLock();
 #endif
@@ -16306,16 +16500,23 @@ void Desktop::SealPrivateSpace(const std::string& space) {
 #if BUILDFLAG(IS_WIN)
   // Core access is already revoked. SDK revocation runs on its owner before
   // profile, database and file-consumer draining starts.
-  PrivateSpaceAccessChanged();
-  NotifyOtherWindowOfWorkspaceChange();
+  // Every live presentation must withdraw its surfaces in this turn. A
+  // posted Update alone leaves child pixels and input alive until dispatch.
+  const auto alive = weak_.GetWeakPtr();
+  RefreshPrivateSpaceOwners(profiles);
   for (const auto& id : profiles) {
-    auto& state = encrypted_profiles_.at(id);
+    if (!alive)
+      return;
+    const auto current = encrypted_profiles_.find(id);
+    if (current == encrypted_profiles_.end())
+      continue;
+    auto& state = current->second;
     if (!state.vault) {
       ClosePrivateProfiles({id});
-      FlushWindowsPrivateProfile(id);
+      if (alive)
+        FlushWindowsPrivateProfile(id);
       continue;
     }
-    ++state.loading;
     WindowsPrivateSpaceWorker()->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(
@@ -16330,10 +16531,12 @@ void Desktop::SealPrivateSpace(const std::string& space) {
               const auto found = root->encrypted_profiles_.find(id);
               if (found == root->encrypted_profiles_.end())
                 return;
-              --found->second.loading;
               if (!begun)
                 root->MarkPrivateRecovery(id);
               root->ClosePrivateProfiles({id});
+              if (!root)
+                return;
+              --found->second.loading;
               root->FlushWindowsPrivateProfile(id);
             },
             weak_.GetWeakPtr(), id));
@@ -16356,6 +16559,10 @@ void Desktop::SealPrivateSpace(const std::string& space) {
         base::BindOnce(&Desktop::DrainPrivateProfile, weak_.GetWeakPtr(), id));
   }
 #endif
+#if BUILDFLAG(IS_WIN)
+  if (!alive)
+    return;
+#endif
   if (!saved && !profiles.empty())
     ShowRegularWindowWarning(u"Private Space",
                              u"Private tabs could not be saved yet. Access is "
@@ -16369,12 +16576,17 @@ void Desktop::ClosePrivateProfiles(const std::set<std::string>& profiles) {
     owners.push_back(weak_.GetWeakPtr());
   std::vector<std::unique_ptr<content::WebContents>> retired;
   for (const auto& owner : owners) {
+#if BUILDFLAG(IS_WIN)
+    if (owner)
+      owner->CancelPrivateCloseChecks(profiles);
+#endif
     if (!owner)
       continue;
     owner->EndCommandBar();
     owner->CancelSpaceProfileChange({});
     owner->DismissFind(false);
 #if BUILDFLAG(IS_WIN)
+    const bool unloading_tabs = owner->unloading_ && !owner->tabs_.empty();
     owner->clear_tabs_.reset();
     owner->ClosePrivateSpaceConsumers(profiles);
     if (!owner)
@@ -16413,6 +16625,9 @@ void Desktop::ClosePrivateProfiles(const std::set<std::string>& profiles) {
         owner->profile_replacement_.reset();
       if (owner->active_ == iterator->get())
         owner->active_ = nullptr;
+#if BUILDFLAG(IS_WIN)
+      owner->ReleasePrivateTabOwnership(iterator->get());
+#endif
       (*iterator)->SetDelegate(nullptr);
       retired.push_back(std::move(*iterator));
       iterator = owner->tabs_.erase(iterator);
@@ -16436,6 +16651,13 @@ void Desktop::ClosePrivateProfiles(const std::set<std::string>& profiles) {
         ++page;
     }
     owner->PrivateSpaceAccessChanged();
+#if BUILDFLAG(IS_WIN)
+    // A lock can retire the last page before its approved ClosePage callback.
+    // Resume after destruction, outside the owner walk and storage callbacks.
+    if (unloading_tabs && owner && owner->tabs_.empty())
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Desktop::ResumePrivateUnload, owner));
+#endif
   }
   retired.clear();
 }
@@ -16719,6 +16941,7 @@ void Desktop::DrainPrivateProfile(std::string id) {
               return;
             if (result.second) {
 #if BUILDFLAG(IS_WIN)
+              owner->RecordPrivateSeal(id);
               chrome::SetAvenProfileCacheInside(
                   WorkspaceProfilePath(
                       g_browser_process->profile_manager()->user_data_dir(),
@@ -16732,15 +16955,26 @@ void Desktop::DrainPrivateProfile(std::string id) {
                   g_browser_process->profile_manager()->user_data_dir(), id);
               if (attributes.GetProfileAttributesWithPath(path))
                 attributes.RemoveProfile(path);
+#if BUILDFLAG(IS_WIN)
+              owner->RefreshPrivateSpaceOwners();
+#else
               owner->PrivateSpaceAccessChanged();
               owner->NotifyOtherWindowOfWorkspaceChange();
-              if (owner->closing_ && owner->encrypted_profiles_.empty())
+#endif
+              if (owner && owner->closing_ &&
+                  owner->encrypted_profiles_.empty())
                 owner->CheckWindowClose();
             } else {
               owner->encrypted_profiles_.at(id).vault = std::move(result.first);
 #if BUILDFLAG(IS_WIN)
               if (owner->encrypted_profiles_.at(id).vault->process_handle())
                 owner->WatchWindowsPrivateProvider(id);
+              if (!std::exchange(
+                      owner->encrypted_profiles_.at(id).seal_retrying, true)) {
+                owner->RefreshPrivateSpaceOwners();
+                if (!owner)
+                  return;
+              }
 #endif
               base::SingleThreadTaskRunner::GetCurrentDefault()
                   ->PostDelayedTask(
@@ -22306,15 +22540,13 @@ void Desktop::Run(Command command) {
 
 bool Desktop::RequestClose() {
 #if BUILDFLAG(IS_WIN)
-  if (!primary_ && !pending_private_recovery_.empty()) {
+  auto* root = primary_ ? primary_.get() : this;
+  if (OwnsPrivateShutdown() && !root->pending_private_recovery_.empty()) {
     ShowRegularWindowWarning(u"Private changes need recovery",
                              u"Unlock the private Space again to save its "
                              u"recovered changes before closing Aven.");
     return false;
   }
-#endif
-#if BUILDFLAG(IS_WIN)
-  auto* root = primary_ ? primary_.get() : this;
   if (root->space_profile_change_ &&
       root->space_profile_change_->startup_recovery) {
     closing_ = true;
@@ -22347,8 +22579,16 @@ bool Desktop::RequestClose() {
   }
   space_switch_canceled_ = true;
   if (tabs_.empty() && QuickViews().empty()) {
+#if BUILDFLAG(IS_WIN)
+    const bool pending_private =
+        OwnsPrivateShutdown() && (!root->encrypted_profiles_.empty() ||
+                                  root->opening_encrypted_profile_);
+#elif BUILDFLAG(IS_LINUX)
+    const bool pending_private = !primary_ && (!encrypted_profiles_.empty() ||
+                                               opening_encrypted_profile_);
+#endif
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-    if (!primary_ && (!encrypted_profiles_.empty() || opening_encrypted_profile_)) {
+    if (pending_private) {
       closing_ = true;
       CheckWindowClose();
       return false;
@@ -22401,7 +22641,8 @@ void Desktop::CheckWindowClose() {
 #endif
 
 #if BUILDFLAG(IS_WIN)
-  if (!primary_ && !pending_private_recovery_.empty()) {
+  auto* root = primary_ ? primary_.get() : this;
+  if (OwnsPrivateShutdown() && !root->pending_private_recovery_.empty()) {
     closing_ = false;
     CancelRegularRestoreCloseIntent();
     close_checks_.clear();
@@ -22409,6 +22650,11 @@ void Desktop::CheckWindowClose() {
     PrivateSpaceAccessChanged();
     if (!owner)
       return;
+    if (application_close_) {
+      ApplicationCloseRetired(false);
+      if (!owner)
+        return;
+    }
     ShowRegularWindowWarning(u"Private changes need recovery",
                              u"Unlock the private Space again to save its "
                              u"recovered changes before closing Aven.");
@@ -22493,8 +22739,29 @@ void Desktop::CheckWindowClose() {
     return;  // Resume only after this exact child actually retires.
   }
 #if BUILDFLAG(IS_WIN)
-  if (application_close_)
+  if (application_close_) {
     application_close_->normal_tail_started = true;
+    // Validation is complete. Do not retain delegates or profiles past drain.
+    application_close_->pages.clear();
+  }
+  // A retained root has no presentation to resume. Hold its last regular
+  // child open until the exact vault drains or recovery blocks closing.
+  if (primary_ && OwnsPrivateShutdown() &&
+      (root->opening_encrypted_profile_ ||
+       !root->encrypted_profiles_.empty())) {
+    const auto owner = weak_.GetWeakPtr();
+    if (root->opening_encrypted_profile_)
+      CancelPrivateSpaceOpen();
+    else if (std::ranges::any_of(
+                 root->encrypted_profiles_,
+                 [](const auto& item) { return !item.second.sealing; }))
+      root->SealPrivateSpace({});
+    if (owner)
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&Desktop::CheckWindowClose, owner),
+          base::Milliseconds(100));
+    return;
+  }
 #endif
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   if (!primary_ && opening_encrypted_profile_) {
