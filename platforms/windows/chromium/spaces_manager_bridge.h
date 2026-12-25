@@ -91,6 +91,11 @@ inline constexpr uint64_t kSpacesEditorCurrent = uint64_t{1} << 61;
 static_assert(kSpacesEditorCurrent > kSpacesStorageSealing &&
               kSpacesEditorCurrent > SpacesManagerCapability(
                                          SpacesManagerAction::kCloseSelection));
+inline constexpr uint64_t kSpacesStorageRetrying = uint64_t{1} << 55;
+inline constexpr uint64_t kSpacesStorageSealed = uint64_t{1} << 62;
+inline constexpr uint64_t kSpacesResetUnlock = uint64_t{1} << 63;
+static_assert(kSpacesStorageRetrying > SpacesManagerCapability(
+                                           SpacesManagerAction::kCloseSelection));
 
 enum class SpacesManagerPlacement : uint32_t {
   kUnchanged,

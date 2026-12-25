@@ -885,6 +885,9 @@ class Desktop : public content::WebContentsDelegate {
   virtual void PrivateSpaceAccessChanged();
 #endif
 #if BUILDFLAG(IS_WIN)
+  enum class PrivateSeal { kUnknown, kRetrying, kSealed };
+  PrivateSeal PrivateSealFor(const std::string& space,
+                             const std::string& profile) const;
   bool SupportsSDKPrivateSpaces() const;
   bool SupportsBundledSDKPrivateSpaces() const;
   void SetSDKPrivateStorageReady(bool ready, bool bundled_crypto);
@@ -902,6 +905,7 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(WindowsVaultAuthenticationOptions)> done);
   virtual void ClosePrivateSpaceConsumers(
       const std::set<std::string>& profiles);
+  virtual void CancelPrivateCloseChecks(const std::set<std::string>& profiles);
   virtual void WithdrawPrivateSpaceConsumers(
       const std::string& profile,
       const std::shared_ptr<WindowsVault>& expected_vault);
@@ -2038,6 +2042,7 @@ class Desktop : public content::WebContentsDelegate {
     bool removal_cancelled_index = false;
     bool profile_creation_started = false;
     bool provider_exited = false, withdrawal_confirmed = false;
+    bool seal_retrying = false, sealing_admitted_profile = false;
     bool withdrawal_probe_running = false, flush_waiting = false;
     uint64_t flush_generation = 0;
 #else
@@ -2050,6 +2055,15 @@ class Desktop : public content::WebContentsDelegate {
   std::map<std::string, EncryptedProfile> encrypted_profiles_;
 #if BUILDFLAG(IS_WIN)
   std::map<std::string, std::string> pending_private_recovery_;
+  // Process-local positive evidence only. A missing mount is not a seal.
+  std::map<std::string, std::string> sealed_private_spaces_;
+  void RecordPrivateSeal(const std::string& profile);
+  void ReleasePrivateTabOwnership(content::WebContents* page);
+  bool RestorePrivateSpaceOwners(const std::string& space,
+                                 const std::string& profile);
+  bool OwnsPrivateShutdown() const;
+  bool PrivateShutdownBlocked() const;
+  void RefreshPrivateSpaceOwners(const std::set<std::string>& profiles = {});
   std::map<std::string, EncryptedProfile> inert_private_cleanup_;
   std::u16string startup_private_storage_notice_;
 #endif

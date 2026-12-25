@@ -24,8 +24,7 @@ bool Desktop::PrepareApplicationClose(PreparedCloseKey key,
   if (!key || !ready || application_close_ || closing_ || unloading_ ||
       !tab_closes_.empty() || HasPendingSpaceProfileChange() ||
       profile_replacement_ || retiring_profile_page_ ||
-      !glance_adoptions_.empty() || !pending_private_recovery_.empty() ||
-      opening_encrypted_profile_ ||
+      !glance_adoptions_.empty() || PrivateShutdownBlocked() ||
       std::ranges::any_of(QuickViews(), [](const auto* preview) {
         return preview->phase_ != QuickViewSession::Phase::kLive;
       }))
@@ -76,8 +75,7 @@ bool Desktop::ValidateApplicationClose(PreparedCloseKey key) const {
   if (!application_close_ || application_close_->key != key || !closing_ ||
       unloading_ || HasPendingSpaceProfileChange() || profile_replacement_ ||
       retiring_profile_page_ || !tab_closes_.empty() ||
-      !glance_adoptions_.empty() || !pending_private_recovery_.empty() ||
-      opening_encrypted_profile_)
+      !glance_adoptions_.empty() || PrivateShutdownBlocked())
     return false;
   const auto stamp = ReadApplicationQuitStamp();
   if (!stamp || *stamp != application_close_->stamp)

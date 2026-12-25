@@ -207,6 +207,11 @@ struct SidebarSpacesTest {
           return "empty";
         if (value == L"Sealing… Waiting for private storage to close.")
           return "sealing";
+        if (value ==
+            L"Private storage could not close. Aven will retry automatically.")
+          return "retrying";
+        if (value == L"Private storage is sealed.")
+          return "sealed";
         if (value == L"Wrong password. Try again.")
           return "wrong_proof";
         if (value == L"Restart Windows before using Private Spaces.")
@@ -12358,6 +12363,20 @@ struct SidebarSpacesTest {
             "A terminal refusal sent a second cancellation");
     }
     result = {};
+    manager.drag_.emplace();
+    manager.drag_->space = column.id;
+    manager.drag_->row = "owned-tab";
+    manager.drag_->started = true;
+    manager.drop_ = drop;
+    TextBlock ghost;
+    ghost.Text(L"Owned private drag");
+    manager.drag_layer_.Children().Append(ghost);
+    column.protected_space = column.locked = true;
+    publish();
+    Check(!manager.drag_ && !manager.drop_ && !ghost.Parent(),
+          "Lock retained a private drag image or drop target");
+    column.protected_space = column.locked = false;
+    publish();
     // Retain the closed popup tree while testing fresh form ownership.
     ContentDialog retired_dialog{nullptr};
     FrameworkElement retired_body{nullptr};
@@ -12708,21 +12727,32 @@ struct SidebarSpacesTest {
     column.protected_space = column.locked = true;
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
-    Check(!manager.lock_unlock_.IsEnabled(), "Empty password enabled Unlock");
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Cold locked Space exposed or required password input");
     bool unmounted_dispatch_drained = false;
     host.DispatcherQueue().TryEnqueue(
         [&] { unmounted_dispatch_drained = true; });
     PumpUntil([&] { return unmounted_dispatch_drained; },
               "Unmounted locked focus did not drain");
     owner.value.Content(host);
-    PumpUntil([&] { return manager.lock_secret_.IsLoaded(); },
-              "Locked password field did not mount");
+    PumpUntil([&] { return manager.lock_unlock_.IsLoaded(); },
+              "Locked Space button did not mount");
+    const auto before_password = provider.submissions;
+    Check(Input::FocusManager::GetFocusedElement(host.XamlRoot()) !=
+                  manager.lock_secret_ &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Cold locked password field received automatic focus");
+    manager.UnlockSelected();
+    Check(provider.submissions == before_password &&
+              !manager.lock_unlock_.IsEnabled(),
+          "Starting password entry submitted authentication");
     PumpUntil(
         [&] {
           return Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
                  manager.lock_secret_;
         },
-        "Cold locked password field did not receive automatic focus");
+        "Explicit Unlock did not focus the password field");
     Check(Input::FocusManager::GetFocusedElement(host.XamlRoot()) ==
                   manager.lock_secret_ &&
               manager.CanRestoreLockedSpaceFocus(),
@@ -12735,7 +12765,7 @@ struct SidebarSpacesTest {
     Check(competing_focus.Focus(FocusState::Programmatic) &&
               !manager.CanRestoreLockedSpaceFocus(),
           "Locked Space would steal focus from another XAML control");
-    manager.lock_auto_started_ = false;
+    manager.lock_focus_set_ = false;
     publish();
     bool focus_dispatch_drained = false;
     host.DispatcherQueue().TryEnqueue([&] { focus_dispatch_drained = true; });
@@ -12772,8 +12802,9 @@ struct SidebarSpacesTest {
     Check(!manager.HandleLockEscape(),
           "Idle lock surface consumed ordinary Escape");
     manager.lock_secret_.Password(L"");
-    Check(!manager.lock_unlock_.IsEnabled(),
-          "Cleared password retained Unlock authority");
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Escape did not return to the explicit Unlock button");
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
     manager.ProtectionForm(column.id, false);
@@ -12790,9 +12821,23 @@ struct SidebarSpacesTest {
     bool drained = false;
     host.DispatcherQueue().TryEnqueue([&] { drained = true; });
     PumpUntil([&] { return drained; }, "Password entry queue did not drain");
+    Check(manager.lock_secret_.Visibility() == Visibility::Collapsed,
+          "Switching locked Spaces opened password entry");
+    manager.UnlockSelected();
     Check(provider.submissions == attempts &&
               manager.lock_secret_.Visibility() == Visibility::Visible,
           "Password Space entry started authentication without a secret");
+    manager.lock_secret_.Password(L"owned-passcode");
+    column.capabilities |= kSpacesResetUnlock;
+    publish();
+    Check(manager.lock_secret_.Password().empty() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed &&
+              provider.submissions == attempts,
+          "Session lock retained pending password input");
+    column.capabilities &= ~kSpacesResetUnlock;
+    manager.UnlockSelected();
+    Check(manager.lock_secret_.Visibility() == Visibility::Visible,
+          "A consumed system lock blocked the next explicit Unlock");
     access.supports_device_auth = true;
     publish();
     drained = false;
@@ -13065,10 +13110,28 @@ struct SidebarSpacesTest {
         "Sealing storage claimed completion or admitted another unlock");
     status_peer(manager.lock_error_);
     received(sealing_message);
+    column.capabilities |= kSpacesStorageRetrying;
+    publish();
+    constexpr auto retry_message =
+        L"Private storage could not close. Aven will retry automatically.";
+    received(retry_message);
+    Check(!manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Password().empty(),
+          "Retry released custody or retained input");
+    column.capabilities &= ~kSpacesStorageRetrying;
     column.capabilities &= ~kSpacesStorageSealing;
     publish();
     Check(manager.lock_error_.Text().empty(),
-          "Finished sealing retained its generated explanation");
+          "A missing seal result was reported as success");
+    column.capabilities |= kSpacesStorageSealing;
+    publish();
+    column.capabilities &= ~kSpacesStorageSealing;
+    column.capabilities |= kSpacesStorageSealed;
+    publish();
+    constexpr auto sealed_message = L"Private storage is sealed.";
+    received(sealed_message);
+    column.capabilities &= ~kSpacesStorageSealed;
+    publish();
     quiet(manager.lock_error_);
     constexpr auto retained_reason = L"Private recovery is still required.";
     SpacesManager::SetStatus(manager.lock_error_, retained_reason);
@@ -13076,6 +13139,7 @@ struct SidebarSpacesTest {
     publish();
     Check(manager.lock_error_.Text() == retained_reason,
           "Sealing cleanup cleared a different current recovery reason");
+    manager.UnlockSelected();
     manager.lock_secret_.Password(L"owned-passcode");
     manager.UnlockSelected();
     constexpr auto wrong_proof = L"Wrong password. Try again.";
@@ -13173,6 +13237,7 @@ struct SidebarSpacesTest {
               live.NotificationSource(recovery) == form_source,
           "Protection notification used the wrong status source");
     const std::set<std::pair<std::wstring, std::string>> expected{
+        {retry_message, lock_source},   {sealed_message, lock_source},
         {sealing_message, lock_source}, {retained_reason, lock_source},
         {wrong_proof, lock_source},     {guidance, guidance_source},
         {installation, form_source},    {recovery, form_source}};
