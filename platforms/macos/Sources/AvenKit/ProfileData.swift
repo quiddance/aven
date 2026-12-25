@@ -21,13 +21,14 @@ extension AvenStore {
         return true
     }
 
-    func storeVisit(_ url: URL, title: String, time: Double, profile: UUID) {
+    func storeVisit(_ url: URL, title: String, time: Double, profile: UUID, isTitleUpdate: Bool = false) {
         guard usesProfileData(profile) else { return }
         let history = localProfiles.history
         Task {
             do {
                 try await history.record(
-                    url, title: title, profile: profile, visitedAt: Date(timeIntervalSince1970: time))
+                    url, title: title, profile: profile, visitedAt: Date(timeIntervalSince1970: time),
+                    isTitleUpdate: isTitleUpdate)
             } catch { showToast("Visit couldn’t be saved to history", symbol: "clock") }
         }
     }

@@ -211,13 +211,14 @@ extension AvenStore {
             guard let self, let page, pages[id] === page else { return }
             returnToChromium(id, destination: address)
         }
-        page.visit = { [weak self, weak page] visit in
+        page.visit = { [weak self, weak page] visit, isTitleUpdate in
             guard let self, let page, pages[id] === page else { return }
             guard let address = URL(string: visit.url) else { return }
             engine?.profileSettings(profile.uuidString, changes: [:]) { [weak self] settings, failure in
                 guard failure == nil, settings?["saveHistory"] as? Bool == true else { return }
                 MainActor.assumeIsolated {
-                    self?.storeVisit(address, title: visit.title, time: visit.time, profile: profile)
+                    self?.storeVisit(
+                        address, title: visit.title, time: visit.time, profile: profile, isTitleUpdate: isTitleUpdate)
                 }
             }
         }

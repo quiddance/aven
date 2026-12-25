@@ -106,7 +106,9 @@
             return ProfileImportSummary(imported: imported, parsed: history.count, rejected: history.skipped)
         }
 
-        package func record(_ url: URL, title: String, profile: UUID, visitedAt: Date) throws {
+        package func record(
+            _ url: URL, title: String, profile: UUID, visitedAt: Date, isTitleUpdate: Bool = false
+        ) throws {
             guard let destination = Self.destination(for: url),
                 visitedAt.timeIntervalSince1970.isFinite,
                 visitedAt >= cutoff,
@@ -114,6 +116,17 @@
             else { return }
             let database = try database(for: profile)
             try pruneExpired(in: database, profile: profile)
+            if isTitleUpdate {
+                // An update cannot create a visit skipped while history was disabled.
+                guard !destination.hasSensitiveFields, !title.isEmpty else { return }
+                try database.write(
+                    "UPDATE visit SET title = ? WHERE url = ? AND visited = ?",
+                    [
+                        .text(String(title.prefix(2048))), .text(destination.url.absoluteString),
+                        .number(visitedAt.timeIntervalSince1970),
+                    ])
+                return
+            }
             try database.write(
                 """
                 INSERT INTO visit(url, title, visited) VALUES (?, ?, ?)

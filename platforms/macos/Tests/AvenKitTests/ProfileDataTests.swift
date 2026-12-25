@@ -79,9 +79,13 @@ final class ProfileDataTests: XCTestCase {
         let history = ProfileHistory(directory: root, now: { now })
         let profile = UUID()
         let first = now.addingTimeInterval(-10)
+        try await history.record(url, title: "Skipped", profile: profile, visitedAt: first, isTitleUpdate: true)
+        let skipped = try await history.matches("", profile: profile, limit: 10)
+        XCTAssertTrue(skipped.isEmpty)
         try await history.record(url, title: "", profile: profile, visitedAt: first)
         try await history.record(url, title: "Title", profile: profile, visitedAt: first)
         try await history.record(url, title: "Second", profile: profile, visitedAt: now)
+        try await history.record(url, title: "Stale", profile: profile, visitedAt: first, isTitleUpdate: true)
         let reopened = ProfileHistory(directory: root)
         let rows = try await reopened.matches("second", profile: profile, limit: 10)
         XCTAssertEqual(rows.first?.visitCount, 2)
@@ -115,14 +119,12 @@ final class ProfileDataTests: XCTestCase {
         store.pageDidChange(page.identifier)
         store.tryPlayback(try XCTUnwrap(store.playbackOption(id)))
         let playback = try XCTUnwrap(store.pages[id] as? StreamingPage)
-        playback.visit?(
-            try XCTUnwrap(
-                BrowserHistoryImport.Visit(
-                    url.absoluteString, title: "Second",
-                    microseconds: Int64((now.timeIntervalSince1970 - 1) * 1_000_000), now: now)))
+        let visit = now.addingTimeInterval(-1)
+        playback.finishedVisit(url, title: "Loading", date: visit)
+        playback.finishedVisit(url, title: "Second", date: visit)
         for _ in 0..<20 {
-            if let rows = try? await store.commandBarHistory(matching: "watch"), rows.first?.visitCount == 2 {
-                XCTAssertEqual(rows.first?.title, "Second")
+            if let rows = try? await store.commandBarHistory(matching: "watch"), rows.first?.title == "Second" {
+                XCTAssertEqual(rows.first?.visitCount, 2)
                 return
             }
             try await Task.sleep(for: .milliseconds(10))

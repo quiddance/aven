@@ -23,7 +23,7 @@ final class StreamingPage: NSObject, AVPage {
     var changed: (() -> Void)?
     var leave: ((URL) -> Void)?
     var allows: ((URL) -> Bool)?
-    var visit: ((BrowserHistoryImport.Visit) -> Void)?
+    var visit: ((BrowserHistoryImport.Visit, Bool) -> Void)?
 
     init(id: UUID, profile: UUID, host: String, dataStore: WKWebsiteDataStore) {
         identifier = id.uuidString
@@ -49,14 +49,21 @@ final class StreamingPage: NSObject, AVPage {
             return true
         }
         page.didFinishVisit = { [weak self] url, title, date in
-            guard let self, !retired, lastVisit != date, allows?(url) == true,
-                let row = BrowserHistoryImport.Visit(
-                    url.absoluteString, title: title,
-                    microseconds: Int64(date.timeIntervalSince1970 * 1_000_000), now: Date())
-            else { return }
-            lastVisit = date
-            visit?(row)
+            self?.finishedVisit(url, title: title, date: date)
         }
+    }
+
+    func finishedVisit(_ url: URL, title: String, date: Date) {
+        guard !retired else { return }
+        // WebKit keeps the original timestamp when the player supplies its title later.
+        let isTitleUpdate = lastVisit == date
+        lastVisit = date
+        guard allows?(url) == true,
+            let row = BrowserHistoryImport.Visit(
+                url.absoluteString, title: title,
+                microseconds: Int64(date.timeIntervalSince1970 * 1_000_000), now: Date())
+        else { return }
+        visit?(row, isTitleUpdate)
     }
 
     func retire() {
