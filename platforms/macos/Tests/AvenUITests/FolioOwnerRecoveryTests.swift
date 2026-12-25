@@ -10,6 +10,9 @@
     @MainActor
     final class FolioOwnerRecoveryTests: XCTestCase {
         @MainActor private final class Service {
+            var chunks = [String: Data]()
+            var uploads = 0
+            var loseUpload = false
             var body = ""
             var revision = 0
             var lost: String?
@@ -54,7 +57,21 @@
                     requests.append(op)
                     if offline { throw ShareFailure.unavailable }
                     let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    if let id = fields["stage"] as? String {
+                        if let encoded = fields["body"] as? String {
+                            uploads += 1
+                            chunks[id] = try Data(folioToken: encoded)
+                            if loseUpload {
+                                loseUpload = false
+                                throw ShareFailure.unavailable
+                            }
+                        }
+                        return try JSONSerialization.data(withJSONObject: ["stored": chunks[id] != nil])
+                    }
                     switch op {
+                    case "asset":
+                        let id = try XCTUnwrap(fields["digest"] as? String)
+                        return try JSONSerialization.data(withJSONObject: ["body": XCTUnwrap(chunks[id]).folioToken])
                     case "read":
                         duringRead?()
                         duringRead = nil
@@ -89,6 +106,126 @@
                 }
                 return (library, client)
             }
+        }
+
+        func testInlineMediaMigrationRetryAndOfflineReplica() async throws {
+            let service = Service()
+            defer { service.close() }
+            let (files, owner) = try service.open()
+            let canvas = try XCTUnwrap(FolioSession())
+            let id = try files.create(drawing: canvas.drawing)
+            _ = try await owner.publish(id, visibility: .invite)
+            let name = UUID().uuidString + ".png"
+            canvas.applyMedia(.init(kind: .image, source: name, name: "Image", width: 20, height: 20))
+            let directory = files.mediaDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = Data(repeating: 4, count: 600)
+            try data.write(to: directory.appendingPathComponent(name))
+            files.update(id, drawing: canvas.drawing)
+            let document = try owner.snapshot(id)
+            var record = try XCTUnwrap(owner.publication(id))
+            service.body = try document.seal(id: record.id, revision: 2, key: record.key)
+            service.revision = 2
+            service.loseUpload = true
+            do { try await owner.update(id); XCTFail() } catch ShareFailure.unavailable {}
+            XCTAssertEqual(service.revision, 2)
+            XCTAssertEqual(service.uploads, 1)
+            XCTAssertNotEqual(service.chunks.values.first, data)
+            let (reopened, resumed) = try service.open()
+            try await resumed.update(id)
+            XCTAssertEqual(service.revision, 3)
+            reopened.update(id, title: "Only the title")
+            try await resumed.update(id)
+            XCTAssertEqual(service.uploads, 1)
+            XCTAssertEqual(service.revision, 4)
+            record = try XCTUnwrap(resumed.publication(id))
+            let vault = FolioShareVault(file: service.root.appendingPathComponent("sealed")) { _ in service.secret }
+            let replica = FolioReplica(vault: vault, record: record)
+            service.offline = true
+            XCTAssertEqual(try replica.load(4).assets[name], data)
+            let cache = FolioAssetCache(vault: vault, record: record)
+            cache.retire(keeping: [])
+            service.offline = false
+            let downloaded = try await resumed.download(id)
+            XCTAssertEqual(downloaded.document.assets[name], data)
+            XCTAssertEqual(service.requests.filter { $0 == "asset" }.count, 1)
+            XCTAssertThrowsError(try cache.receive(data, id: XCTUnwrap(service.chunks.keys.first)))
+            try await resumed.makePrivate(id)
+            XCTAssertEqual(try resumed.snapshot(id).assets[name], data)
+        }
+
+        func testPageSnapshotExcludesPrivateResponseAndLinkedPlayers() async throws {
+            let service = Service()
+            defer { service.close() }
+            let (files, owner) = try service.open()
+            let canvas = try XCTUnwrap(FolioSession())
+            let name = UUID().uuidString + ".foliolink"
+            canvas.applyMedia(.init(kind: .page, source: name, name: "Page", width: 100, height: 100))
+            canvas.applyMedia(try XCTUnwrap(FolioMedia.link("https://www.youtube.com/watch?v=abcdefghijk")))
+            let id = try files.create(drawing: canvas.drawing)
+            let directory = files.mediaDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let page = FolioLinkCache(
+                url: try XCTUnwrap(URL(string: "https://example.org")), preview: Data([1, 2, 3]),
+                response: Data("private".utf8), mime: "text/html")
+            try PropertyListEncoder().encode(page).write(to: directory.appendingPathComponent(name))
+            let snapshot = try owner.snapshot(id)
+            XCTAssertEqual(snapshot.assets.count, 1)
+            let preview = try PropertyListDecoder().decode(FolioLinkCache.self, from: XCTUnwrap(snapshot.assets[name]))
+            XCTAssertEqual(preview.preview, page.preview)
+            XCTAssertNil(preview.response)
+            XCTAssertTrue(service.requests.isEmpty)
+            service.failSaveAfter = 0
+            do { _ = try await owner.publish(id, visibility: .invite); XCTFail() } catch ManagedError.storage {}
+            for dir in try FileManager.default.contentsOfDirectory(atPath: service.root.path)
+            where dir.hasSuffix(".assets") {
+                XCTAssertTrue(
+                    try FileManager.default.contentsOfDirectory(atPath: service.root.appendingPathComponent(dir).path)
+                        .isEmpty)
+            }
+            // Simulate an older owner with the private response in its saved base.
+            _ = try await owner.publish(id, visibility: .invite)
+            let vault = FolioShareVault(file: service.root.appendingPathComponent("sealed")) { _ in service.secret }
+            var journal = try vault.load()
+            var record = try XCTUnwrap(journal.documents[id])
+            let old = try owner.snapshot(id, legacy: true)
+            record.synced = try old.fingerprint()
+            journal.documents[id] = record
+            try vault.save(journal)
+            let replica = FolioReplica(vault: vault, record: record)
+            try replica.stage(old.seal(id: record.id, revision: 1, key: record.key), at: 1)
+            let other = FolioShareDocument(
+                title: "From another Mac", drawing: old.drawing, assets: old.assets, objectIDs: old.objectIDs)
+            service.body = try other.seal(id: record.id, revision: 2, key: record.key)
+            service.revision = 2
+            canvas.send(FolioPasteText, text: "Offline")
+            files.update(id, drawing: canvas.drawing)
+            try await owner.update(id)
+            XCTAssertEqual(service.revision, 3)
+            let latest = try await owner.download(id)
+            XCTAssertEqual(latest.document.title, other.title)
+            XCTAssertEqual(latest.document.assets, snapshot.assets)
+            XCTAssertEqual(FolioLinkCache.read(directory.appendingPathComponent(name))?.response, page.response)
+            canvas.applyMedia(.init(kind: .image, source: name, name: "Mixed", width: 20, height: 20))
+            files.update(id, drawing: canvas.drawing)
+            XCTAssertThrowsError(try owner.snapshot(id))
+        }
+
+        func testAssetBoundsPreflightAndOrdering() throws {
+            let id = Data.shareRandom().folioToken
+            let chunk = Data(repeating: 1, count: FolioMediaManifest.chunkSize)
+            var files = Dictionary(uniqueKeysWithValues: (0..<8).map { (String($0), chunk) })
+            let manifest = try FolioMediaManifest.prepare(files) { _ in id }
+            XCTAssertEqual(manifest.digests, [id])
+            XCTAssertEqual(try manifest.assemble { _ in chunk }, files)
+            files["extra"] = Data([2])
+            XCTAssertThrowsError(
+                try FolioMediaManifest.prepare(files) { _ in
+                    XCTFail(); return id
+                })
+            XCTAssertThrowsError(try FolioMediaManifest(files: ["bad": "../test"]))
+            XCTAssertThrowsError(
+                try FolioMediaManifest(files: ["many": Array(repeating: id, count: 65).joined(separator: ".")]))
         }
 
         func testLostPublicationAndWithdrawalAcrossRestart() async throws {

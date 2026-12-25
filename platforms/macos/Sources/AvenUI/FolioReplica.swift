@@ -23,7 +23,8 @@
                 digest == nil || digest == Data(SHA256.hash(data: bytes))
             else { throw ShareFailure.conflict }
             return try FolioShareDocument.open(
-                String(decoding: bytes, as: UTF8.self), id: record.id, revision: revision, key: record.key)
+                String(decoding: bytes, as: UTF8.self), id: record.id, revision: revision, key: record.key,
+                cache: FolioAssetCache(vault: vault, record: record))
         }
 
         func retire(before revision: Int) {
