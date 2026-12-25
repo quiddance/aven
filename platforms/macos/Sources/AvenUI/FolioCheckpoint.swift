@@ -1,9 +1,11 @@
 #if AVEN_FOLIO_SHARING && DEBUG
+    import AvenCore
+    import CryptoKit
     import AvenKit
     import CAvenFolio
     import Foundation
 
-    /// A checkpoint is self-contained. Each set operation references its value
+    /// A checkpoint contains the drawing and authenticated asset references. Each set operation references its value
     /// in this checkpoint so large paths and media are never encoded twice.
     enum FolioCheckpoint {
         typealias Map = [String: Any]
@@ -15,13 +17,13 @@
             return key
         }
 
-        static func checkpoint(_ doc: FolioShareDocument) throws -> Map {
+        static func checkpoint(_ doc: FolioShareDocument, references: [String: String]? = nil) throws -> Map {
             guard let page = try JSONSerialization.jsonObject(with: doc.drawing) as? Map,
                 let drawing = page["drawing"] as? Map, let version = page["version"] as? Int
             else { throw ShareFailure.invalid }
             let ids = doc.objectIDs ?? FolioObjectIDs().reconciled(with: doc.drawing)
             var result: Map = [
-                "title": doc.title, "assets": doc.assets.mapValues { $0.base64EncodedString() },
+                "title": doc.title, "assets": references ?? doc.assets.mapValues { $0.base64EncodedString() },
                 "pageVersion": version,
             ]
             var order = [String: [String]]()
@@ -63,11 +65,14 @@
             return result
         }
 
-        static func encode(_ document: FolioShareDocument, revision: Int, actor: UUID, previous: FolioShareDocument?)
+        static func encode(
+            _ document: FolioShareDocument, revision: Int, actor: UUID, previous: FolioShareDocument?,
+            manifest: FolioMediaManifest? = nil, prior: FolioMediaManifest? = nil
+        )
             throws -> Data
         {
-            let after = try checkpoint(document)
-            let before = try previous.map(checkpoint) ?? [:]
+            let after = try checkpoint(document, references: manifest?.files)
+            let before = try previous.map { try checkpoint($0, references: prior?.files) } ?? [:]
             var edits = [[String]]()
             for field in ["title", "pageVersion"] where (after[field] as? NSObject)?.isEqual(before[field]) != true {
                 edits.append(["set", field])
@@ -85,20 +90,34 @@
             }
             let change: Map = ["id": UUID().uuidString, "actor": actor.uuidString, "base": revision - 1, "ops": edits]
             return try JSONSerialization.data(
-                withJSONObject: ["schema": 2, "revision": revision, "change": change, "data": after],
+                withJSONObject: [
+                    "schema": manifest == nil ? 2 : 3, "revision": revision, "change": change, "data": after,
+                ],
                 options: [.withoutEscapingSlashes])
         }
 
+        static func manifest(_ bytes: Data) throws -> FolioMediaManifest? {
+            guard let root = try JSONSerialization.jsonObject(with: bytes) as? Map else { throw ShareFailure.invalid }
+            guard root["schema"] as? Int == 3 else { return nil }
+            guard let data = root["data"] as? Map, let files = data["assets"] as? [String: String]
+            else { throw ShareFailure.invalid }
+            return try FolioMediaManifest(files: files)
+        }
+
         @MainActor
-        static func decode(_ bytes: Data, revision: Int) throws -> FolioShareDocument {
+        static func decode(_ bytes: Data, revision: Int, cache: FolioAssetCache? = nil) throws -> FolioShareDocument {
             guard let root = try JSONSerialization.jsonObject(with: bytes) as? Map else { throw ShareFailure.invalid }
             if root["schema"] == nil { return try JSONDecoder().decode(FolioShareDocument.self, from: bytes) }
-            guard root["schema"] as? Int == 2, root["revision"] as? Int == revision,
+            guard let schema = root["schema"] as? Int, schema == 2 || schema == 3, root["revision"] as? Int == revision,
                 let change = root["change"] as? Map, change["base"] as? Int == revision - 1,
                 UUID(uuidString: change["actor"] as? String ?? "") != nil,
                 UUID(uuidString: change["id"] as? String ?? "") != nil,
                 change["ops"] is [[String]], let data = root["data"] as? Map
             else { throw ShareFailure.invalid }
+            if schema == 3 {
+                guard let cache, let files = data["assets"] as? [String: String] else { throw ShareFailure.invalid }
+                return try materialize(data, files: cache.resolve(FolioMediaManifest(files: files)))
+            }
             return try materialize(data)
         }
 
@@ -106,8 +125,18 @@
         static func rebase(_ local: FolioShareDocument, from base: FolioShareDocument, onto head: FolioShareDocument)
             throws -> FolioShareDocument
         {
-            let input = try JSONSerialization.data(
-                withJSONObject: [base, local, head].map(checkpoint), options: [.withoutEscapingSlashes])
+            // Rebase only references. Offline files need not fit the engine's document buffer.
+            var blobs = [String: Data]()
+            let pages = try [base, local, head].map { doc in
+                try checkpoint(
+                    doc,
+                    references: doc.assets.mapValues { bytes in
+                        let id = Data(SHA256.hash(data: bytes)).folioToken
+                        blobs[id] = bytes
+                        return id
+                    })
+            }
+            let input = try JSONSerialization.data(withJSONObject: pages, options: [.withoutEscapingSlashes])
             let capacity = 8_388_608
             var output = Data(count: capacity)
             let size = output.withUnsafeMutableBytes { target in
@@ -120,11 +149,17 @@
             guard size > 0, let merged = try JSONSerialization.jsonObject(with: output.prefix(size)) as? Map else {
                 throw ShareFailure.conflict
             }
-            return try materialize(merged)
+            guard let names = merged["assets"] as? [String: String] else { throw ShareFailure.invalid }
+            return try materialize(
+                merged,
+                files: names.mapValues { name in
+                    guard let data = blobs[name] else { throw ShareFailure.invalid }
+                    return data
+                })
         }
 
         @MainActor
-        static func materialize(_ data: Map) throws -> FolioShareDocument {
+        static func materialize(_ data: Map, files supplied: [String: Data]? = nil) throws -> FolioShareDocument {
             guard let version = data["pageVersion"] as? Int, let order = data["order"] as? [String: [String]],
                 let title = data["title"] as? String, let assets = data["assets"] as? [String: String]
             else { throw ShareFailure.invalid }
@@ -178,10 +213,12 @@
             guard let session = FolioSession(try JSONSerialization.data(withJSONObject: page)) else {
                 throw ShareFailure.invalid
             }
-            let files = try assets.mapValues { text in
-                guard let data = Data(base64Encoded: text) else { throw ShareFailure.invalid }
-                return data
-            }
+            let files =
+                try supplied
+                ?? assets.mapValues { text in
+                    guard let data = Data(base64Encoded: text) else { throw ShareFailure.invalid }
+                    return data
+                }
             return FolioShareDocument(title: title, drawing: session.drawing, assets: files, objectIDs: ids)
         }
     }

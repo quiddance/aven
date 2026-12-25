@@ -69,15 +69,23 @@
         var objectIDs: FolioObjectIDs?
 
         func fingerprint() throws -> Data {
-            let value = try FolioCheckpoint.checkpoint(self)
+            // Preserve saved schema 2 fingerprints. Larger media cannot have a
+            // legacy base, so hash the bytes without expanding them into JSON.
+            let large = assets.values.reduce(0) { $0 + $1.count } > 6 * 1024 * 1024
+            let references = large ? assets.mapValues { "sha256." + Data(SHA256.hash(data: $0)).folioToken } : nil
+            let value = try FolioCheckpoint.checkpoint(self, references: references)
             return Data(
                 SHA256.hash(
                     data: try JSONSerialization.data(
                         withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])))
         }
 
-        func seal(id: String, revision: Int, key: Data, actor: UUID = UUID(), previous: Self? = nil) throws -> String {
-            let data = try FolioCheckpoint.encode(self, revision: revision, actor: actor, previous: previous)
+        func seal(
+            id: String, revision: Int, key: Data, actor: UUID = UUID(), previous: Self? = nil,
+            manifest: FolioMediaManifest? = nil, prior: FolioMediaManifest? = nil
+        ) throws -> String {
+            let data = try FolioCheckpoint.encode(
+                self, revision: revision, actor: actor, previous: previous, manifest: manifest, prior: prior)
             guard data.count <= 8_388_608 - 28 else { throw ShareFailure.tooLarge }
             let aad = Data("folio:v1:\(id):\(revision)".utf8)
             guard let box = try AES.GCM.seal(data, using: SymmetricKey(data: key), authenticating: aad).combined else {
@@ -86,11 +94,17 @@
             return box.folioToken
         }
 
-        @MainActor static func open(_ body: String, id: String, revision: Int, key: Data) throws -> Self {
+        @MainActor static func open(_ body: String, id: String, revision: Int, key: Data, cache: FolioAssetCache? = nil)
+            throws -> Self
+        {
+            try FolioCheckpoint.decode(
+                cleartext(body, id: id, revision: revision, key: key), revision: revision, cache: cache)
+        }
+
+        static func cleartext(_ body: String, id: String, revision: Int, key: Data) throws -> Data {
             let aad = Data("folio:v1:\(id):\(revision)".utf8)
             let box = try AES.GCM.SealedBox(combined: Data(folioToken: body))
-            let data = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
-            return try FolioCheckpoint.decode(data, revision: revision)
+            return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
         }
     }
 

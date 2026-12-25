@@ -471,9 +471,29 @@
             let durable = try await client.download(local)
             XCTAssertEqual(durable.revision, 2)
             XCTAssertEqual(durable.document.drawing, original)
-            let second = try library.create(drawing: drawing)
+            let media = try XCTUnwrap(FolioSession(drawing))
+            let source = UUID().uuidString + ".png"
+            media.applyMedia(.init(kind: .image, source: source, name: "Large image", width: 40, height: 40))
+            let second = try library.create(drawing: media.drawing)
+            let folder = library.mediaDirectory(second)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var png = try XCTUnwrap(
+                Data(
+                    base64Encoded:
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            png.append(Data(repeating: 17, count: 7 * 1024 * 1024))
+            try png.write(to: folder.appendingPathComponent(source))
             library.update(second, title: "Second document")
             _ = try await client.publish(second, visibility: .invite)
+            #if AVEN_FOLIO_FILES
+                let (portable, missing) = try await FolioArchive.export(
+                    title: "Offline", drawing: media.drawing, directory: folder, format: .folio)
+                XCTAssertEqual(missing, 0)
+                let archive = dir.appendingPathComponent("Offline.folio")
+                try portable.write(to: archive)
+                let unpacked = try await FolioArchive.load(archive)
+                XCTAssertEqual(unpacked.media[source], png)
+            #endif
             let anonymous = try await client.invite(second, editor: false)
             try send("anonymous", Data(anonymous.absoluteString.utf8))
             observing.cancel()

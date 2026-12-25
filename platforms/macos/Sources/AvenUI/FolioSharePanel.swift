@@ -477,7 +477,8 @@
 
         static func message(_ error: Error) -> String {
             switch error {
-            case ShareFailure.tooLarge: "This Folio exceeds the 8 MB sharing limit. Try removing large media."
+            case ShareFailure.tooLarge:
+                "Sharing allows 8 MiB for the drawing and 32 MiB for media in up to 64 parts. Try removing large files."
             case ShareFailure.missingMedia: "A file is missing. Restore it before sharing."
             case ShareFailure.conflict, ManagedError.conflict:
                 "Versions differ. Refresh to check the shared copy, or keep both versions."

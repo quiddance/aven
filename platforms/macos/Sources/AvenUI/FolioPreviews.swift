@@ -13,7 +13,7 @@
             throws -> (Data, Bool)
         {
             if self.revision != revision {
-                before = try FolioCheckpoint.checkpoint(base)
+                before = try FolioCheckpoint.checkpoint(base, references: [:])
                 self.revision = revision
             }
             var frame = frame
