@@ -63,6 +63,10 @@ final class QuickViewTestPage: NSObject, AVPage {
     var allowsClose = true
     var screenshotImage: NSImage?
     var screenshotRegions = [NSRect]()
+    var fullPageRequests = [(Progress, @Sendable (Data?, String?) -> Void)]()
+    func captureFullPage(progress: Progress, completion: @escaping @Sendable (Data?, String?) -> Void) {
+        fullPageRequests.append((progress, completion))
+    }
     init(_ identifier: String, nativeView: NSView? = nil) {
         self.identifier = identifier
         self.nativeView = nativeView ?? NSView()

@@ -81,6 +81,52 @@ final class BrowserPaneTests: XCTestCase {
     }
 
     @MainActor
+    func testCaptureFullPageCancelsAndKeepsTheOriginalPNGWithItsPane() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.navigate("http://localhost/long")
+        let tab = try XCTUnwrap(store.selectedTab)
+        let page = QuickViewTestPage(tab.id.uuidString)
+        page.url = tab.url
+        store.pages[tab.id] = page
+        let capture = DeveloperCapture()
+        let bitmap = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+
+        capture.captureFullPage(page: page, store: store)
+        XCTAssertTrue(capture.capturingFullPage(in: tab.id))
+        capture.capture(page: page, store: store)
+        XCTAssertTrue(page.screenshotRegions.isEmpty)
+        let first = try XCTUnwrap(page.fullPageRequests.first)
+        capture.cancel()
+        XCTAssertTrue(first.0.isCancelled)
+        capture.captureFullPage(page: page, store: store)
+        first.1(png, nil)
+        await Task.yield()
+        XCTAssertTrue(capture.pending)
+        XCTAssertNil(capture.result)
+        let second = try XCTUnwrap(page.fullPageRequests.last)
+        second.1(png, nil)
+        await Task.yield()
+        let binding = capture.resultBinding(region: false, tab: tab.id, fullPage: true)
+        XCTAssertEqual(binding.wrappedValue?.fullPagePNG, png)
+        XCTAssertNil(capture.resultBinding(region: false, tab: tab.id).wrappedValue)
+        XCTAssertNil(capture.resultBinding(region: false, tab: UUID(), fullPage: true).wrappedValue)
+        capture.captureFullPage(page: page, store: store)
+        XCTAssertEqual(page.fullPageRequests.count, 3)
+        page.load(try XCTUnwrap(URL(string: "http://localhost/changed")))
+        page.fullPageRequests.last?.1(png, nil)
+        await Task.yield()
+        XCTAssertNil(capture.result)
+        XCTAssertFalse(capture.pending)
+    }
+
+    @MainActor
     func testCaptureResultsStayWithTheirPaneAndRejectOldDismissals() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

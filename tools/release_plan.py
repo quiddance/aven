@@ -41,6 +41,7 @@ MAC = Target(
         "platforms/desktop/chromium/automatic_downloads.h",
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
         "platforms/desktop/chromium/content_fullscreen.h",
+        "platforms/desktop/chromium/full_page_capture.inc",
         "platforms/desktop/chromium/import_history.h",
         "platforms/desktop/chromium/local_form_policy.h",
         "platforms/desktop/chromium/page_screenshot.h",

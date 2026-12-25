@@ -167,6 +167,11 @@ NS_SWIFT_UI_ACTOR
                completion:(void (^)(BOOL filled))completion
     NS_SWIFT_NAME(fillProfileFields(_:url:document:automaticSignIn:completion:));
 - (void)captureTabPreview:(void (^)(NSImage* _Nullable image))completion;
+- (void)captureFullPageWithProgress:(NSProgress*)progress
+                         completion:
+                             (void (^)(NSData* _Nullable png,
+                                       NSString* _Nullable error))completion
+    NS_SWIFT_NAME(captureFullPage(progress:completion:));
 @property(nonatomic, readonly) BOOL capturingCamera;
 @property(nonatomic, readonly) BOOL capturingMicrophone;
 @property(nonatomic, readonly, nullable) id<AVPDFController> pdfController;

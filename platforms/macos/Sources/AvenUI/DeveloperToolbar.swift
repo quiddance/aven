@@ -12,15 +12,23 @@ final class DeveloperCapture: ObservableObject {
         let region: CGRect?
         let profile: UUID
         let host: String?
+        var fullPagePNG: Data?
     }
 
     @Published var result: Result?
     @Published private(set) var pending = false
     private typealias Request = CaptureRequest<ObjectIdentifier>
     private var request: Request?
+    private var fullPageProgress: Progress?
+
+    func capturingFullPage(in tab: UUID) -> Bool {
+        pending && fullPageProgress != nil && request?.source.tab == tab
+    }
 
     func cancel() {
         request = nil
+        fullPageProgress?.cancel()
+        fullPageProgress = nil
         if pending { pending = false }
         if result != nil { result = nil }
     }
@@ -45,18 +53,44 @@ final class DeveloperCapture: ObservableObject {
         store.selectingScreenshotRegion = !selecting
     }
 
-    func resultBinding(region: Bool, tab: UUID) -> Binding<Result?> {
+    func resultBinding(region: Bool, tab: UUID, fullPage: Bool = false) -> Binding<Result?> {
         let owner = request
         return Binding {
             guard self.request == owner, owner?.source.tab == tab, let result = self.result,
-                (result.region != nil) == region
+                (result.region != nil) == region, (result.fullPagePNG != nil) == fullPage
             else { return nil }
             return result
         } set: { value in
             if self.request == owner, owner?.source.tab == tab, let result = self.result,
-                (result.region != nil) == region
+                (result.region != nil) == region, (result.fullPagePNG != nil) == fullPage
             {
                 self.result = value
+            }
+        }
+    }
+
+    func captureFullPage(page: AVPage, store: AvenStore) {
+        guard !pending, !store.selectingScreenshotRegion, let source = source(in: store),
+            source.page == ObjectIdentifier(page), let start = page.captureFullPage
+        else { return }
+        let ticket = Request(source)
+        let progress = Progress(totalUnitCount: -1)
+        request = ticket
+        fullPageProgress = progress
+        result = nil
+        pending = true
+        start(progress) { [weak self, weak store, weak page] png, error in
+            Task { @MainActor in
+                guard let self, self.pending, self.request == ticket else { return }
+                self.fullPageProgress = nil
+                self.pending = false
+                guard let store, page != nil, self.matches(store: store) else { return }
+                guard let png, let image = NSImage(data: png) else {
+                    store.showToast(error ?? "Screenshot unavailable", symbol: "exclamationmark")
+                    return
+                }
+                self.result = Result(
+                    image: image, region: nil, profile: source.profile, host: source.url?.host, fullPagePNG: png)
             }
         }
     }
@@ -91,6 +125,7 @@ struct DeveloperToolbar: View {
     @ObservedObject var store: AvenStore
     let tabID: UUID
     @ObservedObject var capture: DeveloperCapture
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var page: AVPage? {
         guard store.readerArticle?.tabID != tabID else { return nil }
@@ -154,6 +189,33 @@ struct DeveloperToolbar: View {
                         capture.result = nil
                         if let page { capture.capture(page: page, store: store) }
                     }, dismiss: capture.cancel)
+            }
+            if let page, page.captureFullPage != nil {
+                if capture.capturingFullPage(in: tabID) {
+                    Button(action: capture.cancel) {
+                        ZStack {
+                            if !reduceMotion {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                            }
+                            Image(avenSymbol: "xmark", size: 9, weight: .bold)
+                        }
+                    }
+                    .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Cancel Full Page Capture")
+                    .accessibilityValue("Capturing full page")
+                    .help("Cancel Full Page Capture (Esc)")
+                } else {
+                    button("doc.viewfinder", "Capture Full Page") {
+                        capture.captureFullPage(page: page, store: store)
+                    }
+                    .disabled(capture.pending || store.selectingScreenshotRegion)
+                    .avenPopover(item: capture.resultBinding(region: false, tab: tabID, fullPage: true)) { result in
+                        ScreenshotMenu(
+                            result: result, store: store, screen: page.nativeView.window?.screen,
+                            retake: { capture.captureFullPage(page: page, store: store) }, dismiss: capture.cancel)
+                    }
+                }
             }
             button(
                 "rectangle.dashed", "Capture a Region",
@@ -436,11 +498,11 @@ private struct ScreenshotMenu: View {
     @State private var usesWallpaper = false
     @State private var saving = false
     @State private var error: String?
-    private var region: Bool { result.region != nil }
+    private var styled: Bool { result.region == nil && result.fullPagePNG == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(region ? "Region Capture" : "Page Screenshot")
+            Text(result.fullPagePNG != nil ? "Full Page Capture" : (styled ? "Page Screenshot" : "Region Capture"))
                 .font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             artwork(in: previewSize)
@@ -448,7 +510,7 @@ private struct ScreenshotMenu: View {
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.12)) }
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel("Screenshot Preview")
-            if !region {
+            if styled {
                 HStack(spacing: 7) {
                     Image(avenSymbol: "paintpalette").foregroundStyle(.secondary)
                     ScreenshotHueSlider(hue: $hue)
@@ -509,7 +571,7 @@ private struct ScreenshotMenu: View {
 
     private func artwork(in size: CGSize) -> some View {
         ZStack {
-            if !region {
+            if styled {
                 if let wallpaper {
                     Image(nsImage: wallpaper).resizable().scaledToFill()
                         .frame(width: size.width, height: size.height)
@@ -525,19 +587,20 @@ private struct ScreenshotMenu: View {
                 }
             }
             Image(nsImage: result.image).resizable().scaledToFit()
-                .clipShape(RoundedRectangle(cornerRadius: region ? 0 : size.width * 0.012))
+                .clipShape(RoundedRectangle(cornerRadius: styled ? size.width * 0.012 : 0))
                 .shadow(
-                    color: region ? .clear : .black.opacity(0.30), radius: size.width * 0.022,
+                    color: styled ? .black.opacity(0.30) : .clear, radius: size.width * 0.022,
                     y: size.width * 0.01
                 )
-                .padding(region ? 0 : min(size.width, size.height) * 0.09)
+                .padding(styled ? min(size.width, size.height) * 0.09 : 0)
         }
         .frame(width: size.width, height: size.height)
     }
 
     private func png() -> Data? {
+        if let png = result.fullPagePNG { return png }
         let original = result.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        let image = region ? original : ImageRenderer(content: artwork(in: result.image.size)).cgImage
+        let image = styled ? ImageRenderer(content: artwork(in: result.image.size)).cgImage : original
         return image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
