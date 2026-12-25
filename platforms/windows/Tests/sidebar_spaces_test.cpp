@@ -40,6 +40,7 @@
 #include "../WinUI/SpacePicker.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
+#include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
 #include "../WinUI/AutofillSettings.h"
@@ -8186,6 +8187,97 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !root.IsLoaded(); });
   }
 
+  // No real profile, registry writes or browser import. Core separately tests
+  // which pages are reachable and how their choices persist.
+  static void GettingStartedControls(OwnedWindow& owner) {
+    struct State {
+      int closes = 0;
+      bool refused = false;
+    } state;
+    SetupCallbacks callbacks{};
+    callbacks.context = &state;
+    callbacks.blocking_available = true;
+    callbacks.move = [](void* context, SetupAction action, SetupPage expected,
+                        bool, bool, const char*, void* sink,
+                        AvenOnboardingVisitor visit) {
+      if (action == SetupAction::kBegin) {
+        visit(sink, "fixture", 1, 0, "DuckDuckGo", "duckduckgo.com");
+        visit(sink, "fixture", 1, 0, "Microsoft Bing", "bing.com");
+        return SetupPage::kBlocking;
+      }
+      if (action == SetupAction::kReplay)
+        return SetupPage::kSpaces;
+      if (action == SetupAction::kSave && expected == SetupPage::kSearch) {
+        auto& fixture = *static_cast<State*>(context);
+        return std::exchange(fixture.refused, true) ? SetupPage::kReady
+                                                    : SetupPage::kError;
+      }
+      return SetupPage::kClosed;
+    };
+    callbacks.closed = [](void* context, HWND) {
+      ++static_cast<State*>(context)->closes;
+    };
+    const HWND shown = Onboarding::Show(nullptr, callbacks);
+    auto setup = Onboarding::Current();
+    Check(shown && setup, "Getting Started could not be presented");
+    PumpUntil([&] {
+      return setup->root_.IsLoaded() && GetForegroundWindow() == shown &&
+             Input::FocusManager::GetFocusedElement(setup->root_.XamlRoot()) ==
+                 setup->primary_button_;
+    });
+    Check(!Onboarding::Show(nullptr, callbacks) &&
+              setup == Onboarding::Current() && setup->ads_ &&
+              !setup->trackers_,
+          "Setup duplicated its owner or lost independent blocker values");
+    setup->Render(SetupPage::kSearch, false);
+    RadioButtons engines{nullptr};
+    for (const auto& item : setup->body_.Children()) {
+      if ((engines = item.try_as<RadioButtons>()))
+        break;
+    }
+    Check(engines && engines.Items().Size() == 2,
+          "Setup did not present the supplied engines");
+    PumpUntil([&] { return engines.IsLoaded(); });
+    engines.SelectedIndex(1);
+    PumpUntil([&] { return setup->engine_ == 1; });
+    setup->Move(SetupAction::kSave);
+    Check(state.refused && setup->page_ == SetupPage::kSearch &&
+              setup->leave_.Visibility() == Visibility::Visible &&
+              engines.SelectedIndex() == 1,
+          "Save refusal lost the draft or blocked the exit");
+    setup->Move(SetupAction::kSave);
+    Check(setup->page_ == SetupPage::kReady &&
+              setup->primary_ == SetupAction::kDismiss,
+          "Ready should offer browsing without a tour");
+    setup->Move(SetupAction::kDismiss);
+    PumpUntil([&] { return !Onboarding::Current() && state.closes == 1; });
+
+    OwnedWindow second;
+    HWND first_hwnd = nullptr, second_hwnd = nullptr;
+    check_hresult(
+        owner.value.as<::IWindowNative>()->get_WindowHandle(&first_hwnd));
+    check_hresult(
+        second.value.as<::IWindowNative>()->get_WindowHandle(&second_hwnd));
+    State other;
+    Check(Onboarding::Show(first_hwnd, callbacks), "Replay failed to open");
+    Onboarding::RetireReplay(&other);
+    Check(Onboarding::Current() && Onboarding::Current()->replay_,
+          "Unrelated retirement closed the tour");
+    Onboarding::RetireReplay(&state);
+    callbacks.context = &other;
+    Check(Onboarding::Show(second_hwnd, callbacks),
+          "Surviving owner could not replay the tour");
+    Onboarding::RetireReplay(&state);
+    Check(Onboarding::Current() &&
+              Onboarding::Current()->callbacks_.context == &other,
+          "Late retirement dismissed the new owner's tour");
+    Onboarding::RetireReplay(&other);
+    Check(!Onboarding::Current() && state.closes == 1 && !other.closes,
+          "Retired replay notified a stale owner");
+    second.Close();
+    owner.value.Activate();
+  }
+
   static void GeneralSettingsControls(OwnedWindow& owner,
                                       const Grid& application_host) {
     struct State {
@@ -11232,6 +11324,7 @@ struct SidebarSpacesTest {
         ShortcutHints();
         ShortcutSettingsControls(owner, application_host);
         GeneralSettingsControls(owner, application_host);
+        GettingStartedControls(owner);
         ProfilesSettingsControls(owner, application_host);
         LinksSettingsControls(owner, application_host);
         GlanceQuickViewControls(owner);

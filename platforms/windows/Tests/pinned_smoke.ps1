@@ -942,7 +942,7 @@ with ExitStack() as stack:
                 throw 'The retained browser must exit normally before another launch.'
             }
         }
-        $options = @('--aven-desktop', '--aven-winui-island', '--aven-desktop-swift', '--force-renderer-accessibility',
+        $options = @('--aven-desktop', '--aven-winui-island', '--aven-desktop-swift', '--aven-skip-onboarding', '--force-renderer-accessibility',
             '--enable-logging', '--lang=en-US', ('--user-data-dir="' + $data + '"'),
             ('--log-file="' + (Join-Path $temp 'chrome_debug.log') + '"'))
         if ($PinnedCase -cin @('MultiWindow','SplitDrag','SidebarSplitJoin','SpaceEditor')) {

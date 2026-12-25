@@ -151,6 +151,214 @@ int main(){
 """
         self.run_peer(harness.replace("STARTUP", startup).replace("FAST_ROOT", fast).replace("LAUNCH_GUARD", guard))
 
+    def test_first_run_holds_external_links_until_the_primary_is_ready(self):
+        desktop = DESKTOP.read_text()
+        window = (CHROMIUM / "window.cc").read_text()
+        gate = section(window, "  bool PrepareWindowlessExternal()", "  void ShowExternalRegularWindow(")
+        primary = section(window, "  void ShowPrimary(", "  void StartPrimaryOwner()")
+        primary = primary[: primary.index(" private:")]
+        boot = section(desktop, "  void WorkspaceReady(", "  void WindowClosed()")
+        queue = section(desktop, "  void QueueExternal(", "  bool IsWindowlessExternalOwner(")
+        drain = section(desktop, "  void DrainExternal()", "#endif")
+        harness = r"""
+#include <cassert>
+#include <deque>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+#define BUILDFLAG(x) 1
+#define LOG(x) std::cerr
+namespace chrome {
+struct MessageBoxResult {};
+template<class... T> void ShowWarningMessageBoxAsync(T...) { assert(false); }
+}
+namespace base {
+template<class T> using OnceCallback = std::function<T>;
+template<class T> using WeakPtr = T*;
+template<class T> struct Factory { T* ptr; T* GetWeakPtr() { return ptr; } };
+template<class F, class P> auto BindOnce(F f, P p) { return std::bind_front(f,p); }
+auto UTF8ToUTF16(std::string s) { return s; }
+struct CommandLine {
+  static CommandLine* ForCurrentProcess() { static CommandLine cmd;return &cmd; }
+  bool HasSwitch(const std::string& flag) const { return flag=="island"; }
+};
+}
+using GURL = std::string;
+constexpr char kPinnedWinUiSwitch[]="island";
+struct Fallback { void ShowPrimary(std::function<void(bool)>) { assert(false); } };
+struct Desktop : Fallback {
+  bool pending=true, fail_setup=false, loading_full_regular_=false, child=false;
+  bool IsRegularChild() const { return child; }
+  bool host_=false, renderer_=false, regular_child_ready_=false;
+  bool full_regular_ui_=true,pinned_api_=true;
+  int opened=0, setups=0;
+  struct Traffic {bool open_regular=true,open_glance=true;} traffic;
+  Traffic* pinned_traffic_=&traffic;
+  std::function<void(bool)> primary_ready_;
+  base::Factory<Desktop> weak_{this};
+  bool NeedsOnboarding() const { return pending; }
+  bool LoadUi() { return true; }
+  bool OpenSetup(bool replay) {assert(!replay);++setups;return !fail_setup;}
+  void StartPrimaryOwner() { ++opened;std::exchange(primary_ready_,{})(true); }
+  void FailPrimaryShow() {assert(false);}
+  void RestoreTabs() {}
+  int active() {return 1;}
+  void FocusRegularTabWhenActive(int) {}
+  void ShowStartupPrivateStorageNotice() {}
+  struct ExternalLinkRequest {GURL url;bool glance_chord;};
+  enum class ExternalLinkProgress {kWaiting,kNeedsRegular,kRefused,kDone};
+  std::vector<std::string> delivered;
+  static inline std::vector<std::string> glances;
+  ExternalLinkProgress TryOpenExternalLink(std::shared_ptr<ExternalLinkRequest> link,bool windowless=false) {
+    if (windowless) {
+      assert(child && !opened && !setups && link->glance_chord);
+      glances.push_back(link->url);
+    } else {
+      delivered.push_back(link->url);
+    }
+    return ExternalLinkProgress::kDone;
+  }
+  void ShowRegularWindowWarning(const char16_t*,const char16_t*) {assert(false);}
+GATE
+PRIMARY
+};
+struct DesktopParts {
+  bool external_ready_=false,draining_external_=false,primary_closed_=false;
+  base::Factory<DesktopParts> weak_{this};
+  std::shared_ptr<Desktop> window_=std::make_shared<Desktop>(),windowless_external_;
+  struct WeakSource {
+    Desktop* ptr=nullptr;
+    Desktop* get() const {return ptr;}
+    Desktop* operator->() const {return ptr;}
+    explicit operator bool() const {return ptr;}
+    void operator=(Desktop* value) {ptr=value;}
+  };
+  struct Queued {WeakSource source;std::shared_ptr<Desktop::ExternalLinkRequest> request;bool assigned=false;};
+  std::deque<Queued> external_links_;
+  std::vector<int> regular_windows_;
+  std::shared_ptr<int> keep_alive_;
+  bool ApplicationQuitPending() {return false;}
+  bool BeginRegularRestore() {return false;}
+  void WindowClosed() {assert(false);}
+  auto ExternalWindow() {return primary_closed_ ? nullptr : window_;}
+  auto Windows() {return regular_windows_;}
+  bool PrepareWindowlessOwner() {
+    windowless_external_=std::make_shared<Desktop>();
+    windowless_external_->child=true;
+    windowless_external_->pending=window_->pending;
+    return windowless_external_->PrepareWindowlessExternal();
+  }
+  void PresentWindowlessOwner() {assert(false);}
+  void WakeExternal() {DrainExternal();}
+QUEUE
+DRAIN
+BOOT
+};
+int main() {
+  DesktopParts app;
+  app.QueueExternal("https://one.test/",false);
+  app.WorkspaceReady("");
+  app.QueueExternal("https://two.test/",true);
+  auto& browser=*app.window_;
+  assert(!app.external_ready_ && browser.setups==1 && !browser.opened && browser.delivered.empty());
+  browser.StartPrimaryOwner();
+  app.WakeExternal();
+  assert(browser.opened==1 && app.external_links_.empty());
+  assert((browser.delivered==std::vector<std::string>{"https://one.test/","https://two.test/"}));
+  // Browse Without Finishing leaves pending set. Once the regular window
+  // closes, a new incoming link still has a retained Glance destination.
+  assert(browser.pending);
+  app.primary_closed_=true;
+  app.QueueExternal("https://retained.test/",true);
+  app.WakeExternal();
+  assert((Desktop::glances==std::vector<std::string>{"https://retained.test/"}));
+  assert(app.external_links_.empty() && browser.setups==1 && browser.opened==1);
+  DesktopParts failure;
+  failure.window_->fail_setup=true;
+  failure.WorkspaceReady("");
+  assert(failure.window_->opened==1 && failure.external_ready_);
+  DesktopParts legacy;
+  legacy.window_->pending=false;
+  legacy.WorkspaceReady("");
+  assert(!legacy.window_->setups && legacy.window_->opened==1);
+}
+"""
+        self.run_peer(
+            harness.replace("GATE", gate.replace(" override", ""))
+            .replace(
+                "PRIMARY", primary.replace(" override", "").replace("Desktop::ShowPrimary", "Fallback::ShowPrimary")
+            )
+            .replace("QUEUE", queue)
+            .replace("DRAIN", drain)
+            .replace("BOOT", boot)
+        )
+
+    def test_tour_retirement_releases_only_the_initiating_window(self):
+        source = (CHROMIUM / "window.cc").read_text()
+        retire = section(source, "  void RetirePresentation()", "  struct PrivateTabContext")
+        dismiss = section(source, "  void DismissSetup()", "  SetupPage MoveSetup(")
+        harness = r"""
+#include <cassert>
+#include <memory>
+#include <string>
+#include <utility>
+using HWND=void*;
+#include "chromium/onboarding_bridge.h"
+using namespace aven;
+struct Workspace {
+  SetupPage page=SetupPage::kClosed;
+  int dismissals=0;
+};
+struct Window {
+  Workspace& shared;
+  bool child=false, primary_ready_=false;
+  HWND setup_window_=nullptr;
+  SetupPage setup_page_=SetupPage::kClosed;
+  std::string setup_profile_;
+  struct Context {bool retiring=false;};
+  std::unique_ptr<Context> primary_context_=std::make_unique<Context>();
+  std::unique_ptr<Context> regular_child_context_=std::make_unique<Context>();
+  std::unique_ptr<int> pinned_folder_session_,pinned_folder_intent_;
+  struct WebPrompt { uint64_t id() const { return 0; } } web_prompt_;
+  void CancelWebPrompt(uint64_t) {}
+  void CancelArchiveDecision() {}
+  bool IsRegularChild() const {return child;}
+  void Replay() {
+    assert(!setup_window_ && shared.page==SetupPage::kClosed);
+    setup_window_=this;
+    shared.page=setup_page_=SetupPage::kSpaces;
+  }
+  void MoveSetup(SetupAction action,SetupPage expected,bool,bool,const char*,void*,AvenOnboardingVisitor) {
+    assert(action==SetupAction::kDismiss && !setup_window_);
+    assert(shared.page==expected && expected==SetupPage::kSpaces);
+    shared.page=setup_page_=SetupPage::kClosed;
+    ++shared.dismissals;
+  }
+RETIRE
+DISMISS
+};
+int main() {
+  for(bool child : {false,true}) {
+    Workspace shared;
+    Window owner{shared,child}, survivor{shared,!child}, unrelated{shared};
+    owner.Replay();
+    unrelated.RetirePresentation();
+    assert(!shared.dismissals && owner.setup_window_);
+    owner.RetirePresentation();
+    assert(!owner.setup_window_ && shared.dismissals==1);
+    survivor.Replay();
+    owner.RetirePresentation(); // OnClosed may retire the same token again.
+    assert(shared.dismissals==1 && shared.page==SetupPage::kSpaces);
+    survivor.RetirePresentation();
+    assert(shared.dismissals==2 && !survivor.setup_window_);
+  }
+}
+"""
+        self.run_peer(harness.replace("RETIRE", retire).replace("DISMISS", dismiss))
+
     def test_live_singleton_filters_and_restores_surviving_owner(self):
         desktop = DESKTOP.read_text()
         owners = section(desktop, "  std::shared_ptr<Desktop> ExternalWindow()", "  void QueueExternal(")

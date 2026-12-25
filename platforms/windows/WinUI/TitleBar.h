@@ -320,6 +320,7 @@ class BrowserTitleBar {
   bool developer_enabled = false;
   std::function<bool(bool)> clear_archive;
   std::function<bool()> can_share;
+  std::function<void()> getting_started;
   std::function<bool()> archive_available, private_available;
   std::function<bool()> pinned_glance_available;
   std::wstring pinned_glance_shortcut;
@@ -451,6 +452,13 @@ class BrowserTitleBar {
       auto item = Item(L"Settings…", settings);
       SetMenuHint(item, "settings", L"Ctrl+,");
       items.Append(item);
+    }
+    if (getting_started) {
+      MenuFlyoutSubItem help;
+      help.Text(L"Help");
+      help.Items().Append(
+          Item(L"Getting Started with Aven", getting_started, true));
+      items.Append(help);
     }
     auto close = Item(L"Close Window", close_window, true);
     SetMenuHint(close, "closeWindow");

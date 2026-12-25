@@ -2325,6 +2325,8 @@ class Desktop::SwiftWorkspace {
     profile_settings_core_.browser_import_close =
         Symbol<&aven_core_browser_import_close>(
             library, "aven_core_browser_import_close");
+    profile_settings_core_.onboarding = Symbol<&aven_core_workspace_onboarding>(
+        library, "aven_core_workspace_onboarding");
     profile_settings_core_.bookmark_targets =
         Symbol<&aven_core_bookmark_targets>(library,
                                             "aven_core_bookmark_targets");

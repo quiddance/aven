@@ -78,6 +78,8 @@
     <ClInclude Include="WebsiteFullscreen.h" />
     <ClInclude Include="RecentTabs.h" />
     <ClInclude Include="SettingsWindow.h" />
+    <ClInclude Include="Onboarding.h" />
+    <ClInclude Include="..\chromium\onboarding_bridge.h" />
     <ClInclude Include="ProfileSearchSettings.h" />
     <ClInclude Include="ProfileDownloadSettings.h" />
     <ClInclude Include="LibraryView.h" />

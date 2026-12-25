@@ -6726,3 +6726,92 @@ Implementation references include SmartPagePolicy.swift, VPNConfiguration.swift,
 **VPN dialog verification.** The follow-up Windows ARM64 candidate passed 33 isolated checks with synthetic connections and two Spaces. They cover Privacy ordering, initial focus, Escape, validation, stable width while expanding Advanced, protocol and transport settings, editing, cancellation, both disconnected traffic preferences, clearing and restoring one Space’s selection, restart, confirmed removal and the other integration pages. The first UI run found that the browser shortcut handler closed Settings on Escape. Both Settings input paths now dismiss the VPN dialog first. On a repeat run the fixture had retained a previous Space traffic choice. The test now checks both saved states explicitly. The shared bridge regression in `IntegrationSettingsTests.testVPNMetadataHasNoCredentialsAndCannotEnableARoute` verifies that validating a draft writes no file and an assignment cannot enable a route.
 
 **Windows VPN editor scroll regression.** The 15 December ARM64 VM reproduced an unreachable Advanced area with no scroll range on both editors. With the update, a disposable Settings window passed 12 checks. The test shrank Add after expansion, then scrolled to Advanced in the shorter Edit window before expanding. Both editors exposed the last switch, allowed scrolling from top to bottom and back without moving the footer, and followed direct accessibility focus, Tab and Shift+Tab. The shared viewport check is in platforms/windows/Tests/pinned_settings_vpn.ps1. Direct automation of an offscreen expander can leave its header at the bottom of the viewport. The form remains scrollable. Physical trackpad input and Narrator were not exercised.
+
+## Windows first run and tour — 23 December 2026
+
+In the pinned WinUI client, **Getting Started with Aven** opens before the
+regular window for a new workspace or an interrupted setup. The first launch
+records the welcome before showing it. **Start** opens bookmarks. Closing the
+window before completing setup lets you browse now and returns to bookmarks
+at the next launch. **Skip Setup** clears the pending flag without applying
+drafts. Completed and legacy workspaces open directly. A missing setup
+capability or a failed setup presentation falls through to the browser.
+The existing refusal to open invalid or inaccessible workspace data still
+applies. Headless runs and the smoke fixture’s `--aven-skip-onboarding` bypass
+presentation without completing setup.
+
+One setup window owns input. A second launch with web links uses the existing
+singleton queue. Even a link on the original command line waits for the
+regular window, tab restoration and normal link routing. This queue lives in
+memory. Quitting the process discards undelivered requests. The startup
+check applies only to the initial primary window. After **Browse Without
+Finishing**, closing the last regular window while a Glance keeps Aven
+running still allows a link to open in Glance or a regular window. The
+pending setup waits for a fresh launch.
+
+- **Bring your bookmarks** offers the same file or local browser source,
+  destination Space, preview, explicit import and results as Windows Settings.
+  **Continue** works without importing. Leaving the page cancels an uncommitted
+  preview. Previously imported pins stay in their Space. This flow creates no
+  extra profiles and does not import credentials or restore backups.
+- **Choose what to block** starts from the current independent ad and tracker
+  switches. Both are disabled with an explanation if blocking is unavailable.
+  Setup leaves diagnostic preferences unchanged. Where available, the separate
+  Windows Privacy control lets you keep reports on this PC only. This choice
+  never authorizes uploads.
+- **Make Aven Default…** explicitly registers Aven and opens Windows Default
+  Apps. **Not Now** advances without registering. Activation checks the
+  effective HTTP and HTTPS handlers again. When Aven handles both, the action
+  disappears and **Continue** replaces **Not Now**. Windows owns the choice.
+- **Choose a search engine** lists the shared built-in names and domains with
+  DuckDuckGo initially selected. **Back** retains drafts. **Save and Continue**
+  first saves global blocking, preserving site exceptions, and search for the
+  original regular profile. Chromium then applies the search choice. Managed
+  or unavailable engines can refuse. An inline error keeps the draft for retry
+  and explains a partial save. **Browse Without Finishing** leaves setup
+  pending. Neither exiting nor retrying repeats an import or registration.
+- Successful completion clears the setup flags before **Start Browsing** or
+  **Take a Tour**. The tour covers Spaces and profiles, Essentials and pins,
+  the command bar, split view and Glance. **Back** on its first page returns
+  to Ready. **Skip Tour** and the last page return to browsing.
+  **Aven menu → Help → Getting Started with Aven** in a regular window reopens
+  only the tour. It starts at Spaces and profiles without Back, reuses any
+  open tour and makes no workspace or preference changes. Closing its
+  initiating window ends that replay. Another regular window can immediately
+  reopen it from the first lesson. Closing an unrelated window leaves the
+  current tour in place.
+
+The Windows panel starts at up to 780 × 580 DIPs within the work area.
+Its warm surface, Fold mark, serif headings and native controls give way to
+system colors in high contrast. The body scrolls above fixed actions that
+stack below 480 DIPs. Each step focuses the primary button with a keyboard
+focus ring and a heading hint. Tab traverses native controls. Enter activates
+the focused button or advances outside the import editor. Escape first
+dismisses a bookmark chooser or editor, otherwise skips setup or closes the
+tour. Headings, step counts and errors have native accessibility semantics.
+The Fold mark settles over 700 ms at 34 ms intervals. Forward and Back
+replace outgoing controls and fade the next step in from opposite directions
+over 220 ms. Tour examples wait 520 ms and reveal their result over 520 ms.
+With animations disabled, illustrations stay still and steps only fade over
+120 ms.
+
+**Basis and implementation.** [QUI-140](https://linear.app/quiddance/issue/QUI-140)
+and Aven’s own macOS setup, Windows bookmark import, default-app registration
+and desktop activation at `4f347138`, reviewed 23 December 2026. No external
+implementation or artwork was used. See [shared preferences](../core/Sources/AvenCore/BrowserMigrationOptions.swift),
+[desktop transitions](../core/Sources/AvenCoreDesktopBridge/DesktopOnboarding.swift),
+[Windows startup and native effects](../platforms/windows/chromium/window.cc)
+and [WinUI presentation](../platforms/windows/WinUI/Onboarding.h). macOS and
+iOS use the shared completion flags. macOS and Windows use the same preference
+mutation.
+
+**Verification.** Host tests cover fresh, interrupted and legacy workspaces,
+skip, failed writes, native refusal, profile scope and replay in
+[DesktopOnboardingTests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopOnboardingTests.swift).
+[InstalledBrowserTest](../platforms/windows/Tests/installed_browser_test.py)
+exercises primary startup, two queued links, subsequent windowless delivery
+with setup pending and replay after owner retirement with controlled peers.
+[GettingStartedControls](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+is prepared for WinUI. Windows builds, live singleton delivery, real profile
+search and Default Apps, pointer, keyboard, Narrator, high contrast and
+reduced motion remain unverified.

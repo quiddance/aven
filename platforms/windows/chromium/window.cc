@@ -1,6 +1,9 @@
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/ui_bridge.h"
+#include "aven_desktop/onboarding_bridge.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "components/search_engines/template_url_service.h"
 #include "aven_desktop/settings_websites_bridge.h"
 #include "aven_desktop/settings_pinned_links_bridge.h"
 #include "aven_desktop/settings_links_bridge.h"
@@ -1361,7 +1364,18 @@ class WindowsWindow final : public Desktop,
       return;
     }
     primary_ready_ = std::move(ready);
-    if (!LoadUi() || !pinned_api_ || !QueuePrimaryOwner()) {
+    if (!LoadUi() || !pinned_api_) {
+      FailPrimaryShow();
+      return;
+    }
+    if (NeedsOnboarding() && OpenSetup(false))
+      return;
+    StartPrimaryOwner();
+  }
+
+ private:
+  void StartPrimaryOwner() {
+    if (!QueuePrimaryOwner()) {
       FailPrimaryShow();
       return;
     }
@@ -1370,7 +1384,6 @@ class WindowsWindow final : public Desktop,
                                                weak_factory_.GetWeakPtr()));
   }
 
- private:
   struct WindowPresentationContext {
     base::WeakPtr<WindowsWindow> window;
     uintptr_t token = 0;
@@ -1457,6 +1470,12 @@ class WindowsWindow final : public Desktop,
   }
 
   void RetirePresentation() {
+    // Once this context retires its WinUI close callback is ignored. Release
+    // only this presentation's replay so a surviving window can start one.
+    if (!primary_ready_) {
+      setup_window_ = nullptr;
+      DismissSetup();
+    }
     pinned_folder_session_.reset();
     pinned_folder_intent_.reset();
     if (auto* context = IsRegularChild() ? regular_child_context_.get()
@@ -2338,6 +2357,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PrepareWindowlessExternal() override {
+    // Only cold startup can defer links to the primary. A retained workspace
+    // may still be pending after the user chose Browse Without Finishing.
+    if (!IsRegularChild() && NeedsOnboarding())
+      return false;
     if (host_ || renderer_ || primary_ready_ || regular_child_ready_)
       return false;
     loading_full_regular_ = true;
@@ -3216,6 +3239,12 @@ class WindowsWindow final : public Desktop,
       pinned_tab_focus_ = get_focus ? get_focus() : nullptr;
       pinned_api_ = get_pinned ? get_pinned() : nullptr;
       island_api_ = get_island ? get_island() : nullptr;
+      show_onboarding_ = reinterpret_cast<ShowOnboarding>(
+          base::GetFunctionPointerFromNativeLibrary(library,
+                                                    "AvenShowOnboarding1"));
+      bind_getting_started_ = reinterpret_cast<BindGettingStarted>(
+          base::GetFunctionPointerFromNativeLibrary(library,
+                                                    "AvenBindGettingStarted1"));
       pinned_pretranslate_ = reinterpret_cast<PreTranslatePinnedBrowserMessage>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kPreTranslatePinnedBrowserMessageSymbol));
@@ -4500,6 +4529,8 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (OwnsSetupInput(message.hwnd))
+      return setup_translate_(&message) != FALSE;
     if (message.message == WM_LBUTTONDOWN && message.hwnd &&
         ((host_ && IsChild(host_, message.hwnd)) ||
          (private_key_.window && IsChild(private_key_.window, message.hwnd)))) {
@@ -6879,6 +6910,17 @@ class WindowsWindow final : public Desktop,
             });
       }
     }
+    const auto core = GetProfileSettingsCore();
+    if (pinned_settings_bound_ && core && core->onboarding &&
+        show_onboarding_ && bind_getting_started_) {
+      bind_getting_started_(host_, context, [](void* value) {
+        auto* window = CallbackWindow<WindowPresentationContext>(value);
+        if (window && window->CanUsePinnedSettings() &&
+            GetForegroundWindow() == window->host_) {
+          window->OpenSetup(true);
+        }
+      });
+    }
   }
 
   bool OwnsPinnedSettingsOwner() const {
@@ -9146,6 +9188,178 @@ class WindowsWindow final : public Desktop,
     return new windows::HistorySelection::Handle(selection);
   }
 
+  bool NeedsOnboarding() const {
+    const auto& command = *base::CommandLine::ForCurrentProcess();
+    if (!command.HasSwitch(kPinnedWinUiSwitch) ||
+        command.HasSwitch("headless") ||
+        command.HasSwitch("aven-skip-onboarding"))
+      return false;
+    const auto core = GetProfileSettingsCore();
+    return core && core->onboarding &&
+           core->onboarding(core->workspace,
+                            static_cast<int32_t>(SetupAction::kProbe), 0, 0, 0,
+                            nullptr, nullptr, nullptr) == 1;
+  }
+
+  bool OwnsSetupInput(HWND target) const {
+    return setup_window_ && setup_translate_ && target &&
+           (target == setup_window_ || IsChild(setup_window_, target));
+  }
+
+  bool OpenSetup(bool replay) {
+    if (!show_onboarding_ || !base::CurrentUIThread::IsSet())
+      return false;
+    if (setup_window_) {
+      SetForegroundWindow(setup_window_);
+      return true;
+    }
+    if (!replay) {
+      primary_context_ = NewPresentationContext();
+      if (!primary_context_)
+        return false;
+      // Let Chromium populate providers without mirroring any preferences.
+      setup_profile_ = ActiveSpaceProfileID();
+      if (auto* profile = SettingsProfileContext(setup_profile_)) {
+        if (auto* service = TemplateURLServiceFactory::GetForProfile(profile))
+          service->Load();
+      }
+    }
+    setup_input_.reset(LoadLibraryExW(L"Microsoft.UI.Windowing.Core.dll",
+                                      nullptr,
+                                      LOAD_LIBRARY_SEARCH_APPLICATION_DIR));
+    if (!setup_input_.is_valid())
+      return false;
+    setup_translate_ = reinterpret_cast<decltype(setup_translate_)>(
+        setup_input_.GetFunctionPointer("ContentPreTranslateMessage"));
+    if (!setup_translate_)
+      return false;
+
+    SetupCallbacks callbacks{
+        PresentationContext(),
+        replay ? BookmarkImportCallbacks{}
+               : BookmarkCallbacks<WindowPresentationContext>(),
+        ContentBlockingAvailable(),
+        [](void* value, SetupAction action, SetupPage expected, bool ads,
+           bool trackers, const char* keyword, void* sink,
+           AvenOnboardingVisitor visit) {
+          auto* window = CallbackWindow<WindowPresentationContext>(value);
+          return window ? window->MoveSetup(action, expected, ads, trackers,
+                                            keyword, sink, visit)
+                        : SetupPage::kError;
+        },
+        [](void* value, HWND settings, void* sink,
+           void (*report)(void*, const wchar_t*)) {
+          auto* window = CallbackWindow<WindowPresentationContext>(value);
+          return window &&
+                 window->OpenPinnedDefaultApps(settings, sink, report);
+        },
+        [](void* value, HWND owner) {
+          auto* window = CallbackWindow<WindowPresentationContext>(value);
+          if (!window || !owner || owner != window->setup_window_)
+            return;
+          window->setup_window_ = nullptr;
+          window->DismissSetup();
+          if (window->primary_ready_) {
+            window->StopPinnedPretranslation();
+            window->StartPrimaryOwner();
+          } else {
+            window->ExternalLinkStateChanged();
+          }
+        }};
+    const auto alive = weak_factory_.GetWeakPtr();
+    const auto shown = show_onboarding_(replay ? host_ : nullptr, callbacks);
+    if (!alive)
+      return true;
+    setup_window_ = shown;
+    if (!setup_window_) {
+      DismissSetup();
+      return false;
+    }
+    if (!replay) {
+      pinned_pretranslator_installed_ =
+          base::CurrentUIThread::Get()->SetNativeMessagePretranslator(
+              base::BindRepeating(
+                  [](base::WeakPtr<WindowsWindow> owner, const MSG& message) {
+                    return owner && owner->OwnsSetupInput(message.hwnd) &&
+                           owner->setup_translate_(&message) != FALSE;
+                  },
+                  weak_factory_.GetWeakPtr()));
+      if (!pinned_pretranslator_installed_)
+        PostMessageW(setup_window_, WM_CLOSE, 0, 0);
+    }
+    return true;
+  }
+
+  void DismissSetup() {
+    if (setup_page_ != SetupPage::kClosed)
+      MoveSetup(SetupAction::kDismiss, setup_page_, false, false, nullptr,
+                nullptr, nullptr);
+    setup_profile_.clear();
+  }
+
+  SetupPage MoveSetup(SetupAction action,
+                      SetupPage expected,
+                      bool ads,
+                      bool trackers,
+                      const char* keyword,
+                      void* sink,
+                      AvenOnboardingVisitor visit) {
+    const auto core = GetProfileSettingsCore();
+    if (!core || !core->onboarding || expected != setup_page_ ||
+        (action == SetupAction::kSave &&
+         (!primary_ready_ || !setup_window_ ||
+          GetForegroundWindow() != setup_window_ ||
+          ActiveSpaceProfileID() != setup_profile_)) ||
+        (!primary_ready_ && action == SetupAction::kBegin) ||
+        (primary_ready_ && action == SetupAction::kReplay))
+      return SetupPage::kError;
+    const auto move = [&](SetupAction step) {
+      return static_cast<SetupPage>(
+          core->onboarding(core->workspace, static_cast<int32_t>(step),
+                           static_cast<int32_t>(setup_page_), ads, trackers,
+                           keyword, sink, visit));
+    };
+    auto next = move(action);
+    if (next == SetupPage::kError)
+      return next;
+    setup_page_ = next;
+    if (next == SetupPage::kSaving) {
+      const auto life = weak_factory_.GetWeakPtr();
+      RefreshContentBlocking();
+      const auto search = ReadNativeSearchSettings(setup_profile_);
+      bool applied = search && search->loaded && keyword;
+      if (applied && search->keyword != base::UTF8ToUTF16(keyword)) {
+        applied =
+            SetNativeSearchEngine(
+                setup_profile_, search->revision, base::UTF8ToUTF16(keyword),
+                base::BindRepeating(
+                    [](base::WeakPtr<WindowsWindow> owner) {
+                      return owner && owner->primary_ready_ &&
+                             owner->setup_page_ == SetupPage::kSaving &&
+                             GetForegroundWindow() == owner->setup_window_;
+                    },
+                    life))
+                .empty();
+      }
+      if (!life)
+        return SetupPage::kError;
+      next = applied ? move(SetupAction::kApplied) : SetupPage::kError;
+      if (next == SetupPage::kError)
+        next = move(SetupAction::kFailed);
+      setup_page_ = next;
+    }
+    return next;
+  }
+
+  bool AdmitBookmarkImport(HWND window, const char* space, bool commit) {
+    if (!window || window != setup_window_)
+      return AdmitProfileSettings(window, ProfileSettingsArea::kImport, space,
+                                  commit);
+    return primary_ready_ && setup_page_ == SetupPage::kBookmarks &&
+           IsWindowEnabled(window) && IsWindowVisible(window) &&
+           (!commit || GetForegroundWindow() == window);
+  }
+
   template <typename Context>
   BookmarkImportCallbacks BookmarkCallbacks() {
     const auto core = GetProfileSettingsCore();
@@ -9158,9 +9372,7 @@ class WindowsWindow final : public Desktop,
         [](void* context, HWND settings, void* sink,
            AvenBookmarkDestination visit) {
           auto* window = context ? CallbackWindow<Context>(context) : nullptr;
-          if (!window ||
-              !window->AdmitProfileSettings(
-                  settings, ProfileSettingsArea::kImport, nullptr, false))
+          if (!window || !window->AdmitBookmarkImport(settings, nullptr, false))
             return false;
           const auto bridge = window->GetProfileSettingsCore();
           return bridge && bridge->bookmark_targets &&
@@ -9171,15 +9383,14 @@ class WindowsWindow final : public Desktop,
            AvenBookmarkSummary visit) {
           auto* window = context ? CallbackWindow<Context>(context) : nullptr;
           if (!window || !draft || !space || !profile ||
-              !window->AdmitProfileSettings(
-                  settings, ProfileSettingsArea::kImport, space, commit))
+              !window->AdmitBookmarkImport(settings, space, commit))
             return false;
           const auto bridge = window->GetProfileSettingsCore();
           if (!bridge || !bridge->bookmark_apply ||
               !bridge->bookmark_apply(bridge->workspace, draft, space, profile,
                                       commit, sink, visit))
             return false;
-          if (commit) {
+          if (commit && settings != window->setup_window_) {
             window->NotifyOtherWindowOfWorkspaceChange();
             window->Update();
           }
@@ -10000,8 +10211,13 @@ class WindowsWindow final : public Desktop,
   bool OpenPinnedDefaultApps(HWND settings,
                              void* sink,
                              void (*report)(void*, const wchar_t*)) {
-    if (!OwnsPinnedGeneralSettings(settings) ||
-        GetForegroundWindow() != settings)
+    const auto allowed = [&] {
+      return GetForegroundWindow() == settings &&
+             (settings == setup_window_
+                  ? primary_ready_ && setup_page_ == SetupPage::kDefaultBrowser
+                  : OwnsPinnedGeneralSettings(settings));
+    };
+    if (!allowed())
       return false;
     const auto life = weak_factory_.GetWeakPtr();
     base::FilePath executable;
@@ -10013,8 +10229,7 @@ class WindowsWindow final : public Desktop,
         report(sink, L"Could not register Aven for web links. Try again.");
       return false;
     }
-    if (!life || !OwnsPinnedGeneralSettings(settings) ||
-        GetForegroundWindow() != settings)
+    if (!life || !allowed())
       return false;
     const auto result = reinterpret_cast<INT_PTR>(
         ShellExecuteW(settings, L"open",
@@ -26456,6 +26671,13 @@ class WindowsWindow final : public Desktop,
   uint64_t pinned_recent_serial_ = 0;
   uint64_t pinned_recent_input_ = 0;
   std::string pinned_recent_closing_;
+  ShowOnboarding show_onboarding_ = nullptr;
+  BindGettingStarted bind_getting_started_ = nullptr;
+  HWND setup_window_ = nullptr;
+  SetupPage setup_page_ = SetupPage::kClosed;
+  std::string setup_profile_;
+  base::ScopedNativeLibrary setup_input_;
+  BOOL(WINAPI* setup_translate_)(const MSG*) = nullptr;
   PreTranslatePinnedBrowserMessage pinned_pretranslate_ = nullptr;
   raw_ptr<const PinnedPrivateWindowApi> pinned_private_api_ = nullptr;
   raw_ptr<const SidebarFaviconsApi> sidebar_favicons_ = nullptr;

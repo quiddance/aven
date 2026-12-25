@@ -154,6 +154,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   bool busy() const {
     return picker_pending_ || step_ == Step::kReading || applying_;
   }
+  bool Open() const { return step_ != Step::kClosed; }
 
   bool Dismiss(bool focus = true) {
     if (step_ == Step::kClosed)
