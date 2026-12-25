@@ -165,6 +165,20 @@ package final class FolioLibrary: ObservableObject {
         save(entry)
     }
 
+    /// Remote replacements only become visible after the durable save succeeds.
+    package func installShared(_ id: UUID, title: String, drawing: Data, objectIDs: FolioObjectIDs?) throws {
+        guard let index = entries.firstIndex(where: { $0.id == id }), !unsaved.contains(id) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var next = entries[index]
+        next.title = title
+        next.drawing = drawing
+        next.objectIDs = objectIDs?.reconciled(with: drawing)
+        next.modified = Date()
+        try write(next)
+        entries[index] = next
+    }
+
     private func write(_ entry: Entry) throws {
         if try files.save(entry), recoveries.contains(where: { $0.id == entry.id }) {
             recoveries.removeAll { $0.id == entry.id }

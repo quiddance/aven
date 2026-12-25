@@ -1,4 +1,5 @@
 #if AVEN_FOLIO_SHARING && DEBUG
+    import AvenCore
     import AvenKit
     import CryptoKit
     import Foundation
@@ -103,6 +104,13 @@
             var revision: Int
             var synced: Data?
             var pendingWrite: Data?
+            var withdrawalPending: Bool?
+            var pendingInstall: FolioReconciliation.Install?
+
+            func canSync(saved: Bool = true) -> Bool {
+                FolioReconciliation.canSync(
+                    revision: revision, withdrawing: withdrawalPending == true, saved: saved)
+            }
             var actor: UUID?
             var visitorNames: [String: String]?
 

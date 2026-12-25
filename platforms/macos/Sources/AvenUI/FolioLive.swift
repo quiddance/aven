@@ -101,7 +101,8 @@
         weak var canvas: FolioSession?
         private let session = UUID()
         private var sequence = 0
-        private var sending = false
+        private var sender: Task<Void, Never>?
+        private var stopped = false
         private var pending: FolioPresence?
         private var visible = false
         private var provider: (any FolioPresenceProvider)?
@@ -120,6 +121,27 @@
             }
         }
 
+        static func stop(publication: String) {
+            for observer in active.allObjects where observer.previews?.publication == publication {
+                observer.stop()
+            }
+        }
+
+        func stop() {
+            stopped = true
+            disconnect()
+        }
+
+        private func disconnect() {
+            sender?.cancel()
+            sender = nil
+            pending = nil
+            visible = false
+            provider = nil
+            previews?.stop()
+            previews = nil
+        }
+
         // Keep at most one in flight and one replaceable sample, including exit.
         func move(_ point: CGPoint?) {
             guard provider != nil, point != nil || visible else { return }
@@ -127,14 +149,13 @@
             sequence += 1
             pending = FolioPresence(
                 session: session, sequence: sequence, x: point.map { Double($0.x) }, y: point.map { Double($0.y) })
-            guard !sending else { return }
-            sending = true
-            Task { @MainActor in
-                defer { sending = false }
-                while let sample = pending, let provider {
+            guard sender == nil else { return }
+            sender = Task { @MainActor in
+                defer { if !Task.isCancelled { sender = nil } }
+                while !Task.isCancelled, let sample = pending, let provider {
                     pending = nil
                     try? await provider.post(sample)
-                    try await Task.sleep(for: .milliseconds(65))
+                    try? await Task.sleep(for: .milliseconds(65))
                 }
             }
         }
@@ -153,26 +174,22 @@
         func observe(_ client: FolioSharing, monitor: FolioApprovals) async {
             var backoff = 1
             var initial = true
-            while !Task.isCancelled {
+            while !Task.isCancelled && !stopped {
                 do {
-                    guard let record = try client.publication(local), record.revision > 0 else { return }
+                    guard let record = try client.publication(local), record.canSync() else { return }
                     let relay = try await client.live(local)
                     try Task.checkCancellation()
+                    guard !stopped, let canvas else { return }
                     provider = relay
-                    guard let canvas else { return }
                     previews = FolioPreviews(
                         relay: relay, client: client, canvas: canvas, local: local, session: UUID())
-                    defer {
-                        previews?.stop()
-                        previews = nil
-                        provider = nil
-                        pending = nil
-                    }
+                    defer { disconnect() }
                     var head = relay.revision
-                    while !Task.isCancelled && ContinuousClock.now < relay.renew {
-                        guard let current = try client.publication(local), current.id == record.id else { return }
+                    while !Task.isCancelled && !stopped && ContinuousClock.now < relay.renew {
+                        guard let current = try client.publication(local), current.id == record.id, current.canSync()
+                        else { return }
                         if initial || head > current.revision || monitor.syncFailed || previews?.ready != true {
-                            guard !monitor.busy && !monitor.sending else {
+                            guard !monitor.busy && !monitor.sending && !monitor.confirming else {
                                 try await Task.sleep(for: .milliseconds(200))
                                 continue
                             }
@@ -190,7 +207,7 @@
                         backoff = 1
                     }
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || stopped { return }
                     initial = true
                     monitor.markPending()
                     try? await Task.sleep(for: .seconds(backoff))
