@@ -24,6 +24,20 @@ final class TestPage: NSObject, AVPage {
     var favicon: NSImage?
     var url: URL?
     var profileDocument = "fixture"
+    var previewCSS: String?
+    var previewToken: String?
+    var supportsStylePreview = true
+    func canPreviewSiteStyle(document: String, token: String?) -> Bool {
+        supportsStylePreview && document == profileDocument && (token == nil || token == previewToken)
+    }
+    var previewBackground = false
+    func previewSiteStyle(_ css: String?, transparent: Bool, document: String, token: String) -> Bool {
+        guard profileDocument == document, previewToken == nil || previewToken == token else { return false }
+        previewToken = css == nil ? nil : token
+        previewCSS = css
+        previewBackground = transparent
+        return true
+    }
     var provisional = false
     var committedURL: URL? { provisional ? nil : url }
     var loading = false
@@ -1219,6 +1233,7 @@ final class AvenStoreTests: XCTestCase {
             XCTAssertEqual(store.backgroundOpacity, 1)
             store.updatePreferences { $0.transparentWebContent = true }
             try store.setSiteTransparency(SiteTransparencyRule(host: "github.com", enabled: true))
+            XCTAssertNil(store.siteTransparencyRule(for: "github.com"))
             XCTAssertTrue(engine.transparencyStyles.isEmpty)
             XCTAssertTrue(engine.transparencyOverrides.isEmpty)
 

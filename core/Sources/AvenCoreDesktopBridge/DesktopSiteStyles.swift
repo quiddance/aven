@@ -293,10 +293,9 @@ public func saveDesktopSiteStyleDraft(
                         workspace.updateBrowserPreferences({ preferences in
                             preferences.siteTransparencyRules.removeAll { $0.host == host }
                             if reset == 0 {
-                                preferences.siteTransparencyRules.append(
-                                    SiteTransparencyRule(
-                                        host: host,
-                                        enabled: draft.rule.enabled, css: draft.rule.css, cleanup: draft.rule.cleanup))
+                                var rule = draft.rule
+                                rule.host = host
+                                preferences.siteTransparencyRules.append(rule)
                             }
                         }) != nil
                     else { throw WorkspaceStatus.invalid }

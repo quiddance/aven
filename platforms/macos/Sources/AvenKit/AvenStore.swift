@@ -106,6 +106,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public private(set) var sidebarRevealed = false
     @Published private var developerModeOverrides: [UUID: Bool] = [:]
     @Published public var selectingScreenshotRegion = false
+    @Published package var sitePicker: SiteStyleSession? {
+        didSet { if oldValue !== sitePicker { oldValue?.stop() } }
+    }
+    package var selectingPageContent: Bool { selectingScreenshotRegion || sitePicker != nil }
     @Published public var commandBarPresented = false {
         didSet { if !commandBarPresented { splitCommandSpace = nil } }
     }
@@ -634,6 +638,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func dismissActiveFeature() -> Bool {
+        if sitePicker != nil {
+            sitePicker = nil
+            selectedPage?.focus()
+            return true
+        }
         if mediaLibrary.preview != nil { mediaLibrary.closePreview(); return true }
         let action = FeatureDismissal.resolve(
             screenshot: selectingScreenshotRegion, recentTabs: !recentTabIDs.isEmpty, commandBar: commandBarPresented,

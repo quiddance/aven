@@ -320,6 +320,8 @@ private struct CaptureShade: Shape {
 
 struct RegionCaptureOverlay: View {
     let page: AVPage
+    var pick: ((CGPoint) -> Void)?
+    var instruction: String?
     let capture: (CGRect) -> Void
     let cancel: () -> Void
     @State private var element: CGRect?
@@ -384,13 +386,17 @@ struct RegionCaptureOverlay: View {
                     else { return }
                     dragging = true
                     latestPoint = nil
-                    selection = rect
+                    selection = pick == nil ? rect : nil
                 }
                 .onEnded { value in
                     let gesture = CaptureGeometry.gesture(
                         from: value.startLocation, to: value.location, in: size, dragging: dragging)
                     dragging = false
                     selection = nil
+                    if let pick {
+                        if case .click(let point) = gesture { pick(point) }
+                        return
+                    }
                     switch gesture {
                     case .drag(let rect, true):
                         capture(rect)
@@ -407,13 +413,13 @@ struct RegionCaptureOverlay: View {
         )
         .overlay(alignment: .top) {
             HStack(spacing: 8) {
-                Text("Drag a rectangle or click an element")
+                Text(instruction ?? "Drag a rectangle or click an element")
                     .font(.system(size: 11, weight: .semibold))
                     .allowsHitTesting(false)
                 Button(action: cancel) { Image(avenSymbol: "xmark", size: 9, weight: .bold) }
                     .buttonStyle(AvenButtonStyle(layout: .icon(22)))
-                    .accessibilityLabel("Cancel Capture")
-                    .help("Cancel Capture (Esc)")
+                    .accessibilityLabel(pick == nil ? "Cancel Capture" : "Cancel selection")
+                    .help(pick == nil ? "Cancel Capture (Esc)" : "Cancel selection (Esc)")
             }
             .padding(.leading, 9)
             .padding(.trailing, 3)

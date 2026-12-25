@@ -65,6 +65,7 @@ extension AvenStore {
         if isSpaceLocked(workspace.selectedSpaceID) {
             commandBarPresented = false
             selectingScreenshotRegion = false
+            sitePicker = nil
             downloads.select(nil)
             dismissFind(focusPage: false)
             closeReader()

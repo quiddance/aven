@@ -135,7 +135,7 @@ struct AvenView: View {
     private var linkHoverEnabled: Bool {
         store.librarySection == nil && !store.commandBarPresented && glances?.quickView == nil
             && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
-            && !store.selectingScreenshotRegion
+            && !store.selectingPageContent
             && editingSpace == nil && creation == nil && tabEdit == nil && !popoverPresented && mediaLibrary.preview == nil
     }
     private var panelWidth: CGFloat {
@@ -153,7 +153,7 @@ struct AvenView: View {
         store.librarySection != .folios && (store.hasSpaceSidebar || store.librarySection != nil)
             && !store.commandBarPresented && !quickViewPresented
             && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
-            && !store.selectingScreenshotRegion && editingSpace == nil && creation == nil && tabEdit == nil
+            && !store.selectingPageContent && editingSpace == nil && creation == nil && tabEdit == nil
             && !popoverPresented && mediaLibrary.preview == nil && !downloadHover.isPresented && resizeStart == nil
             && sidebarPresentations.isEmpty && (store.librarySection != nil || store.sidebarVisible || sidebarRevealed)
     }
@@ -656,7 +656,7 @@ struct AvenView: View {
                 store: store, profiles: store.localProfiles, vpn: store.spaceVPN, prompt: $playbackPrompt,
                 available: store.librarySection == nil && !store.commandBarPresented && !quickViewPresented
                     && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
-                    && !store.selectingScreenshotRegion && store.readerArticle == nil && editingSpace == nil
+                    && !store.selectingPageContent && store.readerArticle == nil && editingSpace == nil
                     && creation == nil && tabEdit == nil && mediaLibrary.preview == nil && permissionRequest == nil
                     && !downloadHover.isPresented && resizeStart == nil && sidebarPresentations.isEmpty
                     && spaceSwipe.swipe == nil && store.error == nil && store.historyProfile == nil,
@@ -996,6 +996,7 @@ struct AvenView: View {
 
     private func cancelDeveloperCapture() {
         if store.selectingScreenshotRegion { store.selectingScreenshotRegion = false }
+        store.sitePicker = nil
         developerCapture.cancel()
     }
 
@@ -1013,7 +1014,7 @@ struct AvenView: View {
                 }
             } else if store.selectedTab != nil {
                 SplitBoard(
-                    store: store, acceptsDrop: !quickViewPresented && !store.selectingScreenshotRegion,
+                    store: store, acceptsDrop: !quickViewPresented && !store.selectingPageContent,
                     developerCapture: developerCapture, cornerRadius: fullScreen ? 0 : BrowserShape.cornerRadius)
             } else {
                 BrowserEmptyState(

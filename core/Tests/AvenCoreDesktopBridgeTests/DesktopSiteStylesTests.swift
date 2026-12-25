@@ -204,6 +204,30 @@ final class DesktopSiteStylesTests: XCTestCase {
         }
     }
 
+    func testDesktopEditPreservesIndependentStylesAndHiddenElements() throws {
+        try withWorkspace { owner, _ in
+            let host = "example.test"
+            var rule = SiteTransparencyRule(host: host, enabled: false, css: "main{color:red}")
+            rule.customCSSEnabled = true
+            let path = try XCTUnwrap(SiteElementPath("body>aside:nth-child(2):nth-last-child(1)"))
+            XCTAssertTrue(rule.hide(path))
+            try owner.mutate { workspace in
+                var preferences = BrowserPreferences()
+                preferences.siteTransparencyRules = [rule]
+                workspace.preferences = preferences
+            }
+            let service = try open(owner)
+            defer { closeDesktopSiteStyles(service) }
+            let draft = try edit(service, host: host, enabled: false, css: "main{color:blue}")
+            defer { closeDesktopSiteStyleDraft(draft) }
+            XCTAssertEqual(saveDesktopSiteStyleDraft(draft, 0, nil), 0)
+            let result = resolve(service, "https://sub.example.test/")
+            XCTAssertFalse(result.transparent)
+            XCTAssertEqual(result.css, "\(path.selector) { display: none !important; }\nmain{color:blue}")
+            XCTAssertEqual(resolve(service, "https://example.test/", privatePage: true).css, "")
+        }
+    }
+
     func testInvalidAndRefusedSavePreserveDraftAndEntireDurableState() throws {
         try withWorkspace { owner, directory in
             let service = try open(owner); defer { closeDesktopSiteStyles(service) }

@@ -42,6 +42,59 @@ final class SiteCleanupTests: XCTestCase {
         XCTAssertEqual(TransparencyCatalog.resolvedCSS(for: rule, transparent: true), "")
     }
 
+    @MainActor
+    func testIndependentPreviewAndSaveAreBoundToTheReviewedDocument() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("workspace.json")
+        let engine = TestEngine()
+        let store = AvenStore(engine: engine, stateURL: url)
+        defer { store.shutdown() }
+        store.navigate("https://example.test/article")
+        let page = try XCTUnwrap(store.selectedPage as? TestPage)
+        page.loading = false
+        let host = "example.test"
+        var rule = SiteTransparencyRule(host: host, enabled: false).editingCSS(transparent: false)
+        rule.css = "article{color:red}"
+        page.supportsStylePreview = false
+        XCTAssertNil(SiteStyleSession(store: store, host: host))
+        page.supportsStylePreview = true
+        let session = try XCTUnwrap(SiteStyleSession(store: store, host: host))
+        XCTAssertNil(SiteStyleSession(store: store, host: "another.test"))
+        XCTAssertTrue(session.preview(rule, in: store))
+        XCTAssertEqual(page.previewCSS, rule.css)
+        XCTAssertFalse(page.previewBackground)
+        XCTAssertNil(store.siteTransparencyRule(for: host))
+        XCTAssertNil(engine.transparencyOverrides[host])
+        store.sitePicker = session
+        XCTAssertTrue(store.dismissActiveFeature())
+        XCTAssertNil(page.previewCSS)
+        XCTAssertNil(store.sitePicker)
+        XCTAssertTrue(session.current(in: store))
+        XCTAssertTrue(session.preview(rule, in: store))
+        page.previewToken = "another-preview"
+        XCTAssertFalse(session.current(in: store))
+        session.stop()
+        XCTAssertEqual(page.previewToken, "another-preview")
+        page.previewToken = nil
+        page.profileDocument = "replacement"
+        XCTAssertFalse(session.preview(rule, in: store))
+        page.accessLocked = true
+        XCTAssertNil(SiteStyleSession(store: store, host: host))
+        page.accessLocked = false
+        try store.setSiteTransparency(rule)
+        XCTAssertEqual(engine.transparencyOverrides[host], rule.css)
+        XCTAssertEqual(engine.opaqueStyleHosts, [host])
+        let saved = try Workspace.load(from: url)
+        XCTAssertEqual(saved.preferences?.siteTransparencyRule(for: host), rule)
+        rule.customCSSEnabled = false
+        try store.setSiteTransparency(rule)
+        XCTAssertNil(engine.transparencyOverrides[host])
+        XCTAssertEqual(store.siteTransparencyRule(for: host)?.css, rule.css)
+        store.removeSiteTransparency(host)
+        XCTAssertNil(store.siteTransparencyRule(for: host))
+    }
+
     func testOldRulesKeepChoicesAndInheritCleanupDefaults() throws {
         let json = #"{"siteTransparencyRules":[{"host":"github.com","enabled":false,"css":"custom"}]}"#
         let preferences = try JSONDecoder().decode(BrowserPreferences.self, from: Data(json.utf8))

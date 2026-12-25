@@ -12,6 +12,42 @@ public struct SiteTransparencyRule: Codable, Equatable, Identifiable, Sendable {
     public var enabled: Bool
     public var css: String
     public var cleanup: [String: Bool]
+    /// An absent choice keeps pre-existing CSS tied to both transparency switches.
+    public var customCSSEnabled: Bool?
+    public var hiddenElements: [SiteElementPath]?
+
+    package func editingCSS(transparent: Bool) -> Self {
+        var draft = self
+        if customCSSEnabled == nil {
+            draft.customCSSEnabled = css.isEmpty || appliesCustomCSS(transparent: transparent)
+        }
+        return draft
+    }
+
+    package mutating func hide(_ element: SiteElementPath) -> Bool {
+        var hidden = hiddenElements ?? []
+        guard hidden.count < 50, !hidden.contains(element) else { return false }
+        hidden.append(element)
+        hiddenElements = hidden
+        return true
+    }
+
+    package mutating func restore(_ element: SiteElementPath) {
+        hiddenElements?.removeAll { $0 == element }
+        if hiddenElements?.isEmpty == true { hiddenElements = nil }
+    }
+
+    package func appliesCustomCSS(transparent: Bool) -> Bool {
+        !css.isEmpty && (customCSSEnabled ?? (enabled && transparent))
+    }
+
+    package func normalized() -> Self? {
+        guard let host = Self.normalizedHost(host), hasValidContent else { return nil }
+        var copy = self
+        copy.host = host
+        return copy
+    }
+
     public var id: String { host }
 
     public init(host: String, enabled: Bool = true, css: String = "", cleanup: [String: Bool] = [:]) {
@@ -21,7 +57,7 @@ public struct SiteTransparencyRule: Codable, Equatable, Identifiable, Sendable {
         self.cleanup = cleanup
     }
 
-    private enum CodingKeys: String, CodingKey { case host, enabled, css, cleanup }
+    private enum CodingKeys: String, CodingKey { case host, enabled, css, cleanup, customCSSEnabled, hiddenElements }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -29,10 +65,14 @@ public struct SiteTransparencyRule: Codable, Equatable, Identifiable, Sendable {
         enabled = try values.decode(Bool.self, forKey: .enabled)
         css = try values.decode(String.self, forKey: .css)
         cleanup = try values.decodeIfPresent([String: Bool].self, forKey: .cleanup) ?? [:]
+        hiddenElements = try? values.decode([SiteElementPath].self, forKey: .hiddenElements)
+        if values.contains(.customCSSEnabled) {
+            customCSSEnabled = (try? values.decode(Bool.self, forKey: .customCSSEnabled)) ?? false
+        }
     }
 
     package var hasValidContent: Bool {
-        css.utf8.count <= 100_000 && cleanup.count <= 256
+        css.utf8.count <= 100_000 && cleanup.count <= 256 && (hiddenElements?.count ?? 0) <= 50
             && cleanup.keys.allSatisfy { !$0.isEmpty && $0.utf8.count <= 512 }
     }
 
