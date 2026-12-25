@@ -109,6 +109,96 @@ class UpdateVerificationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     engine.security_entitlements(app, identity)
 
+    def test_browser_passkeys_require_an_explicit_managed_grant_and_web_handlers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            app = local / "Aven.app"
+            (app / "Contents").mkdir(parents=True)
+            info = app / "Contents/Info.plist"
+            bundle = "dev.aven.browser"
+            identifier = "123456789A." + bundle
+            profile = local / "fixture.provisionprofile"
+            profile.write_bytes(b"fixture")
+            cert = b"fixture certificate"
+            identity = hashlib.sha1(cert).hexdigest().upper()
+            (local / "signing.json").write_text(json.dumps({"provisioning_profile": str(profile)}))
+            allowed = {
+                "com.apple.developer.team-identifier": "123456789A",
+                "com.apple.application-identifier": identifier,
+                "keychain-access-groups": ["123456789A.*"],
+                "unrelated": True,
+            }
+            decoded = {
+                "Platform": ["OSX"],
+                "DeveloperCertificates": [cert],
+                "ExpirationDate": datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                + datetime.timedelta(days=1),
+                "Entitlements": allowed,
+            }
+
+            def prepare(schemes):
+                info.write_bytes(
+                    plistlib.dumps(
+                        {
+                            "CFBundleIdentifier": bundle,
+                            "CFBundleURLTypes": [{"CFBundleURLSchemes": schemes}],
+                        }
+                    )
+                )
+                with (
+                    patch.object(engine, "LOCAL", local),
+                    patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
+                ):
+                    return plistlib.loads(engine.security_entitlements(app, identity).read_bytes())
+
+            key = engine.BROWSER_PASSKEYS
+            for value in [False, 1, "true", ["*"]]:
+                allowed[key] = value
+                self.assertNotIn(key, prepare(["http", "https"]))
+            allowed[key] = True
+            enabled = prepare(["http", "https"])
+            self.assertIs(enabled[key], True)
+            self.assertEqual(enabled["keychain-access-groups"], [identifier])
+            self.assertNotIn("unrelated", enabled)
+            del allowed[key]
+            self.assertNotIn(key, prepare(["http", "https"]))
+            allowed[key] = True
+            with self.assertRaisesRegex(ValueError, "HTTP"):
+                prepare(["https"])
+            allowed["com.apple.application-identifier"] = "123456789A.*"
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                prepare(["http", "https"])
+
+    def test_browser_signing_checks_the_result_and_rejects_inherited_grants(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            helper = root / "Aven Helper.app"
+            app = root / "Aven.app"
+            key = engine.BROWSER_PASSKEYS
+            entitlements = root / "security.entitlements"
+            entitlements.write_bytes(plistlib.dumps({key: True}))
+            with (
+                patch.object(engine, "run") as run,
+                patch.object(engine, "security_entitlements", return_value=entitlements) as configure,
+                patch.object(engine.subprocess, "check_output", return_value=entitlements.read_bytes()) as inspect,
+            ):
+                engine.sign_code([helper, app], "identity")
+                configure.assert_called_once_with(app, "identity")
+                self.assertNotIn("--entitlements", run.call_args_list[0].args)
+                self.assertIn("--preserve-metadata=flags", run.call_args_list[1].args)
+                self.assertIn(entitlements, run.call_args_list[1].args)
+                inspect.assert_called_once_with(["codesign", "-d", "--entitlements", "-", "--xml", str(app)])
+                with self.assertRaisesRegex(ValueError, "passkey"):
+                    engine.verify_browser_passkeys(app, None)
+                inspect.return_value = plistlib.dumps({key: False})
+                for expected in (entitlements, None):
+                    with self.assertRaisesRegex(ValueError, "passkey"):
+                        engine.verify_browser_passkeys(app, expected)
+                inspect.return_value = b""
+                engine.verify_browser_passkeys(app, None)
+                with self.assertRaisesRegex(ValueError, "passkey"):
+                    engine.verify_browser_passkeys(app, entitlements)
+
     def testProfileStorageHelperIsStagedAsAnIndependentExecutableAndHardened(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -382,6 +472,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 patch.object(engine, "build_canvas") as canvas_build,
                 patch.dict(sys.modules, {"vpn": (vpn := Mock())}),
                 patch.object(engine, "signing_targets", side_effect=targets),
+                patch.object(engine, "verify_browser_passkeys"),
                 patch.object(engine, "run", side_effect=run),
             ):
                 app = engine.develop(self.lock)
@@ -563,8 +654,13 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual(targets[-3:], [helper, framework, app])
             self.assertEqual(set(targets[:-3]), {library, crashpad})
             identity = "A" * 40
-            with patch.object(engine, "run") as run, patch.object(engine, "security_entitlements", return_value=None):
+            with (
+                patch.object(engine, "run") as run,
+                patch.object(engine, "security_entitlements", return_value=None),
+                patch.object(engine, "verify_browser_passkeys") as verify,
+            ):
                 engine.sign_browser(app, identity)
+                verify.assert_called_once_with(app, None)
             signing = run.call_args_list[:-1]
             self.assertEqual([call.args[-1] for call in signing], targets)
             for call in signing:
