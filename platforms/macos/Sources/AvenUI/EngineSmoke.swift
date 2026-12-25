@@ -1682,39 +1682,95 @@ final class EngineSmoke {
             }
             return view.subviews.lazy.compactMap(preview).first
         }
+        func downloadTarget(_ view: NSView, id: String) -> DownloadDragTarget.Target? {
+            if let target = view as? DownloadDragTarget.Target, target.target?.row.id == id,
+                target.target?.compact == false, !target.visibleRect.isEmpty
+            {
+                return target
+            }
+            return view.subviews.lazy.compactMap { downloadTarget($0, id: id) }.first
+        }
         var leftPreviewBounds = [LibrarySection: NSRect]()
         for position in [SidebarPosition.left, .right] {
             store.setSidebarPosition(position)
             for section in [LibrarySection.downloads, .media, .spaces] {
                 store.librarySection = section
                 try? await Task.sleep(for: .milliseconds(350))
-                guard await checkControls(visible: true), page.nativeView.isHiddenOrHasHiddenAncestor,
-                    page.nativeView.window === window, topHoverRegion(root) == nil
+                guard await checkControls(visible: true), page.nativeView.window === window,
+                    topHoverRegion(root) == nil, page.nativeView.isHiddenOrHasHiddenAncestor == (section == .spaces)
                 else {
-                    finish(
-                        error: "Library did not hide the web page and show left-side controls in \(section.rawValue)");
+                    finish(error: "Unexpected page visibility or controls in \(section.rawValue)")
                     return
                 }
-                if section != .spaces {
-                    let record = records[section == .media ? 1 : 0]
+                let webArea = bounds()
+                if section.sharesPage {
+                    let center = NSPoint(x: webArea.midX, y: webArea.midY)
+                    guard webArea.minX > full.minX, abs(webArea.maxX - full.maxX) < 1,
+                        root.hitTest(center)?.isDescendant(of: page.nativeView) == true
+                    else {
+                        finish(error: "Library did not leave the page interactive on the right")
+                        return
+                    }
+                }
+                if section == .downloads {
+                    let record = records[0]
                     guard await waitFor({ store.downloads.items.contains(where: { $0.id == record.id }) }) else {
                         finish(error: "Library preview fixture was not indexed"); return
                     }
-                    store.downloads.select(store.downloads.items.first { $0.id == record.id })
-                    guard await waitFor({ preview(root) != nil }), let filePreview = preview(root) else {
-                        finish(error: "Native file preview is missing in \(section.rawValue)"); return
+                    guard let row = store.downloads.items.first(where: { $0.id == record.id }) else {
+                        finish(error: "Downloads row disappeared")
+                        return
                     }
+                    guard await waitFor({ downloadTarget(root, id: row.id) != nil }),
+                        let target = downloadTarget(root, id: row.id)
+                    else {
+                        finish(error: "Downloads row did not appear")
+                        return
+                    }
+                    let frame = target.convert(target.visibleRect, to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard
+                            let event = NSEvent.mouseEvent(
+                                with: type, location: NSPoint(x: frame.midX, y: frame.midY), modifierFlags: [],
+                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                        else {
+                            finish(error: "Could not create a download click")
+                            return
+                        }
+                        NSApp.sendEvent(event)
+                    }
+                    guard await waitFor({ store.downloads.selection?.id == row.id }),
+                        store.mediaLibrary.preview == nil, preview(root) == nil
+                    else {
+                        finish(error: "Selecting a download opened a preview")
+                        return
+                    }
+                    guard await sendShortcut(ShortcutBinding(" ", modifiers: 0), keyCode: 49),
+                        await waitFor({ preview(root) != nil }), let filePreview = preview(root)
+                    else {
+                        finish(error: "Downloads Quick View is missing")
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(350))
                     let rect = filePreview.convert(filePreview.bounds, to: root)
-                    guard rect.minX >= root.bounds.minX + 546 else {
-                        finish(error: "Library preview is not to the right of its navigation and list"); return
+                    guard rect.minX < root.bounds.midX, rect.maxX > root.bounds.midX else {
+                        finish(error: "Download preview did not open over the window")
+                        return
                     }
                     if position == .left {
                         leftPreviewBounds[section] = rect
                     } else if leftPreviewBounds[section] != rect {
                         finish(error: "Library preview layout changed with the sidebar preference"); return
                     }
+                    guard store.dismissActiveFeature(), store.librarySection == .downloads,
+                        store.downloads.selection?.id == row.id, await waitFor({ preview(root) == nil })
+                    else {
+                        finish(error: "Closing Quick View did not return to the selected download")
+                        return
+                    }
                 } else if preview(root) != nil {
-                    finish(error: "File preview remained visible in Spaces"); return
+                    finish(error: "Downloads preview remained visible after switching sections"); return
                 }
             }
             store.librarySection = nil
@@ -4012,7 +4068,7 @@ final class EngineSmoke {
         return true
     }
 
-    private func sendShortcut(
+    func sendShortcut(
         _ binding: ShortcutBinding, keyCode: UInt16, repeatKey: Bool = false, in target: NSWindow? = nil
     ) async -> Bool {
         let target = target ?? window

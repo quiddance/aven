@@ -11,6 +11,7 @@ public struct MediaItem: Identifiable, Equatable, Sendable {
     public let kind: Kind
     public let content: Content
     public let date: Date
+    package private(set) var download: DownloadRecord?
     public var clipboardID: UUID?
     public var expiresAt: Date?
     public var temporary: Bool { expiresAt != nil }
@@ -19,6 +20,13 @@ public struct MediaItem: Identifiable, Equatable, Sendable {
         return url
     }
     public var text: String? { if case .text(let text) = content { return text }; return nil }
+    @MainActor
+    package func isAvailable(in store: AvenStore) -> Bool {
+        guard expiresAt.map({ $0 > Date() }) ?? true else { return false }
+        guard let clipboardID else { return true }
+        return store.clipboard.visible(in: store).contains { $0.id == clipboardID }
+    }
+
     public func matches(_ query: String) -> Bool {
         query.isEmpty || title.localizedStandardContains(query) || source.localizedStandardContains(query)
             || (text?.localizedStandardContains(query) ?? false)
@@ -39,6 +47,14 @@ public struct MediaItem: Identifiable, Equatable, Sendable {
             id: url.standardizedFileURL.path, title: url.lastPathComponent, source: source, kind: kind,
             content: .file(url, identity: identity), date: values.contentModificationDate ?? .distantPast)
     }
+    init?(download: DownloadRecord, verifiedURL: URL) {
+        guard let identity = download.fileIdentity else { return nil }
+        self.init(
+            id: "download:" + UUID().uuidString, title: download.name, source: "Downloads", kind: .file,
+            content: .file(verifiedURL, identity: identity), date: download.started)
+        self.download = download
+    }
+
     public init(clipboard entry: ClipboardEntry) {
         id = entry.id.uuidString
         clipboardID = entry.id

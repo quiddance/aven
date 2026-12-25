@@ -82,7 +82,7 @@ struct LibraryView: View {
         VStack(spacing: 12) {
             if section != .spaces && section != .folios {
                 HStack(spacing: 8) {
-                    LibrarySearchField(prompt: searchPrompt, text: $query)
+                    LibrarySearchField(prompt: searchPrompt, text: $query).layoutPriority(1)
                     if section == .downloads {
                         DownloadFilterMenu(store: store, downloads: store.downloads, media: false)
                     }
@@ -92,7 +92,10 @@ struct LibraryView: View {
                 switch section {
                 case .spaces:
                     SpacesManager(store: store, editSpace: editSpace, editTab: editTab, remove: removeSpace)
-                case .downloads: DownloadList(store: store, downloads: store.downloads, media: false, query: query)
+                case .downloads:
+                    DownloadList(
+                        store: store, downloads: store.downloads, media: false, query: query,
+                        library: store.mediaLibrary)
                 case .media: MediaPanel(store: store, query: query)
                 case .folios:
                     if let library = store.folios { FolioList(store: store, library: library) }

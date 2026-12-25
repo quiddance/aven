@@ -584,8 +584,17 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             close: { controller.window?.close() })
     }
 
+    private func maximizeDestination(_ session: GlanceSession) -> AvenSpace? {
+        guard !session.closing, session.page?.accessLocked == false else { return nil }
+        return store.presentationWorkspace.maximizeDestination(for: session.record, isPrivate: store.isPrivate)
+    }
+
+    func canMaximize(_ session: GlanceSession) -> Bool {
+        maximizeDestination(session) != nil
+    }
+
     func maximize(_ session: GlanceSession) {
-        guard let space = store.presentationWorkspace.maximizeDestination(for: session.record, isPrivate: store.isPrivate) else {
+        guard let space = maximizeDestination(session) else {
             return
         }
         promote(session, to: space)
@@ -629,6 +638,10 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
     }
     var activeSession: GlanceSession? {
+        // A Library preview can cover a link Quick View in the browser, but never a separate Glance window.
+        if let mainWindow, NSApp.keyWindow === mainWindow, store.mediaLibrary.preview != nil {
+            return nil
+        }
         for preview in sessions.values where preview.quickView && isQuickViewVisible(preview) {
             let owner = preview.sourceID.flatMap { windows[$0]?.window } ?? mainWindow
             if let owner, NSApp.keyWindow === owner { return preview }

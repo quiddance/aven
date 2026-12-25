@@ -57,7 +57,7 @@ struct AvenView: View {
     @StateObject private var spaceSwipe = SidebarSwipeSession()
     @State private var sidebarScrollPositions = SidebarScrollPositions()
     @State private var sidebarWidth: CGFloat = 320
-    @State private var mediaWidth: CGFloat = 420
+    @State private var libraryWidth: CGFloat = 420
     @State private var quickViewPresented = false
     @State private var availableWidth: CGFloat = 1240
     @State private var dragBounds = CGRect.zero
@@ -144,7 +144,7 @@ struct AvenView: View {
     }
     private func libraryPanelWidth(_ section: LibrarySection) -> CGFloat {
         if section == .folios { return min(340, max(240, availableWidth * 0.32)) }
-        if section == .media { return min(mediaWidth, max(240, availableWidth - 286)) }
+        if section.sharesPage { return min(libraryWidth, max(240, availableWidth - 286)) }
         if section == .spaces { return max(0, availableWidth - 6) }
         let limit = max(360, availableWidth - 280)
         return min(limit, 540)
@@ -206,14 +206,13 @@ struct AvenView: View {
                 .onReceive(store.$workspace) { spaceSwipe.paneCache.prune($0.spaces) }
             HStack(spacing: 0) {
                 if !store.sidebarVisible {
-                    // The overlay shares space with the page only while Media is visible.
+                    // Reserve page space for Downloads and Media even when the sidebar is hidden.
                     Color.clear.modifier(drawerTransition(.reservation)).allowsHitTesting(false)
                 } else if panelPosition == .left {
                     sidebarPanel.transition(sidebarTransition)
                 }
                 libraryContent
-                    .scaleEffect(mediaLibrary.preview != nil && !reduceMotion ? QuickViewLayout.sourceScale : 1)
-                    .environment(\.pageOpacity, mediaLibrary.preview != nil ? QuickViewLayout.sourceOpacity : 1)
+                    .modifier(QuickViewSource(presented: mediaLibrary.preview != nil))
                     .animation(
                         reduceMotion || (mediaLibrary.preview == nil && !mediaLibrary.previewDismissalAnimated)
                             ? nil : QuickViewLayout.animation, value: mediaLibrary.preview != nil)
@@ -601,6 +600,14 @@ struct AvenView: View {
         ) { [weak store] id, _ in store?.placeTab(id, in: .tabs) }
     }
 
+    private var resizeLabel: String {
+        switch store.librarySection {
+        case .downloads: "Downloads Panel Width"
+        case .media: "Media Panel Width"
+        default: "Sidebar Width"
+        }
+    }
+
     private var sidebarResizeHandle: some View {
         let highlighted = (resizeHovered || resizeStart != nil) && store.browsingContentVisible
         return Rectangle().fill(.primary.opacity(highlighted ? 0.14 : 0)).frame(width: 6).contentShape(Rectangle())
@@ -609,11 +616,15 @@ struct AvenView: View {
             .gesture(
                 DragGesture(coordinateSpace: .global).onChanged { value in
                     cancelSidebarHover()
-                    let media = store.librarySection == .media
-                    if resizeStart == nil { resizeStart = media ? mediaWidth : sidebarWidth }
+                    let resizingLibrary = store.librarySection?.sharesPage == true
+                    let start = resizeStart ?? (resizingLibrary ? libraryWidth : sidebarWidth)
+                    if resizeStart == nil { resizeStart = start }
                     let delta = panelPosition == .left ? value.translation.width : -value.translation.width
-                    if media { mediaWidth = min(560, max(280, resizeStart! + delta)) }
-                    else { sidebarWidth = min(480, max(256, resizeStart! + delta)) }
+                    if resizingLibrary {
+                        libraryWidth = min(560, max(280, start + delta))
+                    } else {
+                        sidebarWidth = min(480, max(256, start + delta))
+                    }
                 }.onEnded { _ in
                     resizeStart = nil; scheduleSidebarReveal()
                 }
@@ -622,11 +633,14 @@ struct AvenView: View {
                 hoverResizeHandle(false); resizeStart = nil
             }
             .allowsHitTesting(store.browsingContentVisible)
-            .accessibilityLabel(store.librarySection == .media ? "Media Panel Width" : "Sidebar Width")
+            .accessibilityLabel(resizeLabel)
             .accessibilityAdjustableAction { direction in
                 let delta: CGFloat = direction == .increment ? 20 : -20
-                if store.librarySection == .media { mediaWidth = min(560, max(280, mediaWidth + delta)) }
-                else { sidebarWidth = min(480, max(256, sidebarWidth + delta)) }
+                if store.librarySection?.sharesPage == true {
+                    libraryWidth = min(560, max(280, libraryWidth + delta))
+                } else {
+                    sidebarWidth = min(480, max(256, sidebarWidth + delta))
+                }
             }
     }
 
@@ -1025,7 +1039,9 @@ struct AvenView: View {
         ZStack {
             Group {
                 if let glances {
-                    QuickViewHost(coordinator: glances, sourceID: store.selectedTab?.id) { content }
+                    QuickViewHost(
+                        coordinator: glances, sourceID: store.selectedTab?.id, covered: mediaLibrary.preview != nil
+                    ) { content }
                 } else {
                     content
                 }
@@ -1035,12 +1051,7 @@ struct AvenView: View {
                 .allowsHitTesting(store.browsingContentVisible)
                 .accessibilityHidden(!store.browsingContentVisible)
             if let section = store.librarySection {
-                if section == .downloads {
-                    DownloadPreview(store: store, downloads: store.downloads, media: false)
-                        .padding(.leading, store.sidebarVisible ? 0 : libraryPanelWidth(section) + 6)
-                        .modifier(drawerTransition(.drawer))
-                        .transition(.opacity)
-                } else if section == .folios, let library = store.folios {
+                if section == .folios, let library = store.folios {
                     FolioPane(store: store, library: library, id: store.selectedFolioID, tabID: nil)
                         .padding(.leading, store.sidebarVisible ? 0 : libraryPanelWidth(section) + 6)
                         .modifier(drawerTransition(.drawer))

@@ -35,19 +35,55 @@ extension EngineSmoke {
             return
         }
         checks.append("pdf-attachment")
+        // Local headless PDF checks have no key window. Exercise stacked shortcuts in the guest.
+        let glances = (window.windowController as? AvenWindowController)?.glances
+        var link: GlanceSession?
+        if !Self.isHeadless {
+            glances?.open(fixture.appendingPathComponent("next"), asQuickView: true)
+            guard await waitFor({ glances?.activeSession?.contentRevealed == true }), let current = glances?.quickView
+            else {
+                finish(error: "Missing underlying link Quick View")
+                return
+            }
+            link = current
+        }
         shortcutStore.librarySection = .downloads
-        shortcutStore.downloads.select(item)
+        shortcutStore.previewDownload(item)
         guard await waitFor({ self.shortcutStore.downloadPDFController?.pageCount == 2 }, iterations: 150),
             let selection = shortcutStore.downloadPDFController, selection.documentName == item.name
         else {
             finish(error: "The selected Downloads PDF did not open")
             return
         }
+        if let link, glances?.activeSession != nil || glances?.quickView !== link {
+            finish(error: "Link Quick View retained shortcuts behind the PDF")
+            return
+        }
         guard await exercisePDF(selection) else { return }
+        if let link, !Self.isHeadless {
+            guard shortcutStore.dismissActiveFeature(), glances?.activeSession === link else {
+                finish(error: "Closing a file did not restore the covered link")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard await sendShortcut(ShortcutBinding(" ", modifiers: 0), keyCode: 49),
+                await waitFor({ self.shortcutStore.mediaLibrary.preview?.download?.id == item.id })
+            else {
+                finish(error: "The covered link took keyboard focus from the selected download")
+                return
+            }
+        }
         shortcutStore.librarySection = nil
         guard await waitFor({ self.shortcutStore.downloadPDFController == nil }) else {
             finish(error: "Leaving Downloads did not close the PDF")
             return
+        }
+        if let link {
+            guard glances?.activeSession === link else {
+                finish(error: "Downloads did not restore the link Quick View")
+                return
+            }
+            glances?.close(link.id)
         }
         checks.append("pdf-downloads")
         // Exercise the exact reveal callback without opening Finder in a hidden test.

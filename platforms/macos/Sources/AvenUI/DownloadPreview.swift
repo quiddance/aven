@@ -6,59 +6,26 @@ import SwiftUI
 struct DownloadPreview: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var downloads: DownloadStore
-    let media: Bool
+    let item: DownloadRecord
+    let previewID: String
+
     var body: some View {
-        VStack(spacing: 0) {
-            if let item = downloads.selection, store.isProfileAccessible(item.profile),
-                item.isPDF, let url = item.previewURL
-            {
-                PDFDownloadPreview(store: store, item: item)
-                    .id([item.id, item.profile.uuidString, url.path, item.fileIdentity ?? ""])
-            } else if let item = downloads.selection, store.isProfileAccessible(item.profile) {
-                HStack(spacing: 10) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().scaledToFit().frame(
-                        width: 20, height: 24)
-                    Text(item.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if item.previewURL != nil {
-                        Button {
-                            store.downloadAction("reveal", item: item)
-                        } label: {
-                            Image(avenSymbol: "magnifyingglass")
-                        }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder").accessibilityLabel(
-                            "Show Previewed File in Finder")
-                    }
-                }.padding(.horizontal, 16).frame(height: 48)
-                Divider()
-                switch item.presentation.preview(verifiedURL: item.previewURL) {
-                case .file(let url):
-                    FilePreview(url: url).id(url).frame(maxWidth: .infinity, maxHeight: .infinity)
+        let url = store.currentPreviewURL(item)
+        Group {
+            if let url {
+                if item.isPDF {
+                    PDFDownloadPreview(store: store, item: item, previewID: previewID)
+                } else {
+                    FilePreview(url: url).id(url)
                         .accessibilityLabel("Preview of \(item.name)")
-                case .blocked:
-                    AvenUnavailableView(
-                        "Preview Unavailable", avenSymbol: "exclamationmark.shield",
-                        description: Text("Chromium blocked this download."))
-                case .progress(let paused):
-                    VStack(spacing: 12) {
-                        ProgressView(value: item.progress).frame(maxWidth: 200)
-                        Text(paused ? "Download paused" : "Downloading…").foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .missing:
-                    AvenUnavailableView(
-                        "Preview Unavailable", avenSymbol: "doc",
-                        description: Text("This file is no longer available."))
-                case .incomplete:
-                    AvenUnavailableView(
-                        "Preview Unavailable", avenSymbol: "doc",
-                        description: Text("The download has not completed."))
                 }
-            } else {
-                AvenUnavailableView(
-                    media ? "Select Media" : "Select a Download",
-                    avenSymbol: media ? "photo.on.rectangle" : "doc.viewfinder",
-                    description: Text("Choose an item to preview it here."))
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task(id: url) {
+            if url == nil, store.mediaLibrary.preview?.id == previewID {
+                store.mediaLibrary.closePreview(animated: false)
+            }
+        }
     }
 }
 

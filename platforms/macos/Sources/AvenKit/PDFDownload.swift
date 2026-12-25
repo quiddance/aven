@@ -40,17 +40,20 @@ extension DownloadRecord {
 
 extension AvenStore {
     func performPDFCommand(_ command: BrowserCommand) -> Bool {
-        let pdf: AVPDFController?
-        switch librarySection {
-        case .downloads:
-            guard downloads.selection?.isPDF == true else { return false }
-            pdf = downloadPDFController
-        case nil:
-            pdf = selectedPage?.pdfController ?? nil
-        default:
-            return false
+        guard browsingContentVisible else { return false }
+        let preview = mediaLibrary.preview
+        let pdf: AVPDFController
+        if let preview {
+            // Never send a preview shortcut to the page underneath a modal Quick View.
+            guard [.zoomIn, .zoomOut, .resetZoom, .printPage, .savePage].contains(command) else { return false }
+            guard let row = preview.download, row.isPDF, currentPreviewURL(row) != nil,
+                let controller = downloadPDFController, controller.pageCount > 0
+            else { return true }
+            pdf = controller
+        } else {
+            guard let controller = selectedPage?.pdfController ?? nil, controller.pageCount > 0 else { return false }
+            pdf = controller
         }
-        guard let pdf, pdf.pageCount > 0 else { return false }
         switch command {
         case .zoomIn: pdf.send("in", value: 0)
         case .zoomOut: pdf.send("out", value: 0)
@@ -58,7 +61,7 @@ extension AvenStore {
         case .printPage: pdf.send("print", value: 0)
         case .savePage:
             // A local preview never saves a second copy or the page behind Downloads.
-            if librarySection == nil { pdf.send("download", value: 0) }
+            if preview == nil { pdf.send("download", value: 0) }
         default: return false
         }
         return true

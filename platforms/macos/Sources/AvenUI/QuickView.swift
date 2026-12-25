@@ -27,50 +27,86 @@ struct QuickViewLayout {
 struct QuickViewHost<Content: View>: View {
     @ObservedObject var coordinator: GlanceCoordinator
     var sourceID: UUID? = nil
+    var covered = false
     @ViewBuilder var content: Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.pageOpacity) private var sourceOpacity
     var body: some View {
         GeometryReader { geometry in
             let session = coordinator.quickView(for: sourceID)
-            let presented = session?.phase == .presented
+            let presented = !covered && session?.phase == .presented
             ZStack(alignment: .topLeading) {
                 content.frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(presented && !reduceMotion ? QuickViewLayout.sourceScale : 1)
-                    .environment(\.pageOpacity, presented ? QuickViewLayout.sourceOpacity : sourceOpacity)
+                    .modifier(QuickViewSource(presented: presented))
                     .allowsHitTesting(session == nil).accessibilityHidden(session != nil)
                 if let session {
-                    QuickViewPresentation(session: session, coordinator: coordinator).id(session.id)
+                    // Retain the renderer so revealing it does not enqueue a fresh focus request.
+                    WebQuickView(session: session, coordinator: coordinator, covered: covered)
+                        .id(session.id)
+                        .opacity(covered ? 0 : 1)
+                        .allowsHitTesting(!covered)
+                        .accessibilityHidden(covered)
                 }
             }
         }
     }
 }
 
-private struct QuickViewPresentation: View {
-    @ObservedObject var session: GlanceSession
-    @ObservedObject var coordinator: GlanceCoordinator
+struct QuickViewSource: ViewModifier {
+    let presented: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pageOpacity) private var sourceOpacity
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(presented && !reduceMotion ? QuickViewLayout.sourceScale : 1)
+            .environment(\.pageOpacity, presented ? QuickViewLayout.sourceOpacity : sourceOpacity)
+    }
+}
+
+/// One modal for links, downloads, media and clipboard items. The owner supplies its
+/// identity, native content and only the actions that apply to that content.
+struct QuickViewPresentation<Identity: View, Content: View, Actions: View>: View {
+    let phase: QuickViewPhase
+    let screenPoint: NSPoint?
+    let interactive: Bool
+    let closeHint: String
+    var closeHighlighted = false
+    var focusClose = false
+    let begin: () -> Void
+    let close: () -> Void
+    @ViewBuilder var identity: Identity
+    @ViewBuilder var content: Content
+    @ViewBuilder var actions: Actions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var closeFocused: Bool
     @State private var origin: CGPoint?
     @State private var started = false
-    @State private var address = ""
-    @FocusState private var addressFocused: Bool
-    private var presented: Bool { session.phase == .presented }
+
     var body: some View {
         GeometryReader { geometry in
             let layout = QuickViewLayout(area: geometry.size)
-            let maximized = session.phase == .maximized
-            let collapsed = session.phase == .origin
+            let maximized = phase == .maximized
+            let collapsed = phase == .origin
             let size = maximized ? geometry.size : layout.preview
             ZStack(alignment: .topLeading) {
-                Color.clear.contentShape(Rectangle()).onTapGesture { coordinator.close(session.id) }
+                Color.clear.contentShape(Rectangle()).onTapGesture(perform: close)
                 VStack(spacing: 0) {
-                    if let page = session.page, !maximized {
-                        siteIdentity(page).frame(height: layout.identityHeight)
+                    if !maximized {
+                        identity
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: layout.identityHeight)
+                            .background {
+                                Color(nsColor: .windowBackgroundColor)
+                                    .clipShape(
+                                        .rect(
+                                            topLeadingRadius: BrowserShape.cornerRadius,
+                                            topTrailingRadius: BrowserShape.cornerRadius))
+                            }
                     }
-                    pageContents.frame(width: size.width, height: size.height)
+                    content.frame(width: size.width, height: size.height)
                         .overlay(alignment: .topTrailing) {
-                            controls.offset(x: 44).opacity(presented ? 1 : 0).allowsHitTesting(presented)
+                            controls.offset(x: 44).opacity(phase == .presented ? 1 : 0)
+                                .allowsHitTesting(phase == .presented)
                         }
                 }
                 .frame(width: size.width)
@@ -82,34 +118,99 @@ private struct QuickViewPresentation: View {
                 }
                 .environment(\.pageOpacity, collapsed ? 0 : 1)
                 .position(collapsed && !reduceMotion ? layout.origin(origin) : layout.center)
-                .allowsHitTesting(!session.closing && session.contentRevealed && !collapsed)
-                .accessibilityHidden(!session.contentRevealed)
+                .allowsHitTesting(interactive && !collapsed)
+                .accessibilityHidden(!interactive || collapsed)
             }
-            .background(QuickViewOrigin(screenPoint: session.openingScreenPoint) { point in
-                if origin != point { origin = point }
-                if session.openingScreenPoint == nil || point != nil { beginPresentation() }
-            })
-            .onAppear { if session.openingScreenPoint == nil { beginPresentation() } }
-            .onChange(of: session.addressFocusRequest) {
-                address = session.record.url.absoluteString; session.editingAddress = true
-                DispatchQueue.main.async { addressFocused = true }
+            .background(
+                QuickViewOrigin(screenPoint: screenPoint) { point in
+                    if origin != point { origin = point }
+                    if screenPoint == nil || point != nil { start() }
+                }
+            )
+            .onAppear { if screenPoint == nil || reduceMotion { start() } }
+            .onChange(of: interactive, initial: true) {
+                if focusClose && interactive { closeFocused = true }
             }
-            .onChange(of: addressFocused) { if !addressFocused { session.editingAddress = false } }
         }
-        .preference(key: QuickViewPresentedKey.self, value: presented)
+        .preference(key: QuickViewPresentedKey.self, value: phase == .presented)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Quick View")
     }
-    private func beginPresentation() {
-        guard !started else { return }; started = true
-        DispatchQueue.main.async {
-            guard !session.closing else { return }
-            coordinator.animate(session, to: .presented) {
-                guard !session.closing, session.phase == .presented else { return }
-                session.contentRevealed = true
+
+    private func start() {
+        guard !started else { return }
+        started = true
+        DispatchQueue.main.async { begin() }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 4) {
+            Button(action: close) {
+                Image(avenSymbol: "xmark").frame(width: 28, height: 28)
+                    .background(
+                        .tint.opacity(closeHighlighted ? 0.35 : 0), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .focused($closeFocused)
+            .help(closeHint)
+            .accessibilityLabel("Close Quick View")
+            .accessibilityValue(closeHighlighted ? closeHint : "")
+            actions
+        }
+        .font(.system(size: 12, weight: .semibold)).buttonStyle(AvenButtonStyle(layout: .icon(28)))
+        .padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+private struct WebQuickView: View {
+    @ObservedObject var session: GlanceSession
+    @ObservedObject var coordinator: GlanceCoordinator
+    let covered: Bool
+    @State private var address = ""
+    @FocusState private var addressFocused: Bool
+
+    var body: some View {
+        QuickViewPresentation(
+            phase: session.phase, screenPoint: session.openingScreenPoint,
+            interactive: !session.closing && session.contentRevealed,
+            closeHint: closeHint, closeHighlighted: session.closeHighlighted,
+            begin: beginPresentation, close: { coordinator.close(session.id) }
+        ) {
+            if let page = session.page { siteIdentity(page) }
+        } content: {
+            pageContents
+        } actions: {
+            if coordinator.canMaximize(session) {
+                Button {
+                    coordinator.maximize(session)
+                } label: {
+                    Image(avenSymbol: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28)
+                }
+                .help("Maximize into a New Tab").accessibilityLabel("Maximize Quick View")
+            }
+            if coordinator.canOpenInSplit(session) {
+                Button {
+                    coordinator.openInSplit(session)
+                } label: {
+                    Image(avenSymbol: "rectangle.split.2x1").frame(width: 28, height: 28)
+                }
+                .help("Open in Split").accessibilityLabel("Open in Split")
             }
         }
+        .onChange(of: session.addressFocusRequest) {
+            address = session.record.url.absoluteString; session.editingAddress = true
+            DispatchQueue.main.async { addressFocused = true }
+        }
+        .onChange(of: addressFocused) { if !addressFocused { session.editingAddress = false } }
     }
+
+    private func beginPresentation() {
+        guard !session.closing else { return }
+        coordinator.animate(session, to: .presented) {
+            guard !session.closing, session.phase == .presented else { return }
+            session.contentRevealed = true
+        }
+    }
+
     private func siteIdentity(_ page: AVPage) -> some View {
         let url = page.committedURL
         let host = url?.host(percentEncoded: true)
@@ -127,14 +228,7 @@ private struct QuickViewPresentation: View {
             Text(verbatim: identity).lineLimit(1).truncationMode(.middle)
             if !current { ProgressView().controlSize(.mini).accessibilityLabel("Navigating") }
         }
-        .font(.system(size: 11, weight: .medium))
         .foregroundStyle(insecure ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            Color(nsColor: .windowBackgroundColor)
-                .clipShape(.rect(
-                    topLeadingRadius: BrowserShape.cornerRadius, topTrailingRadius: BrowserShape.cornerRadius))
-        }
         .help(identity)
         .accessibilityElement(children: .combine)
     }
@@ -143,8 +237,8 @@ private struct QuickViewPresentation: View {
         ZStack(alignment: .top) {
             if let page = session.page {
                 PageHost(
-                    page: page, focused: !session.editingAddress && session.contentRevealed,
-                    contentVisible: session.contentRevealed
+                    page: page, focused: !covered && !session.editingAddress && session.contentRevealed,
+                    contentVisible: session.contentRevealed, acceptsInput: !covered
                 ).id(session.id)
                 if let failure = page.failureNotice { Text(failure).padding(14).background(.regularMaterial) }
             } else if let error = session.error {
@@ -200,27 +294,6 @@ private struct QuickViewPresentation: View {
             return "Press Escape again to close Quick View"
         }
         return coordinator.store.shortcutHelp("Close Quick View", .dismissFeature)
-    }
-    private var controls: some View {
-        VStack(spacing: 4) {
-            Button { coordinator.close(session.id) } label: {
-                Image(avenSymbol: "xmark").frame(width: 28, height: 28)
-                    .background(
-                        .tint.opacity(session.closeHighlighted ? 0.35 : 0), in: RoundedRectangle(cornerRadius: 6))
-            }.help(closeHint)
-                .accessibilityLabel("Close Quick View").accessibilityValue(session.closeHighlighted ? closeHint : "")
-            Button { coordinator.maximize(session) } label: { Image(avenSymbol: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
-                .disabled(session.page == nil).help("Maximize into a New Tab").accessibilityLabel("Maximize Quick View")
-            Button {
-                coordinator.openInSplit(session)
-            } label: {
-                Image(avenSymbol: "rectangle.split.2x1").frame(width: 28, height: 28)
-            }
-            .disabled(!coordinator.canOpenInSplit(session))
-            .help("Open in Split")
-            .accessibilityLabel("Open in Split")
-        }.font(.system(size: 12, weight: .semibold)).buttonStyle(AvenButtonStyle(layout: .icon(28)))
-            .padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
     }
 }
 

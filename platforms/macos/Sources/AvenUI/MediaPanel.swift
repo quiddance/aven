@@ -125,20 +125,17 @@ struct MediaPanel: View {
             }
     }
     private func paste(_ item: MediaItem) {
-        guard let text = item.text, available(item) else { return }
+        guard let text = item.text, item.isAvailable(in: store) else { return }
         Task { await store.pasteMediaText(text) }
     }
     private func preview(_ item: MediaItem) {
+        guard item.isAvailable(in: store) else { return }
         let pointer =
             NSApp.currentEvent.map { [.leftMouseDown, .leftMouseUp, .rightMouseUp].contains($0.type) } ?? false
         library.openPreview(item, screenPoint: pointer ? NSEvent.mouseLocation : nil)
     }
-    private func available(_ item: MediaItem) -> Bool {
-        (item.expiresAt.map { $0 > Date() } ?? true)
-            && (item.clipboardID.map { id in clipboard.visible(in: store).contains { $0.id == id } } ?? true)
-    }
     private func drag(_ item: MediaItem) -> NSItemProvider {
-        guard available(item) else { return NSItemProvider() }
+        guard item.isAvailable(in: store) else { return NSItemProvider() }
         if let text = item.text { return NSItemProvider(object: text as NSString) }
         let url: URL?
         if case .image = item.content { url = clipboard.exportClipboardImage(item) } else { url = item.fileURL }

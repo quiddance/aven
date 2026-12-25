@@ -6,6 +6,61 @@ import XCTest
 
 final class MediaPanelTests: XCTestCase {
     @MainActor
+    func testClipboardQuickViewRendersOffscreenAndReopensAfterDismissal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("state.json"), pasteboard: board)
+        defer { store.shutdown() }
+        let image = NSImage(size: NSSize(width: 80, height: 80))
+        image.lockFocus()
+        NSColor(srgbRed: 0.96, green: 0.08, blue: 0.72, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 80, height: 80).fill()
+        image.unlockFocus()
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(image.tiffRepresentation)))
+        store.clipboard.activate(for: store)
+        board.clearContents()
+        board.setData(try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), forType: .png)
+        store.clipboard.capture()
+        let entry = try XCTUnwrap(store.clipboard.entries.first)
+        let library = store.mediaLibrary
+        let host = NSHostingView(
+            rootView: Color.white.overlay { MediaPreview(store: store) }
+                .transaction {
+                    $0.animation = nil
+                    $0.disablesAnimations = true
+                })
+        host.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<2 {
+            library.openPreview(MediaItem(clipboard: entry))
+            for _ in 0..<5 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(library.preview?.id, entry.id.uuidString)
+            host.displayIfNeeded()
+            XCTAssertTrue(try previewPinkAtCenter(host))
+            library.closePreview()
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(try previewPinkAtCenter(host))
+        let stale = MediaItem(clipboard: entry)
+        store.clipboard.remove(entry.id)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(stale.isAvailable(in: store))
+        library.openPreview(stale)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertNil(library.preview)
+        XCTAssertFalse(try previewPinkAtCenter(host))
+    }
+
+    @MainActor
     func testMediaRetainsAndResizesThePageAndRendersMixedContent() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

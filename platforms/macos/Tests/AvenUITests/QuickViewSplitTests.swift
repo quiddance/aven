@@ -38,6 +38,13 @@ final class QuickViewSplitTests: XCTestCase {
         host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(page.nativeView.isDescendant(of: host))
+        let rendererHost = try XCTUnwrap(page.nativeView.superview)
+        for covered in [true, false] {
+            host.rootView = QuickViewHost(coordinator: coordinator, sourceID: source, covered: covered) { Color.clear }
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(page.nativeView.superview === rendererHost)
+            XCTAssertTrue(page.nativeView.isDescendant(of: host))
+        }
         coordinator.openInSplit(session)
         coordinator.openInSplit(session)
         host.layoutSubtreeIfNeeded()
@@ -72,15 +79,20 @@ final class QuickViewSplitTests: XCTestCase {
         let source = try XCTUnwrap(store.selectedTab?.id)
         coordinator.open(URL(string: "https://example.test/preview")!, asQuickView: true)
         let session = try XCTUnwrap(coordinator.quickView)
+        XCTAssertFalse(coordinator.canMaximize(session))
         let page = QuickViewTestPage(session.id.uuidString)
         page.url = session.record.url
         session.page = page
         session.phase = .presented
         session.contentRevealed = true
         page.accessLocked = true
+        XCTAssertFalse(coordinator.canMaximize(session))
+        coordinator.maximize(session)
+        XCTAssertTrue(coordinator.quickView === session)
         XCTAssertFalse(coordinator.canOpenInSplit(session))
         coordinator.openInSplit(session)
         page.accessLocked = false
+        XCTAssertTrue(coordinator.canMaximize(session))
         XCTAssertTrue(coordinator.canOpenInSplit(session))
 
         for index in 1...3 {
@@ -99,6 +111,7 @@ final class QuickViewSplitTests: XCTestCase {
         XCTAssertTrue(session.page === page)
         store.configureTabWindow(tabs, spaceID: store.space.id)
         store.applySplit(tabs, layout: .grid, focus: source)
+        XCTAssertTrue(coordinator.canMaximize(session))
         XCTAssertTrue(coordinator.quickView === session)
         XCTAssertFalse(coordinator.canOpenInSplit(session))
         coordinator.openInSplit(session)

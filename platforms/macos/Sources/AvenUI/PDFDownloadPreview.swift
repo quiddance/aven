@@ -5,6 +5,7 @@ import SwiftUI
 struct PDFDownloadPreview: View {
     let store: AvenStore
     let item: DownloadRecord
+    let previewID: String
     @State private var preview: AVPDFPreview?
     @State private var failure: String?
 
@@ -40,7 +41,7 @@ struct PDFDownloadPreview: View {
                     data, name: item.name, profile: item.profile.uuidString,
                     reveal: reveal, failed: { failure = "Couldn’t display this PDF." })
                 if let preview {
-                    store.downloadPDFController = preview.pdfController
+                    store.setDownloadPDFController(preview.pdfController, previewID: previewID)
                 } else {
                     failure = "PDF viewer unavailable."
                 }
@@ -54,7 +55,7 @@ struct PDFDownloadPreview: View {
         }
         .onDisappear {
             if store.downloadPDFController === preview?.pdfController {
-                store.downloadPDFController = nil
+                store.setDownloadPDFController(nil, previewID: previewID)
             }
             preview?.close()
             preview = nil
@@ -62,10 +63,7 @@ struct PDFDownloadPreview: View {
     }
 
     private var isCurrent: Bool {
-        guard let selected = store.downloads.selection else { return false }
-        return selected.id == item.id && selected.profile == item.profile && selected.path == item.path
-            && selected.fileIdentity == item.fileIdentity && store.isProfileAccessible(item.profile)
-            && selected.previewURL != nil
+        store.mediaLibrary.preview?.id == previewID && store.currentPreviewURL(item) != nil
     }
 
     private func reveal() {

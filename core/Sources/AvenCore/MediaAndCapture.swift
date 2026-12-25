@@ -52,11 +52,12 @@ package struct DownloadPresentation {
     }
 
     package enum ContextAction: String {
-        case open, reveal, resume, pause, cancel, copyLink, remove
+        case open, preview, reveal, resume, pause, cancel, copyLink, remove
 
         package var title: String {
             switch self {
             case .open: "Open"
+            case .preview: "Preview"
             case .reveal: "Show in Finder"
             case .resume: "Resume"
             case .pause: "Pause"
@@ -81,8 +82,11 @@ package struct DownloadPresentation {
 
     package var canOpen: Bool { state == .complete && !blocked }
 
-    package func contextActions(isScreenshot: Bool) -> [ContextAction] {
-        var actions: [ContextAction] = canOpen ? [.open, .reveal] : []
+    package func contextActions(isScreenshot: Bool, supportsPreview: Bool = false) -> [ContextAction] {
+        var actions: [ContextAction] = []
+        if canOpen {
+            actions = supportsPreview ? [.open, .preview, .reveal] : [.open, .reveal]
+        }
         if state == .running {
             actions += [paused ? .resume : .pause, .cancel]
         } else if canResume {
@@ -133,6 +137,8 @@ package struct DownloadPresentation {
 }
 
 extension LibrarySection {
+    package var sharesPage: Bool { self == .downloads || self == .media }
+
     package static func visible(isPrivate: Bool, folios: Bool = true) -> [Self] {
         allCases.filter { item in
             if item == .folios { return folios && !isPrivate }

@@ -9,7 +9,7 @@ import XCTest
 final class SidebarSwipeTests: XCTestCase {
     @MainActor
     func testDrawerTrackingKeepsTheBackAnimationTransaction() throws {
-        for section: LibrarySection? in [nil, .media] {
+        for section: LibrarySection? in [nil, .downloads, .media] {
             let id = UUID(), progress = SidebarSwipeProgress()
             let swipe = try XCTUnwrap(SidebarSwipe(selection: id, spaces: [id], librarySection: section))
             var transactions = [Transaction]()
@@ -44,7 +44,7 @@ final class SidebarSwipeTests: XCTestCase {
                                 sidebarWidth: 320, drawerWidth: 540)))
                 let initial: CGFloat = layer == .panel ? 320 : 0
                 let expected: CGFloat = reduced ? (section == nil ? initial : 540) : initial + (540 - initial) / 4
-                let coversPage = layer == .reservation && section != .media
+                let coversPage = layer == .reservation && section == .archived
                 XCTAssertEqual(host.fittingSize.width, coversPage ? 0 : expected, accuracy: 0.5)
             }
         }
@@ -512,6 +512,50 @@ final class SidebarSwipeTests: XCTestCase {
             XCTAssertTrue(session.update(swipe.id, amount: amount, finished: true, store: store))
             XCTAssertEqual(store.librarySection, section)
             XCTAssertNil(session.swipe)
+        }
+    }
+
+    @MainActor
+    func testDownloadsAndMediaReserveTheSameLeftPanelBesideThePage() async throws {
+        for (pinned, side) in [(false, SidebarPosition.left), (false, .right), (true, .left), (true, .right)] {
+            let (store, directory) = fixture()
+            defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+            try store.completeOnboarding()
+            store.setSidebarPosition(side)
+            if !pinned { store.toggleSidebar() }
+            store.navigate("https://example.test/upload")
+            let tab = try XCTUnwrap(store.selectedTab?.id)
+            let page = QuickViewTestPage(tab.uuidString)
+            store.pages[tab] = page
+            let host = NSHostingView(
+                rootView: AvenView(store: store, promptWindow: { nil })
+                    .transaction { $0.disablesAnimations = true })
+            for width: CGFloat in [1000, 640] {
+                host.setFrameSize(NSSize(width: width, height: 640))
+                var previous: NSRect?
+                for section in [LibrarySection.downloads, .media] {
+                    store.librarySection = section
+                    try await settle(host)
+                    host.layoutSubtreeIfNeeded()
+                    let region = try XCTUnwrap(
+                        descendants(host).compactMap { $0 as? SidebarSwipeRegion.SwipeView }.first)
+                    let panel = region.convert(region.bounds, to: host)
+                    let view = page.nativeView
+                    let area = view.convert(view.bounds, to: host)
+                    XCTAssertTrue(view.isDescendant(of: host))
+                    XCTAssertFalse(view.isHiddenOrHasHiddenAncestor)
+                    XCTAssertEqual(panel.minX, host.bounds.minX, accuracy: 0.5)
+                    XCTAssertEqual(area.minX, panel.maxX, accuracy: 1)
+                    XCTAssertEqual(area.maxX, host.bounds.maxX, accuracy: 1)
+                    XCTAssertGreaterThanOrEqual(area.width, 279)
+                    if let previous { XCTAssertEqual(area, previous) }
+                    previous = area
+                }
+            }
+            LibraryView.dismiss(store, reduceMotion: true)
+            XCTAssertEqual(store.sidebarVisible, pinned)
+            XCTAssertEqual(store.sidebarPosition, side)
+            XCTAssertTrue(store.selectedPage === page)
         }
     }
 
