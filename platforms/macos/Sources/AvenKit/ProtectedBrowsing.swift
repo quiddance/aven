@@ -50,6 +50,7 @@ extension AvenStore {
     }
 
     func refreshProtectedContent() {
+        reconcileExtensionPanel()
         reconcileTabSelection(previous: workspace)
         discardLockedProfileSettings()
         mediaLibrary.closePreview(animated: false)

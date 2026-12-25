@@ -13,6 +13,7 @@
 #include "base/task/thread_pool.h"
 #include "base/scoped_observation.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 #include "chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h"
 #include "chrome/browser/extensions/chrome_extension_web_contents_observer.h"
 #include "chrome/browser/extensions/extension_action_dispatcher.h"
@@ -43,14 +44,18 @@
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/extension_util.h"
 #include "extensions/browser/view_type_utils.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/common/mojom/manifest.mojom.h"
 #include "components/crx_file/id_util.h"
 #include "third_party/leveldatabase/src/include/leveldb/db.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/mojom/api_permission_id.mojom.h"
+#include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/mojom/view_type.mojom.h"
+#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/image/image.h"
 
 @class AVExtensionPopupImpl;
@@ -76,10 +81,39 @@ bool CanRunAction(const extensions::Extension& extension,
           extensions::util::IsIncognitoEnabled(extension.id(), context));
 }
 
+// Use Chromium's effective options, including tab-specific opt-outs. Only
+// a packaged resource owned by this extension may receive a panel host.
+GURL PanelURL(extensions::SidePanelService* service,
+              const extensions::Extension& extension,
+              int tab) {
+  if (!service || tab < 0 || extension.manifest_version() != 3 ||
+      !extension.permissions_data()->HasAPIPermission(
+          extensions::mojom::APIPermissionID::kSidePanel)) {
+    return GURL();
+  }
+  const auto options = service->GetOptions(extension, tab);
+  if (!options.enabled.value_or(false) || !options.path ||
+      options.path->empty()) {
+    return GURL();
+  }
+  const GURL url = extension.GetResourceURL(*options.path);
+  if (!url.is_valid() || !url.SchemeIs(extensions::kExtensionScheme) ||
+      url.host() != extension.id() || url.has_username() ||
+      url.has_password() || url.has_port()) {
+    return GURL();
+  }
+  return url;
+}
+
 class PopupDelegate : public extensions::ExtensionViewHost::Delegate {
  public:
-  explicit PopupDelegate(content::WebContents* source)
-      : source_(source->GetWeakPtr()) {}
+  PopupDelegate(content::WebContents* source, Profile* host_profile) {
+    // A spanning private extension may use its original profile. Never pass
+    // that renderer's navigation parameters into another browser context.
+    if (source->GetBrowserContext() == host_profile) {
+      source_ = source->GetWeakPtr();
+    }
+  }
   content::WebContents* OpenURL(
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)> callback) override {
@@ -126,10 +160,12 @@ bool AvenGetExtensionPopupSource(content::WebContents* popup,
   NSSize _preferredSize;
   BOOL _closed;
   BOOL _started;
+  BOOL _sidePanel;
 }
 - (instancetype)initWithExtension:(const extensions::Extension*)extension
                            source:(content::WebContents*)source
-                              URL:(const GURL&)url;
+                              URL:(const GURL&)url
+                        sidePanel:(BOOL)sidePanel;
 - (void)resize:(NSSize)size;
 @end
 
@@ -360,6 +396,42 @@ void AVImportExtension(Profile* profile,
 
 namespace {
 
+// Chromium's default ExtensionHost routes new windows via Chrome's browser
+// list. Only the owning Aven page may adopt a child of a docked panel.
+class PanelHost final : public extensions::ExtensionViewHost {
+ public:
+  using ExtensionViewHost::ExtensionViewHost;
+
+  content::WebContents* AddNewContents(
+      content::WebContents* sender,
+      std::unique_ptr<content::WebContents> child,
+      const GURL& url,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures& features,
+      bool user_gesture,
+      bool* blocked) override {
+    content::WebContents* source = nullptr;
+    if (!user_gesture || !child || sender != host_contents() ||
+        !url.SchemeIsHTTPOrHTTPS() ||
+        !AvenGetExtensionPopupSource(sender, &source) || !source ||
+        !source->GetDelegate() ||
+        source->GetBrowserContext() != sender->GetBrowserContext() ||
+        source->GetBrowserContext() != child->GetBrowserContext() ||
+        (disposition != WindowOpenDisposition::kNewForegroundTab &&
+         disposition != WindowOpenDisposition::kNewBackgroundTab &&
+         disposition != WindowOpenDisposition::kNewWindow &&
+         disposition != WindowOpenDisposition::kNewPopup)) {
+      if (blocked) {
+        *blocked = true;
+      }
+      return nullptr;
+    }
+    return source->GetDelegate()->AddNewContents(source, std::move(child), url,
+                                                 disposition, features,
+                                                 user_gesture, blocked);
+  }
+};
+
 class PopupView : public extensions::ExtensionView,
                   public content::WebContentsObserver {
  public:
@@ -371,11 +443,14 @@ class PopupView : public extensions::ExtensionView,
   }
   void ResizeDueToAutoResize(content::WebContents*,
                              const gfx::Size& size) override {
-    [owner_ resize:NSMakeSize(size.width(), size.height())];
+    if (!owner_.sidePanel) {
+      [owner_ resize:NSMakeSize(size.width(), size.height())];
+    }
   }
   void RenderFrameCreated(content::RenderFrameHost* frame) override {
     AVExtensionPopupImpl* owner = owner_;
-    if (owner && owner->_host && frame->IsRenderFrameLive() &&
+    if (owner && !owner.sidePanel && owner->_host &&
+        frame->IsRenderFrameLive() &&
         frame == web_contents()->GetPrimaryMainFrame()) {
       if (auto* view = frame->GetView())
         view->EnableAutoResize(gfx::Size(80, 40), gfx::Size(800, 600));
@@ -396,7 +471,7 @@ class PopupView : public extensions::ExtensionView,
   }
   void OnLoaded() override {
     AVExtensionPopupImpl* owner = owner_;
-    if (owner && owner->_host) {
+    if (owner && !owner.sidePanel && owner->_host) {
       if (auto* view = owner->_host->host_contents()->GetRenderWidgetHostView())
         view->EnableAutoResize(gfx::Size(80, 40), gfx::Size(800, 600));
     }
@@ -408,6 +483,7 @@ class PopupView : public extensions::ExtensionView,
 
 class ExtensionObserver
     : public extensions::ExtensionRegistryObserver,
+      public extensions::SidePanelService::Observer,
       public extensions::ExtensionActionDispatcher::Observer,
       public extensions::ExtensionActionIconFactory::Observer {
  public:
@@ -418,6 +494,48 @@ class ExtensionObserver
     dispatcher_.Observe(extensions::ExtensionActionDispatcher::Get(
         contents->GetBrowserContext()));
   }
+  ~ExtensionObserver() override { ClosePanel(); }
+
+  void WatchPanel(AVExtensionPopupImpl* panel,
+                  extensions::SidePanelService* service,
+                  const extensions::ExtensionId& id,
+                  const GURL& url) {
+    ClosePanel();
+    panel_ = panel;
+    panel_id_ = id;
+    panel_url_ = url;
+    panels_.Observe(service);
+  }
+
+  void ClosePanel() {
+    panels_.Reset();
+    AVExtensionPopupImpl* panel = panel_;
+    panel_ = nil;
+    panel_id_.clear();
+    panel_url_ = GURL();
+    [panel close];
+  }
+
+  void OnPanelOptionsChanged(
+      const extensions::ExtensionId& id,
+      const extensions::api::side_panel::PanelOptions&) override {
+    if (id != panel_id_) {
+      return;
+    }
+    auto* context = contents_ ? contents_->GetBrowserContext() : nullptr;
+    const auto* extension =
+        context ? registry_.GetSource()->enabled_extensions().GetByID(id)
+                : nullptr;
+    if (!panel_ || !extension || !CanRunAction(*extension, context) ||
+        PanelURL(panels_.GetSource(), *extension,
+                 sessions::SessionTabHelper::IdForTab(contents_.get()).id()) !=
+            panel_url_) {
+      ClosePanel();
+    }
+  }
+
+  void OnSidePanelServiceShutdown() override { ClosePanel(); }
+
   NSArray<NSDictionary<NSString*, id>*>* Snapshot() {
     if (!contents_ || !registry_.IsObserving())
       return @[];
@@ -474,10 +592,14 @@ class ExtensionObserver
   void OnExtensionUnloaded(content::BrowserContext*,
                            const extensions::Extension* extension,
                            extensions::UnloadedExtensionReason) override {
+    if (extension->id() == panel_id_) {
+      ClosePanel();
+    }
     icons_.erase(extension->id());
     changed_();
   }
   void OnShutdown(extensions::ExtensionRegistry*) override {
+    ClosePanel();
     icons_.clear();
     registry_.Reset();
     changed_();
@@ -487,6 +609,12 @@ class ExtensionObserver
  private:
   base::WeakPtr<content::WebContents> contents_;
   void (^changed_)(void);
+  __weak AVExtensionPopupImpl* panel_;
+  extensions::ExtensionId panel_id_;
+  GURL panel_url_;
+  base::ScopedObservation<extensions::SidePanelService,
+                          extensions::SidePanelService::Observer>
+      panels_{this};
   std::map<std::string, std::unique_ptr<extensions::ExtensionActionIconFactory>>
       icons_;
   base::ScopedObservation<extensions::ExtensionRegistry,
@@ -501,10 +629,13 @@ class ExtensionObserver
 
 @implementation AVExtensionPopupImpl
 @synthesize stateChanged = _stateChanged;
+@synthesize sidePanel = _sidePanel;
 - (instancetype)initWithExtension:(const extensions::Extension*)extension
                            source:(content::WebContents*)source
-                              URL:(const GURL&)url {
+                              URL:(const GURL&)url
+                        sidePanel:(BOOL)sidePanel {
   if ((self = [super init])) {
+    _sidePanel = sidePanel;
     _preferredSize = NSMakeSize(360, 400);
     _container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 400)];
     Profile* profile = Profile::FromBrowserContext(source->GetBrowserContext());
@@ -512,9 +643,17 @@ class ExtensionObserver
         !extensions::IncognitoInfo::IsSplitMode(extension)) {
       profile = profile->GetOriginalProfile();
     }
-    _host = std::make_unique<extensions::ExtensionViewHost>(
-        extension, profile, url, extensions::mojom::ViewType::kExtensionPopup,
-        std::make_unique<PopupDelegate>(source));
+    auto delegate = std::make_unique<PopupDelegate>(source, profile);
+    if (sidePanel) {
+      _host = std::make_unique<PanelHost>(
+          extension, profile, url,
+          extensions::mojom::ViewType::kExtensionSidePanel,
+          std::move(delegate));
+    } else {
+      _host = std::make_unique<extensions::ExtensionViewHost>(
+          extension, profile, url, extensions::mojom::ViewType::kExtensionPopup,
+          std::move(delegate));
+    }
     _view = std::make_unique<PopupView>(self, _host->host_contents());
     _host->host_contents()->SetUserData(&kPopupSourceKey,
                                         std::make_unique<PopupSource>(source));
@@ -640,7 +779,19 @@ class ExtensionObserver
       extensions::ExtensionActionRunner::GetForWebContents(_contents.get())
           ->RunAction(extension, true);
   if (result == extensions::ExtensionAction::ShowAction::kToggleSidePanel) {
-    completion(nil, @"Extension side panels are not supported yet.");
+    auto* service = extensions::SidePanelService::Get(context);
+    const GURL url = PanelURL(service, *extension, tab);
+    if (!url.is_valid()) {
+      completion(nil, @"This extension panel is unavailable on this tab.");
+      return;
+    }
+    AVExtensionPopupImpl* panel =
+        [[AVExtensionPopupImpl alloc] initWithExtension:extension
+                                                 source:_contents.get()
+                                                    URL:url
+                                              sidePanel:YES];
+    _observer->WatchPanel(panel, service, extension->id(), url);
+    completion(panel, nil);
     return;
   }
   if (result != extensions::ExtensionAction::ShowAction::kShowPopup) {
@@ -650,7 +801,8 @@ class ExtensionObserver
   AVExtensionPopupImpl* popup =
       [[AVExtensionPopupImpl alloc] initWithExtension:extension
                                                source:_contents.get()
-                                                  URL:action->GetPopupUrl(tab)];
+                                                  URL:action->GetPopupUrl(tab)
+                                            sidePanel:NO];
   _popup = popup;
   completion(popup, nil);
 }

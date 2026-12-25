@@ -50,6 +50,10 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, copy, nullable) void (^stateChanged)(void);
 - (void)setVisible:(BOOL)visible;
 - (void)close;
+@optional
+// Older engines return only popups. Side panels use the same view lifecycle
+// with the browser, rather than the renderer, in control of their size.
+@property(nonatomic, readonly) BOOL sidePanel;
 @end
 
 typedef NS_ENUM(NSInteger, AVPermissionDecision) {

@@ -25,6 +25,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 reconcileNetworkPageOwners()
                 spaceVPN.reconcile()
             }
+            reconcileExtensionPanel()
             dynamicEssentials.reconcile()
             liveFolders.cancelUnavailable()
             smartPages.reconcile()
@@ -80,6 +81,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     @Published public var pages: [UUID: AVPage] = [:] {
         didSet {
+            reconcileExtensionPanel()
             pageLoads = pageLoads.filter { pages[$0.key] != nil && oldValue[$0.key] === pages[$0.key] }
             engineOwner.dismissedMedia = engineOwner.dismissedMedia.filter { id, dismissal in
                 pages[id].map(ObjectIdentifier.init) == dismissal.page
@@ -97,6 +99,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
     }
     var dismissedMedia: [UUID: (page: ObjectIdentifier, state: MediaDismissal)] = [:]
+    @Published package internal(set) var extensionPanel: ExtensionPanel?
     @Published public var error: String?
     @Published public var tabSelection = TabSelection()
     @Published public private(set) var toast: AvenToast?
@@ -172,6 +175,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 return
             }
             guard librarySection != oldValue else { return }
+            reconcileExtensionPanel()
             mediaLibrary.closePreview()
             setSidebarRevealed(false)
             downloads.select(nil)
@@ -242,7 +246,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public let isPrivate: Bool
-    @Published public internal(set) var windowTabIDs: [UUID]?
+    @Published public internal(set) var windowTabIDs: [UUID]? {
+        didSet { reconcileExtensionPanel() }
+    }
     public var isTabWindow: Bool { windowTabIDs != nil }
     public var hasSpaceSidebar: Bool { !isPrivate && !isTabWindow }
     public var tabWindowDidEmpty: (() -> Void)?
@@ -466,7 +472,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         ).displays(id)
     }
 
-    func refreshWindowPages() { ensureSelectedPage() }
+    func refreshWindowPages() {
+        reconcileExtensionPanel()
+        ensureSelectedPage()
+    }
     public func debuggingDidChange() { objectWillChange.send() }
     public var visibleTabIDs: [UUID] {
         guard !showingReleaseNotes, !isSpaceLocked(workspace.selectedSpaceID) else { return [] }
@@ -1839,6 +1848,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 librarySection = nil
                 pageRequestedActivation(page.identifier)
             } else if presentation.selectsTab {
+                // The extension renderer can still be on the stack opening this tab.
+                closeExtensionPanel(afterNavigation: true)
                 selectSpace(spaceID)
                 selectTab(id)
             } else {
@@ -2057,6 +2068,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func shutdown() {
+        closeExtensionPanel()
         #if canImport(CAvenFolio)
             pendingFolioFiles.removeAll()
             folioFileTask?.cancel()
