@@ -127,9 +127,12 @@ On macOS, native import, PDF and browser-history smoke tests run directly on the
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --arc-import-only
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --history-only
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pdf-only --headless
+python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --full-page-only --headless
 ```
 
 Use the tested app's actual engine version. The local mode is selected by default for these suites. `--headless` requires a locally supported suite; it rejects focus-dependent suites. Before launch, the runner checks for the `aven-local-headless-v1` capability marker. The native result also attests that no Aven window is visible and the test app is not active at completion. This does not qualify real focus, input, window presentation or popup interaction.
+
+Run `--full-page-only` alone on a disposable linked build. The runner requires `aven-local-headless-full-page-v1` and refuses a headed launch. It opens a loopback document, cancels a full-page capture, waits for a viewport read, then retries through the Developer Mode capture controller. Check the PNG dimensions, alternating rows, sticky header, image and frame plus the page's scroll and selection. A standalone Chromium shell test does not exercise the Aven bridge.
 
 The `--pdf-only` suite requires the `aven-local-headless-pdf-v1` marker. It opens a generated two-page document served as both PDF and binary content, checks that an explicit attachment still downloads, and selects that download in the hidden Library. It exercises the native page and zoom controls, verifies cleanup on navigation and uses an isolated callback to test Reveal without opening Finder. Test real file dialogs and printing in the guest.
 
