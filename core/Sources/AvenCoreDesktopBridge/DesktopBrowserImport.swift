@@ -5,6 +5,8 @@ private final class DesktopBrowserImport {
     var additions = BrowserImportBatch()
     weak var owner: DesktopWorkspace?
     var sealed = false
+    var diaReview: DiaPinReview?
+    var selectedPins = Set<UUID>()
     weak var committed: DesktopWorkspace?
     var pendingHistory = Set<UUID>()
 }
@@ -109,7 +111,11 @@ public func desktopBrowserImportApply(
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
     let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
     guard !owner.visiting, let workspace = owner.snapshot, !draft.additions.spaces.isEmpty else { return 0 }
-    if commit == 1 {
+    // Setup may create profiles only from one explicitly selected Dia export.
+    let setup = commit == 2 || commit == 3
+    guard !setup || draft.additions.diaLayout != nil else { return 0 }
+    let action = setup ? commit - 2 : commit
+    if action == 1 {
         let batch = draft.additions
         guard draft.owner === owner else { return 0 }
         draft.owner = nil
@@ -119,32 +125,88 @@ public func desktopBrowserImportApply(
                     throw WorkspaceStatus.invalid
                 }
                 state.profiles += batch.profiles
-                state.spaces += batch.spaces
+                state.spaces += batch.spacesForImport(pinning: draft.selectedPins)
             }
             draft.committed = owner
             draft.pendingHistory = batch.historyProfiles
             return 1
         } catch { return 0 }
     }
-    guard commit == 0, let visit, !draft.sealed else { return 0 }
-    draft.additions.prepareNames(in: workspace)
-    let batch = draft.additions
-    draft.sealed = true
+    guard action == 0, let visit else { return 0 }
+    if draft.sealed {
+        // Back can reopen the same detached Dia scan, never a different owner.
+        guard draft.diaReview != nil, draft.owner === owner else { return 0 }
+    } else {
+        draft.additions.prepareNames(in: workspace)
+        draft.diaReview = draft.additions.diaLayout.map(DiaPinReview.init)
+        draft.sealed = true
+    }
     owner.visiting = true
     defer { owner.visiting = false }
-    for space in batch.spaces {
+    guard visitSpaces(draft, sink, visit) == 1 else { return 0 }
+    draft.owner = owner
+    return 1
+}
+
+private func visitSpaces(
+    _ draft: DesktopBrowserImport, _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBrowserSpace
+) -> Int32 {
+    let batch = draft.additions
+    let selected = draft.diaReview?.selectedCounts(draft.selectedPins) ?? [:]
+    for (index, space) in batch.spaces.enumerated() {
+        let added = batch.diaLayout.map { selected[$0.spaces[index].space.id] ?? 0 } ?? 0
         guard let profile = batch.profiles.first(where: { $0.id == space.profileID }) else { return 0 }
         let counts = BrowserSpaceCounts(space)
         space.name.withCString { title in
             profile.name.withCString { name in
                 visit(
-                    sink, title, name, Int32(counts.essentials), Int32(counts.pins), Int32(counts.tabs),
+                    sink, title, name, Int32(counts.essentials), Int32(counts.pins + added), Int32(counts.tabs - added),
                     Int32(counts.folders), Int32(batch.profiles.count), Int32(batch.duplicates), Int32(batch.skipped))
             }
         }
     }
-    draft.owner = owner
     return 1
+}
+
+public typealias DesktopDiaPin =
+    @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32) -> Void
+
+// A single UI-thread call optionally edits one occurrence, then projects
+// at most one page. All text is borrowed for the synchronous callback only.
+@c(aven_core_browser_import_dia_pins)
+public func desktopBrowserImportDiaPins(
+    _ handle: UnsafeMutableRawPointer?, _ offset: Int32, _ position: Int32, _ checked: Int32,
+    _ selected: UnsafeMutablePointer<Int32>?, _ sink: UnsafeMutableRawPointer?, _ row: DesktopDiaPin?,
+    _ summary: DesktopBrowserSpace?
+) -> Int32 {
+    guard let handle, let selected else { return -1 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard let owner = draft.owner, !owner.visiting, let review = draft.diaReview,
+        offset >= 0, offset % 10 == 0, offset == 0 || offset < review.entries.count,
+        checked == 0 || checked == 1, position >= 0, position <= review.entries.count
+    else { return -1 }
+    owner.visiting = true
+    defer { owner.visiting = false }
+    if position > 0 {
+        let id = review.entries[Int(position) - 1].id
+        if checked == 1 {
+            draft.selectedPins.insert(id)
+        } else {
+            draft.selectedPins.remove(id)
+        }
+    }
+    selected.pointee = Int32(draft.selectedPins.count)
+    if let row {
+        for entry in review.entries.dropFirst(Int(offset)).prefix(10) {
+            entry.address.withCString { address in
+                entry.spaceName.withCString { space in
+                    row(sink, Int32(entry.position), address, space, draft.selectedPins.contains(entry.id) ? 1 : 0)
+                }
+            }
+        }
+    }
+    if let summary, visitSpaces(draft, sink, summary) != 1 { return -1 }
+    return Int32(review.entries.count)
 }
 
 // Only newly created profiles of this committed selection can accept the

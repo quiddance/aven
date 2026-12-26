@@ -138,6 +138,11 @@ struct TabSelectionMenu: View {
                 }
             }
         }
+        #if AVEN_FOLIO_SHARING
+            if ids.count > 1 && !store.isPrivate && space.protection == nil {
+                Button("Share Selected Tabs…") { CollectionSharing.share(.tabs(Set(ids)), in: space.id, store: store) }
+            }
+        #endif
         Button("Deselect Tabs") { store.clearTabSelection() }
     }
 

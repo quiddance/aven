@@ -958,6 +958,20 @@ macOS sidebar/content drag boundary, 1 December 2026: a visible sidebar, includi
 
 Pin grouping and sidebar Space actions, 27 November 2026: On macOS, dropping one ordinary tab or pin onto the center of a loose pin creates an expanded “New Folder” at the target’s root position, moves both items inside, and focuses its inline name editor immediately after the transfer commits. Typing replaces the default name; Return or blur saves a nonblank trimmed name, and Escape ends editing while retaining the created folder and default name. A cross-profile move still waits for page-unload approval and revalidates both identities before creation; refusal creates nothing and does not focus an editor. Holding Option over a pin previews and creates the existing split instead; “Open in Split View” remains in its tab menu. Regular tab-on-tab center drops still create splits. Row-edge insertion, direct folder drops, multiselection moves, managed live-folder restrictions and split-group drag guards retain their existing behavior. There is no new animation; existing drop, disclosure and split-preview effects keep their Reduce Motion handling. Right-clicking unused sidebar space opens the current Space’s actions; tab and folder context menus retain priority. The shared Space menu now offers Change Space Icon, Rename Space and Edit Theme Color through the existing editor, with Rename focusing the name field and Return saving/closing. Set Profile, New Folder, Live Folders, Share Space, Export into Folder, Manage Spaces, protection and Delete Space retain their validation and confirmations. Live Folders lists connections belonging to the same profile, marks already-shown folders and links to settings. Share Space offers Copy Web Links and available native share services, using only this Space’s HTTP(S) links (including collapsed folders), saved pin URLs, titles and Space name; URL username/password are stripped. It excludes local/internal pages and refuses protected Spaces even when unlocked, as well as private windows. The blank-sidebar menu is unavailable in private windows; locked Spaces disable editing and folder actions. The native File menu no longer exposes New Document; persisted command/shortcut compatibility is unchanged. Menu items have native keyboard/accessibility behavior, and the existing inline editor keeps its Rename accessibility label. Basis: explicit Aven requirements in this chat and the supplied menu screenshot `codex-clipboard-2a38775b-b911-494e-b278-0280a1dc97ca.png` (27 November 2026), Aven’s own transfer/drop/editor/menu code, and AppKit sharing/text-field APIs. No third-party implementation or assets were used. Implementation: [TabSidebar](../platforms/macos/Sources/AvenUI/TabSidebar.swift), [TabDrag](../platforms/macos/Sources/AvenUI/TabDrag.swift), [Space actions](../platforms/macos/Sources/AvenUI/SpaceSettings.swift), [Space editor](../platforms/macos/Sources/AvenUI/SpaceEditor.swift), [AvenView](../platforms/macos/Sources/AvenUI/AvenView.swift), [File menu](../platforms/macos/Sources/AvenUI/AvenWindow.swift), [grouping](../platforms/macos/Sources/AvenKit/AvenStore.swift), [sharing](../platforms/macos/Sources/AvenKit/SpaceSharing.swift). Verification basis: [native grouping/focus and Option-split checks](../platforms/macos/Tests/AvenUITests/PinGroupingTests.swift), [transfer approval check](../platforms/macos/Tests/AvenKitTests/AvenStoreTests.swift), [sharing exclusions](../platforms/macos/Tests/AvenKitTests/SpaceSharingTests.swift), [native File menu check](../platforms/macos/Tests/AvenUITests/OnboardingTests.swift), and retained task receipts in `.local/pin-folders-menu`. Windows/Linux behavior and full VoiceOver acceptance are not changed or established by these macOS checks.
 
+**Collection links, 26 December 2026 · [QUI-264](https://linear.app/quiddance/issue/QUI-264).** The macOS Debug Folio sharing preview offers Share Space in Space actions, Share Folder on hover or in the folder menu, Share Split View on the split row and Share Selected Tabs for multiple selected tabs. Copy or Send Web Links keeps the separate text actions. The ordinary browser retains its existing Share Space menu. Windows and Linux follow [QUI-271](https://linear.app/quiddance/issue/QUI-271) and [QUI-272](https://linear.app/quiddance/issue/QUI-272).
+
+The command fixes the scope. A native sheet names the collection, eligible page count, link audience, site access and snapshot lifetime. Query strings or fragments trigger an additional warning. Copy Link publishes one read-only snapshot and reports clipboard success or failure. Cancel or Escape closes the sheet without publication. Repeating the same snapshot reuses its link until revoked. Empty or unsupported collections report an error. Edits before confirmation invalidate the prompt. The commands use the existing sidebar, menu accessibility labels, sheet focus, Return/Escape handling and toast feedback with no new animation in either motion setting.
+
+Include ordinary tabs, saved pin destinations, nonempty nested folders and complete splits in sidebar order, including duplicate pages. Exclude Essentials, Live Folder data, borrowed profiles, pending unsaved requests, protected Spaces, private browsing, non-web pages, literal IP and local hosts, embedded credentials and recognized sensitive URL fields. These checks cannot detect every confidential page, title or URL. The preview caps each document at 500 pages, 500 folders and 512 KiB. Folder and Space names and page titles are shared. Profiles, cookies and local IDs stay on the device.
+
+**Shared Links** in Space actions lists this workspace’s receipts for the current Folio viewer origin independently of the original tabs. Copy a live link or confirm Revoke Link. A failed share can be retried from the source or withdrawn from this list. Retry an unconfirmed revocation here. Closing the sheet does not undo a sent request. Online viewers clear the tree and frames on withdrawal. Saved copies remain independent.
+
+The [web preview](https://linear.app/quiddance/issue/QUI-275) opens the named tree beside an empty page panel, stacked on small screens. Keyboard or pointer activation loads the selected HTTPS page or split in sandboxed frames. Each has a direct link for sites that refuse framing or require sign-in, also used for HTTP. Add to Aven requests native confirmation on the preview origin and offers instructions and link copying elsewhere. The Aven sidebar also offers Add to Aven. Confirming fetches the snapshot again. A Space becomes a new Space using the current profile. A folder goes at the end of pins. Other selections append to the current Space. No import on cancellation, stale destination, unavailable link or invalid data.
+
+**Evidence.** Public observation on 26 December 2026 of [Arc’s launch demo](https://www.youtube.com/watch?v=vXi8L99p_D0&t=43s) and [AppsNtips](https://www.youtube.com/watch?v=V7sPW0V7vgw&t=84s) showed object menus, one short permalink confirmation and browsing a shared sidebar in Chrome and Safari. [2023 release notes](https://resources.arc.net/hc/en-us/articles/20498377604887-Arc-for-macOS-2023-Release-Notes) describe adding copies. [Later notes](https://resources.arc.net/hc/en-us/articles/20498293324823-Arc-for-macOS-2024-2026-Release-Notes) move Space sharing to menus. Nick requested withdrawal and Folio transport reuse. Revocation, the native handoff and exact inclusion rules are Aven decisions. No third-party implementation or assets were used.
+
+**Implementation and checks.** AvenCore LinkCollection, CollectionLinks and CollectionImport own the document, receipt transitions and independent import. AvenKit SpaceSharing connects the workspace. AvenUI CollectionSharing, FolioSharing and FolioShareVault provide presentation, encrypted local receipts and the existing owner and guest transport. LinkCollectionTests and SpaceSharingTests cover selection, exclusions, stale data and imports. FolioSharingTests.testNativeBrowserExchange with aven-web folio-api/tests/guest.mjs covers lost replies, headless keyboard navigation, blocked embeds, withdrawal and copy survival after reopening a separate recipient workspace. Sharing uses the same explicitly enabled service and viewer origin as Folios. The [sharing lab](FOLIO_REHEARSAL.md) uses loopback in Debug and identifies local-only links in the disclosure. A configured HTTPS origin omits that warning. Default builds keep collection sharing disabled. Public hosting, end-to-end native input, assistive technology and real-site embeds remain unverified.
+
 The staged Windows drag face appears fully opaque at its first presentation, with no initial opacity transition. Replacing that face when switching between a row and an Essential tile retains the existing outgoing/incoming crossfade, including its immediate reduced-motion path. Size, grab offset, target preparation, capture, source accessibility, commit and cancellation behavior are unchanged. This corrects the unconditional initial fade seen in the indexed Windows motion capture; Aven's own `TabDragOverlay` ties its fades to presentation-mode changes, with no initial drag-ID fade. A focused component assertion checks initial opacity/absence of a transition and retained later row-to-tile faces/transition settings; compilation, assertions and actual timing/frame verification remain pending. Provenance, reviewed 22 November 2026: own [Mac drag overlay](../platforms/macos/Sources/AvenUI/TabDrag.swift#L228), current [Windows face lifecycle](../platforms/windows/WinUI/SidebarSpaces.h) and [component checks](../platforms/windows/Tests/sidebar_spaces_test.cpp). No image-derived timing or geometry was used.
 
 Tab menus, the sidebar, and Spaces Manager use the same transfer rules for pinning, folder placement, and moves between Spaces. An inherited tab that crosses profiles asks its live page to confirm unloading before the move. When approved, it opens with a new tab identity in the destination profile. Same-profile and explicitly profile-bound tabs retain their live page. Grouping rechecks the target pin after approval before creating its folder. [Transfer and grouping](../core/Sources/AvenCore/TabTransfer.swift) · [Native page lifecycle](../platforms/macos/Sources/AvenKit/AvenStore.swift) · [Store tests](../platforms/macos/Tests/AvenKitTests/AvenStoreTests.swift#L929)
@@ -6418,7 +6432,33 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
-**Back** drops the snapshot and keeps selections for a new review. **Import**
+**Dia Markdown export** in Advanced or first-run setup imports Spaces and
+tabs into new profiles. It offers no separate category switch. If the scan
+contains ungrouped ordinary tabs, **Choose tabs to pin (0)** appears
+collapsed after **Review Spaces**. Expanding it explains that the export
+omits pin status. Each native checkbox names its position, address and
+Space. The display omits query and fragment and has a tooltip for truncated
+text. Click the label or trailing checkbox, or use Tab and Space. A themed
+outline and checkmark show selection. The live summary and Space counts
+update in place. Duplicate links have independent choices. **Previous**
+and **Next** appear above ten choices, ten per page, disabled at the ends.
+
+Collapse, paging and **Back** preserve the scanned choices. Choosing a
+file again starts fresh. Only **Import** writes the reviewed Spaces. Selected
+tabs save their full URL and title as pins. Favorites, groups and unchecked
+tabs keep their original roles. Controls lock while saving. Cancel discards
+the scan. Existing focus, scrolling, theme and motion settings apply.
+
+[QUI-260](https://linear.app/quiddance/issue/QUI-260), 26 December 2026.
+The ticket records the missing flags in Dia 1.58.2. Aven's [macOS review
+change](https://github.com/quiddance/aven/pull/127) supplied the shared
+policy. [Windows controls](../platforms/windows/WinUI/BrowserImport.h)
+use the [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+exercise synthetic exports, occurrence selection and durable import. A
+fresh Dia sample and physical input with Narrator remain unverified.
+
+For other formats, **Back** drops the snapshot and keeps selections for a new review. **Import**
 saves the reviewed organization once to the reviewing workspace.
 New Spaces and profiles append without switching selection or opening pages.
 History has its own stage after that save. Only the fresh profile IDs from
@@ -6818,10 +6858,12 @@ pending setup waits for a fresh launch.
 - **Bring your bookmarks** accepts a bookmark file or one local Chromium
   profile with bookmarks. Pick a folder or find Chrome, Edge, Brave or
   Vivaldi. Review the pins, then explicitly import into an existing Space.
-  History, new profiles and other browser formats remain in Settings.
-  **Continue** works without importing. Leaving the page cancels an uncommitted
-  preview. Previously imported pins stay in their Space. This flow creates no
-  extra profiles and does not import credentials or restore backups.
+  **Dia Markdown export** also supports the pin review above, creating one
+  new profile per exported Space. History and other formats remain in Settings.
+  **Continue** proceeds without saving a preview. Returning to the page
+  restores the same Dia scan. Skipping or closing setup discards unsaved
+  choices. Explicitly imported data stays in place. Setup does not import
+  credentials or restore backups.
 - **Choose what to block** starts from the current independent ad and tracker
   switches. Both are disabled with an explanation if blocking is unavailable.
   Setup leaves diagnostic preferences unchanged. Where available, the separate

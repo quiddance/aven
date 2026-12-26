@@ -345,7 +345,8 @@
             defer { store.shutdown() }
             let library = try XCTUnwrap(store.folios)
             let vaultKey = SymmetricKey(size: .bits256)
-            let vault = FolioShareVault(file: dir.appendingPathComponent("vault"), key: { _ in vaultKey })
+            let vault = FolioShareVault(
+                file: library.directory.appendingPathComponent(FolioLibrary.sharingJournal), key: { _ in vaultKey })
             var index = 0
             var dropReply: String?
             let client = FolioSharing(
@@ -362,6 +363,79 @@
                     throw ShareFailure.unavailable
                 }
                 return reply
+            }
+            if ProcessInfo.processInfo.environment["AVEN_COLLECTION_INTEROP"] == "1" {
+                var source = AvenSpace(name: "Field notes", profileID: UUID())
+                let folder = AvenFolder(name: "Reading")
+                var guide = AvenTab(
+                    url: try XCTUnwrap(URL(string: "https://guide.test/")), title: "Trail guide", pinned: true)
+                guide.folderID = folder.id
+                var map = AvenTab(url: try XCTUnwrap(URL(string: "https://map.test/")), title: "Map", pinned: true)
+                map.folderID = folder.id
+                let weather = AvenTab(url: try XCTUnwrap(URL(string: "https://weather.test/")), title: "Forecast")
+                source.folders = [folder]
+                source.tabs = [guide, map, weather]
+                source.splits = [AvenSplit(tabIDs: [map.id, weather.id], layout: .sideBySide, anchor: map.id)]
+                let doc = try XCTUnwrap(LinkCollection(space: source, scope: .space, isPrivate: false)).document
+                dropReply = "publish"
+                do {
+                    _ = try await client.publishCollection(doc) { true }
+                    XCTFail("Expected lost reply")
+                } catch ShareFailure.unavailable {}
+                XCTAssertFalse(FileManager.default.fileExists(atPath: vault.file.path))
+                let pending = try XCTUnwrap(client.receipts().first)
+                XCTAssertEqual(pending.state, .publishing)
+                let otherOrigin = try XCTUnwrap(URL(string: "https://viewer.test"))
+                XCTAssertTrue(try vault.receipts(at: otherOrigin).isEmpty)
+                let url = try await client.publishCollection(doc) { true }
+                XCTAssertEqual(url.lastPathComponent, pending.id)
+                let again = try await client.publishCollection(doc) { true }
+                XCTAssertEqual(again, url)
+                try send("collection-url", Data(url.absoluteString.utf8))
+                let guestFile = dir.appendingPathComponent("guest.json")
+                let saved: UUID
+                let reader: FolioSharing
+                do {
+                    let guest = AvenStore(engine: nil, stateURL: guestFile, monitorDownloadFiles: false)
+                    defer { guest.shutdown() }
+                    let guestProfile = guest.space.profileID
+                    reader = FolioSharing(
+                        library: try XCTUnwrap(guest.folios),
+                        base: client.collectionOrigin,
+                        vault: FolioShareVault(file: dir.appendingPathComponent("guest-vault")) { _ in
+                            XCTFail("A recipient must not need an owner key")
+                            throw ShareFailure.unavailable
+                        }, accessible: { true }
+                    ) { _, _ in
+                        XCTFail("Import must use the public reader")
+                        throw ShareFailure.unavailable
+                    }
+                    let received = try await reader.readCollection(url)
+                    XCTAssertEqual(received, doc)
+                    XCTAssertTrue(guest.importCollection(received, into: guest.space.id))
+                    saved = guest.space.id
+                    XCTAssertEqual(guest.space.profileID, guestProfile)
+                    XCTAssertNil(store.linkCollection(in: saved, scope: .space))
+                }
+                _ = try await receive("collection-read")
+                dropReply = "unshare"
+                do {
+                    try await client.revokeCollection(pending.id)
+                    XCTFail("Expected lost reply")
+                } catch ShareFailure.unavailable {}
+                XCTAssertEqual(try client.receipts().first?.state, .withdrawing)
+                try await client.revokeCollection(pending.id)
+                XCTAssertTrue(try client.receipts().isEmpty)
+                try send("collection-removed", Data())
+                _ = try await receive("collection-closed")
+                let unavailable = try? await reader.readCollection(url)
+                XCTAssertNil(unavailable)
+                let restored = AvenStore(engine: nil, stateURL: guestFile, monitorDownloadFiles: false)
+                defer { restored.shutdown() }
+                XCTAssertEqual(restored.linkCollection(in: saved, scope: .space)?.document, doc)
+                let replacement = try await client.publishCollection(doc) { true }
+                XCTAssertNotEqual(replacement, url)
+                try await client.revokeCollection(replacement.lastPathComponent)
             }
             let canvas = try XCTUnwrap(FolioSession())
             canvas.send(FolioPasteText, text: "A shared paragraph")

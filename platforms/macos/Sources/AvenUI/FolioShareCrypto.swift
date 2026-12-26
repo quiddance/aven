@@ -161,16 +161,44 @@
         }
         let file: URL
         let key: (Bool) throws -> SymmetricKey
-        func load() throws -> Journal {
-            guard FileManager.default.fileExists(atPath: file.path) else { return Journal() }
-            let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
-            let data = try AES.GCM.open(box, using: key(false))
-            return try JSONDecoder().decode(Journal.self, from: data)
+        // A separate typed file keeps collection receipts out of the Folio deletion guard.
+        private func collections(at origin: URL) -> URL {
+            let scope = Data(SHA256.hash(data: Data(origin.absoluteString.utf8))).folioToken
+            return file.appendingPathExtension("collections").appendingPathExtension(scope)
         }
-        func save(_ journal: Journal) throws {
-            let data = try JSONEncoder().encode(journal)
+
+        func load() throws -> Journal { try read(file) ?? Journal() }
+        func save(_ journal: Journal) throws { try write(journal, to: file) }
+        func receipts(at origin: URL) throws -> [CollectionReceipt] { try read(collections(at: origin)) ?? [] }
+        func saveReceipts(_ records: [CollectionReceipt], at origin: URL) throws {
+            try write(records, to: collections(at: origin))
+        }
+
+        private func read<T: Decodable>(_ url: URL) throws -> T? {
+            let files = FileManager.default
+            do {
+                guard
+                    try files.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.type]
+                        as? FileAttributeType == .typeDirectory,
+                    try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeRegular
+                else { throw ShareFailure.invalid }
+            } catch CocoaError.fileReadNoSuchFile { return nil }
+            let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+            let data = try AES.GCM.open(box, using: key(false))
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+
+        private func write<T: Encodable>(_ value: T, to url: URL) throws {
+            let directory = url.deletingLastPathComponent()
+            let files = FileManager.default
+            try files.createDirectory(
+                at: directory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            guard try files.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory
+            else { throw ShareFailure.invalid }
+            let data = try JSONEncoder().encode(value)
             guard let sealed = try AES.GCM.seal(data, using: key(true)).combined else { throw ShareFailure.invalid }
-            try sealed.write(to: file, options: .atomic)
+            try sealed.write(to: url, options: .atomic)
         }
         static func local(in directory: URL) -> Self {
             let file = directory.appendingPathComponent(FolioLibrary.sharingJournal)

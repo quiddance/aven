@@ -30,6 +30,9 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   export** reads just the chosen JSON or JSONLZ4 file.
 - **Arc sidebar export** accepts sidebar JSON and keeps shared profile links.
   **Dia Markdown export** creates a separate profile per exported Space.
+  In Settings or setup, expand **Choose tabs to pin** after review to mark
+  individual ungrouped tabs. Dia omits pin status from its Markdown export.
+  Unchecked entries stay ordinary tabs. Choosing the file again resets choices.
   Supported organization includes Essentials, pins, folder paths, Space
   symbols and tabs where supplied by the format. Passwords, cookies and
   extensions are excluded.

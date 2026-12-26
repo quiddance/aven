@@ -164,6 +164,23 @@ int32_t aven_core_browser_import_add(void** draft,
                                      const uint8_t* containers,
                                      int32_t containers_size,
                                      void* gecko_bookmarks);
+// Preview/commit (0/1) or setup-only Dia preview/commit (2/3).
+enum AvenDiaImportAction { AVEN_DIA_PREVIEW = 2, AVEN_DIA_COMMIT = 3 };
+typedef void (*AvenDiaPin)(void*,
+                           int32_t position,
+                           const char* address,
+                           const char* space,
+                           int32_t checked);
+// Call on a reviewed Dia draft. Position 0 reads without editing. Returns
+// the number of choices, or -1 for an invalid or retired review.
+int32_t aven_core_browser_import_dia_pins(void* draft,
+                                          int32_t offset,
+                                          int32_t position,
+                                          int32_t checked,
+                                          int32_t* selected,
+                                          void* sink,
+                                          AvenDiaPin row,
+                                          AvenBrowserSpace summary);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,

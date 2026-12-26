@@ -899,6 +899,13 @@ private struct SplitSidebarRow: View {
                 TabSelectionMenu(ids: store.selectedSidebarTabIDs, space: space, store: store)
                 Divider()
             }
+            #if AVEN_FOLIO_SHARING
+                if !store.isPrivate && space.protection == nil {
+                    Button("Share Split View…") {
+                        CollectionSharing.share(.split(split.id), in: space.id, store: store)
+                    }
+                }
+            #endif
             Button("Unsplit Tabs") { store.dissolveSplit(split.id, inSpace: space.id) }
             Button("Close Split View") { store.closeSplitGroup(split, inSpace: space.id) }
         }
@@ -1183,6 +1190,18 @@ private struct FolderRow: View {
                     }
                 }
                 Spacer()
+                #if AVEN_FOLIO_SHARING
+                    if hovered && !renaming && folder.live == nil && !store.isPrivate && space.protection == nil {
+                        Button {
+                            hoverTask?.cancel()
+                            dismissPreview()
+                            CollectionSharing.share(.folder(folder.id), in: space.id, store: store)
+                        } label: {
+                            Image(avenSymbol: "square.and.arrow.up", size: 13)
+                        }.buttonStyle(AvenButtonStyle(layout: .icon(24)))
+                            .help("Share Folder").accessibilityLabel("Share Folder")
+                    }
+                #endif
                 if folder.live != nil {
                     if connections.statuses[folder.id]?.refreshing == true {
                         ProgressView().controlSize(.mini).frame(width: 12, height: 12)

@@ -619,4 +619,108 @@
             FolioReplica(vault: vault, record: doc).retire(before: doc.revision + 2)
         }
     }
+
+    extension FolioSharing: CollectionTransport {
+        var collectionOrigin: URL { base }
+
+        func receipts() throws -> [CollectionReceipt] {
+            guard accessible() else { throw ShareFailure.unavailable }
+            return try vault.receipts(at: base)
+        }
+
+        func saveReceipts(_ records: [CollectionReceipt]) throws {
+            guard accessible() else { throw ShareFailure.unavailable }
+            try vault.saveReceipts(records, at: base)
+        }
+
+        func newID() -> String { Data.shareRandom().folioToken }
+        func fingerprint(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+
+        private func context(_ id: String) -> Data { Data("collection:v1:\(id):1".utf8) }
+
+        func sendSnapshot(_ data: Data, id: String) async throws {
+            let key = Data.shareRandom()
+            guard
+                let body = try AES.GCM.seal(data, using: SymmetricKey(data: key), authenticating: context(id)).combined
+            else { throw ShareFailure.invalid }
+            let reply = try await request(
+                "publish", id,
+                [
+                    "body": body.folioToken, "publicKey": key.folioToken, "assets": [String](), "editor": false,
+                ])
+            struct Ack: Decodable { let revision: Int }
+            guard try JSONDecoder().decode(Ack.self, from: reply).revision == 1 else { throw ShareFailure.conflict }
+        }
+
+        func withdrawSnapshot(_ id: String) async throws { _ = try await request("unshare", id) }
+
+        func ownedSnapshot(_ id: String) async throws -> CollectionDocument {
+            try openCollection(await request("read", id), id: id)
+        }
+
+        private func openCollection(_ bytes: Data, id: String) throws -> CollectionDocument {
+            struct Wire: Decodable {
+                let publicKey: String
+                let body: String
+                let revision: Int
+            }
+            let wire = try JSONDecoder().decode(Wire.self, from: bytes)
+            let key = try Data(folioToken: wire.publicKey)
+            let body = try Data(folioToken: wire.body)
+            guard wire.revision == 1, key.count == 32, body.count <= CollectionDocument.maxBytes + 28
+            else { throw ShareFailure.invalid }
+            let clear = try AES.GCM.open(
+                AES.GCM.SealedBox(combined: body), using: SymmetricKey(data: key),
+                authenticating: context(id))
+            let doc = try JSONDecoder().decode(CollectionDocument.self, from: clear)
+            guard doc.isValid else { throw ShareFailure.invalid }
+            return doc
+        }
+
+        func collectionURL(_ id: String) -> URL {
+            base.appendingPathComponent("collection").appendingPathComponent(id)
+        }
+
+        static func collectionID(_ url: URL, origin: URL?) -> String? {
+            let id = url.lastPathComponent
+            guard let origin, id.utf8.count == 43, (try? Data(folioToken: id))?.count == 32,
+                url.absoluteString
+                    == origin.appendingPathComponent("collection").appendingPathComponent(id).absoluteString
+            else { return nil }
+            return id
+        }
+
+        func publishCollection(_ doc: CollectionDocument, current: () -> Bool) async throws -> URL {
+            try lock(); defer { unlock() }
+            let id = try await publishSnapshot(doc, current: current)
+            guard accessible(), current() else { throw ShareFailure.unavailable }
+            return collectionURL(id)
+        }
+
+        func revokeCollection(_ id: String) async throws {
+            try lock(); defer { unlock() }
+            try await revokeSnapshot(id)
+        }
+
+        func readCollection(_ url: URL) async throws -> CollectionDocument {
+            guard accessible(), let id = Self.collectionID(url, origin: base) else { throw ShareFailure.invalid }
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            config.timeoutIntervalForRequest = 12
+            let session = URLSession(configuration: config, delegate: FolioNoRedirect(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let endpoint = base.appendingPathComponent("f").appendingPathComponent(id)
+            let (bytes, response) = try await session.bytes(from: endpoint)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ShareFailure.unavailable }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < CollectionDocument.maxBytes * 2 else { throw ShareFailure.tooLarge }
+                data.append(byte)
+            }
+            guard accessible() else { throw ShareFailure.unavailable }
+            return try openCollection(data, id: id)
+        }
+    }
 #endif

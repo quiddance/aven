@@ -870,6 +870,11 @@ struct AvenView: View {
 
     private func sidebarSpaceContents(_ space: AvenSpace) -> some View {
         VStack(spacing: 8) {
+            #if AVEN_FOLIO_SHARING
+                if space.id == store.space.id && CollectionSharing.source(store) != nil {
+                    Button("Add to Aven…") { CollectionSharing.add(store) }
+                }
+            #endif
             if store.hasSpaceSidebar {
                 EssentialsGrid(store: store, space: space, edit: { beginTab($0, inSpace: space.id) })
                     .padding(.horizontal, 8)
@@ -984,6 +989,11 @@ struct AvenView: View {
     private var content: some View {
         ExtensionPanelLayout(store: store) { webContent }
             .onChange(of: store.selectedTab?.id) { cancelStaleDeveloperCapture() }
+            #if AVEN_FOLIO_SHARING
+                .onChange(of: store.selectedTab?.url) { old, url in
+                    if url?.fragment == "add", old == CollectionSharing.source(store) { CollectionSharing.add(store) }
+                }
+            #endif
             .background {
                 DeveloperNavigationObserver(store: store, cancelStaleCapture: cancelStaleDeveloperCapture)
             }

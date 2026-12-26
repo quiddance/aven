@@ -87,6 +87,11 @@ struct FolderActions: View {
         let destinations = tree.destinations(for: folder.id)
         Button("New Subfolder", action: create)
             .disabled(!tree.canContain(folder.id))
+        #if AVEN_FOLIO_SHARING
+            if folder.live == nil && !store.isPrivate && space.protection == nil {
+                Button("Share Folder…") { CollectionSharing.share(.folder(folder.id), in: space.id, store: store) }
+            }
+        #endif
         Menu("Move Folder to") {
             if folder.parentID != nil {
                 Button("Top Level") { store.moveFolder(folder.id, under: nil, inSpace: space.id) }
