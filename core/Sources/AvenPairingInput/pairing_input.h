@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 // Aven input shape only. The provider verifies origin, session and expiry.
 #define AVEN_PAIRING_SCHEME "aven"
@@ -28,8 +27,13 @@ static inline bool AvenPairingCode(const uint8_t* bytes, size_t size) {
 static inline bool AvenPairingInvitation(const uint8_t* bytes, size_t size) {
   static const char prefix[] = AVEN_PAIRING_SCHEME "://pair/v1#";
   const size_t start = sizeof(prefix) - 1;
-  if (!bytes || size > 512 || size <= start || memcmp(bytes, prefix, start)) {
+  if (!bytes || size > 512 || size <= start) {
     return false;
+  }
+  for (size_t i = 0; i < start; ++i) {
+    if (bytes[i] != (uint8_t)prefix[i]) {
+      return false;
+    }
   }
   size_t field_start = start;
   for (int field = 0; field < 2; ++field) {

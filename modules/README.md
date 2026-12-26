@@ -10,6 +10,12 @@ module kit in this checkout so its build script can compile the C bridge
 with the target C toolchain. The bridge borrows UTF-8 bytes and never
 stores the link or digits. The provider performs the authoritative checks.
 
+For ARM64 cross builds, the bridge uses Eidos's `EIDOS_LLVM_BIN`
+(clang-cl and llvm-lib) for Windows and the NDK Clang linker and adjacent
+llvm-ar for Android. Explicit cc-rs compiler and archiver settings take
+precedence. Verified the C archive format and exports on the macOS host
+with LLVM 20 and NDK 30. These checks cover the bridge only.
+
 QUI-292, 26 December 2026. Ported from Aven 255c34a3, using the existing
 DevicePairing and module kit rules. Compared the original Swift and Rust
 implementations with the shared validator on 10,558 synthetic inputs.
