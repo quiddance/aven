@@ -5673,7 +5673,6 @@ class WindowsWindow final : public Desktop,
                                              sidebar.pins_collapsed})
             .second;
 
-    std::string folder_id;
     for (const auto& row : sidebar.entries) {
       if (row.IsTab() && !row.page && !row.in_other_window &&
           !membership.contains(row.id) &&
@@ -5689,7 +5688,6 @@ class WindowsWindow final : public Desktop,
               {SidebarRowKind::kNewTab, "", L"", L"", false, false, {}});
           break;
         case Kind::kFolder:
-          folder_id = row.id;
           projection.rows.push_back({SidebarRowKind::kFolder,
                                      row.id,
                                      base::UTF16ToWide(row.title),
@@ -5703,7 +5701,7 @@ class WindowsWindow final : public Desktop,
                   .emplace(row.id,
                            PinnedTarget{PinnedSidebarAction::kToggleFolder,
                                         SidebarRowKind::kFolder,
-                                        {},
+                                        row.folder_id,
                                         {},
                                         {},
                                         row.collapsed})
@@ -5751,13 +5749,13 @@ class WindowsWindow final : public Desktop,
                                 ? SidebarRowKind::kFolderTab
                             : row.kind == Kind::kPin ? SidebarRowKind::kPin
                                                      : SidebarRowKind::kRegular;
-          if (row.kind == Kind::kFolderTab && folder_id.empty())
+          if (row.kind == Kind::kFolderTab && row.folder_id.empty())
             return std::nullopt;
-          auto& displayed = projection.rows.emplace_back(tab(
-              kind, row.id, row.title, row.icon, row.page, row.in_other_window,
-              row.kind == Kind::kFolderTab ? folder_id : std::string(), nullptr,
-              row.IsPin() ? row.pin_return : std::nullopt, row.pin_action,
-              row.pin_page, row.pin_away));
+          auto& displayed = projection.rows.emplace_back(
+              tab(kind, row.id, row.title, row.icon, row.page,
+                  row.in_other_window, row.folder_id, nullptr,
+                  row.IsPin() ? row.pin_return : std::nullopt, row.pin_action,
+                  row.pin_page, row.pin_away));
           if (pinned_reorder_bound_ && !row.in_other_window &&
               targets.contains(row.id) &&
               CanPresentPinnedDrag(targets.at(row.id)))
@@ -5818,6 +5816,8 @@ class WindowsWindow final : public Desktop,
                                        : ++pinned_clear_ticket_;
         targets.push_back({clear_id.c_str(), projection->clear_ticket});
       }
+      std::vector<std::string> parent_ids;
+      parent_ids.reserve(projection->targets.size());
       std::vector<std::string> pin_close_ids;
       std::vector<std::string> pin_away_ids;
       std::vector<std::string> metadata_ids;
@@ -5847,6 +5847,12 @@ class WindowsWindow final : public Desktop,
           }
         }
         targets.push_back({id.c_str(), target.ticket});
+        if ((target.kind == SidebarRowKind::kFolder ||
+             target.kind == SidebarRowKind::kFolderTab) &&
+            !target.placement.empty()) {
+          parent_ids.push_back(PinnedSidebarParentID(target.placement, id));
+          targets.push_back({parent_ids.back().c_str(), target.ticket});
+        }
         // Selection can precede page creation and close eligibility.
         if (target.local && target.action == PinnedSidebarAction::kSelect) {
           toast_ids.push_back(PinnedSidebarToastID(
@@ -6182,6 +6188,43 @@ class WindowsWindow final : public Desktop,
            pinned_folder_session_->token == token;
   }
 
+  // Send destinations separately from preview pins. The shared tree checks
+  // subtree height, cycles and provider ownership, including hidden branches.
+  void AppendFolderOptions(const SidebarFolderSnapshot& snapshot,
+                           std::vector<PinnedFolderPayload>& rows) {
+    if (snapshot.managed)
+      return;
+    SpacesManagerSnapshot expected;
+    expected.revision = snapshot.revision;
+    expected.rows_revision = snapshot.rows_revision;
+    const auto result = ApplySpacesManager(expected, AVEN_SPACES_FOLDER_OPTIONS,
+                                           snapshot.space, snapshot.id, {}, {});
+    if (!result.second.empty())
+      return;
+    const auto options =
+        base::JSONReader::ReadDict(result.first, base::JSON_PARSE_RFC);
+    const auto* choices = options ? options->FindList("destinations") : nullptr;
+    if (!choices)
+      return;
+    if (options->FindBool("create").value_or(false))
+      rows.front().flags |= kPinnedFolderCanCreate;
+    if (options->FindBool("top").value_or(false))
+      rows.front().flags |= kPinnedFolderCanPromote;
+    for (const auto& choice : *choices) {
+      const auto* fields = choice.GetIfDict();
+      const auto* id = fields ? fields->FindString("id") : nullptr;
+      const auto* path = fields ? fields->FindString("path") : nullptr;
+      if (!id || !path || !base::Uuid::ParseCaseInsensitive(*id).is_valid())
+        continue;
+      auto& destination = rows.emplace_back();
+      destination.kind = PinnedFolderRowKind::kDestination;
+      destination.id = *id;
+      destination.container = snapshot.id;
+      destination.profile = snapshot.profile;
+      destination.title = base::UTF8ToWide(*path);
+    }
+  }
+
   std::optional<std::vector<PinnedFolderPayload>> BuildPinnedFolderRows(
       const SidebarFolderSnapshot& snapshot) {
     auto presentation = PresentSidebarFolder(snapshot);
@@ -6228,6 +6271,7 @@ class WindowsWindow final : public Desktop,
       DCHECK_EQ(row.flags & ~kPinnedFolderFlags, 0u);
       DCHECK(!row.visited || std::isfinite(*row.visited));
     }
+    AppendFolderOptions(snapshot, rows);
     return rows;
   }
 
@@ -6381,11 +6425,15 @@ class WindowsWindow final : public Desktop,
           }
         },
         window, session.token, &complete));
-    const auto current = [&] {
+    const auto current = [&](bool check_snapshot = true) {
       if (!window || !pinned_folder_session_ ||
           pinned_folder_session_->token != session.token ||
-          !CanPresentPinnedFolder(pending) || !window)
+          !CanPresentPinnedFolder(pending) || !window ||
+          !pinned_folder_session_ ||
+          pinned_folder_session_->token != session.token)
         return false;
+      if (!check_snapshot)
+        return true;
       const auto fresh =
           ReadSidebarFolder(session.snapshot.space, session.snapshot.id);
       return fresh && *fresh == session.snapshot && pinned_folder_session_ &&
@@ -6400,7 +6448,11 @@ class WindowsWindow final : public Desktop,
     for (const auto& payload : *session.display) {
       const auto row = payload.Display();
       visitor(sink, row);
-      if (!current())
+      // Destinations are a trailing list, with no page capabilities. Keep
+      // checking ownership per callback but re-read the tree just once at
+      // the end of this list, before handing the session to the presenter.
+      if (!current(payload.kind != PinnedFolderRowKind::kDestination ||
+                   &payload == &session.display->back()))
         return 0;
     }
     complete = true;
@@ -6640,6 +6692,48 @@ class WindowsWindow final : public Desktop,
     return accepted;
   }
 
+  PinnedFolderEditResult OrganizeFolder(const SidebarFolderSnapshot& folder,
+                                        PinnedFolderEdit operation,
+                                        const wchar_t* value) {
+    using Result = PinnedFolderEditResult;
+    if (folder.managed || !value ||
+        (!folder.manager && folder.space != pinned_sidebar_.space))
+      return Result::kStale;
+    int action;
+    switch (operation) {
+      case PinnedFolderEdit::kNewSubfolder:
+        action = AVEN_SPACES_CREATE_SUBFOLDER;
+        break;
+      case PinnedFolderEdit::kMove:
+        action = AVEN_SPACES_MOVE_FOLDER;
+        break;
+      case PinnedFolderEdit::kIndent:
+        action = AVEN_SPACES_INDENT_FOLDER;
+        break;
+      case PinnedFolderEdit::kOutdent:
+        action = AVEN_SPACES_OUTDENT_FOLDER;
+        break;
+      default:
+        return Result::kInvalidValue;
+    }
+    const auto target = base::WideToUTF8(value);
+    if (!target.empty() &&
+        (operation != PinnedFolderEdit::kMove ||
+         !base::Uuid::ParseCaseInsensitive(target).is_valid()))
+      return Result::kInvalidValue;
+    SpacesManagerSnapshot expected;
+    expected.revision = folder.revision;
+    expected.rows_revision = folder.rows_revision;
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto result = ApplySpacesManager(expected, action, folder.space,
+                                           folder.id, target, {});
+    if (!result.second.empty() || result.first.empty())
+      return Result::kRetry;
+    if (window)
+      Update();
+    return Result::kDone;
+  }
+
   PinnedFolderEditResult EditPinnedFolder(HWND owner,
                                           uint64_t token,
                                           PinnedFolderEdit operation,
@@ -6651,6 +6745,8 @@ class WindowsWindow final : public Desktop,
     if (!CanPresentPinnedFolder(session, true) || !window ||
         !pinned_folder_session_ || pinned_folder_session_->token != token)
       return PinnedFolderEditResult::kStale;
+    if (operation >= PinnedFolderEdit::kNewSubfolder)
+      return OrganizeFolder(session.snapshot, operation, value);
     return EditSidebarFolder(session.snapshot, operation,
                              base::WideToUTF16(value));
   }
@@ -11235,6 +11331,10 @@ class WindowsWindow final : public Desktop,
   static std::optional<SidebarTabPlacement> SidebarPlacement(
       PinnedTabPlacement placement) {
     switch (placement) {
+      case PinnedTabPlacement::kIndentPin:
+        return SidebarTabPlacement::kIndentPin;
+      case PinnedTabPlacement::kOutdentPin:
+        return SidebarTabPlacement::kOutdentPin;
       case PinnedTabPlacement::kPins:
         return SidebarTabPlacement::kPins;
       case PinnedTabPlacement::kEssentials:

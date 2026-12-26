@@ -23,6 +23,7 @@
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
@@ -161,11 +162,37 @@ class SidebarSpaces {
         [this](const wchar_t* message) { ShowStatus(message); },
         [this] {
           if (folder_preview_) {
+            if (branch_drag_ &&
+                branch_drag_->session != folder_preview_->BranchSession())
+              ClearBranchDrag();
             RefreshFolderBrushes();
             RefreshClearAvailability();
             QueueScrollRefresh();
           }
         });
+    folder_preview_->first_child = [this](const std::string& parent) {
+      const auto child = std::ranges::find(last_, parent, &Row::parent);
+      return child != last_.end() && child->kind == SidebarRowKind::kFolder
+                 ? child->id
+                 : std::string();
+    };
+    folder_preview_->rename_child = [this](const std::string& id) {
+      // Creation inserts the new child first. Recheck the exact published
+      // identity and ticket after the native save and XAML layout unwind.
+      const auto child = FolderSource(id);
+      if (!child)
+        return;
+      viewport_.DispatcherQueue().TryEnqueue(
+          [this, life = std::weak_ptr<int>(lifetime_), id,
+           ticket = child->ticket, space = SelectedSpaceID()] {
+            if (life.expired() || drag_ || inline_rename_ ||
+                space != SelectedSpaceID() || folder_preview_->active())
+              return;
+            const auto source = FolderSource(id);
+            if (source && source->ticket == ticket)
+              folder_preview_->RenameCreated(*source);
+          });
+    };
     folder_preview_->SetTargets(
         [this](const std::string& id, Windows::Foundation::Point point) {
           return PreviewMemberTarget(id, point);
@@ -2204,6 +2231,18 @@ class SidebarSpaces {
           targets, [id](const auto& row) { return id == row.id; });
       return target == targets.end() ? 0 : target->ticket;
     };
+    std::map<std::string, std::pair<std::string, uint64_t>> parents;
+    constexpr std::string_view prefix = "aven:parent:";
+    for (const auto& target : targets) {
+      std::string_view key(target.id);
+      if (!key.starts_with(prefix))
+        continue;
+      key.remove_prefix(prefix.size());
+      if (key.size() == 73 && key[36] == ':')
+        parents.emplace(
+            std::string(key.substr(37)),
+            std::pair(std::string(key.substr(0, 36)), target.ticket));
+    }
     std::vector<Row> next;
     next.reserve(display.size());
     for (const auto& row : display) {
@@ -2225,6 +2264,9 @@ class SidebarSpaces {
                                          ticket(row.id)});
       if (!manager_space_.empty() && copy.kind == SidebarRowKind::kSpace)
         copy.collapsed = false;
+      const auto parent = parents.find(copy.id);
+      if (parent != parents.end() && copy.ticket == parent->second.second)
+        copy.parent = parent->second.first;
       copy.away =
           copy.ticket && ticket(PinnedSidebarPinAwayID(row.id)) == copy.ticket;
       copy.quick_view = copy.ticket &&
@@ -2568,6 +2610,10 @@ class SidebarSpaces {
                 old.Children().RemoveAt(index);
             }
             control.root.Children().Append(clear_);
+            if (pinned() && !private_mode_ && !tabs_only_) {
+              control.root.Background(style_.clear());
+              BindBranchTarget(control.root, {});
+            }
           }
           clear_line_ = control.root.Children().GetAt(0).as<Border>();
           clear_line_.Background(style_.divider());
@@ -2789,18 +2835,35 @@ class SidebarSpaces {
     bool remove_pin = false;
     bool away = false, metadata = false, quick_view = false;
     size_t visible_children = 0;
+    std::string parent = {};
+    size_t depth = 0;
+    std::wstring leaf = {};
+    double Indent() const { return 16.0 * std::min<size_t>(depth, 6); }
     bool operator==(const Row&) const = default;
   };
 
   static void CountFolderChildren(std::vector<Row>& rows) {
-    Row* header = nullptr;
+    std::vector<Row*> ancestors;
     for (auto& row : rows) {
-      if (row.kind == SidebarRowKind::kFolderTab && header) {
-        ++header->visible_children;
-      } else {
-        header = row.kind == SidebarRowKind::kFolder ? &row : nullptr;
-        if (header)
-          header->visible_children = 0;
+      row.visible_children = 0;
+      const bool member = row.kind == SidebarRowKind::kFolderTab;
+      // The legacy flat presenter has no parent metadata for its pins.
+      if (member && row.parent.empty() && !ancestors.empty())
+        row.parent = ancestors.back()->id;
+      while (!ancestors.empty() && ancestors.back()->id != row.parent)
+        ancestors.pop_back();
+      row.depth = ancestors.size();
+      if (member) {
+        for (auto* ancestor : ancestors)
+          ++ancestor->visible_children;
+      } else if (row.kind == SidebarRowKind::kFolder) {
+        row.leaf = row.title;
+        if (!ancestors.empty()) {
+          const auto prefix = ancestors.back()->title + L" › ";
+          if (row.title.starts_with(prefix))
+            row.leaf.erase(0, prefix.size());
+        }
+        ancestors.push_back(&row);
       }
     }
   }
@@ -3790,7 +3853,8 @@ class SidebarSpaces {
     };
     const bool placement = native_pin_rows && a.kind != b.kind &&
                            tab_row(a.kind) && tab_row(b.kind);
-    return ((a.kind == b.kind && a.pinned == b.pinned) || placement) &&
+    return a.depth == b.depth &&
+           ((a.kind == b.kind && a.pinned == b.pinned) || placement) &&
            a.id == b.id && a.split_id == b.split_id &&
            a.quick_view == b.quick_view &&
            std::ranges::equal(
@@ -4028,31 +4092,33 @@ class SidebarSpaces {
       const std::vector<Row>& expanded,
       const std::vector<Row>& collapsed) {
     std::vector<FolderChange> changes;
+    std::set<std::string> retained, animated;
+    for (const auto& row : collapsed)
+      if (row.kind == SidebarRowKind::kFolder ||
+          row.kind == SidebarRowKind::kFolderTab)
+        retained.insert(row.id);
     for (size_t index = 0; index < expanded.size(); ++index) {
       const auto& folder = expanded[index];
-      if (folder.kind != SidebarRowKind::kFolder || folder.collapsed ||
-          !folder.visible_children)
+      if (folder.kind != SidebarRowKind::kFolder || folder.collapsed)
         continue;
       const auto header = std::ranges::find(collapsed, folder.id, &Row::id);
       if (header == collapsed.end() ||
           header->kind != SidebarRowKind::kFolder || !header->collapsed)
         continue;
-      const auto children = std::span(collapsed).subspan(
-          static_cast<size_t>(header - collapsed.begin()) + 1,
-          header->visible_children);
-      for (size_t offset = 0; offset < folder.visible_children; ++offset) {
-        const auto child = index + offset + 1;
-        if (std::ranges::find(children, expanded[child].id, &Row::id) ==
-            children.end())
-          changes.push_back(
-              {static_cast<size_t>(header - collapsed.begin()), child, offset});
+      for (size_t child = index + 1;
+           child < expanded.size() && expanded[child].depth > folder.depth;
+           ++child) {
+        const auto& id = expanded[child].id;
+        if (!retained.contains(id) && animated.insert(id).second)
+          changes.push_back({static_cast<size_t>(header - collapsed.begin()),
+                             child, child - index - 1});
       }
     }
     return changes;
   }
 
   struct FolderMotionRow {
-    Grid root;
+    FrameworkElement root;
     bool exiting;
   };
   std::vector<FolderMotionRow> folder_rows_;
@@ -4062,7 +4128,8 @@ class SidebarSpaces {
     for (const auto& row : folder_rows_) {
       const double fraction = row.exiting ? 1 - progress : progress;
       row.root.Height(appearance::kTabRowHeight * fraction);
-      row.root.Margin({16, 0, 0, -rows_.Spacing() * (1 - fraction)});
+      row.root.Margin(
+          {row.root.Margin().Left, 0, 0, -rows_.Spacing() * (1 - fraction)});
       row.root.Opacity(fraction);
     }
   }
@@ -4084,8 +4151,13 @@ class SidebarSpaces {
 
   void PrepareFolderRows(const std::vector<Row>& previous,
                          std::vector<UIElement>& elements) {
-    for (const auto& change : ChangedFolderRows(last_, previous))
-      folder_rows_.push_back({controls_[change.child].root, false});
+    for (const auto& change : ChangedFolderRows(last_, previous)) {
+      const auto& control = controls_[change.child];
+      folder_rows_.push_back({control.root
+                                  ? control.root.as<FrameworkElement>()
+                                  : control.button.as<FrameworkElement>(),
+                              false});
+    }
     for (const auto& change : ChangedFolderRows(previous, last_)) {
       const auto header = std::ranges::find(
           elements, controls_[change.header].button.as<UIElement>());
@@ -4094,8 +4166,15 @@ class SidebarSpaces {
       // Outgoing decorations are never the retired interactive controls.
       const auto& row = previous[change.child];
       RowControls visual;
-      const auto root = TabRow(row, visual, false);
-      RefreshTabVisual(row, visual, false);
+      FrameworkElement root{nullptr};
+      if (row.kind == SidebarRowKind::kFolder) {
+        auto folder = FolderButton(row, false);
+        RefreshDisclosure(row, visual, folder, false, false);
+        root = folder;
+      } else {
+        root = TabRow(row, visual, false);
+        RefreshTabVisual(row, visual, false);
+      }
       MakeDragVisualInert(root);
       elements.insert(
           header + 1 +
@@ -4169,7 +4248,7 @@ class SidebarSpaces {
         control.folder_label.Children().Append(control.folder_title);
         button.Content(control.folder_label);
       }
-      control.folder_title.Text(row.title);
+      control.folder_title.Text(row.leaf.empty() ? row.title : row.leaf);
       SidebarIcons::UpdateFolder(control.folder_icon, row.icon, !row.collapsed,
                                  style_.primary(), folder_surface_,
                                  animate && reuse);
@@ -5551,8 +5630,9 @@ class SidebarSpaces {
   static bool SameDragRows(const Row& left, const Row& right) {
     return left.kind == right.kind && left.id == right.id &&
            left.profile_id == right.profile_id &&
-           left.selected == right.selected &&
-           left.collapsed == right.collapsed && left.pinned == right.pinned &&
+           left.selected == right.selected && left.parent == right.parent &&
+           left.depth == right.depth && left.collapsed == right.collapsed &&
+           left.pinned == right.pinned &&
            left.can_add_to_split == right.can_add_to_split &&
            left.split_id == right.split_id && left.ticket == right.ticket &&
            left.pin_close_ticket == right.pin_close_ticket &&
@@ -5573,6 +5653,7 @@ class SidebarSpaces {
 
   static bool SameStructure(const Row& left, const Row& right) {
     return left.kind == right.kind && left.id == right.id &&
+           left.parent == right.parent && left.depth == right.depth &&
            left.collapsed == right.collapsed && left.pinned == right.pinned &&
            left.can_add_to_split == right.can_add_to_split &&
            left.split_id == right.split_id &&
@@ -6100,17 +6181,7 @@ class SidebarSpaces {
       return false;
     if (source.kind != SidebarRowKind::kFolderTab)
       return true;
-    const auto folder = [&](const std::string& id) {
-      std::string result;
-      for (const auto& row : last_) {
-        if (row.kind == SidebarRowKind::kFolder)
-          result = row.id;
-        if (row.id == id)
-          break;
-      }
-      return result;
-    };
-    return folder(source.id) == folder(other.id);
+    return source.parent == other.parent;
   }
 
   void AddMoveMenu(const MenuFlyout& menu,
@@ -6491,12 +6562,9 @@ class SidebarSpaces {
     const auto scrolling = DragListBounds(scroll_);
     const bool root_edges =
         pinned() && (!drag_->split_source || drag_->batch_epoch);
-    size_t folder_index = last_.size();
     for (size_t i = 0; i < drag_->targets.size(); ++i) {
       const auto& frame = drag_->targets[i];
       const auto& row = last_[i];
-      if (row.kind == SidebarRowKind::kFolder)
-        folder_index = i;
       if (row.kind == SidebarRowKind::kEssential || frame.Width <= 0)
         continue;
       auto hit = frame;
@@ -6504,8 +6572,7 @@ class SidebarSpaces {
       hit.Height += 3;
       const bool next_block = row.kind == SidebarRowKind::kFolderTab &&
                               i + 1 < last_.size() &&
-                              (last_[i + 1].kind == SidebarRowKind::kFolder ||
-                               last_[i + 1].kind == SidebarRowKind::kPin);
+                              last_[i + 1].depth < row.depth;
       if (row.id == drag_->id && !(root_edges && next_block &&
                                    point.Y > frame.Y + frame.Height + 1.5f))
         continue;
@@ -6571,15 +6638,21 @@ class SidebarSpaces {
       // open pins retained by a collapsed folder. Keep its anchor on the
       // folder so hidden members cannot change the destination depth.
       const bool header = row.kind == SidebarRowKind::kFolder;
-      const bool has_child = i + 1 < last_.size() &&
-                             last_[i + 1].kind == SidebarRowKind::kFolderTab;
+      const bool has_child =
+          i + 1 < last_.size() && last_[i + 1].depth > row.depth;
       const bool before_folder = header && point.Y < frame.Y + edge;
       const bool after_folder =
-          !has_child && ((header && point.Y > frame.Y + frame.Height - edge) ||
-                         (row.kind == SidebarRowKind::kFolderTab &&
-                          point.Y > frame.Y + frame.Height + 1.5f));
-      if (root_edges && folder_index < last_.size() &&
-          (before_folder || after_folder)) {
+          !has_child &&
+          ((header && point.Y > frame.Y + frame.Height - edge) ||
+           (next_block && point.Y > frame.Y + frame.Height + 1.5f));
+      if (root_edges && (before_folder || after_folder)) {
+        size_t folder_index = i;
+        if (!header) {
+          const auto parent = std::ranges::find(last_, row.parent, &Row::id);
+          if (parent == last_.end() || parent->kind != SidebarRowKind::kFolder)
+            continue;
+          folder_index = static_cast<size_t>(parent - last_.begin());
+        }
         const auto& folder = last_[folder_index];
         drop.anchor = folder.id;
         drop.anchor_ticket = folder.ticket;
@@ -6595,8 +6668,9 @@ class SidebarSpaces {
         drop.after = false;
         if (root_edges && has_child &&
             point.Y >= frame.Y + frame.Height - edge) {
-          drop.bounds.X += 16;
-          drop.bounds.Width = std::max(0.0f, drop.bounds.Width - 16);
+          const float indent = row.depth >= 6 ? 0.0f : 16.0f;
+          drop.bounds.X += indent;
+          drop.bounds.Width = std::max(0.0f, drop.bounds.Width - indent);
           drop.bounds.Y = frame.Y + frame.Height + 1.5f;
           drop.bounds.Height = 2;
         } else {
@@ -6643,7 +6717,7 @@ class SidebarSpaces {
         // marker explicitly orders it after the last remaining root item.
         const auto tail =
             std::find_if(last_.rbegin(), last_.rend(), [&](const Row& row) {
-              return row.id != drag_->id &&
+              return row.id != drag_->id && !row.depth &&
                      (row.kind == SidebarRowKind::kFolder ||
                       row.kind == SidebarRowKind::kPin);
             });
@@ -6724,38 +6798,33 @@ class SidebarSpaces {
     auto anchor = std::ranges::find(last_, drop.anchor, &Row::id);
     if (anchor == last_.end() || InBatch(anchor->id))
       return std::nullopt;
-    if (anchor->kind == SidebarRowKind::kPin ||
-        anchor->kind == SidebarRowKind::kFolder)
-      target.placement = BatchPlacement::kPins;
-    else if (anchor->kind == SidebarRowKind::kEssential)
-      target.placement = BatchPlacement::kEssentials;
-    else if (anchor->kind == SidebarRowKind::kFolderTab) {
-      auto parent = anchor;
-      while (parent != last_.begin() &&
-             parent->kind == SidebarRowKind::kFolderTab)
-        --parent;
-      if (parent->kind != SidebarRowKind::kFolder)
-        return std::nullopt;
+    if (!anchor->parent.empty()) {
       target.placement = BatchPlacement::kFolder;
-      target.folder = parent->id;
+      target.folder = anchor->parent;
+    } else if (anchor->kind == SidebarRowKind::kPin ||
+               anchor->kind == SidebarRowKind::kFolder) {
+      target.placement = BatchPlacement::kPins;
+    } else if (anchor->kind == SidebarRowKind::kEssential) {
+      target.placement = BatchPlacement::kEssentials;
+    }
+    if (target.placement == BatchPlacement::kPins ||
+        target.placement == BatchPlacement::kFolder) {
+      if (drop.after)
+        target.placement = BatchPlacement::kAfterPinnedSibling;
+      target.before = anchor->id;
+      return target;
     }
     if (drop.after)
       ++anchor;
     for (; anchor != last_.end(); ++anchor) {
-      if (target.placement == BatchPlacement::kFolder &&
-          anchor->kind != SidebarRowKind::kFolderTab)
-        break;
       if (InBatch(anchor->id))
         continue;
       const auto kind = anchor->kind;
       if ((target.placement == BatchPlacement::kTabs &&
            (kind == SidebarRowKind::kRegular ||
             kind == SidebarRowKind::kSplit)) ||
-          (target.placement == BatchPlacement::kPins &&
-           (kind == SidebarRowKind::kPin || kind == SidebarRowKind::kFolder)) ||
           (target.placement == BatchPlacement::kEssentials &&
-           kind == SidebarRowKind::kEssential) ||
-          target.placement == BatchPlacement::kFolder) {
+           kind == SidebarRowKind::kEssential)) {
         target.before = anchor->id;
         break;
       }
@@ -7356,36 +7425,23 @@ class SidebarSpaces {
     const auto source = std::ranges::find(last_, drag_->id, &Row::id);
     if (source == last_.end())
       return true;
-    std::string_view source_folder, folder;
-    bool collapsed = false;
-    for (const auto& row : last_) {
-      if (row.kind == SidebarRowKind::kFolder) {
-        folder = row.id;
-        collapsed = row.collapsed;
-      }
-      if (row.id == source->id) {
-        if (row.kind == SidebarRowKind::kFolderTab)
-          source_folder = folder;
-        break;
-      }
-    }
-    if (source->kind == SidebarRowKind::kFolderTab && source_folder.empty())
-      return true;
+    const std::string_view source_folder = source->parent;
+    const auto parent = std::ranges::find(last_, source->parent, &Row::id);
+    const bool collapsed = parent != last_.end() && parent->collapsed;
     std::vector<std::string_view> members;
-    folder = {};
     for (const auto& row : last_) {
-      if (row.kind == SidebarRowKind::kFolder)
-        folder = row.id;
-      const bool member = source->kind == SidebarRowKind::kEssential
-                              ? row.kind == SidebarRowKind::kEssential
-                          : source->kind == SidebarRowKind::kRegular
-                              ? row.kind == SidebarRowKind::kRegular ||
-                                    row.kind == SidebarRowKind::kSplit
-                          : source->kind == SidebarRowKind::kPin
-                              ? row.kind == SidebarRowKind::kPin ||
-                                    row.kind == SidebarRowKind::kFolder
-                              : row.kind == SidebarRowKind::kFolderTab &&
-                                    folder == source_folder;
+      const bool member =
+          source->kind == SidebarRowKind::kEssential
+              ? row.kind == SidebarRowKind::kEssential
+          : source->kind == SidebarRowKind::kRegular
+              ? row.kind == SidebarRowKind::kRegular ||
+                    row.kind == SidebarRowKind::kSplit
+          : source->kind == SidebarRowKind::kPin
+              ? row.kind == SidebarRowKind::kPin ||
+                    (row.kind == SidebarRowKind::kFolder && row.parent.empty())
+              : (row.kind == SidebarRowKind::kFolderTab ||
+                 row.kind == SidebarRowKind::kFolder) &&
+                    row.parent == source_folder;
       if (member)
         members.push_back(row.id);
     }
@@ -7610,8 +7666,9 @@ class SidebarSpaces {
     const auto scrolling = DragListBounds(scroll_);
     for (size_t i = 0; i < last_.size(); ++i) {
       const auto& row = last_[i];
-      const auto& root = controls_[i].root;
       const bool header = row.kind == SidebarRowKind::kFolder;
+      const auto root = header ? controls_[i].button.as<FrameworkElement>()
+                               : controls_[i].root.as<FrameworkElement>();
       const bool tile = row.kind == SidebarRowKind::kEssential;
       if (row.id == member || !root || !root.IsLoaded() || !row.ticket ||
           (!tile && !inside(scrolling)) || (!header && !Draggable(row)))
@@ -7636,8 +7693,10 @@ class SidebarSpaces {
     const auto row = std::ranges::find(last_, target->row, &Row::id);
     if (row == last_.end() || row->ticket != target->ticket)
       return;
-    const auto frame = RowBounds(controls_[row - last_.begin()].root);
     const bool header = row->kind == SidebarRowKind::kFolder;
+    const auto& control = controls_[row - last_.begin()];
+    const auto frame = RowBounds(header ? control.button.as<FrameworkElement>()
+                                        : control.root.as<FrameworkElement>());
     const bool tile = row->kind == SidebarRowKind::kEssential;
     insertion_.Width(tile ? 2 : frame.Width);
     insertion_.Height(tile || header ? frame.Height : 2);
@@ -8902,6 +8961,8 @@ class SidebarSpaces {
         break;
       case SidebarRowKind::kFolder:
         Name(button, hstring(row.title));
+        button.Margin({row.Indent(), 0, 0, 0});
+        ToolTipService::SetToolTip(button, box_value(hstring(row.title)));
         // A bound manager uses the same validated inline editor as the
         // sidebar. Only the legacy, unbound manager needs a form menu.
         if (manager_menu_ && !folder_preview_->bound())
@@ -9191,13 +9252,242 @@ class SidebarSpaces {
     return button;
   }
 
+  // A branch drag is local to this sidebar (one window and Space). Only the
+  // initiating control's completion can consume an accepted local drop.
+  using BranchOperation =
+      Windows::ApplicationModel::DataTransfer::DataPackageOperation;
+  struct BranchDrag {
+    std::string id, space;
+    uint64_t ticket, session;
+    weak_ref<Button> source;
+    double opacity;
+    std::optional<std::string> target;
+  };
+  std::optional<BranchDrag> branch_drag_;
+  UIElement::DropCompleted_revoker branch_completion_;
+  uint64_t branch_serial_ = 0;
+
+  // Reset also runs for a retired ticket or unloaded header, where XAML
+  // need not deliver DropCompleted. Release before touching visual state.
+  void ClearBranchDrag() {
+    if (!branch_drag_)
+      return;
+    const auto drag = std::exchange(branch_drag_, std::nullopt);
+    branch_completion_.revoke();
+    if (const auto source = drag->source.get())
+      source.Opacity(drag->opacity);
+    HighlightBranch({}, false);
+    RefreshFolderBrushes();
+  }
+
+  void FinishBranchDrag(uint64_t serial, BranchOperation result) {
+    if (!branch_drag_ || serial != branch_serial_)
+      return;
+    const auto session = branch_drag_->session;
+    const auto target = branch_drag_->target;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const bool commit =
+        result == BranchOperation::Move && target && BranchCurrent();
+    ClearBranchDrag();
+    if (life.expired() || serial != branch_serial_ ||
+        session != folder_preview_->BranchSession())
+      return;
+    if (!commit) {
+      folder_preview_->Dismiss();
+      return;
+    }
+    // Release native capture before revalidating the source and committing.
+    const bool queued = viewport_.DispatcherQueue().TryEnqueue(
+        [this, life, serial, session, parent = *target] {
+          if (!life.expired() && serial == branch_serial_ &&
+              session == folder_preview_->BranchSession())
+            folder_preview_->CommitBranch(PinnedFolderEdit::kMove, parent);
+        });
+    if (!queued)
+      folder_preview_->Dismiss();
+  }
+
+  bool BranchCurrent() const {
+    if (!branch_drag_ || drag_ || inline_rename_ || !folder_rows_.empty() ||
+        branch_drag_->space != SelectedSpaceID() ||
+        branch_drag_->session != folder_preview_->BranchSession())
+      return false;
+    const auto source = FolderSource(branch_drag_->id);
+    return source && source->ticket == branch_drag_->ticket &&
+           source->button == branch_drag_->source.get();
+  }
+
+  void HighlightBranch(const std::string& id, bool highlight) {
+    if (id.empty()) {
+      if (clear_line_) {
+        clear_line_.Height(highlight ? 2 : 0.5);
+        clear_line_.Background(highlight ? style_.accent() : style_.divider());
+      }
+    } else if (const auto target = FolderSource(id)) {
+      if (highlight)
+        target->button.Background(style_.drop_fill());
+      else
+        RefreshFolderBrushes();
+    }
+  }
+
+  void BindBranchTarget(const FrameworkElement& target, const std::string& id) {
+    const auto life = std::weak_ptr<int>(lifetime_);
+    target.AllowDrop(true);
+    const auto accept = [this, life, id](const DragEventArgs& args, bool drop) {
+      if (life.expired() || !BranchCurrent() ||
+          !folder_preview_->CanMoveBranch(id))
+        return;
+      args.AcceptedOperation(BranchOperation::Move);
+      args.Handled(true);
+      HighlightBranch(id, !drop);
+      if (drop)
+        branch_drag_->target = id;
+    };
+    target.DragOver(
+        [accept](auto&&, const DragEventArgs& args) { accept(args, false); });
+    target.Drop(
+        [accept](auto&&, const DragEventArgs& args) { accept(args, true); });
+    target.DragLeave([this, life, id](auto&&, auto&&) {
+      if (!life.expired() && branch_drag_)
+        HighlightBranch(id, false);
+    });
+  }
+
+  void BindBranchDrag(const Button& button, const std::string& id) {
+    if (!pinned() || private_mode_ || tabs_only_)
+      return;
+    BindBranchTarget(button, id);
+    button.CanDrag(true);
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto origin = make_weak(button);
+    button.DragStarting(
+        [this, life, origin, id](auto&&, const DragStartingEventArgs& args) {
+          if (life.expired() || drag_ || branch_drag_ || inline_rename_ ||
+              !folder_rows_.empty()) {
+            args.Cancel(true);
+            return;
+          }
+          const auto source = FolderSource(id);
+          if (!source || source->button != origin.get() ||
+              !folder_preview_->BeginBranch(*source) || life.expired()) {
+            args.Cancel(true);
+            return;
+          }
+          // The data package contains no folder, Space, pin or profile data.
+          args.AllowedOperations(BranchOperation::Move);
+          args.Data().SetData(L"Aven.LocalFolder", box_value(L"local"));
+          branch_drag_ = BranchDrag{id,
+                                    SelectedSpaceID(),
+                                    source->ticket,
+                                    folder_preview_->BranchSession(),
+                                    origin,
+                                    source->button.Opacity(),
+                                    {}};
+          branch_completion_ = source->button.DropCompleted(
+              auto_revoke, [this, life, serial = ++branch_serial_](
+                               auto&&, const DropCompletedEventArgs& args) {
+                if (!life.expired())
+                  FinishBranchDrag(serial, args.DropResult());
+              });
+          source->button.Opacity(0.45);
+        });
+  }
+
+  void BindTreeKeys(const Button& button, const std::string& id) {
+    button.PreviewKeyDown([this, life = std::weak_ptr<int>(lifetime_), id,
+                           origin = make_weak(button)](
+                              auto&&, const Input::KeyRoutedEventArgs& args) {
+      using Key = Windows::System::VirtualKey;
+      if (life.expired() || !pinned() || private_mode_ || tabs_only_ || drag_ ||
+          branch_drag_ || inline_rename_ || folder_preview_->editing() ||
+          args.Handled() || GetKeyState(VK_MENU) < 0)
+        return;
+      const auto row = std::ranges::find(last_, id, &Row::id);
+      if (row == last_.end() || !row->ticket)
+        return;
+      const auto index = static_cast<size_t>(row - last_.begin());
+      const auto owner = origin.get();
+      if (!owner || owner != controls_[index].button ||
+          owner.FocusState() == FocusState::Unfocused)
+        return;
+      const bool header = row->kind == SidebarRowKind::kFolder;
+      if (!header && row->kind != SidebarRowKind::kPin &&
+          row->kind != SidebarRowKind::kFolderTab)
+        return;
+      const auto key = args.Key();
+      const bool right = key == Key::Right;
+      const bool left = key == Key::Left;
+      const bool control = GetKeyState(VK_CONTROL) < 0;
+      const bool shift = GetKeyState(VK_SHIFT) < 0;
+      if (control && shift && (right || left)) {
+        if (header) {
+          const auto source = FolderSource(id);
+          if (source && folder_preview_->BeginBranch(*source)) {
+            args.Handled(true);
+            folder_preview_->CommitBranch(right ? PinnedFolderEdit::kIndent
+                                                : PinnedFolderEdit::kOutdent);
+          }
+        } else if (!manager_menu_ && prepare_pinned_placement_ &&
+                   commit_pinned_placement_ && can_commit_pinned_placement_ &&
+                   can_commit_pinned_placement_()) {
+          const auto prepare = prepare_pinned_placement_;
+          const auto commit = commit_pinned_placement_;
+          const auto ticket = prepare(id, row->ticket,
+                                      right ? PinnedTabPlacement::kIndentPin
+                                            : PinnedTabPlacement::kOutdentPin,
+                                      {});
+          if (!ticket || life.expired())
+            return;
+          args.Handled(true);
+          if (!commit(ticket) || life.expired())
+            return;
+          const auto moved = std::ranges::find(last_, id, &Row::id);
+          if (moved != last_.end() && controls_[moved - last_.begin()].button)
+            controls_[moved - last_.begin()].button.Focus(FocusState::Keyboard);
+        }
+        return;
+      }
+      if (control || shift)
+        return;
+      if (header && ((left && !row->collapsed) || (right && row->collapsed))) {
+        args.Handled(true);
+        folder_preview_->Dismiss();
+        if (!life.expired())
+          InvokePinnedRow(owner, id, PinnedSidebarAction::kToggleFolder);
+        return;
+      }
+      size_t target = last_.size();
+      if (left && !row->parent.empty()) {
+        target =
+            std::ranges::find(last_, row->parent, &Row::id) - last_.begin();
+      } else if (right && header && index + 1 < last_.size() &&
+                 last_[index + 1].parent == row->id) {
+        target = index + 1;
+      } else if (key == Key::Up && index > 0) {
+        target = index - 1;
+      } else if (key == Key::Down) {
+        target = index + 1;
+      }
+      if (target < last_.size() &&
+          (last_[target].kind == SidebarRowKind::kFolder ||
+           IsReturnPin(last_[target])) &&
+          controls_[target].button &&
+          controls_[target].button.Focus(FocusState::Keyboard))
+        args.Handled(true);
+    });
+  }
+
   Button FolderButton(const Row& row, bool interactive = true) {
     auto button = style_.MakeButton(hstring(row.title));
+    button.Margin({row.Indent(), 0, 0, 0});
     button.Height(37);
     button.HorizontalAlignment(HorizontalAlignment::Stretch);
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(11));
     if (interactive) {
+      BindTreeKeys(button, row.id);
+      BindBranchDrag(button, row.id);
       button.PointerEntered([this, life = std::weak_ptr<int>(lifetime_),
                              id = row.id,
                              origin = make_weak(button)](auto&&, auto&&) {
@@ -9220,7 +9510,7 @@ class SidebarSpaces {
           [this, life = std::weak_ptr<int>(lifetime_), id = row.id,
            origin = make_weak(button)](
               auto&&, const Input::ContextRequestedEventArgs& args) {
-            if (life.expired() || folder_preview_->editing())
+            if (life.expired() || branch_drag_ || folder_preview_->editing())
               return;
             const auto source = FolderSource(id);
             if (source && source->button == origin.get() &&
@@ -9236,7 +9526,7 @@ class SidebarSpaces {
         const auto source = FolderSource(id);
         if ((pinned_row &&
              (!source || source->button != sender.template as<Button>())) ||
-            folder_preview_->editing())
+            branch_drag_ || folder_preview_->editing())
           return;
         folder_preview_->Dismiss();
         if (life.expired())
@@ -9259,6 +9549,7 @@ class SidebarSpaces {
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     if (pinned()) {
+      BindTreeKeys(button, row.id);
       if (!manager_menu_ && !tabs_only_ && !private_mode_)
         TrackTabModifiers(button);
       button.Click([this, id = row.id](const auto& sender, auto&&) {
@@ -9560,7 +9851,7 @@ class SidebarSpaces {
     root.ColumnDefinitions().Append(trailing);
     root.Height(appearance::kTabRowHeight);
     if (row.kind == SidebarRowKind::kFolderTab)
-      root.Margin({16, 0, 0, 0});
+      root.Margin({row.Indent(), 0, 0, 0});
     auto button =
         interactive ? TabButton(row) : style_.MakeButton(hstring(row.title));
     button.Height(appearance::kTabRowHeight);
@@ -10419,7 +10710,9 @@ class SidebarSpaces {
     if (row.kind == SidebarRowKind::kRegular ||
         row.kind == SidebarRowKind::kEssential ||
         row.kind == SidebarRowKind::kFolderTab)
-      add(row.kind == SidebarRowKind::kRegular ? L"Pin" : L"Move to Pins",
+      add(row.kind == SidebarRowKind::kRegular     ? L"Pin"
+          : row.kind == SidebarRowKind::kEssential ? L"Move to Pins"
+                                                   : L"Top Level",
           PinnedTabPlacement::kPins, {}, menu.Items());
     if (row.kind != SidebarRowKind::kEssential)
       add(L"Add to Essentials", PinnedTabPlacement::kEssentials, {},

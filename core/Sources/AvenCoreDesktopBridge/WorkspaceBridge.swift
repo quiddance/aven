@@ -17,6 +17,10 @@ private enum RowKind: Int32 {
 }
 
 extension AvenFolder {
+    func desktopDisclosure(in rows: SidebarRows) -> UInt32 {
+        desktopFolderFlags | (rows.partialFolders.contains(id) ? Flag.collapsed : 0)
+    }
+
     var desktopFolderFlags: UInt32 {
         (collapsed ? Flag.collapsed : 0) | (live != nil ? 1 << 13 : 0)
     }
@@ -837,7 +841,9 @@ final class DesktopWorkspace {
             let folder = space.folders.first(where: { $0.id == id })
         else { throw WorkspaceStatus.invalid }
         var members: [(tab: AvenTab, profile: UUID, visited: TimeInterval?)] = []
-        for tab in SidebarRows(space: space, manager: true).folderTabs[id] ?? [] {
+        let projection = SidebarRows(space: space, manager: true)
+        let paths = FolderTree(pathsIn: space)
+        for tab in projection.folderTabs[id] ?? [] {
             guard let profile = workspace.profile(forTab: tab.id),
                 workspace.profiles.contains(where: { $0.id == profile }),
                 tab.lastVisitedAt?.timeIntervalSince1970.isFinite != false
@@ -851,11 +857,16 @@ final class DesktopWorkspace {
             kind: .folder, id: id.uuidString, containerID: space.id.uuidString,
             profileID: space.profileID.uuidString, title: folder.name, icon: folder.icon,
             flags: folder.desktopFolderFlags
+                | (paths.path(to: id)?.contains(where: \.collapsed) == true ? Flag.collapsed : 0)
         ).visitFolder(visitor, context: context)
         for (tab, profile, visited) in members {
+            let title =
+                tab.folderID.flatMap { parent in
+                    parent == id ? nil : paths.label(parent) + " › " + tab.displayTitle
+                } ?? tab.displayTitle
             Row(
                 kind: .folderTab, id: tab.id.uuidString, containerID: id.uuidString, profileID: profile.uuidString,
-                title: tab.displayTitle, url: tab.url.absoluteString, icon: tab.icon ?? "",
+                title: title, url: tab.url.absoluteString, icon: tab.icon ?? "",
                 flags: (tab.id == space.selectedTabID ? Flag.selected : 0) | (tab.pinned ? Flag.pinned : 0)
                     | (isDesktopPage(tab.url) ? 0 : Flag.unsupportedNavigation)
                     | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
@@ -907,6 +918,12 @@ final class DesktopWorkspace {
             let placement: TabPlacement
             let unchanged: Bool
             switch Action(rawValue: action) {
+            case nil where action == 40 || action == 41:
+                guard folder.isEmpty, source.pendingWebNavigation != true,
+                    let move = workspace.spaces[position.space].pinIndentation(tab, indent: action == 40)
+                else { throw WorkspaceStatus.invalid }
+                placement = move.parent.map(TabPlacement.folder) ?? .pins
+                unchanged = false
             case .pinTab:
                 guard folder.isEmpty else { throw WorkspaceStatus.invalid }
                 placement = .pins
@@ -1246,18 +1263,19 @@ final class DesktopWorkspace {
             if selected == moving { workspace.spaces[index].selectedTabID = survivor }
             let space = workspace.spaces[index]
             let destination: TabPlacement
-            let before: UUID?
+            let insertion: (tab: UUID?, folder: UUID?)
             switch placement {
             case 0, 1, 3:
                 guard anchor == nil else { throw WorkspaceStatus.invalid }
                 destination = placement == 0 ? .pins : placement == 1 ? .essentials : .tabs
-                before = nil
+                insertion = (nil, nil)
             case 2, 6:
                 guard let anchor, space.folders.contains(where: { $0.id == anchor }) else {
                     throw WorkspaceStatus.invalid
                 }
                 destination = .folder(anchor)
-                before = placement == 6 ? space.dropMembers(in: destination, excluding: moving).first?.id : nil
+                insertion = try space.desktopAnchor(
+                    placement == 6 ? anchor : nil, in: destination, excluding: [moving])
             case 4, 5:
                 guard let anchor, let target = space.tabs.first(where: { $0.id == anchor }) else {
                     throw WorkspaceStatus.invalid
@@ -1269,11 +1287,17 @@ final class DesktopWorkspace {
                 guard let position = siblings.firstIndex(where: { $0.id == anchor }) else {
                     throw WorkspaceStatus.invalid
                 }
-                before = placement == 5 ? siblings.dropFirst(position + 1).first?.id : anchor
+                if destination == .tabs || destination == .essentials {
+                    insertion = (placement == 5 ? siblings.dropFirst(position + 1).first?.id : anchor, nil)
+                } else {
+                    insertion = try space.desktopAnchor(
+                        anchor, in: destination, excluding: [moving], after: placement == 5)
+                }
             default: throw WorkspaceStatus.invalid
             }
             let request = TabTransfer(
-                tabID: moving, destinationID: expectedSpace, placement: destination, before: before, activate: false)
+                tabID: moving, destinationID: expectedSpace, placement: destination, before: insertion.tab,
+                activate: false, beforeFolder: insertion.folder)
             guard case .ready(let plan) = request.decide(in: workspace, isPrivate: false, hasLivePage: true),
                 !plan.replacesIdentity,
                 var updated = plan.applying(to: workspace, replacementID: moving, hasLivePage: true),
@@ -2121,7 +2145,8 @@ extension Workspace {
         let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
         let paths = FolderTree(pathsIn: space)
         let folders = paths.folders
-        for item in SidebarRows(space: space, manager: false, openTabIDs: openTabIDs).items {
+        let projection = SidebarRows(space: space, manager: false, openTabIDs: openTabIDs)
+        for item in projection.items {
             let row: Row
             switch item {
             case .tab(let id):
@@ -2134,8 +2159,8 @@ extension Workspace {
             case .folder(let id):
                 guard let folder = folders[id] else { continue }
                 row = Row(
-                    kind: .folder, id: id.uuidString, containerID: space.id.uuidString, title: paths.label(id),
-                    icon: folder.icon, flags: folder.collapsed ? Flag.collapsed : 0)
+                    kind: .folder, id: id.uuidString, containerID: (folder.parentID ?? space.id).uuidString,
+                    title: paths.label(id), icon: folder.icon, flags: folder.desktopDisclosure(in: projection))
             case .pinsEnd: continue
             case .divider: row = Row(kind: .divider, containerID: space.id.uuidString)
             case .newTab: row = Row(kind: .newTab, containerID: space.id.uuidString)

@@ -1617,6 +1617,9 @@ class SpacesManager {
                       row.profile_id.c_str(), row.split_id.c_str(),
                       panes[index].data(), panes[index].size(), row.can_split});
       targets.push_back({row.id.c_str(), row.ticket});
+      if (!row.folder.empty() && (row.kind == SidebarRowKind::kFolder ||
+                                  row.kind == SidebarRowKind::kFolderTab))
+        owned_target_ids_.push_back(PinnedSidebarParentID(row.folder, row.id));
       if (row.away)
         owned_target_ids_.push_back(PinnedSidebarPinAwayID(row.id));
       if (row.kind == SidebarRowKind::kPin ||
@@ -2342,13 +2345,19 @@ class SpacesManager {
     if (found == column->second->rows.end())
       return menu;
     const auto& row = *found;
-    const auto make_item = [this, menu, source](const wchar_t* title,
-                                                bool enabled,
-                                                std::function<void()> invoke) {
-      return MenuItem(title, enabled,
-                      [this, menu, source, invoke = std::move(invoke)] {
-                        MenuChoice(menu, source, invoke);
-                      });
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto binding = std::weak_ptr<int>(menu_binding_);
+    const auto origin = make_weak(source);
+    const auto weak_menu = make_weak(menu);
+    const auto make_item = [this, life, binding, weak_menu, origin](
+                               const wchar_t* title, bool enabled,
+                               std::function<void()> invoke) {
+      return MenuItem(
+          title, enabled,
+          [this, life, binding, weak_menu, origin, invoke = std::move(invoke)] {
+            if (!life.expired() && !binding.expired())
+              MenuChoice(weak_menu.get(), origin.get(), invoke);
+          });
     };
     const auto append = [&](const wchar_t* title, SpacesManagerAction action,
                             std::function<void()> invoke = {}) {
@@ -2374,7 +2383,8 @@ class SpacesManager {
       append(L"Change Icon…", SpacesManagerAction::kChangeFolderIcon,
              [this, space, id] { IconForm(space, id, true); });
       menu.Items().Append(MenuFlyoutSeparator());
-      append(L"Remove Folder, Keep Pins", SpacesManagerAction::kRemoveFolder);
+      append(L"Remove Folder, Move Contents Up",
+             SpacesManagerAction::kRemoveFolder);
       return menu;
     }
     const auto rename_chosen = std::make_shared<bool>(false);
@@ -2405,6 +2415,67 @@ class SpacesManager {
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
     AppendTabActions(menu, source, id, std::nullopt, space);
     menu.Items().Append(MenuFlyoutSeparator());
+    if ((row.kind == SidebarRowKind::kPin ||
+         row.kind == SidebarRowKind::kFolderTab) &&
+        Allowed(row, SpacesManagerAction::kMoveTab)) {
+      MenuFlyoutSubItem folders;
+      folders.Text(L"Move to Folder");
+      folders.Visibility(Visibility::Collapsed);
+      menu.Items().Append(folders);
+      // Row publication builds many menus. Only the open menu needs its
+      // destination controls, using the current column and source ticket.
+      menu.Opening([this, life, binding, origin, weak_menu, make_item,
+                    submenu = make_weak(folders), space, id,
+                    ticket = row.ticket](auto&&, auto&&) {
+        if (life.expired() || binding.expired())
+          return;
+        const auto folders = submenu.get();
+        if (!folders)
+          return;
+        folders.Items().Clear();
+        folders.Visibility(Visibility::Collapsed);
+        const auto anchor = origin.get();
+        const auto menu = weak_menu.get();
+        if (!anchor || !menu || anchor.ContextFlyout() != menu || !bound() ||
+            busy_ || drag_)
+          return;
+        const auto column = entries_.find(space);
+        if (column == entries_.end() || column->second->locked)
+          return;
+        const auto& rows = column->second->rows;
+        const auto pin = std::ranges::find(rows, id, &Row::id);
+        if (pin == rows.end() || pin->ticket != ticket ||
+            !Allowed(*pin, SpacesManagerAction::kMoveTab))
+          return;
+        const auto add = [&](const std::wstring& path,
+                             const std::string& parent) {
+          folders.Items().Append(
+              make_item(path.c_str(), true, [this, space, id, ticket, parent] {
+                if (!bound() || busy_ || drag_)
+                  return;
+                const auto placement = parent.empty()
+                                           ? SpacesManagerPlacement::kPins
+                                           : SpacesManagerPlacement::kFolder;
+                DispatchPlacement({space, parent, {}, placement, {}},
+                                  SpacesManagerAction::kMoveTab, space, id,
+                                  ticket);
+              }));
+        };
+        if (!pin->folder.empty())
+          add(L"Top Level", {});
+        for (const auto& candidate : rows)
+          if (candidate.kind == SidebarRowKind::kFolder &&
+              candidate.id != pin->folder &&
+              Allowed(candidate, SpacesManagerAction::kRenameFolder))
+            add(candidate.title, candidate.id);
+        if (folders.Items().Size())
+          folders.Visibility(Visibility::Visible);
+      });
+      menu.Closed([submenu = make_weak(folders)](auto&&, auto&&) {
+        if (const auto folders = submenu.get())
+          folders.Items().Clear();
+      });
+    }
     append(row.pinned ? L"Remove Pin" : L"Pin",
            row.pinned ? SpacesManagerAction::kUnpinTab
                       : SpacesManagerAction::kPinTab);
@@ -3844,9 +3915,9 @@ class SpacesManager {
         const auto kind = row.kind;
         const bool header = kind == SidebarRowKind::kFolder;
         const bool child = kind == SidebarRowKind::kFolderTab;
-        const bool last_child = child && (index + 1 == sidebar.last_.size() ||
-                                          sidebar.last_[index + 1].kind !=
-                                              SidebarRowKind::kFolderTab);
+        const bool last_child =
+            child && (index + 1 == sidebar.last_.size() ||
+                      sidebar.last_[index + 1].depth < row.depth);
         const float bottom = bounds.Y + bounds.Height;
         const float edge = std::min(7.0f, bounds.Height / 4);
         // The outer boundary follows the last visible child. The inner
@@ -3861,9 +3932,8 @@ class SpacesManager {
         const float line = (after ? bottom : bounds.Y) - 1;
         if (header || below || kind == SidebarRowKind::kPin) {
           if (header) {
-            const bool children =
-                index + 1 < sidebar.last_.size() &&
-                sidebar.last_[index + 1].kind == SidebarRowKind::kFolderTab;
+            const bool children = index + 1 < sidebar.last_.size() &&
+                                  sidebar.last_[index + 1].depth > row.depth;
             if (point.Y >= bounds.Y + edge &&
                 (children || point.Y <= bottom - edge))
               return Drop{id, row.id, row.id, SpacesManagerPlacement::kFolder,
@@ -3879,55 +3949,39 @@ class SpacesManager {
                           bounds, true};
             }
           }
-          // A root anchor can be either a loose pin or a folder. Skip
-          // displayed children and the retained drag source.
-          std::string anchor;
-          for (size_t i = index + (after ? 1 : 0); i < sidebar.last_.size();
-               ++i) {
-            const auto& next = sidebar.last_[i];
-            if ((next.kind == SidebarRowKind::kFolder ||
-                 next.kind == SidebarRowKind::kPin) &&
-                next.id != drag_->row) {
-              anchor = next.id;
-              break;
-            }
-          }
-          if (below) {
-            size_t parent = index;
-            while (parent &&
-                   sidebar.last_[parent].kind == SidebarRowKind::kFolderTab)
-              --parent;
-            if (sidebar.last_[parent].kind != SidebarRowKind::kFolder)
-              return {};
-            const auto& button = sidebar.controls_[parent].button;
-            if (!button)
-              return {};
-            bounds = Bounds(button);
-          }
-          return Drop{id,
-                      "",
-                      anchor,
-                      SpacesManagerPlacement::kPins,
-                      {bounds.X, line, bounds.Width, 2}};
         }
-        if (row.id == drag_->row)
+        if (row.id == drag_->row && !below)
           return {};
-        std::string folder;
-        if (child) {
-          const auto member = FindRow(column, row.id);
-          if (!member || member->folder.empty())
-            return {};
-          folder = member->folder;
+        if (child || header || kind == SidebarRowKind::kPin) {
+          auto sibling = sidebar.last_.begin() + index;
+          if (below) {
+            sibling = std::ranges::find(sidebar.last_, row.parent,
+                                        &SidebarSpaces::Row::id);
+            if (sibling == sidebar.last_.end() ||
+                sibling->kind != SidebarRowKind::kFolder)
+              return {};
+            bounds = Bounds(
+                sidebar.controls_[sibling - sidebar.last_.begin()].button);
+          }
+          const auto parent = sibling->parent;
+          const auto placement =
+              after            ? SpacesManagerPlacement::kAfterPinnedSibling
+              : parent.empty() ? SpacesManagerPlacement::kPins
+                               : SpacesManagerPlacement::kFolder;
+          return Drop{id,
+                      parent,
+                      sibling->id,
+                      placement,
+                      {bounds.X, line, bounds.Width, 2}};
         }
         const std::string before =
             after ? NextDropAnchor(std::span(sidebar.last_).subspan(index + 1),
-                                   child, drag_->row)
+                                   false, drag_->row)
                   : row.id;
         return Drop{id,
-                    folder,
+                    "",
                     before,
-                    child ? SpacesManagerPlacement::kFolder
-                          : SpacesManagerPlacement::kTabs,
+                    SpacesManagerPlacement::kTabs,
                     {bounds.X, line, bounds.Width, 2}};
       }
       if (sidebar.pins_end_ && Contains(Bounds(sidebar.pins_end_), point))
@@ -3950,12 +4004,21 @@ class SpacesManager {
   bool DispatchDrop(const Drop& drop, SpacesManagerAction action) {
     if (!drag_ || !bound())
       return false;
+    return DispatchPlacement(drop, action, drag_->space, drag_->row,
+                             drag_->ticket);
+  }
+
+  bool DispatchPlacement(const Drop& drop,
+                         SpacesManagerAction action,
+                         const std::string& space,
+                         const std::string& row,
+                         uint64_t ticket) {
     SpacesManagerRequest request{};
-    request.ticket = drag_->ticket;
+    request.ticket = ticket;
     request.request = ++request_serial_;
     request.action = action;
-    request.source_space = drag_->space.c_str();
-    request.row = drag_->row.c_str();
+    request.source_space = space.c_str();
+    request.row = row.c_str();
     request.destination_space = drop.space.c_str();
     request.folder = drop.folder.c_str();
     request.anchor = drop.anchor.c_str();

@@ -25,6 +25,7 @@ enum DesktopSpacesManagerOperation: Int32 {
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
     case replaceWebsiteProfile, clearArchive, spaceLinks
+    case folderOptions = 40, createSubfolder, moveFolder, indentFolder, outdentFolder
 }
 
 extension AvenTab {
@@ -96,6 +97,22 @@ extension DesktopWorkspace {
                     throw WorkspaceStatus.invalid
                 }
                 return workspace.spaces[index].folders.last?.id
+            case .createSubfolder:
+                guard let row, target == nil, text.isEmpty,
+                    let created = workspace.createFolder(name: "New Folder", parent: row, inSpace: id, isPrivate: false)
+                else { throw WorkspaceStatus.invalid }
+                return created
+            case .moveFolder, .indentFolder, .outdentFolder:
+                guard let row, text.isEmpty else { throw WorkspaceStatus.invalid }
+                let parent: UUID?
+                if operation == .moveFolder {
+                    parent = target
+                } else {
+                    guard target == nil, let move = space.folderIndentation(row, indent: operation == .indentFolder)
+                    else { throw WorkspaceStatus.invalid }
+                    parent = move.parent
+                }
+                changed = workspace.moveFolder(row, under: parent, inSpace: id, isPrivate: false)
             case .toggleFolder:
                 guard let row else { throw WorkspaceStatus.invalid }
                 changed = workspace.toggleFolder(row, inSpace: id)
@@ -157,7 +174,7 @@ extension DesktopWorkspace {
                     workspace.selectTab(copied, visitedAt: Date())
                 else { throw WorkspaceStatus.invalid }
                 return copied
-            case .replaceWebsiteProfile, .spaceLinks:
+            case .replaceWebsiteProfile, .spaceLinks, .folderOptions:
                 throw WorkspaceStatus.invalid
             case .websiteProfile:
                 let tab = try tab()
@@ -254,6 +271,25 @@ public func applyDesktopSpacesManager(
             status?.pointee = WorkspaceStatus.invalid.rawValue
             error?.pointee = copyString("Enter a full address, such as https://example.com.")
             return nil
+        }
+        if operation == .folderOptions {
+            guard let row = UUID(uuidString: rawRow), rawTarget.isEmpty, text.isEmpty, !owner.visiting,
+                owner.revision == revision, owner.commandRevisions(in: child?.id)?.rows == rows,
+                owner.spaceIsAccessible(space), let snapshot = owner.commandSnapshot(in: child?.id),
+                let source = snapshot.spaces.first(where: { $0.id == space }),
+                let folder = source.folders.first(where: { $0.id == row }), folder.live == nil
+            else { throw WorkspaceStatus.invalid }
+            let tree = FolderTree(pathsIn: source)
+            let allowed = tree.destinations(for: row)
+            let destinations = source.folders.filter { allowed.contains($0.id) }.map {
+                ["id": $0.id.uuidString, "path": tree.label($0.id)]
+            }
+            let options: [String: Any] = [
+                "create": tree.canContain(row), "top": folder.parentID != nil, "destinations": destinations,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: options)
+            outcome(.ok, status: status, error: error)
+            return copyString(String(decoding: data, as: UTF8.self))
         }
         // Read-only command. Never publish a workspace mutation to obtain sharing text.
         if operation == .spaceLinks {
@@ -364,12 +400,13 @@ extension Workspace {
             for value in profilesAvailable(toSpace: space.id) { visitProfile(value, in: space.id.uuidString) }
             guard !unavailable else { continue }
             let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
-            let folders = Dictionary(uniqueKeysWithValues: space.folders.map { ($0.id, $0) })
+            let paths = FolderTree(pathsIn: space)
             for tab in space.standaloneTabs where tab.isEssential {
                 visitDesktopManagerRow(tab, in: space, kind: 4, context: context, visitor: row)
             }
             let open = loaded.map { space.openFolderTabs(context: pages, loaded: $0) } ?? []
-            let items = SidebarRows(space: space, manager: true, openTabIDs: open).items
+            let projection = SidebarRows(space: space, manager: true, openTabIDs: open)
+            let items = projection.items
             for item in items {
                 switch item {
                 case .tab(let id):
@@ -378,10 +415,11 @@ extension Workspace {
                         space.split(containing: id) != nil ? 10 : tab.folderID != nil ? 7 : tab.pinned ? 5 : 10
                     visitDesktopManagerRow(tab, in: space, kind: kind, context: context, visitor: row)
                 case .folder(let id):
-                    guard let folder = folders[id] else { continue }
+                    guard let folder = paths.folders[id] else { continue }
                     visitDesktopManagerText(
                         context: context, visitor: row, kind: 6, space: space.id.uuidString, id: id.uuidString,
-                        title: folder.name, icon: folder.icon, flags: folder.desktopFolderFlags)
+                        folder: folder.parentID?.uuidString ?? "", title: paths.label(id), icon: folder.icon,
+                        flags: folder.desktopDisclosure(in: projection))
                 case .divider:
                     visitDesktopManagerText(context: context, visitor: row, kind: 8, space: space.id.uuidString)
                 case .pinsEnd, .newTab: break

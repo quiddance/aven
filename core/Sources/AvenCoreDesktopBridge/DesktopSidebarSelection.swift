@@ -93,27 +93,22 @@ struct DesktopSidebarBatch {
     }
 
     func move(
-        in workspace: Workspace, to destination: AvenSpace, placement: TabPlacement, before: UUID?
+        in workspace: Workspace, to destination: AvenSpace, placement: TabPlacement, before: UUID?,
+        afterPinnedSibling: Bool = false
     ) throws -> TabBatchTransfer.Plan {
         guard unloaded.isEmpty, source == workspace.selectedSpaceID,
             source == destination.id || placement == .tabs, before.map({ !ids.contains($0) }) ?? true
         else { throw WorkspaceStatus.invalid }
-        // Folder-first uses the folder UUID as a semantic anchor. A collapsed
-        // projection can omit the first saved member or show only moving IDs.
-        var before = before
-        if let folder = before, placement == .folder(folder) {
-            let moving = Set(ids)
-            before = destination.dropMembers(in: placement, excluding: nil).first { !moving.contains($0.id) }?.id
-        }
-        let folderEdge = placement == .pins && destination.folders.contains { $0.id == before }
-        if let before, !folderEdge {
+        let anchor = try destination.desktopAnchor(
+            before, in: placement, excluding: Set(ids), after: afterPinnedSibling)
+        if let before = anchor.tab {
             guard let anchor = destination.tabs.first(where: { $0.id == before }), anchor.pendingWebNavigation != true,
                 (anchor.isEssential ? TabPlacement.essentials : destination.dropPlacement(for: anchor)) == placement
             else { throw WorkspaceStatus.invalid }
         }
         let transfer = TabBatchTransfer(
-            ids: ids, destination: destination.id, placement: placement, before: folderEdge ? nil : before,
-            beforeFolder: folderEdge ? before : nil)
+            ids: ids, destination: destination.id, placement: placement, before: anchor.tab,
+            beforeFolder: anchor.folder)
         guard case .ready(let plan) = transfer.decide(in: workspace, isPrivate: false)
         else { throw WorkspaceStatus.unsupported }
         // Picked files and browser settings can reopen only as ordinary tabs
@@ -124,5 +119,50 @@ struct DesktopSidebarBatch {
             guard placement == .tabs, plan.replacements[tab.id] == nil else { throw WorkspaceStatus.unsupported }
         }
         return plan
+    }
+}
+
+extension AvenSpace {
+    // A header drop uses the folder itself as a sentinel for its first
+    // nonmoving child. That child may be a hidden pin or a whole branch.
+    func desktopAnchor(
+        _ before: UUID?, in placement: TabPlacement, excluding moving: Set<UUID>, after: Bool = false
+    ) throws -> (tab: UUID?, folder: UUID?) {
+        guard let before else {
+            if after { throw WorkspaceStatus.invalid }
+            return (nil, nil)
+        }
+        if after || placement == .folder(before) {
+            // After edges must resolve against the saved order. A collapsed
+            // branch may hide the very next sibling from the native view.
+            let siblings: [PinnedItem]
+            switch placement {
+            case .pins: siblings = pinnedItems
+            case .folder(let parent): siblings = FolderTree(self).children[parent] ?? []
+            default: throw WorkspaceStatus.invalid
+            }
+            var start = siblings.startIndex
+            if after {
+                guard !moving.contains(before),
+                    let index = siblings.firstIndex(where: { $0 == .tab(before) || $0 == .folder(before) })
+                else { throw WorkspaceStatus.invalid }
+                start = index + 1
+            }
+            for child in siblings[start...] {
+                switch child {
+                case .folder(let id): return (nil, id)
+                case .tab(let id) where !moving.contains(id): return (id, nil)
+                case .tab: continue
+                }
+            }
+            return (nil, nil)
+        }
+        if let folder = folders.first(where: { $0.id == before }) {
+            guard placement == (folder.parentID.map(TabPlacement.folder) ?? .pins) else {
+                throw WorkspaceStatus.invalid
+            }
+            return (nil, before)
+        }
+        return (before, nil)
     }
 }
