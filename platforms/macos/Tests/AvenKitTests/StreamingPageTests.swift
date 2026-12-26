@@ -35,6 +35,14 @@ final class StreamingPageTests: XCTestCase {
     }
 
     func testHBOLoginAndReturnStayInOneWebKitPage() async throws {
+        try await checkHBOSignIn(reassigning: "www.hbomax.com")
+    }
+
+    func testHBOSignInReassignmentDuringPendingReturnRetiresPage() async throws {
+        try await checkHBOSignIn(reassigning: "auth.hbomax.com")
+    }
+
+    private func checkHBOSignIn(reassigning host: String) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let engine = PlaybackTestEngine()
@@ -78,10 +86,15 @@ final class StreamingPageTests: XCTestCase {
         XCTAssertTrue(page.allows?(home) == true)
         XCTAssertTrue(store.setWebsiteProfile(nil, for: "auth.hbomax.com"))
         try await loadFixture("Sign in again", at: login)
-        XCTAssertTrue(store.setWebsiteProfile(other, for: "www.hbomax.com"))
+        if host == "auth.hbomax.com" {
+            page.load(home)
+            XCTAssertEqual(page.url, home)
+            XCTAssertEqual(page.committedURL, login)
+        }
+        XCTAssertTrue(store.setWebsiteProfile(other, for: host))
         XCTAssertNil(page.session)
         XCTAssertNil(store.playbackHost(id))
-        XCTAssertTrue(store.setWebsiteProfile(nil, for: "www.hbomax.com"))
+        XCTAssertTrue(store.setWebsiteProfile(nil, for: host))
         XCTAssertFalse(store.pages[id] === page)
     }
 

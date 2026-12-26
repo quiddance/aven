@@ -280,7 +280,9 @@ extension AvenStore {
         guard self === engineOwner else { return }
         if !isPrivate { localProfiles.stopSessions { !permitsSession($0, $1) } }
         for (id, active) in pages {
-            guard let page = active as? StreamingPage, let address = page.url ?? tab(id)?.url else { continue }
+            guard let page = active as? StreamingPage,
+                let address = page.committedURL ?? page.url ?? tab(id)?.url
+            else { continue }
             // The entry host still owns the session while a sign-in host is visible.
             if permitsSession(page.profile, page.host), playbackAllowed(id, profile: page.profile, url: address) {
                 continue
