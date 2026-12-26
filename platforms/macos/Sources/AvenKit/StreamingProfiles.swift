@@ -62,7 +62,7 @@ extension AvenStore {
     package func playbackOriginal(_ id: UUID) -> URL? {
         guard selectedTab?.id == id, let page = pageForDisplay(id) as? StreamingPage,
             let url = page.entryURL, let current = tab(id)?.url, current != url,
-            StreamingRules.host(current) == page.host, StreamingRules.host(url) == page.host,
+            page.allows?(current) == true, StreamingRules.host(url) == page.host,
             playbackAllowed(id, profile: page.profile, url: url)
         else { return nil }
         return url
@@ -200,7 +200,9 @@ extension AvenStore {
         let page = StreamingPage(id: id, profile: profile, host: host, dataStore: dataStore)
         page.session = session
         page.allows = { [weak self, weak page] address in
-            guard let self, let page, pages[id] === page, StreamingRules.host(address) == host else { return false }
+            guard let self, let page, pages[id] === page,
+                StreamingRules.allowsNavigation(from: host, to: address)
+            else { return false }
             return playbackAllowed(id, profile: profile, url: address)
         }
         page.changed = { [weak self, weak page] in
@@ -278,9 +280,13 @@ extension AvenStore {
         guard self === engineOwner else { return }
         if !isPrivate { localProfiles.stopSessions { !permitsSession($0, $1) } }
         for (id, active) in pages {
-            guard let page = active as? StreamingPage, let address = page.url ?? tab(id)?.url,
-                !playbackAllowed(id, profile: page.profile, url: address)
+            guard let page = active as? StreamingPage,
+                let address = page.committedURL ?? page.url ?? tab(id)?.url
             else { continue }
+            // The entry host still owns the session while a sign-in host is visible.
+            if permitsSession(page.profile, page.host), playbackAllowed(id, profile: page.profile, url: address) {
+                continue
+            }
             pages[id] = nil
             if let tab = tab(id), pageShouldBeVisible(id) { ensurePage(tab, chromium: true) }
         }

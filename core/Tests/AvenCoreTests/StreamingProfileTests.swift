@@ -66,6 +66,29 @@ final class StreamingProfileTests: XCTestCase {
         XCTAssertEqual(rules.engine(for: url), .chromium)
     }
 
+    func testHBOSignInOnlyExtendsExistingPlaybackNavigation() throws {
+        var rules = StreamingRules()
+        XCTAssertTrue(rules.add("www.hbomax.com"))
+        let home = try XCTUnwrap(URL(string: "https://www.hbomax.com/home"))
+        let login = try XCTUnwrap(URL(string: "https://auth.hbomax.com/login"))
+        XCTAssertTrue(StreamingRules.allowsNavigation(from: "www.hbomax.com", to: login))
+        XCTAssertTrue(StreamingRules.allowsNavigation(from: "auth.hbomax.com", to: home))
+        XCTAssertTrue(StreamingRules.allowsNavigation(from: "hbomax.com", to: login))
+        XCTAssertEqual(rules.engine(for: login), .chromium)
+        XCTAssertNil(rules.suggestion(for: login, playing: false))
+        XCTAssertFalse(StreamingRules.allowsNavigation(from: "other.hbomax.com", to: login))
+        XCTAssertFalse(StreamingRules.allowsNavigation(from: "www.netflix.com", to: login))
+        for address in [
+            "https://other.hbomax.com/", "https://auth.hbomax.com.example.org/",
+            "https://auth.hbomax.com@other.example/", "https://user@auth.hbomax.com/",
+            "https://auth.hbomax.com:8443/", "http://auth.hbomax.com/", "https://auth.hbomax.com./",
+            "https://www.netflix.com/", "https://other.example/?next=https://auth.hbomax.com/",
+        ] {
+            let destination = try XCTUnwrap(URL(string: address))
+            XCTAssertFalse(StreamingRules.allowsNavigation(from: "www.hbomax.com", to: destination), address)
+        }
+    }
+
     func testRejectAmbiguousRules() {
         for text in [
             "", "http://host.example", "https://host.example:8000", "https://user:pass@host.example",

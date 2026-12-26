@@ -142,7 +142,8 @@ final class StreamingPage: NSObject, AVPage {
 
     func load(_ url: URL) {
         guard !retired else { return }
-        guard allows?(url) == true else { leave?(url); return }
+        // Address entry still follows the exact host selected for this engine.
+        guard StreamingRules.host(url) == host, allows?(url) == true else { leave?(url); return }
         notice = nil
         guard let session else { return }
         if entryURL == nil { entryURL = url }
@@ -210,7 +211,10 @@ final class StreamingPage: NSObject, AVPage {
 }
 
 extension StreamingPage {
-    var profileDocument: String { page.hasCommittedDocument ? page.documentRevision.uuidString : "" }
+    var profileDocument: String {
+        guard page.hasCommittedDocument, let committedURL, ProfileSite.host(committedURL) == host else { return "" }
+        return page.documentRevision.uuidString
+    }
 
     func fillProfileFields(
         _ fields: [String: String], url: URL, document: String, automaticSignIn: Bool,

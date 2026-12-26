@@ -14,6 +14,16 @@ package struct StreamingRules: Equatable, Codable {
     package static func host(_ url: URL) -> String? { ProfileSite.host(url) }
     package static func parse(_ input: String) -> String? { ProfileSite.parse(input) }
 
+    // Only for top-level navigation within an existing playback tab. This does
+    // not grant automatic routing, cookie sharing or access to saved logins.
+    private static let hboSignInHosts: Set<String> = ["www.hbomax.com", "auth.hbomax.com", "hbomax.com"]
+
+    package static func allowsNavigation(from entryHost: String, to url: URL) -> Bool {
+        guard let destination = host(url) else { return false }
+        return destination == entryHost
+            || (hboSignInHosts.contains(entryHost) && hboSignInHosts.contains(destination))
+    }
+
     @discardableResult
     package mutating func add(_ input: String) -> Bool {
         guard let host = Self.parse(input), !automatic.contains(host), automatic.count < 100 else { return false }
