@@ -100,8 +100,9 @@ jobs:
           AVEN_DISABLE_DIAGNOSTICS: '1'
           MACOSX_DEPLOYMENT_TARGET: '14.0'
         run: |
-          swift build -c release --product AvenUI
-          swift build -c release --product CustosGuardian
+          # Tracing can default to x86_64 even on the ARM64 Custos build host.
+          swift build --arch arm64 -c release --product AvenUI
+          swift build --arch arm64 -c release --product CustosGuardian
 
       # Start each traced build in its module root so extraction sees go.mod.
       - name: Build the Go updater
