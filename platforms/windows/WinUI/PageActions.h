@@ -362,6 +362,8 @@ class PageActions {
       reader_.Close();
     }
     reader_showing_ = show;
+    if (show)
+      HidePlayback();
     const bool available = data.event != ReaderEvent::kUnavailable;
     if (available) {
       const hstring title(show ? L"Exit Reader Mode" : L"Enter Reader Mode");
@@ -658,9 +660,18 @@ class PageActions {
       action_(context_, action);
   }
 
+  void HidePlayback() {
+    playback_.Visibility(Visibility::Collapsed);
+    playback_.IsExpanded(false);
+    playback_detail_.Text(L"");
+    model_.playback.clear();
+  }
+
   void UpdateTools(const PageToolsDisplay* tools) {
     has_tools_ = tools != nullptr;
     private_page_ = tools && tools->is_private;
+    if (!tools || private_page_)
+      HidePlayback();
     const auto visible = tools ? Visibility::Visible : Visibility::Collapsed;
     share_.Visibility(visible);
     save_.Visibility(visible);

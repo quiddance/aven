@@ -7548,6 +7548,10 @@ struct SidebarSpacesTest {
               profiles.count_.Text() == L"Spaces using this profile: 2",
           "Profiles did not preserve the exact profile, defaults and Space "
           "count");
+    profiles.candidates_.IsExpanded(true);
+    Check(profiles.Refresh("personal") && !profiles.candidates_.IsExpanded() &&
+              profiles.Refresh("work") && !state.writes,
+          "Playback disclosure followed a profile change or wrote settings");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
     Check(profiles.icon_picker_ &&
@@ -8704,6 +8708,13 @@ struct SidebarSpacesTest {
             site.pinned = !site.pinned;
             return true;
           }
+          if (command == PageTool::kReadStreaming) {
+            Check(!site.priv, "Private page requested streaming information");
+            PageToolState info{};
+            info.status = L"Playback test status";
+            visit(output, &info);
+            return true;
+          }
           if (command != PageTool::kRead && command != PageTool::kReadPins)
             return false;
           PageToolState snapshot{};
@@ -8753,6 +8764,19 @@ struct SidebarSpacesTest {
             !panel.trackers_switch_.IsOn() &&
             panel.counts_.Text() == L"7  Ads blocked       3  Trackers blocked",
         "A short window lost scrolling, blocking counts or capabilities");
+    Check(
+        panel.playback_.Visibility() == Visibility::Visible &&
+            !panel.playback_.IsExpanded() &&
+            Properties::GetName(panel.playback_) == L"Video playback, Chromium",
+        "Regular playback summary is missing or opened on its own");
+    panel.playback_.IsExpanded(true);
+    host.UpdateLayout();
+    Check(panel.playback_detail_.Text() == L"Playback test status" &&
+              panel.playback_detail_.TextWrapping() == TextWrapping::Wrap &&
+              panel.scroll_.ScrollableHeight() > 0 && actions.size() == 2,
+          "Playback details lost their status or changed the page");
+    panel.PresentTools();
+    Check(!panel.playback_.IsExpanded(), "Playback stayed open on reentry");
     panel.ads_switch_.IsOn(false);
     Check(!site.ads, "The site exception was not revoked");
     Check(PageActions::PinLabel(panel.model_.extensions.front(),
@@ -8814,6 +8838,8 @@ struct SidebarSpacesTest {
     panel.SetTools(&binding);
     panel.PresentTools();
     Check(panel.appearance_.Visibility() == Visibility::Collapsed &&
+              panel.playback_.Visibility() == Visibility::Collapsed &&
+              panel.playback_detail_.Text().empty() &&
               panel.settings_.Visibility() == Visibility::Collapsed &&
               panel.extensions_.Visibility() == Visibility::Collapsed &&
               !panel.share_.IsEnabled() && panel.media_.IsEnabled() &&
