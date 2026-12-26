@@ -32,7 +32,7 @@ class PageActions {
       : owner_(owner),
         anchor_(
             style.MakeAddressButton(L"Page Actions", L"slider.horizontal.3")),
-        copy_(style.MakeAddressButton(L"Copy Link", L"link")),
+        copy_(style.MakeCopyLinkButton()),
         reader_anchor_(style.MakeAddressButton(L"Enter Reader Mode", L"book")),
         reader_secondary_(style.secondary()),
         scrim_(

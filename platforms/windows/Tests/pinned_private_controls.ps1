@@ -326,8 +326,8 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
         !$copy -or !$address -or !$actions -or $identity.Count -ne 0 -or
         $logo.bounds.Right -gt $toggle.bounds.Left -or $back.bounds.Left -lt $toggle.bounds.Right -or
         $forward.bounds.Left -lt $back.bounds.Right -or $reload.bounds.Left -lt $forward.bounds.Right -or
-        $copy.bounds.Left -lt $reload.bounds.Right -or $address.bounds.Left -lt $copy.bounds.Right -or
-        $actions.bounds.Left -lt $address.bounds.Right) { return }
+        $address.bounds.Left -lt $reload.bounds.Right -or $copy.bounds.Left -lt $address.bounds.Right -or
+        $actions.bounds.Left -lt $copy.bounds.Right) { return }
     $dpi = [PrivateNative]::GetDpiForWindow($Target)
     if (!$dpi -or $logo.bounds.Left -gt $frame.Left + [Math]::Ceiling(48 * $dpi / 96)) { return }
     $gates.title_controls = $true
