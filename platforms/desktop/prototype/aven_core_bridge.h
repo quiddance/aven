@@ -1124,6 +1124,17 @@ typedef void (*AvenCoreDeviceCaptureVisitor)(void* context,
                                              const char* host,
                                              const char* devices,
                                              int32_t bits);
+// Window-local sidebar positions. Create and destroy on the UI thread.
+// Save only a mounted, restored list. Restore reads without consuming it.
+void* aven_core_sidebar_scroll_create(void);
+void aven_core_sidebar_scroll_destroy(void* handle);
+void aven_core_sidebar_scroll_save(void* handle,
+                                   const char* space,
+                                   double offset);
+double aven_core_sidebar_scroll_restore(void* handle,
+                                        const char* space,
+                                        double maximum);
+
 // Popover kinds: 0 absent, 1 hover, 2 click, 3 priority.
 // Returns a mask of 1 takes precedence, 2 consumes outside press, 4 handles
 // Escape.

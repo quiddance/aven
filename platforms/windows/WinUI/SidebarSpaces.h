@@ -38,6 +38,7 @@
 #include "SpaceEditor.h"
 #include "SplitBoard.h"
 #include "SidebarIcons.h"
+#include "SidebarScroll.h"
 #include "SpaceSwipe.h"
 #include "FolderPreview.h"
 #include "EssentialPreview.h"
@@ -312,6 +313,8 @@ class SidebarSpaces {
     viewport_.LayoutUpdated(refresh);
     viewport_.LayoutUpdated([this, life = std::weak_ptr<int>(lifetime_)](
                                 auto&&, auto&&) {
+      if (!life.expired() && scroll_pending_)
+        RestoreScrollAfterLayout();
       if (!life.expired() && restore_row_motion_ && !space_motion_ && !swipe_) {
         restore_row_motion_ = false;
         ApplyRowMotion();
@@ -321,8 +324,18 @@ class SidebarSpaces {
     scroll_.SizeChanged(refresh);
     const auto interrupt = Input::PointerEventHandler(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
-          if (!lifetime.expired())
+          if (!lifetime.expired()) {
+            if (scroll_restored_)
+              retired_scroll_offset_.reset();
             InterruptReveal();
+          }
+        });
+    scroll_.PreviewKeyDown(
+        [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          // A deliberate scroll can revisit the cancelled offset, including
+          // zero.
+          if (!life.expired() && scroll_restored_)
+            retired_scroll_offset_.reset();
         });
     viewport_.AddHandler(UIElement::PointerPressedEvent(), box_value(interrupt),
                          true);
@@ -336,7 +349,19 @@ class SidebarSpaces {
           scroll_below_.Background(style_.divider());
           QueueScrollRefresh();
         });
-    scroll_.ViewChanged(refresh);
+    scroll_.Loaded(
+        [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!life.expired() && scroll_pending_)
+            RestoreScrollAfterLayout();
+        });
+    scroll_.ViewChanged(
+        [this, life = std::weak_ptr<int>(lifetime_)](
+            auto&&, const ScrollViewerViewChangedEventArgs& args) {
+          if (life.expired())
+            return;
+          ScrollViewChanged(!args.IsIntermediate());
+          QueueScrollRefresh();
+        });
     icons_.OnDecoded([this, lifetime = std::weak_ptr<int>(lifetime_)] {
       if (lifetime.expired())
         return;
@@ -556,6 +581,8 @@ class SidebarSpaces {
     viewport_.Unloaded(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (!lifetime.expired()) {
+            SaveScroll();
+            PrepareScrollRestore(/*unloaded=*/true);
             CancelRevealScroll();
             if (committed_preview_)
               HideGhost();
@@ -590,6 +617,7 @@ class SidebarSpaces {
   }
 
   ~SidebarSpaces() {
+    StopScrollDeadline();
     StopDragScroll();
     CancelRevealScroll();
     space_settings_binding_.reset();
@@ -622,6 +650,15 @@ class SidebarSpaces {
     RefreshClearAvailability();
   }
   void RefreshClearAvailability() { RefreshClear(false); }
+
+  // A collapsed ancestor does not unmount the WinUI ScrollViewer.
+  void SetScrollPresented(bool shown) {
+    if (scroll_presented_ == shown)
+      return;
+    SaveScroll();
+    scroll_presented_ = shown;
+    PrepareScrollRestore();
+  }
 
   void SetControlsHovered(bool hovered) {
     if (sidebar_hovered_ != hovered) {
@@ -2192,6 +2229,11 @@ class SidebarSpaces {
     pinned_targets_ = std::move(next_targets);
     QueueScrollRefresh();
     const bool mode_changed = pinned() != !!pinned_action;
+    const bool remember = !private_mode_ && !tabs_only_ &&
+                          manager_space_.empty() &&
+                          clear_space != display.end();
+    SelectScrollSpace(remember ? clear_space->id : "",
+                      !same_owner || mode_changed);
     pinned_action_ = std::move(pinned_action);
     // The native owner publishes new tickets only after Update returns.
     // Recheck inactive groups once, without waiting for pointer or focus.
@@ -4442,7 +4484,7 @@ class SidebarSpaces {
     // The inactive manager column is unmeasured. Use the live sidebar's
     // clipping, palette and browser-only controls for both panes.
     const double width = source.scroll_.ActualWidth();
-    const double height = source.scroll_.ActualHeight();
+    double height = source.scroll_.ActualHeight();
     StackPanel snapshot;
     snapshot.Spacing(0);
     Grid essentials;
@@ -4532,6 +4574,14 @@ class SidebarSpaces {
       heading_row.Children().Append(settings_presentation);
       snapshot.Children().Append(heading_row);
     }
+    // The destination may have a different number of Essential rows.
+    const Windows::Foundation::Size available{
+        static_cast<float>(width), std::numeric_limits<float>::infinity()};
+    if (this != &source) {
+      snapshot.Measure(available);
+      height = std::max(
+          0.0, source.viewport_.ActualHeight() - snapshot.DesiredSize().Height);
+    }
     StackPanel snapshot_rows;
     snapshot_rows.Spacing(list_content_.Spacing());
     snapshot_rows.Margin(list_content_.Margin());
@@ -4572,7 +4622,8 @@ class SidebarSpaces {
     bool skip_pins = collapsed && has_divider;
     // The preview is clipped and cannot scroll. Do not construct controls
     // for the entire tail of a large Space on the first wheel sample.
-    const double end = height + scroll_.VerticalOffset();
+    const double end = height + SnapshotScrollOffset(
+                                    source, std::numeric_limits<double>::max());
     size_t visible_rows = 0;
     for (const auto& row : last_) {
       if (row.kind == SidebarRowKind::kDivider)
@@ -4655,7 +4706,10 @@ class SidebarSpaces {
     }
     snapshot_rows.Children().Append(rows);
     TranslateTransform scrolled;
-    scrolled.Y(-scroll_.VerticalOffset());
+    if (this != &source)
+      snapshot_rows.Measure(available);
+    scrolled.Y(-SnapshotScrollOffset(
+        source, snapshot_rows.DesiredSize().Height - height));
     snapshot_rows.RenderTransform(scrolled);
     Border clipped_rows;
     clipped_rows.Height(height);
@@ -4987,6 +5041,173 @@ class SidebarSpaces {
     return area;
   }
 
+  double SnapshotScrollOffset(const SidebarSpaces& source,
+                              double maximum) const {
+    // An inactive manager column supplies rows, never the browser's scroll.
+    return this == &source
+               ? scroll_.VerticalOffset()
+               : source.scroll_positions_.Restore(SelectedSpaceID(), maximum);
+  }
+
+  void SelectScrollSpace(const std::string& space, bool reset) {
+    if (!reset && scroll_space_ == space)
+      return;
+    if (reset)
+      scroll_positions_.Reset();
+    else
+      SaveScroll();
+    scroll_space_ = space;
+    PrepareScrollRestore();
+  }
+
+  void SaveScroll() {
+    if (scroll_presented_ && scroll_restored_ && scroll_.ViewportHeight() > 0 &&
+        !AtRetiredScrollOffset())
+      scroll_positions_.Save(scroll_space_, scroll_.VerticalOffset());
+  }
+
+  bool AtRetiredScrollOffset() const {
+    return retired_scroll_offset_ &&
+           std::abs(scroll_.VerticalOffset() - *retired_scroll_offset_) <= 0.5;
+  }
+
+  void ScrollViewChanged(bool final) {
+    // A provider can publish a cancelled offset after the next list has
+    // settled. It cannot authorize a save or complete a different request.
+    if (AtRetiredScrollOffset()) {
+      retired_scroll_offset_.reset();
+      if (scroll_destination_)
+        FinishScrollRestore(false);
+      else if (scroll_restored_)
+        PrepareScrollRestore();
+    } else if (scroll_destination_) {
+      FinishScrollRestore(final);
+    }
+  }
+
+  void ShowScrollList(bool visible) {
+    // Space motion and sidebar dismissal gate input on their own ancestors.
+    list_viewport_.IsHitTestVisible(visible);
+    list_viewport_.Opacity(visible ? 1 : 0);
+  }
+
+  void StopScrollDeadline() {
+    if (const auto timer = std::exchange(scroll_deadline_, nullptr))
+      timer.Stop();
+  }
+
+  void WatchScrollRestore() {
+    if (scroll_deadline_)
+      return;
+    // A collapsed or remeasured viewer can accept ChangeView and never
+    // signal completion. Bound each wait without polling or replaying it.
+    scroll_deadline_ = viewport_.DispatcherQueue().CreateTimer();
+    scroll_deadline_.IsRepeating(false);
+    scroll_deadline_.Interval(std::chrono::milliseconds(250));
+    scroll_deadline_.Tick([this, life = std::weak_ptr<int>(lifetime_)](
+                              const auto& timer, auto&&) {
+      if (life.expired() || timer != scroll_deadline_)
+        return;
+      StopScrollDeadline();
+      if (scroll_destination_) {
+        if (std::abs(scroll_.VerticalOffset() - *scroll_destination_) > 0.5)
+          retired_scroll_offset_ = scroll_destination_;
+        FinishScrollRestore(true);
+      } else if (scroll_pending_) {
+        // No usable measurement. Leave the viewer accessible and the
+        // previously saved position intact until the next presentation.
+        scroll_pending_ = false;
+        ShowScrollList(true);
+      }
+    });
+    scroll_deadline_.Start();
+  }
+
+  void PrepareScrollRestore(bool unloaded = false) {
+    scroll_restored_ = false;
+    scroll_pending_ = scroll_presented_ && !scroll_space_.empty() &&
+                      scroll_positions_.Connect();
+    // Only a live viewer may still deliver the outgoing request normally.
+    // On remount measure the current Space without waiting for an old event.
+    if (unloaded || !scroll_pending_) {
+      StopScrollDeadline();
+      if (scroll_destination_)
+        retired_scroll_offset_ =
+            std::exchange(scroll_destination_, std::nullopt);
+      ShowScrollList(true);
+      return;
+    }
+    if (!scroll_destination_) {
+      StopScrollDeadline();
+      if (scroll_.IsLoaded())
+        WatchScrollRestore();
+    }
+    ShowScrollList(false);
+    scroll_.InvalidateMeasure();
+  }
+
+  // LayoutUpdated runs before the queued cue refresh. A retained viewer can
+  // still report the previous extent while its new content is being arranged.
+  void RestoreScrollAfterLayout() {
+    if (scroll_destination_ || !scroll_.IsLoaded())
+      return;
+    const double height = scroll_.ViewportHeight();
+    const double maximum = scroll_.ScrollableHeight();
+    const double content = list_content_.ActualHeight();
+    const double offset = scroll_.VerticalOffset();
+    if (!(height > 0 && content >= 0 && maximum >= 0) ||
+        !std::isfinite(height + maximum + content + offset) ||
+        std::abs(std::max(0.0, content - height) - maximum) > 1) {
+      WatchScrollRestore();
+      return;
+    }
+    StopScrollDeadline();
+    scroll_pending_ = false;
+    const double target = scroll_positions_.Restore(scroll_space_, maximum);
+    if (std::abs(offset - target) <= 0.5) {
+      if (AtRetiredScrollOffset())
+        retired_scroll_offset_.reset();
+      scroll_restored_ = true;
+      ShowScrollList(true);
+      return;
+    }
+    // Some providers apply even a nonanimated request asynchronously.
+    // Keep the outgoing offset out of the incoming list's first frame.
+    const auto life = std::weak_ptr<int>(lifetime_);
+    scroll_destination_ = target;
+    ShowScrollList(false);
+    bool accepted = false;
+    try {
+      accepted = scroll_.ChangeView(nullptr, target, nullptr, true);
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+    }
+    if (!life.expired() && scroll_destination_ == target)
+      FinishScrollRestore(!accepted);
+  }
+
+  void FinishScrollRestore(bool final) {
+    const bool reached =
+        std::abs(scroll_.VerticalOffset() - *scroll_destination_) <= 0.5;
+    if (!reached && !final) {
+      WatchScrollRestore();
+      return;
+    }
+    StopScrollDeadline();
+    if (reached && AtRetiredScrollOffset())
+      retired_scroll_offset_.reset();
+    scroll_destination_.reset();
+    if (scroll_pending_) {
+      // The receipt belongs to the outgoing list. Measure the successor
+      // before comparing offsets and never save this as its position.
+      WatchScrollRestore();
+      scroll_.InvalidateMeasure();
+      return;
+    }
+    scroll_restored_ = reached && scroll_presented_ && !scroll_space_.empty();
+    ShowScrollList(true);
+  }
+
   struct RevealTarget {
     std::string id;
     std::wstring title;
@@ -5079,6 +5300,9 @@ class SidebarSpaces {
               if (lifetime.expired())
                 return;
               scroll_refresh_queued_ = false;
+              // A coalesced event can be inferred only at the destination.
+              if (scroll_destination_)
+                FinishScrollRestore(false);
               RefreshScrollControls();
               if (!lifetime.expired() && folder_preview_)
                 folder_preview_->Reposition();
@@ -11194,6 +11418,13 @@ class SidebarSpaces {
   int reveal_direction_ = 0;
   std::wstring reveal_title_;
   weak_ref<Button> reveal_button_;
+  SidebarScroll scroll_positions_;
+  std::string scroll_space_;
+  bool scroll_presented_ = true;
+  bool scroll_pending_ = false;
+  bool scroll_restored_ = false;
+  std::optional<double> scroll_destination_, retired_scroll_offset_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer scroll_deadline_{nullptr};
   bool scroll_refresh_queued_ = false;
   std::optional<RevealScroll> reveal_scroll_;
   Microsoft::UI::Dispatching::DispatcherQueueTimer reveal_timer_{nullptr};
