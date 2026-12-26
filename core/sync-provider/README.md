@@ -81,35 +81,25 @@ registers this worker yet. Local browsing stays independent of a provider.
   A committed page can still leave outgoing changes pending. A missing
   acknowledgement retains the queue. The scheduler owns retry timing.
 
-## Optional replica adapter
+## Testing the standalone provider
 
-The [replica crate](replica/src/lib.rs) runs separately from the standalone
-provider and the browser. It uses qd-sync to validate, fold, checkpoint
-and retry records. A host implements Store for its typed projection,
-holds an exclusive writer lease, protects the complete local checkpoint
-and performs atomic revision-checked replacement. Only sealed records
-and local routing metadata go into the checkpoint. The host supplies keys
-on open. Reject a missing owner, a legacy backup or a different binding.
-Never initialize a fresh queue implicitly. The lab limits checkpoints to
-4 MiB and has no compaction or migration.
+Run these commands here with this directory alone. Only the first step
+requires registry access on a machine with an empty Cargo cache.
 
-Use synthetic data only. From this directory run the standalone checks
-with `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`.
-For the optional tests, use sibling checkouts named browser, qd-sync at
-`ec3bd089b12c908cefc970c0bddde51fa992d533` and aven-services at
-`051f15e6cbe34849abc4d5cffa8a6bf6c03a9766`. Cargo's lockfile does not pin
-local paths. Check the source revisions separately. Run the same commands
-from `replica`. The [two-writer test](replica/tests/workspaces.rs) uses
-an in-memory relay and temporary files. Mac and Windows are logical writer
-names in each run. Neither client opens a real account or browser.
+```sh
+cargo fetch --locked
+cargo fmt --check
+cargo test --locked --offline
+cargo clippy --locked --offline --all-targets -- -D warnings
+```
+
+The [worker tests](tests/worker.rs) use a synthetic journal. Test concrete
+replicas and workspace projections in the host that supplies them. The
+host owns the exclusive writer lease and atomic revision check. Reject
+old or mismatched checkpoints without silently starting a fresh queue.
 
 26 December 2026. [QUI-257](https://linear.app/quiddance/issue/QUI-257)
-and the decision to keep live sync disabled supplied the requirements.
-Sources were Aven cfc362b6, the account capabilities in e2b65828, the
-Aven Services browser sync notes, Swift workspace probe and Rust model,
-and the qd-sync draft API at the revisions above. Separate macOS host and
-Windows ARM64 guest runs verified offline reopen, acknowledgement loss,
-concurrent edits, conflict retention, deletion, stale writes and scope
-changes. Live browser projection, protected storage, real signed delivery,
-cross-device pairing, settings replication and Windows suspend/resume
-remain outside these tests.
+introduced the worker based on Aven cfc362b6 and the account capabilities
+in e2b65828. [QUI-299](https://linear.app/quiddance/issue/QUI-299) separates
+the host integration from the public crate at Aven 8d96dcc2. The provider,
+worker and standalone tests are unchanged. Live browser sync stays disabled.
