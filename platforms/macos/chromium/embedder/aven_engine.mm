@@ -5906,6 +5906,41 @@ bool AvenExtensionTabState(content::WebContents* contents,
   return true;
 }
 
+bool AvenRouteExtensionPanel(content::BrowserContext* context,
+                             const std::string& extension_id,
+                             std::optional<int> tab_id,
+                             std::optional<int> window_id,
+                             bool open) {
+  CHECK([NSThread isMainThread]);
+  // SidePanelService redirects private events to the original profile.
+  if (!context || context->IsOffTheRecord() || (!tab_id && !window_id))
+    return false;
+  for (auto* contents : AvenExtensionTabs(context)) {
+    if (tab_id &&
+        sessions::SessionTabHelper::IdForTab(contents).id() != *tab_id)
+      continue;
+    int window = -1;
+    bool active = false;
+    if (!AvenExtensionTabState(contents, &window, &active) || !active ||
+        window <= 0 || (window_id && *window_id != window))
+      continue;
+    AVPageImpl* page = AvenPageForContents(contents);
+    if (!page || !page->_nativeHost.window.isVisible)
+      return false;
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (![sink respondsToSelector:
+                   @selector(routeExtensionPanel:identifier:name:page:open:)])
+      return false;
+    return [page->_extensions routePanel:base::SysUTF8ToNSString(extension_id)
+                                    page:page
+                                  events:sink
+                                  window:window
+                              windowOnly:!tab_id
+                                    open:open];
+  }
+  return false;
+}
+
 int AvenExtensionWindowId(content::BrowserContext* context,
                           content::WebContents* sender) {
   NSWindow* window =

@@ -138,6 +138,8 @@ bool AvenGetExtensionPopupSource(content::WebContents* popup,
   BOOL _closed;
   BOOL _started;
   BOOL _sidePanel;
+  void (^_panelEvent)(BOOL);
+  BOOL _closingPanel;
 }
 - (instancetype)initWithExtension:(const extensions::Extension*)extension
                            source:(content::WebContents*)source
@@ -473,24 +475,61 @@ class ExtensionObserver
   }
   ~ExtensionObserver() override { ClosePanel(); }
 
+  AVExtensionPopupImpl* CurrentPanel(int window) {
+    AVExtensionPopupImpl* panel = panel_;
+    return panel && !panel.closed && !panel->_closingPanel && window == window_
+               ? panel
+               : nil;
+  }
+
+  const extensions::ExtensionId& panel_id() const { return panel_id_; }
+  const aven::PanelResource& resource() const { return resource_; }
+
+  void SetWindowOnly(bool window_only) { window_only_ = window_only; }
+
   void WatchPanel(AVExtensionPopupImpl* panel,
                   extensions::SidePanelService* service,
                   const extensions::ExtensionId& id,
-                  const GURL& url) {
+                  const aven::PanelResource& resource,
+                  int window,
+                  bool window_only) {
     ClosePanel();
     panel_ = panel;
     panel_id_ = id;
-    panel_url_ = url;
+    resource_ = resource;
+    window_ = window;
+    window_only_ = window_only;
     panels_.Observe(service);
+    if (window > 0 && contents_ &&
+        !contents_->GetBrowserContext()->IsOffTheRecord()) {
+      auto weak = weak_factory_.GetWeakPtr();
+      panel->_panelEvent = ^(BOOL open) {
+        if (weak)
+          weak->Dispatch(open);
+      };
+    }
+  }
+
+  void Dispatch(bool open) {
+    if (!panels_.IsObserving())
+      return;
+    auto* service = panels_.GetSource();
+    if (open)
+      service->DispatchOnOpenedEvent(panel_id_, window_, resource_.tab,
+                                     resource_.path);
+    else
+      service->DispatchOnClosedEvent(panel_id_, window_, resource_.tab,
+                                     resource_.path);
   }
 
   void ClosePanel() {
-    panels_.Reset();
     AVExtensionPopupImpl* panel = panel_;
     panel_ = nil;
-    panel_id_.clear();
-    panel_url_ = GURL();
     [panel close];
+    weak_factory_.InvalidateWeakPtrs();
+    panels_.Reset();
+    panel_id_.clear();
+    resource_ = {};
   }
 
   void OnPanelOptionsChanged(
@@ -504,15 +543,18 @@ class ExtensionObserver
         context ? registry_.GetSource()->enabled_extensions().GetByID(id)
                 : nullptr;
     if (!panel_ || !extension || !CanRunAction(*extension, context) ||
-        aven::ActionPanelURL(
+        aven::ResolvePanel(
             panels_.GetSource(), *extension,
-            sessions::SessionTabHelper::IdForTab(contents_.get()).id()) !=
-            panel_url_) {
+            sessions::SessionTabHelper::IdForTab(contents_.get()).id(),
+            window_only_) != resource_) {
       ClosePanel();
     }
   }
 
-  void OnSidePanelServiceShutdown() override { ClosePanel(); }
+  void OnSidePanelServiceShutdown() override {
+    panels_.Reset();
+    ClosePanel();
+  }
 
   NSArray<NSDictionary<NSString*, id>*>* Snapshot() {
     if (!contents_ || !registry_.IsObserving())
@@ -589,7 +631,9 @@ class ExtensionObserver
   void (^changed_)(void);
   __weak AVExtensionPopupImpl* panel_;
   extensions::ExtensionId panel_id_;
-  GURL panel_url_;
+  aven::PanelResource resource_;
+  int window_ = -1;
+  bool window_only_ = false;
   base::ScopedObservation<extensions::SidePanelService,
                           extensions::SidePanelService::Observer>
       panels_{this};
@@ -601,6 +645,7 @@ class ExtensionObserver
   base::ScopedObservation<extensions::ExtensionActionDispatcher,
                           extensions::ExtensionActionDispatcher::Observer>
       dispatcher_{this};
+  base::WeakPtrFactory<ExtensionObserver> weak_factory_{this};
 };
 
 }  // namespace
@@ -673,13 +718,15 @@ class ExtensionObserver
     _stateChanged();
 }
 - (void)setVisible:(BOOL)visible {
-  if (_closed || !_host)
+  if (_closed || !_host || (visible && _closingPanel))
     return;
   if (visible) {
     _host->host_contents()->WasShown();
     if (!_started) {
       _started = YES;
       _host->CreateRendererSoon();
+      if (_panelEvent)
+        _panelEvent(YES);
     }
     _host->host_contents()->Focus();
   } else {
@@ -690,6 +737,9 @@ class ExtensionObserver
   if (_closed)
     return;
   _closed = YES;
+  if (_panelEvent && _started)
+    _panelEvent(NO);
+  _panelEvent = nil;
   if (_host) {
     _host->host_contents()->WasHidden();
     [_host->host_contents()->GetNativeView().GetNativeNSView()
@@ -730,6 +780,74 @@ class ExtensionObserver
 - (NSArray<NSDictionary<NSString*, id>*>*)actions {
   return _observer->Snapshot();
 }
+- (BOOL)routePanel:(NSString*)identifier
+              page:(id<AVPage>)page
+            events:(id<AVEngineEvents>)events
+            window:(int)window
+        windowOnly:(BOOL)windowOnly
+              open:(BOOL)open {
+  if (!_contents)
+    return NO;
+  auto* context = _contents->GetBrowserContext();
+  const auto id = base::SysNSStringToUTF8(identifier);
+  const auto* extension =
+      extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(
+          id);
+  if (!extension || !CanRunAction(*extension, context))
+    return NO;
+  NSString* name = base::SysUTF8ToNSString(extension->name());
+  AVExtensionPopupImpl* panel = _observer->CurrentPanel(window);
+  if (panel && !_observer->resource().AllowsRequest(open, windowOnly))
+    return NO;
+  if (!open) {
+    if (!panel || _observer->panel_id() != id)
+      return NO;
+    panel->_closingPanel = YES;
+    if (![events routeExtensionPanel:panel
+                          identifier:identifier
+                                name:name
+                                page:page
+                                open:NO]) {
+      panel->_closingPanel = NO;
+      return NO;
+    }
+    return YES;
+  }
+
+  auto* service = extensions::SidePanelService::Get(context);
+  const int tab = sessions::SessionTabHelper::IdForTab(_contents.get()).id();
+  auto resource = aven::ResolvePanel(service, *extension, tab, windowOnly);
+  if (!resource.url.is_valid())
+    return NO;
+  if (panel && _observer->panel_id() == id &&
+      _observer->resource() == resource) {
+    if (![events routeExtensionPanel:panel
+                          identifier:identifier
+                                name:name
+                                page:page
+                                open:YES])
+      return NO;
+    // A tab fallback and a window request can use the same renderer.
+    // Revalidate future option changes against the latest request.
+    _observer->SetWindowOnly(windowOnly);
+    return YES;
+  }
+
+  panel = [[AVExtensionPopupImpl alloc] initWithExtension:extension
+                                                   source:_contents.get()
+                                                      URL:resource.url
+                                                sidePanel:YES];
+  if (![events routeExtensionPanel:panel
+                        identifier:identifier
+                              name:name
+                              page:page
+                              open:YES]) {
+    [panel close];
+    return NO;
+  }
+  _observer->WatchPanel(panel, service, id, resource, window, windowOnly);
+  return YES;
+}
 - (void)performAction:(NSString*)identifier
            completion:(void (^)(id<AVExtensionPopup>, NSString*))completion {
   if (!_contents) {
@@ -758,17 +876,21 @@ class ExtensionObserver
           ->RunAction(extension, true);
   if (result == extensions::ExtensionAction::ShowAction::kToggleSidePanel) {
     auto* service = extensions::SidePanelService::Get(context);
-    const GURL url = aven::ActionPanelURL(service, *extension, tab);
-    if (!url.is_valid()) {
+    auto resource = aven::ResolvePanel(service, *extension, tab, false);
+    if (!resource.url.is_valid()) {
       completion(nil, @"This extension panel is unavailable on this tab.");
       return;
     }
     AVExtensionPopupImpl* panel =
         [[AVExtensionPopupImpl alloc] initWithExtension:extension
                                                  source:_contents.get()
-                                                    URL:url
+                                                    URL:resource.url
                                               sidePanel:YES];
-    _observer->WatchPanel(panel, service, extension->id(), url);
+    int window = -1;
+    bool active = false;
+    AvenExtensionTabState(_contents.get(), &window, &active);
+    _observer->WatchPanel(panel, service, extension->id(), resource, window,
+                          false);
     completion(panel, nil);
     return;
   }

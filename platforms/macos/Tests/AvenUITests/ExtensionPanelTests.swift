@@ -27,6 +27,37 @@ import XCTest
         return (store, page, root)
     }
 
+    func testAPIOpenIsIdempotentAndCloseRequiresOwningViewAndPage() async throws {
+        let (store, page, root) = try fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: root) }
+        let view = Panel()
+        let other = Panel()
+        let stale = QuickViewTestPage(page.identifier)
+        func request(_ view: Panel, _ id: String, _ page: AVPage, open: Bool = true) -> Bool {
+            store.routeExtensionPanel(view, id: id, name: "Installed name", page: page, open: open)
+        }
+        XCTAssertTrue(request(view, "one", page))
+        XCTAssertTrue(request(view, "one", page))
+        XCTAssertFalse(view.closed)
+        XCTAssertEqual(store.extensionPanel?.name, "Installed name")
+        XCTAssertFalse(request(other, "two", stale))
+        XCTAssertFalse(request(view, "two", page, open: false))
+        XCTAssertFalse(request(other, "one", page, open: false))
+        XCTAssertFalse(request(view, "one", stale, open: false))
+        XCTAssertTrue(store.extensionPanel?.view === view)
+        XCTAssertTrue(request(view, "one", page, open: false))
+        XCTAssertNil(store.extensionPanel)
+        XCTAssertFalse(view.closed)
+        XCTAssertTrue(request(other, "two", page))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertTrue(view.closed)
+        XCTAssertTrue(store.extensionPanel?.view === other)
+        XCTAssertFalse(request(view, "one", page))
+        XCTAssertTrue(store.extensionPanel?.view === other)
+    }
+
     func testToggleReplaceAndFocus() async throws {
         let (store, page, root) = try fixture()
         defer { store.shutdown(); try? FileManager.default.removeItem(at: root) }

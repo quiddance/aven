@@ -86,6 +86,11 @@ std::vector<content::WebContents*> AvenExtensionTabs(
 bool AvenExtensionTabState(content::WebContents* contents,
                            int* window_id,
                            bool* active);
+bool AvenRouteExtensionPanel(content::BrowserContext* context,
+                             const std::string& extension_id,
+                             std::optional<int> tab_id,
+                             std::optional<int> window_id,
+                             bool open);
 int AvenExtensionWindowId(content::BrowserContext* context,
                           content::WebContents* sender);
 gfx::NativeWindow AvenExtensionPermissionWindow(

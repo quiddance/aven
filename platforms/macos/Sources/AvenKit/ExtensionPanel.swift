@@ -32,15 +32,39 @@ extension AvenStore {
             view.close()
             closeExtensionPanel(focus: true)
         case .present:
-            closeExtensionPanel()
-            view.stateChanged = { [weak self, weak view] in
-                DispatchQueue.main.async {
-                    guard let self, let view, view.closed, self.extensionPanel?.view === view else { return }
-                    self.closeExtensionPanel()
-                }
-            }
-            extensionPanel = ExtensionPanel(view: view, name: name, identifier: id, target: target)
+            presentExtensionPanel(view, id: id, name: name, target: target)
         }
+    }
+
+    public func routeExtensionPanel(
+        _ view: AVExtensionPopup, id: String, name: String, page: AVPage, open: Bool
+    ) -> Bool {
+        let owner = regularWindows?.eventStore(for: page.identifier) ?? self
+        guard !id.isEmpty, !view.closed, view.sidePanel == true,
+            let target = owner.extensionPanelTarget, target.page == ObjectIdentifier(page)
+        else { return false }
+        if let panel = owner.extensionPanel, panel.view === view {
+            guard panel.target == target, panel.identifier == id else { return false }
+            // A close request can originate inside the panel renderer itself.
+            if !open { owner.closeExtensionPanel(focus: true, afterNavigation: true) }
+            return true
+        }
+        guard open else { return false }
+        owner.presentExtensionPanel(view, id: id, name: name, target: target)
+        return true
+    }
+
+    private func presentExtensionPanel(
+        _ view: AVExtensionPopup, id: String, name: String, target: ExtensionPanel.Target
+    ) {
+        closeExtensionPanel()
+        view.stateChanged = { [weak self, weak view] in
+            DispatchQueue.main.async {
+                guard let self, let view, view.closed, self.extensionPanel?.view === view else { return }
+                self.closeExtensionPanel()
+            }
+        }
+        extensionPanel = ExtensionPanel(view: view, name: name, identifier: id, target: target)
     }
 
     package func reconcileExtensionPanel() {
