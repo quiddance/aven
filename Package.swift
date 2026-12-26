@@ -1,6 +1,9 @@
 // swift-tools-version: 6.0
 import PackageDescription
 import Foundation
+#if os(macOS)
+    import CryptoKit
+#endif
 
 var packageDependencies: [Package.Dependency] = []
 
@@ -141,10 +144,26 @@ if downloadsEnabled {
             .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("CoreText"),
         ]
     }
-    let folioSharing = ProcessInfo.processInfo.environment["AVEN_FOLIO_SHARING"] == "1"
-    let sharingFlags: [SwiftSetting] = folioSharing ? [.define("AVEN_FOLIO_SHARING", .when(configuration: .debug))] : []
+    let environment = ProcessInfo.processInfo.environment
+    let distribution = environment["AVEN_FOLIO_DISTRIBUTION"] == "1"
+    let preview = environment["AVEN_FOLIO_SHARING"] == "1"
+    let folioSharing = preview || distribution
+    var sharingFlags: [SwiftSetting] = []
+    var kitDependencies: [Target.Dependency] = []
     if folioSharing {
-        precondition(canvasPath != nil && ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] != nil)
+        precondition(canvasPath != nil && environment["AVEN_TESSERA_PATH"] != nil)
+        if distribution {
+            let incompatible = [
+                "AVEN_MODULES_PATH", "AVEN_PAIRING_PREVIEW", "AVEN_SYNC_PREVIEW", "AVEN_FOLIO_SHARING",
+                "TESSERA_DEV_CA", "TESSERA_DEV_FOLIO_LAB", "TESSERA_DEV_PAIR_LAB",
+            ]
+            precondition(
+                incompatible.allSatisfy { environment[$0] == nil },
+                "Folio distribution cannot include service bundles or preview configuration")
+            sharingFlags = [.define("AVEN_FOLIO_SHARING"), .define("AVEN_FOLIO_DISTRIBUTION")]
+        } else {
+            sharingFlags = [.define("AVEN_FOLIO_SHARING", .when(configuration: .debug))]
+        }
         uiFlags += sharingFlags
     }
     let hostFlags = uiFlags
@@ -155,8 +174,26 @@ if downloadsEnabled {
         precondition(sdk.hasPrefix("/"), "Use an absolute Tessera checkout path")
         packageDependencies.append(.package(name: "Tessera", path: sdk))
         uiDependencies.append(.product(name: "CTessera", package: "Tessera"))
-        uiLinker.append(.unsafeFlags(["-L", "\(sdk)/target/release", "-ltessera"]))
-        uiFlags.append(.define("AVEN_TESSERA"))
+        if distribution {
+            // Bind the configuration and owner jobs to the same static library. A
+            // preview SDK lacks the origin accessors and cannot satisfy this link.
+            guard let owner = environment["TESSERA_PROVIDER"], let viewer = environment["AVEN_FOLIO_VIEWER_ORIGIN"]
+            else { fatalError("Specify both Folio origins") }
+            let contract = Data((owner + "\n" + viewer).utf8)
+            let marker = SHA256.hash(data: contract).map { String(format: "%02x", $0) }.joined()
+            let archive = "\(sdk)/target/folio/release/libtessera.a"
+            let bytes = try Data(contentsOf: URL(fileURLWithPath: archive), options: .mappedIfSafe)
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let version = SwiftSetting.define("AVEN_FOLIO_OWNER_" + digest)
+            sharingFlags.append(version)
+            uiFlags.append(version)
+            kitDependencies.append(.product(name: "CTessera", package: "Tessera"))
+            canvasLinker.append(
+                .unsafeFlags(["-Xlinker", "-u", "-Xlinker", "_tessera_folio_config_" + marker, "-Xlinker", archive]))
+        } else {
+            uiLinker.append(.unsafeFlags(["-L", "\(sdk)/target/release", "-ltessera"]))
+            uiFlags.append(.define("AVEN_TESSERA"))
+        }
     }
     packageDependencies.append(.package(path: dependencies.appendingPathComponent("custos").path))
     products += [
@@ -172,7 +209,7 @@ if downloadsEnabled {
             name: "AvenKit",
             dependencies: [
                 "AvenCore", "AvenWebKit", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
-            ] + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
+            ] + kitDependencies + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
             resources: [.copy("Resources")], swiftSettings: sharingFlags, linkerSettings: canvasLinker),
         .target(
             name: "AvenUI", dependencies: uiDependencies, path: "\(macOS)/Sources/AvenUI",

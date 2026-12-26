@@ -75,3 +75,39 @@ On 21 December 2026 the [toolbar harness](../../platforms/macos/Tests/AvenUITest
 The variants differ in controls and layout. These numbers apply only to the tested implementations. The Eidos version fits all eleven controls in the measured host. Both SwiftUI rows use horizontal scrolling. Verify focus, VoiceOver, pointer tracking and interactive presentation on a real Mac before release.
 
 Implementation sources were the 21 December 2026 Aven requirements, Aven `2b7d8a11`, Aven Canvas `12865fd` and Eidos `d4d8cc8` including its native integration guide, native extension contract and embedded host example. Aven supplies the catalog icons and original geometric glyphs.
+
+## Isolated sharing build
+
+[QUI-279](https://linear.app/quiddance/issue/QUI-279), 26 December 2026.
+The standalone build strips sharing options. For an optimized local qualification
+use the sibling checkout layout above plus a compatible Tessera checkout. Build
+the native dependencies first. These synthetic names exercise linkage only.
+
+~~~sh
+(
+  set -eu
+  export AVEN_TESSERA_PATH="$(cd ../tessera && pwd)"
+  export AVEN_FOLIO_DISTRIBUTION=1
+  export TESSERA_PROVIDER=https://owner.folio.example
+  export AVEN_FOLIO_VIEWER_ORIGIN=https://read.folio.example
+  (cd "$AVEN_TESSERA_PATH" && cargo build --locked --release --target-dir target/folio)
+  swift build --scratch-path .local/release -c release --product AvenUI
+)
+~~~
+
+Use the same two canonical HTTPS origins with Aven Web's Folio service. Rust
+validates the pair and publishes a link symbol suffixed by the SHA-256 of the
+UTF-8 owner origin, newline and viewer origin. Swift requires the same symbol.
+An archive change also invalidates the compiled client. Check the final library
+for the two origin accessors and the Folio job entry point, no account, pairing
+or sync entry points, and no external Tessera dynamic library. Repeat against
+the final signed app before rollout. No production names or release switches
+are supplied here.
+
+Local Debug retains its own SDK, service, developer CA and journal credentials.
+Use separate disposable workspaces. Changing either origin makes existing
+sharing credentials unavailable. Never switch an active workspace between
+deployments or remove its journal to bypass this protection. A service migration
+will need an explicit continuity plan. A shared copy must be withdrawn using
+the original configuration. The default release continues to protect local
+files even when sharing is unavailable.

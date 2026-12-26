@@ -1,4 +1,4 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenCore
     import AvenKit
     import CryptoKit
@@ -73,7 +73,7 @@
         }
 
         static func local(store: AvenStore) throws -> FolioSharing {
-            guard !store.isPrivate, let library = store.folios, let base = URL(string: "http://127.0.0.1:29480") else {
+            guard !store.isPrivate, let library = store.folios, let base = FolioEndpoints.viewer else {
                 throw ShareFailure.unavailable
             }
             return FolioSharing(
@@ -261,7 +261,7 @@
             guard doc.revision > 0 else { throw ShareFailure.unavailable }
             let response = try await request("live", doc.id)
             guard try record(local).id == doc.id else { throw ShareFailure.unavailable }
-            return try FolioRelay(base: base, record: doc, response: response, accessible: accessible)
+            return try FolioRelay(viewer: base, record: doc, response: response, accessible: accessible)
         }
 
         func publicURL(_ local: UUID) throws -> URL {

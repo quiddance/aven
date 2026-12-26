@@ -1,4 +1,4 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenKit
     import Foundation
 

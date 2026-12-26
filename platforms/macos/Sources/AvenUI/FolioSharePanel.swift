@@ -1,4 +1,4 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenCore
     import AvenKit
     import SwiftUI
@@ -135,8 +135,13 @@
                         }
                     }
                 }
-                Text("Preview links work only on this Mac.")
-                    .font(.caption).foregroundStyle(.secondary)
+                #if AVEN_FOLIO_DISTRIBUTION
+                    Text("Only this Mac can manage access. If you lose it, you may be unable to stop sharing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                #else
+                    Text("Preview links work only on this Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                #endif
             }
             .frame(width: 312, alignment: .leading).padding(16)
             .fixedSize(horizontal: false, vertical: true)
@@ -486,7 +491,12 @@
             case ShareFailure.invalid: "Couldn’t read this version of the Folio. Your local file is unchanged."
             case ManagedError.refused: "This action is unavailable. Refresh to check access."
             case ShareFailure.busy: "Another sharing action is in progress. Try again shortly."
-            default: "Couldn’t reach the shared copy. Check the local service and retry."
+            default:
+                #if AVEN_FOLIO_DISTRIBUTION
+                    "Couldn’t reach the shared copy. Check your connection and retry."
+                #else
+                    "Couldn’t reach the shared copy. Check the local service and retry."
+                #endif
             }
         }
     }

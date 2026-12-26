@@ -1,4 +1,4 @@
-#if canImport(CTessera)
+#if canImport(CTessera) && !AVEN_FOLIO_DISTRIBUTION
     import AvenCore
     import Foundation
     import Testing

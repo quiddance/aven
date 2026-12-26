@@ -1,4 +1,4 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenCore
     import AvenKit
     import CryptoKit
@@ -176,9 +176,19 @@
             let file = directory.appendingPathComponent(FolioLibrary.sharingJournal)
             let account = Data(SHA256.hash(data: Data(file.standardizedFileURL.path.utf8))).folioToken
             return Self(file: file) { create in
+                #if AVEN_FOLIO_DISTRIBUTION
+                    // A different deployment must never resume another service's shares.
+                    guard let owner = FolioEndpoints.live, let viewer = FolioEndpoints.viewer else {
+                        throw ShareFailure.unavailable
+                    }
+                    let context = Data((owner.absoluteString + "\n" + viewer.absoluteString).utf8)
+                    let service = "space.aven.folio." + Data(SHA256.hash(data: context)).folioToken
+                #else
+                    let service = "space.aven.folio.preview"
+                #endif
                 let query: [String: Any] = [
                     kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: "space.aven.folio.preview",
+                    kSecAttrService as String: service,
                     kSecAttrAccount as String: account,
                 ]
                 var result: CFTypeRef?
@@ -187,7 +197,8 @@
                 if status == errSecSuccess, let data = result as? Data, data.count == 32 {
                     return SymmetricKey(data: data)
                 }
-                guard status == errSecItemNotFound, create else { throw ShareFailure.unavailable }
+                guard status == errSecItemNotFound, create, !FileManager.default.fileExists(atPath: file.path)
+                else { throw ShareFailure.unavailable }
                 let data = Data.shareRandom()
                 let attrs = query.merging([
                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,

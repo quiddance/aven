@@ -66,6 +66,7 @@ def configure(versions):
         "AVEN_MODULES_PATH",
         "AVEN_TESSERA_PATH",
         "AVEN_FOLIO_SHARING",
+        "AVEN_FOLIO_DISTRIBUTION",
         "AVEN_FOLIO_TOOLBAR",
         "CARGO_BUILD_TARGET",
         "CARGO_TARGET_DIR",
