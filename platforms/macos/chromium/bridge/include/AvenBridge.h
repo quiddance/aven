@@ -233,6 +233,12 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (BOOL)routeExtensionPanel:(id<AVExtensionPopup>)view
+                 identifier:(NSString*)identifier
+                       name:(NSString*)name
+                       page:(id<AVPage>)page
+                       open:(BOOL)open
+    NS_SWIFT_NAME(routeExtensionPanel(_:id:name:page:open:));
 - (BOOL)canSaveProfileEntry:(NSURL*)url
                        page:(id<AVPage>)page
                     profile:(NSString*)profile

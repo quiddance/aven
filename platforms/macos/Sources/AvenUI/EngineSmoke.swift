@@ -2755,10 +2755,21 @@ final class EngineSmoke {
             await waitFor({
                 panel.closed && store.extensionPanel == nil && store.selectedPage === page
                     && page.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
-                        == "DOCK"
+                        == "NEXT"
             })
         else {
             finish(error: "The tab-specific panel failed to load or close when disabled")
+            return false
+        }
+        let apiClick = await perform(buttonID)
+        guard apiClick.0 == nil, apiClick.1 == nil,
+            await waitFor({
+                store.extensionPanel == nil && store.selectedPage === page
+                    && page.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
+                        == "DONE"
+            })
+        else {
+            finish(error: "The extension panel API or its open and close events failed")
             return false
         }
         checks.append("native-extension-actions")

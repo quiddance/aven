@@ -12,6 +12,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithContents:(content::WebContents*)contents
                          changed:(void (^)(void))changed;
 @property(nonatomic, readonly) NSArray<NSDictionary<NSString*, id>*>* actions;
+- (BOOL)routePanel:(NSString*)identifier
+              page:(id<AVPage>)page
+            events:(id<AVEngineEvents>)events
+            window:(int)window
+        windowOnly:(BOOL)windowOnly
+              open:(BOOL)open;
 - (void)performAction:(NSString*)identifier
            completion:(void (^)(id<AVExtensionPopup> _Nullable,
                                 NSString* _Nullable))completion;
