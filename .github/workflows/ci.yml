@@ -139,7 +139,7 @@ jobs:
           ref: e4c07523c95209affa03a9efa967522a9564f591
           path: custos
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
       - working-directory: aven
