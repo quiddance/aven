@@ -67,7 +67,11 @@ enum class PageTool {
   kCounts,
   kReadPins,
   kToolbarExtension,
-  kCanShare
+  kCanShare,
+  kAppearance,
+  kReadAppearance,
+  kHideElement,
+  kRestoreElement
 };
 struct PageToolChoice {
   const wchar_t* key;

@@ -5,6 +5,7 @@ private final class DesktopSiteStyles {
     weak var owner: DesktopWorkspace?
     var catalog: SiteStyleCatalog
     var hosts: Set<String>
+    var revision: UInt64 = 0
     var policy: SiteStyleUpdatePolicy
     var lastChecked: Date?
     var error = ""
@@ -48,10 +49,18 @@ private final class DesktopSiteStyles {
 private final class DesktopStyleDraft {
     weak var styles: DesktopSiteStyles?
     var rule: SiteTransparencyRule
+    let originalRules: [SiteTransparencyRule]
+    let revision: UInt64
+    var useCSS: Bool
+    var requiresCurrentStyles = false
     var visiting = false
     init(styles: DesktopSiteStyles, host: String, preferences: BrowserPreferences) {
         self.styles = styles
-        rule = .draft(for: host, inheriting: preferences.siteTransparencyRule(for: host))
+        originalRules = preferences.siteTransparencyRules
+        revision = styles.revision
+        let initial = styles.catalog.appearanceDraft(for: host, inheriting: preferences.siteTransparencyRule(for: host))
+        rule = initial
+        useCSS = initial.editingCSS(transparent: preferences.transparentWebContent).customCSSEnabled == true
     }
     var valid: Bool { SiteTransparencyRule.normalizedHost(rule.host) != nil && rule.hasValidContent }
 }
@@ -250,6 +259,93 @@ public func editDesktopSiteStyleDraft(
     return 1
 }
 
+public typealias DesktopHiddenVisitor =
+    @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Void
+
+// The optional choice distinguishes an explicit editor save from a cleanup or
+// picker change. Those must preserve the legacy transparency dependency.
+@c(aven_core_site_appearance)
+public func desktopSiteAppearance(
+    _ handle: UnsafeMutableRawPointer?, _ choice: Int32, _ context: UnsafeMutableRawPointer?,
+    _ hidden: DesktopHiddenVisitor?
+) -> Int32 {
+    guard let handle, (-1...1).contains(choice) else { return -1 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, owner.snapshot != nil
+    else { return -1 }
+    if choice >= 0 {
+        draft.useCSS = choice == 1
+        draft.rule.customCSSEnabled = draft.useCSS
+        draft.requiresCurrentStyles = true
+    }
+    draft.visiting = true
+    defer { draft.visiting = false }
+    if let hidden {
+        for element in draft.rule.hiddenElements ?? [] {
+            element.selector.withCString { selector in
+                element.label.withCString { hidden(context, selector, $0) }
+            }
+        }
+    }
+    return draft.useCSS ? 1 : 0
+}
+
+@c(aven_core_site_element)
+public func desktopSiteElement(
+    _ handle: UnsafeMutableRawPointer?, _ selector: UnsafePointer<CChar>?, _ hide: Int32
+) -> Int32 {
+    guard let handle, let selector, let path = String(validatingCString: selector), let element = SiteElementPath(path)
+    else { return 0 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, let snapshot = owner.snapshot, draft.revision == styles.revision,
+        draft.originalRules == (snapshot.preferences ?? BrowserPreferences()).siteTransparencyRules
+    else { return 0 }
+    draft.requiresCurrentStyles = true
+    if hide == 1 { return draft.rule.hide(element) ? 1 : 0 }
+    guard hide == 0, draft.rule.hiddenElements?.contains(element) == true else { return 0 }
+    draft.rule.restore(element)
+    return 1
+}
+
+@c(aven_core_site_preview_allowed)
+public func desktopSitePreviewAllowed(
+    _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let handle, let space, let profile, let spaceID = UUID(uuidString: String(cString: space)),
+        let profileID = UUID(uuidString: String(cString: profile))
+    else { return 0 }
+    let service = Unmanaged<DesktopSiteStyles>.fromOpaque(handle).takeUnretainedValue()
+    guard !service.visiting, let owner = service.owner, !owner.visiting, let workspace = owner.snapshot,
+        let item = workspace.spaces.first(where: { $0.id == spaceID }), item.protection == nil,
+        workspace.profiles.contains(where: { $0.id == profileID }),
+        workspace.protectedSpace(forProfile: profileID) == nil
+    else { return 0 }
+    return 1
+}
+
+@c(aven_core_site_preview)
+public func desktopSitePreview(
+    _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ context: UnsafeMutableRawPointer?,
+    _ visitor: DesktopSiteStyleCSSVisitor?
+) -> Int32 {
+    guard let handle, let visitor, let address, let url = String(validatingCString: address) else { return 0 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, let snapshot = owner.snapshot, let rule = draft.rule.normalized(),
+        rule.host == SiteTransparencyRule.normalizedHost(url), draft.revision == styles.revision
+    else { return 0 }
+    let preferences = snapshot.preferences ?? BrowserPreferences()
+    guard draft.originalRules == preferences.siteTransparencyRules else { return 0 }
+    draft.visiting = true
+    defer { draft.visiting = false }
+    let enabled = preferences.transparentWebContent
+    let css = styles.catalog.resolvedCSS(for: rule, transparent: enabled)
+    css.withCString { visitor(context, $0, enabled && rule.enabled && !css.isEmpty ? 1 : 0) }
+    return 1
+}
+
 @c(aven_core_site_style_draft_visit)
 public func visitDesktopSiteStyleDraft(
     _ handle: UnsafeMutableRawPointer?, _ context: UnsafeMutableRawPointer?, _ visitor: DesktopSiteStyleDraftVisitor?
@@ -286,6 +382,11 @@ public func saveDesktopSiteStyleDraft(
             do {
                 try owner.mutate { workspace in
                     let old = workspace.preferences ?? BrowserPreferences()
+                    if draft.requiresCurrentStyles {
+                        guard draft.originalRules == old.siteTransparencyRules, draft.revision == styles.revision else {
+                            throw WorkspaceStatus.invalid
+                        }
+                    }
                     guard reset == 0 || old.customTransparencyRule(for: host) != nil else {
                         throw WorkspaceStatus.invalid
                     }
@@ -300,6 +401,7 @@ public func saveDesktopSiteStyleDraft(
                         }) != nil
                     else { throw WorkspaceStatus.invalid }
                 }
+                styles.revision &+= 1
                 result = .ok
             } catch { result = error as? WorkspaceStatus ?? .ioError }
         }
@@ -388,6 +490,7 @@ public func commitDesktopSiteStyleUpdate(
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try prepared.encoded.write(to: url, options: .atomic)
         styles.policy.didWrite(prepared.cache)
+        if styles.catalog != prepared.catalog { styles.revision &+= 1 }
         styles.catalog = prepared.catalog
         styles.hosts = prepared.catalog.hosts
         styles.lastChecked = prepared.cache.checkedAt

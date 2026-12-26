@@ -70,7 +70,9 @@ enum class CaptureAction : uint8_t {
   kCopy,
   kSave,
   kLibrary,
-  kRetake
+  kRetake,
+  kUndoElement,
+  kSaveElement
 };
 struct CaptureRect {
   double x, y, width, height;
@@ -81,7 +83,10 @@ enum class CaptureEvent : uint8_t {
   kPreview,
   kError,
   kDismiss,
-  kClose
+  kClose,
+  kPick,
+  kPicked,
+  kResumePicking
 };
 // Pixels are borrowed for the synchronous display call only. All return
 // actions identify the capture, including replies from the element picker.

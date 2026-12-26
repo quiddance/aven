@@ -131,6 +131,10 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
         return false;
       return FinishUpdate();
     }
+    if (data.event == CaptureEvent::kPick ||
+        data.event == CaptureEvent::kPicked ||
+        data.event == CaptureEvent::kResumePicking)
+      return ReceivePicker(data);
     if (!data.pixels || data.width < 1 || data.height < 1 ||
         int64_t(data.width) * data.height > 48000000)
       return false;
@@ -508,6 +512,43 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
         });
   }
 
+  bool ReceivePicker(const CaptureDisplay& data) {
+    if (data.event == CaptureEvent::kPick) {
+      if (popup_ || !region_ || !LoadSelectionRules())
+        return false;
+      viewport_ = data.rect;
+      const auto size = host_.XamlRoot().Size();
+      if (!(viewport_.width > 0 && viewport_.height > 0 && viewport_.x >= 0 &&
+            viewport_.y >= 0 &&
+            viewport_.x + viewport_.width <= size.Width + 1 &&
+            viewport_.y + viewport_.height <= size.Height + 1))
+        return false;
+      picking_ = true;
+      // Use an empty hit target over the live document. No pixels leave the
+      // pane.
+      Imaging::WriteableBitmap empty(1, 1);
+      std::memset(empty.PixelBuffer().data(), 0, 4);
+      return Select(empty);
+    }
+    if (!picking_ || !popup_ || !surface_)
+      return false;
+    const bool picked = data.event == CaptureEvent::kPicked;
+    hovering_ = false;
+    hover_motion_.revoke();
+    target_ = {};
+    Paint({});
+    surface_.IsHitTestVisible(!picked);
+    selection_mask_.Visibility(picked ? Visibility::Collapsed
+                                      : Visibility::Visible);
+    choices_.Visibility(picked ? Visibility::Visible : Visibility::Collapsed);
+    Status(data.message, false);
+    return cancel_.Focus(FocusState::Programmatic);
+  }
+  bool picking_ = false;
+  Canvas selection_mask_{nullptr};
+  StackPanel choices_{nullptr};
+  Button cancel_{nullptr};
+
   void Motion(const PointerArgs& e, bool release) {
     e.Handled(true);
     if (!surface_ || busy_ ||
@@ -534,8 +575,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
                             &area.x, &area.y, &area.width, &area.height);
     if (kind > 0) {
       dragging_ = true;
-      target_ = area;
-      Paint(area);
+      target_ = picking_ ? CaptureRect{} : area;
+      Paint(target_);
     }
     if (!release)
       return;
@@ -543,6 +584,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
     surface_.ReleasePointerCapture(e.Pointer());
     if (kind == 0)
       Request(CaptureAction::kElement, point);
+    else if (picking_)
+      Status(L"Click an element to hide it", false);
     else if (kind == 2)
       Request(CaptureAction::kCrop, area);
     else
@@ -558,9 +601,11 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
     surface_ = Image();
     surface_.Source(bitmap);
     surface_.Stretch(Stretch::Fill);
-    Name(surface_, L"Screenshot selection area");
+    Name(surface_, picking_ ? L"Select an element to hide"
+                            : L"Screenshot selection area");
     root.Children().Append(surface_);
     Canvas mask;
+    selection_mask_ = mask;
     mask.IsHitTestVisible(false);
     // One fill covers the complement of the opening. No stacked dimmers or
     // translucent seams cross the selected pixels at fractional DPI.
@@ -643,16 +688,32 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
     hint.VerticalAlignment(VerticalAlignment::Top);
     hint.Margin({0, 10, 0, 0});
     status_.Foreground(Brush({255, 255, 255, 255}));
-    status_.Text(L"Drag a rectangle or click an element");
+    status_.Text(picking_ ? L"Click an element to hide it"
+                          : L"Drag a rectangle or click an element");
     status_.TextWrapping(TextWrapping::Wrap);
     status_.VerticalAlignment(VerticalAlignment::Center);
     hint.Children().Append(status_);
     auto cancel = Action(L"Cancel", CaptureAction::kCancel);
-    Name(cancel, L"Cancel capture");
+    Name(cancel, picking_ ? L"Cancel element selection" : L"Cancel capture");
     Automation::AutomationProperties::SetAcceleratorKey(cancel, L"Esc");
     cancel.RequestedTheme(ElementTheme::Dark);
-    Grid::SetColumn(cancel, 1);
-    hint.Children().Append(cancel);
+    StackPanel actions;
+    actions.Orientation(Orientation::Horizontal);
+    actions.Spacing(6);
+    Grid::SetColumn(actions, 1);
+    actions.Children().Append(cancel);
+    if (picking_) {
+      cancel_ = cancel;
+      choices_ = StackPanel();
+      choices_.RequestedTheme(ElementTheme::Dark);
+      choices_.Orientation(Orientation::Horizontal);
+      choices_.Spacing(6);
+      choices_.Visibility(Visibility::Collapsed);
+      choices_.Children().Append(Action(L"Undo", CaptureAction::kUndoElement));
+      choices_.Children().Append(Action(L"Save", CaptureAction::kSaveElement));
+      actions.Children().Append(choices_);
+    }
+    hint.Children().Append(actions);
     root.Children().Append(hint);
     Prepare(root);
     popup_ = Popup();

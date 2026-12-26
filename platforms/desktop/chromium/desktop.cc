@@ -2227,6 +2227,14 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_site_styles_visit");
     site_styles_core_.resolve = Symbol<&aven_core_site_styles_resolve>(
         library, "aven_core_site_styles_resolve");
+    site_styles_core_.appearance = Symbol<&aven_core_site_appearance>(
+        library, "aven_core_site_appearance");
+    site_styles_core_.element =
+        Symbol<&aven_core_site_element>(library, "aven_core_site_element");
+    site_styles_core_.preview_allowed = Symbol<&aven_core_site_preview_allowed>(
+        library, "aven_core_site_preview_allowed");
+    site_styles_core_.preview =
+        Symbol<&aven_core_site_preview>(library, "aven_core_site_preview");
     site_styles_core_.draft_open = Symbol<&aven_core_site_style_draft_open>(
         library, "aven_core_site_style_draft_open");
     site_styles_core_.draft_close = Symbol<&aven_core_site_style_draft_close>(

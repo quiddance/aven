@@ -228,6 +228,50 @@ final class DesktopSiteStylesTests: XCTestCase {
         }
     }
 
+    func testAppearancePreviewAndPickerRequireUnchangedStyles() throws {
+        try withWorkspace { owner, _ in
+            let service = try open(owner)
+            defer { closeDesktopSiteStyles(service) }
+            let first = try XCTUnwrap(openDesktopSiteStyleDraft(service, "www.plain.test"))
+            defer { closeDesktopSiteStyleDraft(first) }
+            let result = Result()
+            let sink = Unmanaged.passUnretained(result).toOpaque()
+            XCTAssertEqual(visitDesktopSiteStyleDraft(first, sink, draft), 1)
+            XCTAssertFalse(result.enabled)
+            XCTAssertEqual(result.host, "plain.test")
+            XCTAssertEqual(desktopSiteAppearance(first, -1, nil, nil), 1)
+            XCTAssertEqual(editDesktopSiteStyleDraft(first, "plain.test", 0, "body{color:red}"), 1)
+            XCTAssertEqual(desktopSiteAppearance(first, 1, nil, nil), 1)
+            let path = "body>div:nth-child(1):nth-last-child(1)"
+            XCTAssertEqual(desktopSiteElement(first, ".banner", 1), 0)
+            XCTAssertEqual(desktopSiteElement(first, path, 1), 1)
+            XCTAssertEqual(desktopSiteElement(first, path, 1), 0)
+            XCTAssertEqual(desktopSitePreview(first, "https://sub.plain.test/", sink, css), 0)
+            XCTAssertEqual(desktopSitePreview(first, "https://plain.test/", sink, css), 1)
+            XCTAssertFalse(result.transparent)
+            XCTAssertEqual(result.css, "\(path) { display: none !important; }\nbody{color:red}")
+            XCTAssertEqual(resolve(service, "https://plain.test/").css, "")
+            XCTAssertEqual(saveDesktopSiteStyleDraft(first, 0, nil), 0)
+            XCTAssertEqual(resolve(service, "https://sub.plain.test/").css, result.css)
+            let second = try XCTUnwrap(openDesktopSiteStyleDraft(service, "plain.test"))
+            defer { closeDesktopSiteStyleDraft(second) }
+            XCTAssertEqual(
+                desktopSiteAppearance(second, 0, sink) { context, _, label in
+                    Unmanaged<Result>.fromOpaque(context!).takeUnretainedValue().rows.append(String(cString: label))
+                }, 0)
+            XCTAssertEqual(result.rows, ["div"])
+            XCTAssertEqual(desktopSiteElement(second, path, 0), 1)
+            XCTAssertEqual(desktopSitePreview(second, "https://plain.test/", sink, css), 1)
+            XCTAssertEqual(result.css, "")
+            let unrelated = try XCTUnwrap(openDesktopSiteStyleDraft(service, "example.test"))
+            defer { closeDesktopSiteStyleDraft(unrelated) }
+            XCTAssertEqual(saveDesktopSiteStyleDraft(unrelated, 0, nil), 0)
+            XCTAssertEqual(desktopSitePreview(second, "https://plain.test/", sink, css), 0)
+            XCTAssertNotEqual(saveDesktopSiteStyleDraft(second, 0, nil), 0)
+            XCTAssertTrue(resolve(service, "https://plain.test/").css.contains(path))
+        }
+    }
+
     func testInvalidAndRefusedSavePreserveDraftAndEntireDurableState() throws {
         try withWorkspace { owner, directory in
             let service = try open(owner); defer { closeDesktopSiteStyles(service) }

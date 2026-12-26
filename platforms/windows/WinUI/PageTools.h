@@ -55,6 +55,9 @@ struct ToolModel {
 enum class Section { kOverview, kAppearance, kCSS, kReset };
 PageToolBinding tools_{};
 ToolModel model_;
+std::vector<ToolChoice> hidden_elements_;
+bool appearance_editor_ = false;
+Button hide_element_{nullptr};
 Section section_ = Section::kOverview;
 const SidebarStyle& style_;
 ScrollViewer scroll_;
@@ -182,6 +185,15 @@ bool ReadTools() {
       life.expired() || tools_.generation != binding.generation ||
       next.priv != private_page_)
     return false;
+  ToolModel detail;
+  const bool editor = next.styles && !next.priv &&
+                      binding.perform(binding.owner, binding.generation,
+                                      PageTool::kReadAppearance, L"", false,
+                                      &detail, ToolModel::Read);
+  if (life.expired() || tools_.generation != binding.generation)
+    return false;
+  appearance_editor_ = editor;
+  hidden_elements_ = std::move(detail.cleanup);
   model_ = std::move(next);
   return true;
 }
@@ -204,13 +216,20 @@ void RunTool(PageTool action,
   }
   if (current.expired())
     return;
+  if (action == PageTool::kRestoreElement || action == PageTool::kReset)
+    BuildChoices();
   ReflectTools(action == PageTool::kPin);
+  if (action == PageTool::kRestoreElement)
+    hide_element_.Focus(FocusState::Programmatic);
   if (action == PageTool::kPin && toolbar_tools_.perform)
     RefreshPins();
   if (ok && (action == PageTool::kReset || action == PageTool::kCSS))
     ShowSection(Section::kAppearance);
   if (!ok)
-    Fail(L"Couldn’t apply the change. Check the site and try again.");
+    Fail(action == PageTool::kHideElement
+             ? L"Open a loaded HTML page in a regular, unprotected tab outside "
+               L"Reader and Library to pick an element."
+             : L"Couldn’t apply the change. Check the site and try again.");
 }
 Grid Switch(const wchar_t* text,
             const ToggleSwitch& toggle,
@@ -488,7 +507,15 @@ void BuildTools() {
   options_.Children().Append(rules);
   cleanup_.Spacing(6);
   css_edit_ = Link(L"Custom CSS…");
-  css_edit_.Click([this](auto&&, auto&&) { ShowSection(Section::kCSS); });
+  css_edit_.Click([this](auto&&, auto&&) {
+    if (appearance_editor_)
+      RunTool(PageTool::kAppearance);
+    else
+      ShowSection(Section::kCSS);
+  });
+  hide_element_ = Link(L"Hide Element…");
+  Command(hide_element_, PageTool::kHideElement);
+  options_.Children().Append(hide_element_);
   reset_ = Link(L"Reset");
   reset_.Click([this](auto&&, auto&&) { ShowSection(Section::kReset); });
   options_.Children().Append(Pair(css_edit_, reset_));
@@ -788,6 +815,17 @@ void BuildExtensions() {
 void BuildChoices() {
   cleanup_.Children().Clear();
   cleanup_switches_.clear();
+  if (!hidden_elements_.empty()) {
+    cleanup_.Children().Append(Caption(L"Hidden elements", 12, true));
+    size_t index = 0;
+    for (const auto& item : hidden_elements_) {
+      const auto title =
+          L"Restore " + std::to_wstring(++index) + L" · " + item.title;
+      auto restore = Link(title.c_str());
+      Command(restore, PageTool::kRestoreElement, item.key);
+      cleanup_.Children().Append(restore);
+    }
+  }
   if (model_.cleanup.empty()) {
     auto text = Caption(
         L"No cleanup options are bundled for this site. You can add your own "
@@ -831,6 +869,7 @@ void ReflectTools(bool refresh_extensions) {
   if (refresh_extensions)
     BuildExtensions();
   Visible(protection_, model_.blocking && !model_.priv);
+  Visible(hide_element_, appearance_editor_);
   Visible(appearance_, model_.styles && !model_.priv);
   ReflectPicture();
   Visible(settings_, has_tools_ && !private_page_);
@@ -852,6 +891,8 @@ void ReflectTools(bool refresh_extensions) {
 }
 void PresentTools() {
   model_ = {};
+  appearance_editor_ = false;
+  hidden_elements_.clear();
   if (!has_tools_ || read_only_ || !ReadTools())
     tools_ = {};
   BuildChoices();

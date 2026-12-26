@@ -435,7 +435,8 @@ bool PerformPageTool(uint64_t token,
         pinned_permission_ || pinned_password_ || !can_use_page_history_ ||
         (!in_reader && !can_use_page_history_(host_)) || !weak)
       return false;
-  } else if (!toolbar && command != PageTool::kRead) {
+  } else if (!toolbar && command != PageTool::kRead &&
+             command != PageTool::kReadAppearance) {
     const auto& opened =
         priv ? private_page_action_target_ : pinned_page_action_target_;
     if (!opened || !SamePinnedPageActionTarget(*current, *opened) ||
@@ -488,15 +489,24 @@ bool PerformPageTool(uint64_t token,
     case PageTool::kPin:
     case PageTool::kTransparent:
     case PageTool::kEnableTransparency:
+    case PageTool::kRestoreElement:
+    case PageTool::kReadAppearance:
     case PageTool::kCleanup:
     case PageTool::kCSS:
     case PageTool::kUpdate:
     case PageTool::kReset:
       break;
+    case PageTool::kAppearance:
+    case PageTool::kHideElement:
     case PageTool::kPicture:
     case PageTool::kAdd:
     case PageTool::kExtensions:
     case PageTool::kRunExtension: {
+      if (command == PageTool::kHideElement &&
+          (!CurrentAppearance() || !screenshot::Allowed(*page)))
+        return false;
+      if (command == PageTool::kAppearance && !pinned_settings_general_)
+        return false;
       const auto requested = picture;
       if (command == PageTool::kPicture &&
           (requested.token != token || !requested.Current(page)))
@@ -525,6 +535,37 @@ bool PerformPageTool(uint64_t token,
           (priv && private_page_action_target_))
         return false;
       switch (command) {
+        case PageTool::kHideElement:
+          return BeginElementPicker(*page);
+        case PageTool::kAppearance: {
+          if (!OpenPinnedSettings() || !weak || !matches_profile() ||
+              !pinned_settings_general_)
+            return false;
+          // Finish dismissal and activation before showing a XAML dialog in
+          // the Settings window. A queued request never follows a new tab.
+          return base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE,
+              base::BindOnce(
+                  [](base::WeakPtr<WindowsWindow> window,
+                     PinnedPageActionTarget source, uint64_t presentation,
+                     std::string space, std::string profile) {
+                    if (!window ||
+                        window->pinned_search_presentation_ != presentation ||
+                        !window->pinned_settings_general_ ||
+                        window->Sidebar().space_id != space)
+                      return;
+                    const auto selected = window->CurrentPinnedPanelTarget();
+                    if (!selected ||
+                        !SamePinnedPageActionTarget(source, *selected))
+                      return;
+                    const auto* id = window->ProfileID(selected->page.get());
+                    if (id && *id == profile)
+                      window->pinned_settings_general_->edit_current(
+                          window->host_, window->PinnedSettingsContext());
+                  },
+                  weak, *current, pinned_search_presentation_, space,
+                  profile_id));
+        }
         case PageTool::kPicture:
           if (!priv) {
             if (auto* players = tools::Players::FromWebContents(page))
@@ -705,6 +746,25 @@ bool PerformPageTool(uint64_t token,
                             dst.state.custom = custom;
                             dst.css = base::UTF8ToWide(css);
                           });
+      if (command == PageTool::kReadAppearance) {
+        if (!visitor || !state.styles || !api.appearance || !api.element ||
+            !pinned_settings_general_)
+          return false;
+        if (api.appearance(
+                draft.get(), -1, &data,
+                [](void* ctx, const char* selector, const char* label) {
+                  static_cast<tools::Snapshot*>(ctx)->cleanup.push_back(
+                      {base::UTF8ToWide(selector),
+                       base::UTF8ToWide(label),
+                       {},
+                       false,
+                       true,
+                       {}});
+                }) < 0)
+          return false;
+        data.Visit(sink, visitor);
+        return true;
+      }
       int32_t global = 0;
       state.globally_enabled =
           api.get_preference(api.workspace, key, &global) && global;
@@ -741,12 +801,17 @@ bool PerformPageTool(uint64_t token,
       } else {
         if (!state.styles)
           return false;
-        if (command == PageTool::kCleanup) {
+        if (command == PageTool::kRestoreElement) {
+          if (!api.element || !api.element(draft.get(), text.c_str(), false))
+            return false;
+        } else if (command == PageTool::kCleanup) {
           if (!cleanup ||
               !cleanup(draft.get(), text.c_str(), enabled, nullptr, nullptr))
             return false;
         } else if (command == PageTool::kCSS) {
-          if (!api.draft_edit(draft.get(), host.c_str(), state.transparent,
+          if ((api.appearance &&
+               api.appearance(draft.get(), 1, nullptr, nullptr) < 0) ||
+              !api.draft_edit(draft.get(), host.c_str(), state.transparent,
                               text.c_str()))
             return false;
         } else if (command != PageTool::kReset)

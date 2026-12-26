@@ -792,7 +792,8 @@ class AvenView {
     if (!data.act || !data.serial || application_quit_key_)
       return false;
     if (!current) {
-      if ((data.event != CaptureEvent::kSelect &&
+      if ((data.event != CaptureEvent::kPick &&
+           data.event != CaptureEvent::kSelect &&
            data.event != CaptureEvent::kPreview) ||
           !CanShowRecentTabs() || recent_tabs_.open() ||
           library_.blocks_page() || page_actions_.open() || !root_.IsLoaded() ||
