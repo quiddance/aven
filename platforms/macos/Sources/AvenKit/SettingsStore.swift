@@ -13,7 +13,7 @@ public enum ExtensionPage: String {
 extension AvenStore {
     package var settingsWindowID: UUID { sessionWindowID }
 
-    package func essentialSettingsSource(_ id: UUID?) -> AvenStore? {
+    package func browserSettingsSource(_ id: UUID?) -> AvenStore? {
         guard let id, id != sessionWindowID else { return isShutDown ? nil : self }
         return regularWindows?.settingsSource(id)
     }
@@ -86,9 +86,18 @@ extension AvenStore {
     }
     public func removeProfile(_ id: UUID) -> Bool {
         let importing = engineOwner.profilesImporting.contains(id)
-        guard applyWorkspace({ $0.removeProfile(id, isImporting: importing) }) else {
+        var updated = workspace
+        guard updated.removeProfile(id, isImporting: importing) else {
+            error = "Reassign this profile’s Spaces and remove its tabs, archived tabs, and Glance windows first."
             return false
         }
+        do {
+            try siteScripts.removeProfile(id)
+        } catch {
+            self.error = "Couldn’t delete this profile’s site scripts. The profile was kept."
+            return false
+        }
+        workspace = updated
         persist()
         return true
     }

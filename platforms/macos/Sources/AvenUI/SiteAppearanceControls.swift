@@ -1,3 +1,4 @@
+import AvenCore
 import AvenKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct SiteAppearanceControls: View {
     let host: String
     let dismiss: () -> Void
     let back: () -> Void
+    @State private var script: SiteScriptKey?
     @State private var editingCSS = false
     @State private var validation: String?
 
@@ -118,12 +120,23 @@ struct SiteAppearanceControls: View {
                 }
                 .disabled(store.preferences.customTransparencyRule(for: host) == nil)
             }.font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
-            Text("Saved rules also apply to subdomains.")
+            Text("Appearance rules also apply to subdomains.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            if let key = store.currentSiteScript {
+                Divider()
+                HStack {
+                    Button("Custom JavaScript…") { script = key }
+                    Spacer()
+                    if store.siteScripts.entry(for: key)?.enabled == true {
+                        Text("Enabled until quit").foregroundStyle(.secondary)
+                    }
+                }.font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
+            }
             StyleUpdateControls(updates: store.styleUpdates)
             if let validation { Text(validation).font(.system(size: 11)).foregroundStyle(.red) }
         }
         .toggleStyle(.switch).controlSize(.small)
+        .sheet(item: $script) { SiteScriptEditor(store: store, key: $0) }
         .sheet(isPresented: $editingCSS) { SiteTransparencyEditor(store: store, rule: rule) }
     }
 

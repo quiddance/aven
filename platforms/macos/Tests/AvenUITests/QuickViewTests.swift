@@ -26,6 +26,7 @@ final class QuickViewTestPage: NSObject, AVPage {
     var title = "Example"
     var favicon: NSImage?
     var url: URL?
+    var siteScriptOrigin: String?
     var committedURL: URL? { url }
     var loading = false
     var blockedAds: UInt = 0

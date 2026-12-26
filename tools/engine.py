@@ -30,6 +30,7 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/page_screenshot.h"),
     Path("platforms/desktop/chromium/picture_in_picture.h"),
     Path("platforms/desktop/chromium/reader_article.h"),
+    Path("platforms/desktop/chromium/site_script.h"),
     Path("platforms/desktop/chromium/sidebar_playback.h"),
     Path("platforms/desktop/chromium/web_file_input.h"),
     Path("platforms/desktop/chromium/web_prompt_text.h"),
