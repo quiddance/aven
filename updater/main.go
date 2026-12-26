@@ -64,6 +64,14 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
+func macFailureReceipt(home, feed string) string {
+	product := "Aven"
+	if feed == "https://aven.space/updates/nightly/darwin/arm64.json" {
+		product = "Aven Nightly"
+	}
+	return filepath.Join(home, "Library", "Application Support", product, "Updates", "LastFailure.json")
+}
+
 func runUpdate(ctx context.Context, command string, args []string, channel net.Conn) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	directory := flags.String("root", "", "absolute path to Aven’s installation")
@@ -94,7 +102,7 @@ func runUpdate(ctx context.Context, command string, args []string, channel net.C
 				return err
 			}
 			home, err := os.UserHomeDir()
-			if err != nil || (*result != "" && *result != filepath.Join(home, "Library", "Application Support", "Aven", "Updates", "LastFailure.json")) {
+			if err != nil || (*result != "" && *result != macFailureReceipt(home, config.Feed)) {
 				return errors.New("unexpected installation receipt location")
 			}
 			if exe != filepath.Join(installerApp(root), "Contents", "MacOS", "aven-updater") {

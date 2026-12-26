@@ -301,7 +301,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         self.stateURL =
             stateURL
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Aven/workspace.json")
+            .appendingPathComponent(BrowserDistribution.name() + "/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
         siteScripts =
             privateProfile == nil

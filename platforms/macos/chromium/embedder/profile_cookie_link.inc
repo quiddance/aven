@@ -12,10 +12,11 @@ NSString* ReplicaDigest(NSString* text) {
 bool ReplicaText(NSString* text, bool name) {
   if (!text || text.length > 4096 || (name && !text.length))
     return false;
+  constexpr std::u16string_view separators = u"()<>@:/[]?={}";
   for (NSUInteger i = 0; i < text.length; ++i) {
     unichar c = [text characterAtIndex:i];
     if (c <= 32 || c >= 127 || c == '"' || c == ',' || c == ';' || c == '\\' ||
-        (name && strchr("()<>@:/[]?={}", c)))
+        (name && separators.find(c) != std::u16string_view::npos))
       return false;
   }
   return true;
