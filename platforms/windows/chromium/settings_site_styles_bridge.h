@@ -47,6 +47,13 @@ struct SiteStyleSettingsCallbacks {
                      void*,
                      void (*error)(void*, const wchar_t*));
   void (*close_draft)(void* draft);
+  int (*appearance)(void* draft,
+                    int choice,
+                    void*,
+                    AvenCoreHiddenVisitor) = nullptr;
+  bool (*restore)(void* draft, const char* selector) = nullptr;
+  bool (*preview)(void* draft, bool start) = nullptr;
+  bool (*preview_active)(void* draft) = nullptr;
 };
 }  // namespace aven
 

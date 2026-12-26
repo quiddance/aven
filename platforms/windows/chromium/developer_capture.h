@@ -10,6 +10,11 @@ struct DeveloperCaptureState {
   decltype(&aven_core_capture_matches) matches = nullptr;
   decltype(&aven_core_capture_valid_point) valid_point = nullptr;
   decltype(&aven_core_capture_valid_rect) valid_rect = nullptr;
+  std::optional<AppearanceTarget> picker;
+  std::shared_ptr<void> draft;
+  std::string path;
+  std::wstring site;
+  base::ScopedClosureRunner preview;
   bool region;
   UINT dpi;
   float scale;
@@ -57,6 +62,17 @@ bool CurrentCapture(uint64_t serial) const {
   const auto& pane = panes_[state.index];
   const auto& strip = pane.developer;
   auto* page = state.page.get();
+  if (state.picker) {
+    auto* view = page->GetRenderWidgetHostView();
+    const auto bounds = CaptureBounds(pane.web);
+    const auto& original = state.viewport;
+    return pane.web && pane.web->web_contents() == page && view &&
+           page->GetDelegate() == this && AppearanceCurrent(*state.picker) &&
+           screenshot::Allowed(*page) && GetDpiForWindow(host_) == state.dpi &&
+           view->GetDeviceScaleFactor() == state.scale &&
+           bounds.width == original.width && bounds.height == original.height &&
+           bounds.x == original.x && bounds.y == original.y;
+  }
   if (page != active() || !pane.web || pane.web->web_contents() != page ||
       page->GetDelegate() != this || !DeveloperPageReady(*page) ||
       strip.ticket != state.ticket || !strip.enabled ||
@@ -119,7 +135,8 @@ void PresentCapture(CaptureEvent event,
   const auto serial = capture_->serial;
   if (!CurrentCapture(serial))
     return EndDeveloperCapture();
-  if (event == CaptureEvent::kPreview || event == CaptureEvent::kSelect)
+  if (event == CaptureEvent::kPick || event == CaptureEvent::kPreview ||
+      event == CaptureEvent::kSelect)
     rect = capture_->viewport;
   const auto route = capture_->route;
   const CaptureDisplay data{event,
@@ -136,7 +153,8 @@ void PresentCapture(CaptureEvent event,
                             capture_->uses_wallpaper};
   if (!publish_developer_capture_(route, data) && weak && capture_ &&
       capture_->serial == serial)
-    EndDeveloperCapture(L"Screenshot unavailable");
+    EndDeveloperCapture(capture_->picker ? L"Element selection unavailable"
+                                         : L"Screenshot unavailable");
 }
 
 void EndDeveloperCapture(const wchar_t* message = nullptr,
@@ -159,15 +177,47 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
                                           {},
                                           false});
   old->input.reset();
+  old->preview.RunAndReset();
   if (!weak || capture_ || next_capture_ != old->serial)
     return;
   auto& pane = panes_[old->index];
-  if (restore_focus && input == pinned_split_input_ && old->page && pane.web &&
-      old->page.get() == active() && pane.web->web_contents() == active() &&
-      pane.developer.ticket == old->ticket && pane.developer.enabled &&
-      pane.developer.document.AsRenderFrameHostIfValid() ==
-          active()->GetPrimaryMainFrame() &&
-      IsWorkspacePageAccessible(active()) && DeveloperActionsAvailable()) {
+  if (old->picker) {
+    if (restore_focus && input == pinned_split_input_ &&
+        GetForegroundWindow() == host_ && AppearanceCurrent(*old->picker)) {
+      // WinUI returns focus to its first button as the popup closes. Hand
+      // the actual renderer HWND back to Chromium after that dispatch.
+      if (split_layout_) {
+        FocusPinnedSplitAfterCommand();
+      } else {
+        const HWND viewport = views::HWNDForWidget(renderer_.get());
+        const HWND endpoint = PinnedRendererEndpoint(*old->page, viewport);
+        auto target =
+            CapturePinnedRendererFocusTarget(*old->page, viewport, endpoint);
+        if (target) {
+          auto current = base::BindRepeating(
+              [](base::WeakPtr<WindowsWindow> window, AppearanceTarget source,
+                 uint64_t serial, uint64_t input) {
+                return window && !window->capture_ &&
+                       !window->pinned_page_action_target_ &&
+                       window->next_capture_ == serial &&
+                       window->pinned_split_input_ == input &&
+                       GetForegroundWindow() == window->host_ &&
+                       !GetCapture() && window->AppearanceCurrent(source);
+              },
+              weak, *old->picker, old->serial, input);
+          QueuePinnedPageFocus(*old->page, target, std::nullopt, std::nullopt,
+                               false, IsRegularChild(), std::move(current));
+        }
+      }
+    }
+  } else if (restore_focus && input == pinned_split_input_ && old->page &&
+             pane.web && old->page.get() == active() &&
+             pane.web->web_contents() == active() &&
+             pane.developer.ticket == old->ticket && pane.developer.enabled &&
+             pane.developer.document.AsRenderFrameHostIfValid() ==
+                 active()->GetPrimaryMainFrame() &&
+             IsWorkspacePageAccessible(active()) &&
+             DeveloperActionsAvailable()) {
     auto* button = pane.developer.buttons[old->region ? 3 : 2].get();
     if (button && button->IsDrawn())
       button->RequestFocus();
@@ -175,6 +225,134 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
   if (weak && message && show_pinned_toast_)
     show_pinned_toast_(host_, PresentationContext(), message,
                        PinnedToastSymbol::kPage);
+}
+
+bool BeginElementPicker(content::WebContents& page) {
+  const auto target = CurrentAppearance();
+  const auto route = CurrentShortcutRoute();
+  if (!target || target->page.get() != &page || capture_ || !route ||
+      route->scope || !publish_developer_capture_ || !screenshot::Allowed(page))
+    return false;
+  auto service = SiteStyles()->service();
+  const auto& api = service->core;
+  if (!api.preview || !api.element)
+    return false;
+  auto state = std::make_unique<DeveloperCaptureState>();
+  state->picker = target;
+  state->draft = std::shared_ptr<void>(
+      api.draft_open(service->value, std::string(target->url.host()).c_str()),
+      api.draft_close);
+  auto* view = page.GetRenderWidgetHostView();
+  if (!state->draft || !view ||
+      !api.draft_visit(state->draft.get(), &state->site,
+                       [](void* output, const char* host, int32_t, const char*,
+                          int32_t, int32_t) {
+                         *static_cast<std::wstring*>(output) =
+                             base::UTF8ToWide(host);
+                       }) ||
+      state->site.empty())
+    return false;
+  state->route = *route;
+  state->serial = ++next_capture_;
+  state->region = true;
+  state->selecting = true;
+  state->page = target->page;
+  state->dpi = GetDpiForWindow(host_);
+  state->scale = view->GetDeviceScaleFactor();
+  state->anchor = {};
+  for (state->index = 0; state->index < panes_.size(); ++state->index) {
+    auto* pane = panes_[state->index].web.get();
+    if (pane && pane->web_contents() == &page && pane->IsDrawn())
+      break;
+  }
+  if (state->index == panes_.size())
+    return false;
+  state->viewport = CaptureBounds(panes_[state->index].web);
+  const auto serial = state->serial;
+  const auto weak = weak_factory_.GetWeakPtr();
+  capture_ = std::move(state);
+  auto input = page.IgnoreInputEvents(std::nullopt);
+  if (!weak || !capture_ || capture_->serial != serial)
+    return false;
+  capture_->input.emplace(std::move(input));
+  PresentCapture(CaptureEvent::kPick, {}, L"Click an element to hide it");
+  return weak && capture_ && capture_->serial == serial;
+}
+
+void HandleElementPicker(CaptureAction action, CaptureRect point) {
+  auto& state = *capture_;
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto serial = state.serial;
+  auto service = SiteStyles()->service();
+  if (!state.path.empty()) {
+    if (action == CaptureAction::kUndoElement) {
+      if (!service->core.element(state.draft.get(), state.path.c_str(), false))
+        return EndDeveloperCapture();
+      state.path.clear();
+      state.preview.RunAndReset();
+      if (weak && capture_ && capture_->serial == serial)
+        PresentCapture(CaptureEvent::kResumePicking, {},
+                       L"Click an element to hide it");
+    } else if (action == CaptureAction::kSaveElement) {
+      auto* style = SiteStylePage::FromWebContents(state.page.get());
+      char* error = nullptr;
+      const bool saved =
+          state.preview && style && style->previewing() &&
+          service->core.draft_save(state.draft.get(), false, &error) == 0;
+      if (error)
+        service->core.dispose(error);
+      if (saved && weak && SiteStyles())
+        SiteStyles()->RulesChanged();
+      if (weak && capture_ && capture_->serial == serial) {
+        if (saved)
+          EndDeveloperCapture(nullptr, true);
+        else
+          PresentCapture(CaptureEvent::kError, {},
+                         L"Site settings changed or could not be saved. Cancel "
+                         L"and try again.");
+      }
+    }
+    return;
+  }
+  if (!(point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1))
+    return;
+  if (action == CaptureAction::kHover)
+    return ProbeCapture(point, false);
+  if (action != CaptureAction::kElement)
+    return;
+  ++state.probe;
+  state.busy = true;
+  screenshot::ProbeSiteElement(
+      *state.page, point.x, point.y,
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner, uint64_t serial,
+             std::string path) {
+            if (!owner || !owner->capture_ || owner->capture_->serial != serial)
+              return;
+            if (!owner->CurrentCapture(serial) ||
+                !owner->OwnsPinnedLibraryForeground())
+              return owner->EndDeveloperCapture();
+            auto& state = *owner->capture_;
+            state.busy = false;
+            const auto service = owner->SiteStyles()->service();
+            if (path.empty() ||
+                !service->core.element(state.draft.get(), path.c_str(), true))
+              return owner->PresentCapture(
+                  CaptureEvent::kError, {},
+                  L"Cannot hide this element. Try another or check the 50 "
+                  L"element limit.");
+            state.path = std::move(path);
+            auto preview = owner->PreviewAppearance(*state.picker,
+                                                    state.draft.get(), nullptr);
+            if (!owner || !owner->capture_ || owner->capture_->serial != serial)
+              return;
+            if (!preview)
+              return owner->EndDeveloperCapture();
+            state.preview = std::move(preview);
+            const auto text = L"Hide on " + state.site + L" and subdomains?";
+            owner->PresentCapture(CaptureEvent::kPicked, {}, text.c_str());
+          },
+          weak, serial));
 }
 
 void BeginDeveloperCapture(ShortcutRouteKey key,
@@ -441,7 +619,7 @@ void CropCapture(CaptureRect rect) {
 
 void ProbeCapture(CaptureRect point, bool select) {
   auto& state = *capture_;
-  if (!state.valid_point(point.x, point.y))
+  if (!state.picker && !state.valid_point(point.x, point.y))
     return PresentCapture(CaptureEvent::kError, {},
                           L"Select a point on the page.");
   state.busy = select;
@@ -595,6 +773,8 @@ void HandleCaptureAction(CaptureAction action, CaptureRect rect) {
   if (state.busy || !std::isfinite(rect.x) || !std::isfinite(rect.y) ||
       !std::isfinite(rect.width) || !std::isfinite(rect.height))
     return;
+  if (state.picker)
+    return HandleElementPicker(action, rect);
   if (state.selecting) {
     if (action == CaptureAction::kCrop)
       CropCapture(rect);

@@ -69,6 +69,25 @@ typedef void (*AvenCoreSiteStyleDraftVisitor)(void*,
 int32_t aven_core_site_style_draft_visit(AvenCoreSiteStyleDraftHandle,
                                          void*,
                                          AvenCoreSiteStyleDraftVisitor);
+// Choice -1 reads the current effective setting, 0/1 explicitly edits it.
+// Returns -1 on failure. The selector and label are borrowed during the visit.
+typedef void (*AvenCoreHiddenVisitor)(void*,
+                                      const char* selector,
+                                      const char* label);
+int32_t aven_core_site_appearance(AvenCoreSiteStyleDraftHandle,
+                                  int32_t choice,
+                                  void*,
+                                  AvenCoreHiddenVisitor);
+int32_t aven_core_site_element(AvenCoreSiteStyleDraftHandle,
+                               const char* selector,
+                               int32_t hide);
+int32_t aven_core_site_preview_allowed(AvenCoreSiteStylesHandle,
+                                       const char* space,
+                                       const char* profile);
+int32_t aven_core_site_preview(AvenCoreSiteStyleDraftHandle,
+                               const char* address,
+                               void*,
+                               AvenCoreSiteStyleCSSVisitor);
 // Save/reset use the existing atomic workspace mutation and preference effects.
 // Failure preserves the draft and current saved rules. Release error with the
 // existing aven_core_dispose_string function. Reset removes only the exact

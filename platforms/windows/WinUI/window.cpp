@@ -2926,6 +2926,12 @@ class AvenWindow {
            settings_.RefreshTraffic(owner, context);
   }
 
+  bool EditCurrentAppearance(HWND owner, void* context) {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !primary_close_queued_ && !regular_close_queued_ &&
+           !unload_dialog_ && settings_.EditCurrentAppearance();
+  }
+
   bool RefreshPinnedGeneralSettings(HWND owner, void* context) {
     return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
            !primary_close_queued_ && !regular_close_queued_ &&
@@ -6719,6 +6725,11 @@ const PinnedSettingsGeneralApi pinned_settings_general_api = {
       } catch (const hresult_error&) {
         return false;
       }
+    },
+    [](HWND owner, void* context) {
+      const auto target = FindPinnedRegularOwner(owner, context);
+      return pinned_browser_application && target &&
+             target->EditCurrentAppearance(owner, context);
     },
 };
 

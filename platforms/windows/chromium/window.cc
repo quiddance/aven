@@ -3531,7 +3531,7 @@ class WindowsWindow final : public Desktop,
             general->version == kPinnedSettingsGeneralVersion &&
             general->size == sizeof(PinnedSettingsGeneralApi) &&
             general->open && general->refresh && general->close &&
-            general->confirm_quit)
+            general->confirm_quit && general->edit_current)
           pinned_settings_general_ = general;
         const auto get_shortcut_icon =
             reinterpret_cast<GetPinnedSettingsShortcutIconApi>(
@@ -8121,6 +8121,77 @@ class WindowsWindow final : public Desktop,
 
 #include "aven_desktop/integrations_native.h"
 #include "aven_desktop/developer_toolbar.h"
+  struct AppearanceTarget {
+    base::WeakPtr<content::WebContents> page;
+    content::WeakDocumentPtr document;
+    std::string space, profile;
+    GURL url;
+  };
+  bool AppearanceCurrent(const AppearanceTarget& target) const {
+    auto* page = target.page.get();
+    auto* styles = SiteStyles();
+    auto* id = page ? ProfileID(page) : nullptr;
+    if (!page || !id || *id != target.profile || !styles ||
+        !styles->available() || pinned_quick_view_surface_ || pinned_library_ ||
+        (reader_ && reader_->showing) || native_space_locked_ ||
+        pinned_password_ || pinned_permission_ || command_open_ ||
+        target.space != Sidebar().space_id || page != active() ||
+        page->IsLoading() || page->GetContentsMimeType() != "text/html" ||
+        !target.url.SchemeIsHTTPOrHTTPS() ||
+        !SiteStylePage::FromWebContents(page) ||
+        page->GetBrowserContext()->IsOffTheRecord())
+      return false;
+    const auto current = CurrentPinnedPanelTarget();
+    const auto service = styles->service();
+    return current && current->page.get() == page &&
+           current->url == target.url &&
+           target.document.AsRenderFrameHostIfValid() ==
+               page->GetPrimaryMainFrame() &&
+           service->core.preview_allowed &&
+           service->core.preview_allowed(service->value, target.space.c_str(),
+                                         target.profile.c_str());
+  }
+  std::optional<AppearanceTarget> CurrentAppearance() const {
+    auto* page = active();
+    auto* profile = page ? ProfileID(page) : nullptr;
+    if (!profile || !page->GetPrimaryMainFrame())
+      return std::nullopt;
+    AppearanceTarget target{
+        page->GetWeakPtr(), page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+        Sidebar().space_id, *profile, page->GetLastCommittedURL()};
+    return AppearanceCurrent(target) ? std::optional(target) : std::nullopt;
+  }
+  base::ScopedClosureRunner PreviewAppearance(const AppearanceTarget& target,
+                                              void* draft,
+                                              HWND settings) {
+    if (!AppearanceCurrent(target))
+      return {};
+    auto service = SiteStyles()->service();
+    WindowsSiteStyles::CSS css;
+    if (!service->core.preview ||
+        !service->core.preview(
+            draft, target.url.spec().c_str(), &css,
+            [](void* sink, const char* text, int32_t transparent) {
+              *static_cast<WindowsSiteStyles::CSS*>(sink) = {text,
+                                                             !!transparent};
+            }))
+      return {};
+    return SiteStylePage::FromWebContents(target.page.get())
+        ->Preview(
+            std::move(css),
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> window, AppearanceTarget target,
+                   HWND settings) {
+                  return window && window->AppearanceCurrent(target) &&
+                         (settings
+                              ? window->OwnsPinnedGeneralSettings(settings) &&
+                                    GetForegroundWindow() == settings
+                              : window->capture_ &&
+                                    window->OwnsPinnedLibraryForeground());
+                },
+                weak_factory_.GetWeakPtr(), target, settings));
+  }
+
 #include "aven_desktop/developer_capture.h"
 #include "aven_desktop/shortcut_native.h"
 #include "aven_desktop/regular_website_fullscreen.h"
@@ -8507,6 +8578,9 @@ class WindowsWindow final : public Desktop,
     base::WeakPtr<WindowsWindow> owner;
     HWND settings;
     raw_ptr<void> value;
+    std::optional<AppearanceTarget> target;
+    base::ScopedClosureRunner preview;
+    uint64_t preview_id = 0;
     ~SiteStyleDraft() { service->core.draft_close(value); }
   };
   void* OpenPinnedSiteStyleDraft(HWND settings,
@@ -8527,10 +8601,13 @@ class WindowsWindow final : public Desktop,
     }
     auto service = styles->service();
     auto* value = service->core.draft_open(service->value, host);
-    return value
-               ? new SiteStyleDraft{std::move(service),
-                                    weak_factory_.GetWeakPtr(), settings, value}
-               : nullptr;
+    return value ? new SiteStyleDraft{std::move(service),
+                                      weak_factory_.GetWeakPtr(),
+                                      settings,
+                                      value,
+                                      CurrentAppearance(),
+                                      {}}
+                 : nullptr;
   }
   bool AdmitSiteStyleDraft(HWND settings, SiteStyleDraft* draft) const {
     return draft && draft->owner.get() == this && draft->settings == settings &&
@@ -8630,6 +8707,46 @@ class WindowsWindow final : public Desktop,
                                                             reset, sink, error);
         },
         [](void* draft) { delete static_cast<SiteStyleDraft*>(draft); },
+        [](void* value, int choice, void* sink, AvenCoreHiddenVisitor visit) {
+          auto* d = static_cast<SiteStyleDraft*>(value);
+          if (!d || !d->owner || !d->owner->AdmitSiteStyleDraft(d->settings, d))
+            return -1;
+          if (!d->service->core.appearance)
+            return -2;
+          return d->service->core.appearance(d->value, choice, sink, visit);
+        },
+        [](void* value, const char* selector) {
+          auto* d = static_cast<SiteStyleDraft*>(value);
+          return d && d->owner &&
+                 d->owner->AdmitSiteStyleDraft(d->settings, d) &&
+                 d->service->core.element &&
+                 d->service->core.element(d->value, selector, false);
+        },
+        [](void* value, bool start) {
+          auto* d = static_cast<SiteStyleDraft*>(value);
+          if (!d)
+            return false;
+          if (!start) {
+            d->preview.RunAndReset();
+            return true;
+          }
+          if (!d->owner || !d->owner->AdmitSiteStyleDraft(d->settings, d) ||
+              !d->target)
+            return false;
+          d->preview =
+              d->owner->PreviewAppearance(*d->target, d->value, d->settings);
+          auto* page = d->target->page.get();
+          auto* style = page ? SiteStylePage::FromWebContents(page) : nullptr;
+          d->preview_id = style && d->preview ? style->active_preview() : 0;
+          return d->preview_id != 0;
+        },
+        [](void* value) {
+          auto* d = static_cast<SiteStyleDraft*>(value);
+          auto* page = d && d->target ? d->target->page.get() : nullptr;
+          auto* style = page ? SiteStylePage::FromWebContents(page) : nullptr;
+          return style && d->preview && d->preview_id &&
+                 style->active_preview() == d->preview_id;
+        },
     };
   }
 

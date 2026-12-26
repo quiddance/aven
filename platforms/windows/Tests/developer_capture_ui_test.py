@@ -271,6 +271,7 @@ struct Surface {
   void Preview(Imaging::WriteableBitmap, bool) { preview_shell_ = true; }
   bool PlacePreview() { return true; }
   bool OpenPreview() { return popup_ = true; }
+  bool ReceivePicker(const CaptureDisplay&) { return false; }
   bool Select(Imaging::WriteableBitmap) { return false; }
   bool LoadSelectionRules() { return false; }
   void Highlight(CaptureRect) {}

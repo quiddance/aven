@@ -65,6 +65,11 @@ class SettingsWindow {
            (!workspace_export_ || !workspace_export_->Picking()) &&
            (!browser_import_ || !browser_import_->busy());
   }
+  bool EditCurrentAppearance() {
+    return site_styles_ && SelectCommandSection("General") &&
+           active_section_ == Section::kGeneral && site_styles_ &&
+           site_styles_->EditCurrent();
+  }
   bool StartSetupImport() {
     if (!browser_import_ || !SelectCommandSection("Advanced") ||
         active_section_ != Section::kAdvanced || !browser_import_)
@@ -1281,6 +1286,11 @@ class SettingsWindow {
            general.styles.read_draft != general_callbacks_.styles.read_draft ||
            general.styles.edit_draft != general_callbacks_.styles.edit_draft ||
            general.styles.save_draft != general_callbacks_.styles.save_draft ||
+           general.styles.appearance != general_callbacks_.styles.appearance ||
+           general.styles.restore != general_callbacks_.styles.restore ||
+           general.styles.preview != general_callbacks_.styles.preview ||
+           general.styles.preview_active !=
+               general_callbacks_.styles.preview_active ||
            general.styles.close_draft != general_callbacks_.styles.close_draft))
         return false;
       const auto lifetime = std::weak_ptr<int>(pinned_apply_lifetime_);

@@ -217,7 +217,7 @@ int main() {
 #include <optional>
 #include <string>
 #include <cstdint>
-enum class PageTool { kRead, kReadPins, kToolbarExtension, kCSS, kRunExtension, kPicture };
+enum class PageTool { kRead, kReadAppearance, kReadPins, kToolbarExtension, kCSS, kRunExtension, kPicture };
 using HWND=int;
 struct PinnedPageActionTarget {
   int document;
@@ -288,6 +288,12 @@ int main(){
   assert(!w.Admit(5,PageTool::kRunExtension));
   assert(w.exits==1);
   w.exits=0;
+  w.pinned_page_action_target_.reset();
+  assert(w.Admit(4,PageTool::kReadAppearance));
+  assert(!w.Admit(3,PageTool::kReadAppearance));
+  assert(!w.Admit(6,PageTool::kReadAppearance));
+  assert(!w.Admit(4,PageTool::kCSS));
+  w.pinned_page_action_target_=1;
   assert(w.Admit(4,PageTool::kCSS));
   assert(!w.Admit(3,PageTool::kCSS));
   assert(!w.Admit(6,PageTool::kCSS));

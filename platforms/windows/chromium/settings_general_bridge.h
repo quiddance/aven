@@ -85,11 +85,12 @@ struct PinnedSettingsGeneralApi {
                        bool can_close_tab,
                        void* result_context,
                        void (*resolved)(void*, QuitAction, bool ask_again));
+  bool (*edit_current)(HWND owner, void* context);
 };
 using GetPinnedSettingsGeneralApi = const PinnedSettingsGeneralApi* (*)();
 inline constexpr char kGetPinnedSettingsGeneralApiSymbol[] =
     "AvenGetPinnedSettingsGeneralApi1";
-inline constexpr uint32_t kPinnedSettingsGeneralVersion = 1;
+inline constexpr uint32_t kPinnedSettingsGeneralVersion = 2;
 
 }  // namespace aven
 
