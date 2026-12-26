@@ -1,0 +1,35 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directories:
+      - /network/vpn
+      - /updater
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Other Cargo roots require sibling repositories. See docs/SECURITY_CI.md.
+  - package-ecosystem: cargo
+    directories:
+      - /chromium/adblock
+      - /core/sync-provider
+    schedule:
+      interval: weekly
+    groups:
+      rust-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: nuget
+    directory: /platforms/windows/WinUI
+    schedule:
+      interval: weekly
