@@ -9403,15 +9403,18 @@ class WindowsWindow final : public Desktop,
            AvenBrowserSpace visit) {
           auto* window = context ? CallbackWindow<Context>(context) : nullptr;
           if (!window || !draft ||
-              !window->AdmitProfileSettings(
-                  settings, ProfileSettingsArea::kImport, "", commit))
+              !window->AdmitBookmarkImport(settings, "", commit))
             return false;
+          const bool setup = settings == window->setup_window_;
+          const int32_t action =
+              setup ? (commit ? AVEN_DIA_COMMIT : AVEN_DIA_PREVIEW)
+                    : (commit ? 1 : 0);
           const auto bridge = window->GetProfileSettingsCore();
           if (!bridge || !bridge->browser_import_apply ||
-              !bridge->browser_import_apply(bridge->workspace, draft, commit,
+              !bridge->browser_import_apply(bridge->workspace, draft, action,
                                             sink, visit))
             return false;
-          if (commit) {
+          if (commit && !setup) {
             window->NotifyOtherWindowOfWorkspaceChange();
             window->Update();
           }

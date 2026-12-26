@@ -170,4 +170,122 @@ final class DesktopBrowserImportTests: XCTestCase {
             XCTAssertEqual(desktopBrowserCandidate(name, 0), 0)
         }
     }
+
+    func testDiaPinsStayWithTheReviewedOccurrenceAndPersistAcrossRestart() throws {
+        let text = """
+            # Home
+            ## Favorites
+            - https://favorite.test/
+            ## Tabs
+            - https://repeat.test/path?query=secret#fragment
+            - https://repeat.test/path?query=secret#fragment
+            - file:///unsupported
+            ### Research
+            - https://group.test/
+            #### Notes
+            - https://nested.test/
+            # Work
+            ## Tabs
+
+            """ + String(repeating: "- https://other.test/\n", count: 9)
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let original = try XCTUnwrap(owner.snapshot)
+            let before = try Data(contentsOf: url)
+            var draft: UnsafeMutableRawPointer?
+            func scan(_ source: String) -> Int32 {
+                Array(source.utf8).withUnsafeBufferPointer {
+                    desktopBrowserImportAdd(&draft, 4, "Export", $0.baseAddress, Int32($0.count), nil, 0, nil, 0)
+                }
+            }
+            defer { desktopBrowserImportClose(draft) }
+            var selected: Int32 = -1
+            let preview: DesktopBrowserSpace = { _, _, _, _, _, _, _, _, _, _ in }
+            XCTAssertEqual(scan("not an export"), 0)
+            XCTAssertNil(draft)
+            XCTAssertEqual(scan(text), 1)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 1, 1, &selected, nil, nil, nil), -1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, preview), 1)
+            var rows = [String]()
+            let visit: DesktopDiaPin = { sink, position, address, space, checked in
+                sink?.assumingMemoryBound(to: [String].self).pointee.append(
+                    "\(position) \(String(cString: address)) \(String(cString: space)) \(checked)")
+            }
+            func page(_ offset: Int32) -> Int32 {
+                rows.removeAll()
+                return withUnsafeMutablePointer(to: &rows) {
+                    desktopBrowserImportDiaPins(draft, offset, 0, 0, &selected, $0, visit, nil)
+                }
+            }
+            XCTAssertEqual(page(0), 11)
+            XCTAssertEqual(rows.count, 10)
+            XCTAssertEqual(rows[1], "2 https://repeat.test/path Home 0")
+            XCTAssertEqual(selected, 0)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 12, 1, &selected, nil, nil, nil), -1)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 2, 1, &selected, nil, nil, nil), 11)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 10, 11, 1, &selected, nil, nil, nil), 11)
+            XCTAssertEqual(page(10), 11)
+            XCTAssertEqual(rows, ["11 https://other.test/ Work 1"])
+            XCTAssertEqual(selected, 2)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 10, 11, 0, &selected, nil, nil, nil), 11)
+            XCTAssertEqual(selected, 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, preview), 1)
+            XCTAssertEqual(page(0), 11)
+            XCTAssertEqual(rows[0], "1 https://repeat.test/path Home 0")
+            XCTAssertEqual(rows[1], "2 https://repeat.test/path Home 1")
+            try withWorkspace { other, _ in
+                let foreign = Unmanaged.passUnretained(other).toOpaque()
+                XCTAssertEqual(desktopBrowserImportApply(foreign, draft, 2, nil, preview), 0)
+                XCTAssertEqual(desktopBrowserImportApply(foreign, draft, 3, nil, nil), 0)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            desktopBrowserImportClose(draft)
+            draft = nil
+            XCTAssertEqual(scan(text), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, preview), 1)
+            XCTAssertEqual(page(0), 11)
+            XCTAssertEqual(selected, 0)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            var counts = [[Int32]]()
+            withUnsafeMutablePointer(to: &counts) { sink in
+                let result = desktopBrowserImportDiaPins(draft, 0, 2, 1, &selected, sink, nil) {
+                    context, _, _, essentials, pins, tabs, folders, profiles, _, skipped in
+                    context?.assumingMemoryBound(to: [[Int32]].self).pointee.append(
+                        [essentials, pins, tabs, folders, profiles, skipped])
+                }
+                XCTAssertEqual(result, 11)
+            }
+            XCTAssertEqual(counts, [[1, 3, 1, 2, 2, 1], [0, 0, 9, 0, 2, 1]])
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 0)
+            XCTAssertEqual(page(0), -1)
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Reopened.json")
+            try FileManager.default.copyItem(at: url, to: copy)
+            let saved = try XCTUnwrap(DesktopWorkspace(path: copy.path).snapshot)
+            XCTAssertEqual(saved.selectedSpaceID, original.selectedSpaceID)
+            XCTAssertEqual(saved.spaces.first, original.spaces.first)
+            XCTAssertEqual(saved.spaces.suffix(2).map(\.profileID), saved.profiles.suffix(2).map(\.id))
+            let home = saved.spaces[original.spaces.count]
+            XCTAssertTrue(home.tabs[0].isEssential)
+            XCTAssertFalse(home.tabs[1].pinned)
+            XCTAssertEqual(home.tabs[2].pinnedURL?.absoluteString, "https://repeat.test/path?query=secret#fragment")
+            XCTAssertEqual(home.tabs[2].pinnedTitle, home.tabs[2].title)
+            XCTAssertEqual(home.folders[1].parentID, home.folders[0].id)
+            XCTAssertEqual(home.tabs[4].folderID, home.folders[1].id)
+        }
+    }
+
+    func testSetupRefusesOtherProfileFormats() throws {
+        try withWorkspace { owner, _ in
+            var draft: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(draft) }
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            XCTAssertEqual(add(&draft, source: "Other", json: chromium), 1)
+            let preview: DesktopBrowserSpace = { _, _, _, _, _, _, _, _, _, _ in }
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, preview), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, preview), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 1)
+        }
+    }
 }

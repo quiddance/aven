@@ -6414,7 +6414,33 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
-**Back** drops the snapshot and keeps selections for a new review. **Import**
+**Dia Markdown export** in Advanced or first-run setup imports Spaces and
+tabs into new profiles. It offers no separate category switch. If the scan
+contains ungrouped ordinary tabs, **Choose tabs to pin (0)** appears
+collapsed after **Review Spaces**. Expanding it explains that the export
+omits pin status. Each native checkbox names its position, address and
+Space. The display omits query and fragment and has a tooltip for truncated
+text. Click the label or trailing checkbox, or use Tab and Space. A themed
+outline and checkmark show selection. The live summary and Space counts
+update in place. Duplicate links have independent choices. **Previous**
+and **Next** appear above ten choices, ten per page, disabled at the ends.
+
+Collapse, paging and **Back** preserve the scanned choices. Choosing a
+file again starts fresh. Only **Import** writes the reviewed Spaces. Selected
+tabs save their full URL and title as pins. Favorites, groups and unchecked
+tabs keep their original roles. Controls lock while saving. Cancel discards
+the scan. Existing focus, scrolling, theme and motion settings apply.
+
+[QUI-260](https://linear.app/quiddance/issue/QUI-260), 26 December 2026.
+The ticket records the missing flags in Dia 1.58.2. Aven's [macOS review
+change](https://github.com/quiddance/aven/pull/127) supplied the shared
+policy. [Windows controls](../platforms/windows/WinUI/BrowserImport.h)
+use the [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+exercise synthetic exports, occurrence selection and durable import. A
+fresh Dia sample and physical input with Narrator remain unverified.
+
+For other formats, **Back** drops the snapshot and keeps selections for a new review. **Import**
 saves the reviewed organization once to the reviewing workspace.
 New Spaces and profiles append without switching selection or opening pages.
 History has its own stage after that save. Only the fresh profile IDs from
@@ -6814,10 +6840,12 @@ pending setup waits for a fresh launch.
 - **Bring your bookmarks** accepts a bookmark file or one local Chromium
   profile with bookmarks. Pick a folder or find Chrome, Edge, Brave or
   Vivaldi. Review the pins, then explicitly import into an existing Space.
-  History, new profiles and other browser formats remain in Settings.
-  **Continue** works without importing. Leaving the page cancels an uncommitted
-  preview. Previously imported pins stay in their Space. This flow creates no
-  extra profiles and does not import credentials or restore backups.
+  **Dia Markdown export** also supports the pin review above, creating one
+  new profile per exported Space. History and other formats remain in Settings.
+  **Continue** proceeds without saving a preview. Returning to the page
+  restores the same Dia scan. Skipping or closing setup discards unsaved
+  choices. Explicitly imported data stays in place. Setup does not import
+  credentials or restore backups.
 - **Choose what to block** starts from the current independent ad and tracker
   switches. Both are disabled with an explanation if blocking is unavailable.
   Setup leaves diagnostic preferences unchanged. Where available, the separate
