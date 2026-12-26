@@ -17,7 +17,7 @@
 
     // This preview uses a short-lived document-scoped capability. Neither
     // credentials nor cursor samples belong in a URL or a persistent cache.
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    final class FolioNoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
@@ -34,7 +34,7 @@
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpShouldSetCookies = false
             configuration.urlCache = nil
-            return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+            return URLSession(configuration: configuration, delegate: FolioNoRedirect(), delegateQueue: nil)
         }
         private struct Lease: Decodable { let revision: Int; let token: String }
         private struct Revision: Decodable { let revision: Int }

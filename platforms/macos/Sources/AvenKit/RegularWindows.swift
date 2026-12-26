@@ -271,7 +271,8 @@ extension AvenStore {
             ?? RegularWindowState(
                 id: UUID(), frame: nil, workspace: workspace, keepSelection: false)
         let store = AvenStore(
-            engine: engine, stateURL: workspaceURL, mirror: starting.applying(to: workspace), shared: self)
+            engine: engine, stateURL: workspaceURL, pasteboard: pasteboard,
+            mirror: starting.applying(to: workspace), shared: self)
         if let ids = state?.tabIDs {
             var seen = Set<UUID>()
             let allowed = Set(store.space.tabs.map(\.id))

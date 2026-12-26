@@ -208,7 +208,7 @@ private final class AvenPromptPanel: NSPanel {
     }
 }
 
-private struct AvenPromptCard: View {
+struct AvenPromptCard: View {
     let prompt: AvenPrompt
     let width: CGFloat
     let alternateTitle: String?

@@ -89,7 +89,16 @@ struct SpaceActions: View {
             Button("Live Folder Settings…") { edit(.liveFolders, space.id) }
         }.disabled(store.isSpaceLocked(space.id))
         Divider()
-        Menu("Share Space") {
+        #if AVEN_FOLIO_SHARING
+            Button("Share Space…") { CollectionSharing.share(.space, in: space.id, store: store) }
+                .disabled(store.isPrivate || space.protection != nil)
+            Button("Shared Links…") { CollectionSharing.manage(store) }
+                .disabled(store.isPrivate || store.isSpaceLocked(store.space.id))
+            let shareTitle = "Copy or Send Web Links"
+        #else
+            let shareTitle = "Share Space"
+        #endif
+        Menu(shareTitle) {
             Button("Copy Web Links") { store.copySpaceLinks(space.id) }
             if let text = store.spaceSharingText(space.id) {
                 let services = NSSharingService.sharingServices(forItems: [text])
