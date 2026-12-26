@@ -175,6 +175,7 @@ struct OnboardingView: View {
             result in
             switch result {
             case .success(let url):
+                guard migrationStep == .source, browser == .dia, !importing else { return }
                 diaExport = url
                 requestScan()
             case .failure(let error):
@@ -186,6 +187,7 @@ struct OnboardingView: View {
     private var screenIdentity: Int {
         if importReport != nil && migrationStep == .review { return 6 }
         if importing { return 5 }
+        if importActivity.approval != nil { return 8 }
         if offeringTour { return 7 }
         if case .migration = step { return migrationStep.rawValue }
         return 10 + stepIndex
@@ -241,6 +243,10 @@ struct OnboardingView: View {
                 BrowserMigrationProgressView(
                     source: browser?.rawValue ?? "your browser", progress: importProgress,
                     setupOnly: preferencesOnly)
+            } else if let approval = importActivity.approval {
+                BrowserImportApproval(approval: approval, importOnly: importOnly) { decision in
+                    resolveApproval(approval, decision: decision)
+                }
             } else if migrationStep == .review, let localImport {
                 BrowserImportReview(
                     importer: localImport, preview: importPreview, destination: store.space.name,
@@ -248,7 +254,7 @@ struct OnboardingView: View {
                     extensionSettings: $extensionSettings, diaPins: $diaPins, applying: importing,
                     cancelTitle: importOnly ? "Cancel" : "Skip Import",
                     onBack: backFromReview,
-                    onCancel: skipReview, onImport: importLocalData)
+                    onCancel: skipReview, onImport: reviewImport)
             } else if !importOnly, case .migration = step, migrationStep != .source {
                 let expectedStep = migrationStep
                 BrowserMigrationSetup(
@@ -406,7 +412,7 @@ struct OnboardingView: View {
                 if let icon = icons[choice] {
                     let selected = browser == choice
                     Button {
-                        guard browser != choice else { return }
+                        guard migrationStep == .source, !importing, browser != choice else { return }
                         diaExport = nil
                         selectedFolder = nil
                         browser = choice
@@ -486,7 +492,7 @@ struct OnboardingView: View {
     }
 
     private func backFromReview() {
-        guard !importing, migrationStep == .review else { return }
+        guard !importing, migrationStep == .review, importActivity.approval == nil, importReport == nil else { return }
         importActivity.dismiss()
         movingForward = false
         _ = flow.backFromReview()
@@ -494,7 +500,7 @@ struct OnboardingView: View {
     }
 
     private func skipReview() {
-        guard !importing, migrationStep == .review else { return }
+        guard !importing, migrationStep == .review, importActivity.approval == nil, importReport == nil else { return }
         if importOnly { onFinish() } else { beginPreferences() }
     }
 
@@ -570,14 +576,39 @@ struct OnboardingView: View {
             } ?? [])
     }
 
-    private func importLocalData() {
-        guard migrationStep == .review, importPreview != nil, let source = localImport else { return }
-        let categories = ImportActivity.orderedSelection(source.categories, selected: checkedCategories)
+    private var currentSelection: BrowserImportSelection? {
+        guard migrationStep == .review, !importing, importReport == nil, let importPreview, let localImport else {
+            return nil
+        }
+        return localImport.selection(
+            preview: importPreview, categories: checkedCategories, extensions: checkedExtensions,
+            copySettings: extensionSettings, diaPins: diaPins)
+    }
+
+    private func reviewImport() {
+        guard let selection = currentSelection else { return }
+        movingForward = true
+        guard let categories = importActivity.review(selection) else { return }
+        importLocalData(selection, categories: categories)
+    }
+
+    private func resolveApproval(_ approval: ImportActivity.Approval, decision: ImportActivity.Decision) {
+        guard importActivity.approval == approval, let selection = currentSelection else { return }
+        movingForward = decision != .back
+        guard let categories = importActivity.resolve(approval, decision: decision, currentSelection: selection)
+        else { return }
+        if decision == .skip { checkedCategories.subtract(selection.protectedCategories) }
+        guard !categories.isEmpty else { skipReview(); return }
+        importLocalData(selection, categories: categories)
+    }
+
+    private func importLocalData(_ selection: BrowserImportSelection, categories: [BrowserImportCategory]) {
+        guard let source = localImport else { return }
         let target = ImportDestination(space: store.space.id, profile: store.space.profileID)
         guard !categories.isEmpty, target.space != nil,
             let request = importActivity.begin(.applying(target))
         else { return }
-        let ids = checkedExtensions, settings = extensionSettings, pins = diaPins
+        let ids = selection.extensions, settings = selection.copySettings, pins = selection.diaPins
         preferencesOnly = false
         movingForward = true
         importProgress = BrowserImportProgress(source: source, categories: categories, extensions: ids)

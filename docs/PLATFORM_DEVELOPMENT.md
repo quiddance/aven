@@ -39,6 +39,17 @@ For every new macOS feature, the task owner maintains one related Linear issue i
 
 If Linear access or isolated capture is unavailable, record the missing issue, update or screenshot and the blocker in the handoff. Complete the missing work when access returns.
 
+## Sharing Aven work across platforms
+
+Aven client teams may share task-relevant first-party work across macOS, Windows, Linux, mobile and other Aven clients. This includes Quiddance repositories that provide or consume the Aven component under discussion and their corresponding Quiddance Linear projects. The same authorization applies in both directions. A repository's presence in a local workspace alone does not establish that relationship.
+
+- **Implementation and verification.** Share Aven-owned specifications, interface contracts, source changes, synthetic fixtures, test results and reviewed diagnostics with the teams working on that component. Prefer links to the owning revision over duplicating shared logic. Keep attribution, licenses and the original project's restrictions intact.
+- **Screenshots.** Upload Aven captures from isolated builds with disposable, synthetic data to the relevant Linear issue. Reuse the same uploaded images in the related platform issues. Caption each with the source platform, build and state. A Mac capture illustrates the behavior and does not count as Windows or Linux verification. Write the requirements independently of the image.
+- **Audience.** Check who can read the destination, including public repositories, public pull requests and guest-visible issues. Keep private material within its authorized audience. When a public repository needs to describe a private dependency, use a public-safe interface description or synthetic example. Never paste private attachments or signed download links into a public document.
+- **Exclusions.** Keep real profiles, browsing history, account details, credentials, session data, private messages, signing material and restricted third-party content out of shared evidence. Inspect screenshots and logs before uploading. If a capture contains private data, reproduce it with synthetic inputs. A third-party reference image is outside this permission.
+
+Routine sharing within these boundaries needs no additional per-platform approval. Existing feature confirmation, repository access controls, review, merge and release requirements still apply.
+
 ## Link the pull request
 
 Title the PR `<type>(<platform>): <TICKET> <description>`. Match the branch’s platform and issue ID. Use `fix` for a bug fix, `feat` for new behavior or `chore` for maintenance, tooling and documentation. Describe the outcome in a short sentence starting with a verb. For example, the branch above uses `feat(macos): QUI-180 Show camera and microphone sessions in the sidebar`. If Linear is inaccessible and no ID is known, omit the ID here too.
@@ -106,6 +117,8 @@ If cleanup cannot be completed safely, record the exact path or unavailable gues
 Include one line per volume in the task notes or PR, for example `Ubuntu / · 21 GiB free before → 24 GiB after · removed disposable test runtime · preview and recovery verified · no pending cleanup`. If a VM was offline, report that explicitly and record the pending check instead of estimating.
 
 ## Provenance
+
+On 26 December 2026 the maintainer authorized Aven screenshot uploads to Linear and cross-platform sharing between Aven and its companion repositories.
 
 On 24 December 2026 the maintainer required a separate Linear issue in every other client project for each new macOS feature, kept current through review with design screenshots, final decisions and detailed implementation and behavior specifications.
 

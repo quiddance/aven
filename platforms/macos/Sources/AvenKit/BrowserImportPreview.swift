@@ -49,6 +49,10 @@ public struct BrowserImportPreview: Sendable {
         public let icon: Data?
     }
 
+    package var eligibleExtensionIDs: Set<String> {
+        Set(extensions.lazy.filter { $0.unavailableReason == nil }.map(\.id))
+    }
+
     public let source: String
     public let createsProfiles: Bool
     public let spaces: [Space]
@@ -62,6 +66,16 @@ public struct BrowserImportPreview: Sendable {
 }
 
 extension LocalBrowserImport {
+    package func selection(
+        preview: BrowserImportPreview, categories: Set<Category>, extensions: Set<String>, copySettings: Bool,
+        diaPins: Set<UUID>
+    ) -> BrowserImportSelection {
+        BrowserImportSelection(
+            source: name, service: credentialKeychainService, available: self.categories, selected: categories,
+            eligibleExtensions: preview.eligibleExtensionIDs, checkedExtensions: extensions,
+            copySettings: copySettings, diaPins: diaPins)
+    }
+
     public func preview() -> BrowserImportPreview {
         let chromium = arc ?? chrome
         let organization = chromium?.layout ?? zen?.organization

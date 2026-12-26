@@ -1,3 +1,4 @@
+import AvenCore
 import AvenKit
 import SwiftUI
 
@@ -19,12 +20,16 @@ struct BrowserImportReview: View {
     @State private var categoryWidth: CGFloat = OnboardingView.windowSize.width - 56
     @AccessibilityFocusState private var headingFocused: Bool
 
-    var canImport: Bool {
-        guard preview != nil, !applying else { return false }
-        if importer.categories.contains(where: { $0 != .extensions && checkedCategories.contains($0) }) { return true }
-        return checkedCategories.contains(.extensions)
-            && preview?.extensions.contains { $0.unavailableReason == nil && checkedExtensions.contains($0.id) } == true
+    private var selection: BrowserImportSelection? {
+        guard let preview else { return nil }
+        return importer.selection(
+            preview: preview, categories: checkedCategories, extensions: checkedExtensions,
+            copySettings: extensionSettings, diaPins: diaPins)
     }
+
+    var canImport: Bool { !applying && selection?.categories.isEmpty == false }
+
+    var needsApproval: Bool { selection?.protectedCategories.isEmpty == false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,19 +50,12 @@ struct BrowserImportReview: View {
             if let preview {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if (checkedCategories.contains(.passwords) || checkedCategories.contains(.cookies)),
-                            let service = importer.credentialKeychainService
-                        {
-                            DisclosureGroup {
-                                Text(
-                                    "macOS may ask for your Mac login or Keychain password to unlock “\(service)”. Enter it only in the macOS dialog. Denying access skips sign-ins; other data can still import."
-                                )
-                                .font(.system(size: 12)).foregroundStyle(OnboardingStyle.secondary)
-                                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-                            } label: {
-                                Label("Sign-ins may need your Mac password", avenSymbol: "lock")
-                                    .font(.system(size: 12, weight: .medium))
-                            }
+                        if needsApproval {
+                            Label(
+                                "You’ll review encrypted data before Aven asks for Keychain access.", avenSymbol: "lock"
+                            )
+                            .font(.system(size: 13, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         let categories = importer.categories.filter { $0 != .extensions }
                         if !categories.isEmpty {
@@ -120,7 +118,7 @@ struct BrowserImportReview: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Importing browser data")
                 }
                 Button(cancelTitle, action: onCancel)
-                Button("Import Data", action: onImport)
+                Button(needsApproval ? "Continue" : "Import Data", action: onImport)
                     .onboardingPrimary()
                     .keyboardShortcut(.defaultAction).disabled(!canImport)
             }
@@ -162,7 +160,7 @@ struct BrowserImportReview: View {
     }
 
     var eligibleExtensionIDs: Set<String> {
-        Set(preview?.extensions.filter { $0.unavailableReason == nil }.map(\.id) ?? [])
+        preview?.eligibleExtensionIDs ?? []
     }
 
     var allExtensionsChecked: Bool {
