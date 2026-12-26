@@ -76,14 +76,20 @@ package struct PlaybackSuggestions {
 
 extension Workspace {
     package func allowsStreaming(tab id: UUID, profile: UUID, url: URL, isPrivate: Bool, direct: Bool) -> Bool {
-        guard !isPrivate, direct, let position = tabLocation(id),
+        direct && streamingHost(tab: id, profile: profile, url: url, isPrivate: isPrivate) != nil
+    }
+
+    /// Identifies the site for a playback disclosure. This does not authorize a network route or engine change.
+    package func streamingHost(tab id: UUID, profile: UUID, url: URL, isPrivate: Bool) -> String? {
+        guard !isPrivate, let position = tabLocation(id),
             profiles.contains(where: { $0.id == profile }), protectedSpace(forProfile: profile) == nil,
-            self.profile(forTab: id) == profile, StreamingRules.host(url) != nil,
+            self.profile(forTab: id) == profile, let host = StreamingRules.host(url),
             redirectProfile(for: url, originatingProfile: profile, isPrivate: false) == nil
-        else { return false }
+        else { return nil }
         let space = spaces[position.space]
         let tab = space.tabs[position.tab]
-        return space.protection == nil && tab.folioID == nil && tab.liveItem == nil
-            && tab.keepsSourceProfile != true
+        guard space.protection == nil, tab.folioID == nil, tab.liveItem == nil, tab.keepsSourceProfile != true
+        else { return nil }
+        return host
     }
 }
