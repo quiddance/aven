@@ -42,7 +42,7 @@ Implementation basis for [QUI-154](https://linear.app/quiddance/issue/QUI-154),
 [update path](../updater/install.go), and Microsoft's
 [new-object DACL rules](https://learn.microsoft.com/en-us/windows/win32/secauthz/dacl-for-a-new-object).
 The [Windows adapter](../updater/access_windows.go) uses `golang.org/x/sys`
-v0.29.0. Cache the pinned module with `go -C updater mod download` before an
+v0.51.0. Cache the pinned module with `go -C updater mod download` before an
 offline Windows build. `configure` stages `AvenUpdaterNotices.txt` from the
 matching [license and patent texts](../network/vpn/licenses), and `pack`
 checks that file. Run `go -C updater test -race ./...` on the host. Cross-build
@@ -67,7 +67,9 @@ Implementation references include [installer transport](../updater/installer.go)
 
 Use a self-contained, user-writable installation directory. Keep profiles, Keychain-backed data, and workspace state in their usual application-data locations outside the installation. For package-manager or administrator-managed installs, updates should go through that distribution channel. The helper runs with the user’s existing permissions.
 
-Generate a signing key once, on the release signing machine, using Go 1.24 or newer. Store the private seed outside the checkout in release-signing storage. The command prints the public key to bundle with every release.
+Use Go 1.27.5 or newer for the updater. The packaging script uses `GOTOOLCHAIN=local`, so ensure the required compiler is on `PATH` before configuring an installation. See the [shared Go dependency inventory](../network/vpn/THIRD_PARTY.md).
+
+Generate a signing key once, on the release signing machine. Store the private seed outside the checkout in release-signing storage. The command prints the public key to bundle with every release.
 
 ```sh
 go -C updater run . keygen /secure/release/aven-update.key

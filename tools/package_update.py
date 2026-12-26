@@ -207,7 +207,7 @@ def windows_updater_source(directory, arch):
 def windows_updater_notices():
     licenses = ROOT / "network/vpn/licenses"
     return (
-        "Aven Windows updater\n\nGo runtime and standard library, golang.org/x/sys v0.29.0\n\n"
+        "Aven Windows updater\n\nGo runtime and standard library, golang.org/x/sys v0.51.0\n\n"
         + (licenses / "x-sys-LICENSE").read_text(encoding="utf-8")
         + "\n"
         + (licenses / "x-sys-PATENTS").read_text(encoding="utf-8")

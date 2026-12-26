@@ -38,7 +38,19 @@ def build():
     receipt = SLOT / "helper.json"
     current = sources()
     go = shutil.which("go") or "/opt/homebrew/bin/go"
-    toolchain = {"go": run(go, "version").strip(), "header": digest(Path("/opt/homebrew/include/openconnect.h"))}
+    env = dict(
+        os.environ,
+        GOMODCACHE=str(ROOT / ".local/go-mod"),
+        GOCACHE=str(ROOT / ".local/go-build"),
+        GOMAXPROCS="4",
+        CGO_CPPFLAGS="-I/opt/homebrew/include",
+        CGO_LDFLAGS="-L/opt/homebrew/lib",
+    )
+    # The module can select a newer toolchain than the repository root.
+    toolchain = {
+        "go": run(go, "version", cwd=MODULE, env=env).strip(),
+        "header": digest(Path("/opt/homebrew/include/openconnect.h")),
+    }
     if receipt.is_file() and binary.is_file():
         previous = json.loads(receipt.read_text())
         sdk = {str(path): digest(path) for path in dependencies(binary).values()}
@@ -54,14 +66,6 @@ def build():
     candidate = SLOT / "aven-vpn.next"
     if candidate.exists():
         raise ValueError("A VPN helper candidate already exists; inspect its prior build before replacing it")
-    env = dict(
-        os.environ,
-        GOMODCACHE=str(ROOT / ".local/go-mod"),
-        GOCACHE=str(ROOT / ".local/go-build"),
-        GOMAXPROCS="4",
-        CGO_CPPFLAGS="-I/opt/homebrew/include",
-        CGO_LDFLAGS="-L/opt/homebrew/lib",
-    )
     run(go, "build", "-trimpath", "-o", candidate, "./cmd/aven-vpn", cwd=MODULE, env=env)
     result = subprocess.run([str(candidate)], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
     if result.returncode != 1 or result.stdout or result.stderr or sources() != current:
