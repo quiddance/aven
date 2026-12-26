@@ -33,7 +33,7 @@ class DownloadHoverOpenTests(unittest.TestCase):
 #include <string>
 #include <vector>
 struct Profile {};
-enum class DownloadAction { kPause, kResume, kCancel, kOpen, kInspect, kVerify };
+enum class DownloadAction { kPause, kResume, kCancel, kOpen, kInspect, kVerify, kDrag };
 struct Item {
   enum State { IN_PROGRESS, COMPLETE, CANCELLED, INTERRUPTED, MAX_DOWNLOAD_STATE };
   State state = COMPLETE;

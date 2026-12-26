@@ -33,6 +33,7 @@
 
 #include "../chromium/pinned_library_bridge.h"
 #include "../chromium/ui_bridge.h"
+#include "DownloadDrag.h"
 #include "MediaPanel.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
@@ -1245,22 +1246,42 @@ class LibraryView {
         }
       }
       button.Content(content);
-      button.Click([this, generation = content_generation_, row_revision,
+      std::shared_ptr<DownloadDrag> drag;
+      if (!media && (row.actions & 1)) {
+        const auto life = std::weak_ptr<int>(lifetime_);
+        drag = DownloadDrag::Attach(
+            button, media_owner_, row.token,
+            [this, generation = content_generation_, row_revision, life,
+             token = row.token]() -> uint64_t {
+              return !life.expired() && generation == content_generation_ &&
+                             row_revision == media_revision_ &&
+                             section_ == LibrarySection::kDownloads &&
+                             CurrentMediaToken(token)
+                         ? token
+                         : 0;
+            },
+            [this, life, token = row.token] {
+              if (!life.expired())
+                SendMedia(MediaLibraryAction::kDrag, token);
+            });
+      }
+      button.Click([this, generation = content_generation_, row_revision, drag,
                     life = std::weak_ptr<int>(lifetime_),
                     token = row.token](auto&&, auto&&) {
         if (life.expired() || generation != content_generation_ ||
             row_revision != media_revision_)
           return;
-        if (CurrentMediaToken(token))
+        if ((!drag || !drag->consumed()) && CurrentMediaToken(token))
           SendMedia(MediaLibraryAction::kSelect, token);
       });
       media_row_buttons_.push_back(button);
       if (!media && (row.actions & 1)) {
         button.DoubleTapped(
-            [this, generation = content_generation_, row_revision,
+            [this, generation = content_generation_, row_revision, drag,
              life = std::weak_ptr<int>(lifetime_), token = row.token](
                 auto&&, const Input::DoubleTappedRoutedEventArgs& args) {
-              if (life.expired() || generation != content_generation_ ||
+              if (drag->consumed() || life.expired() ||
+                  generation != content_generation_ ||
                   row_revision != media_revision_ || !CurrentMediaToken(token))
                 return;
               args.Handled(true);

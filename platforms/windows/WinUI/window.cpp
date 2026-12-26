@@ -9800,6 +9800,11 @@ AvenUpdateRecentDownloads1(HWND owner,
       GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
     return 0;
   try {
+    using Event = aven::RecentDownloads::Event;
+    if (update->event == Event::kDragTicket ||
+        update->event == Event::kStartDrag ||
+        update->event == Event::kDragging || update->event == Event::kEndDrag)
+      return aven::winui::DownloadDrag::Check(owner, *update);
     if (private_generation) {
       if (const auto target =
               aven::FindPrivateWindow({owner, private_generation}))
