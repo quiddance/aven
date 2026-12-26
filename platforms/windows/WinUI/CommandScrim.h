@@ -71,8 +71,21 @@ class CommandScrim {
   }
 
   void SetOpacity(double opacity) const {
-    if (window_)
+    if (visible())
       SetLayeredWindowAttributes(window_, 0, DimAlpha(opacity), LWA_ALPHA);
+  }
+
+  // A fading layered dimmer may stay painted after its popup has gone.
+  // Never turn a captured outside press into a click on the page.
+  bool SetPassive(bool passive) {
+    if (!visible() || input_pending())
+      return false;
+    const auto style = GetWindowLongPtrW(window_, GWL_EXSTYLE);
+    if (!(style & WS_EX_LAYERED))
+      return false;
+    const auto next =
+        passive ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT;
+    return style == next || SetWindowLongPtrW(window_, GWL_EXSTYLE, next) != 0;
   }
 
   void Close() { Destroy(); }
@@ -81,6 +94,9 @@ class CommandScrim {
     RetireLostMousePress();
     // Keep the target alive until the release from its press is consumed.
     if (input_pending()) {
+      // Keep only the minimum hit-testable alpha. A reopened popup paints
+      // its own dimmer while this window waits for the matching release.
+      SetOpacity(0);
       close_pending_ = true;
       WatchLostCapture();
       return;
