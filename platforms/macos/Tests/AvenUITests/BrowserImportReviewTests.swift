@@ -1,4 +1,5 @@
 import AppKit
+import AvenCore
 import SwiftUI
 import XCTest
 
@@ -65,6 +66,85 @@ final class BrowserImportReviewTests: XCTestCase {
             }
         }
         return LocalBrowserImport(source: source, library: library, includeProfileData: true)
+    }
+
+    @MainActor
+    func testConfirmationRejectsHeldReturnAndDoubleClicks() throws {
+        for repeated in [false, true] {
+            let key = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                    isARepeat: repeated, keyCode: 36))
+            let click = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                    context: nil, eventNumber: 1, clickCount: repeated ? 2 : 1, pressure: 1))
+            XCTAssertEqual(BrowserImportApproval.acceptsConfirmation(key), !repeated)
+            XCTAssertEqual(BrowserImportApproval.acceptsConfirmation(click), !repeated)
+        }
+        XCTAssertTrue(
+            BrowserImportApproval.acceptsConfirmation(nil), "Allow assistive activation without a mouse event")
+    }
+
+    @MainActor
+    func testEncryptedDataReviewWithoutAWindow() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try chromium(root, source: .arc, count: 1)
+        let preview = source.preview()
+        XCTAssertFalse(review(source, selected: Set(source.defaultCategories)).needsApproval)
+        for selected: Set<BrowserImportCategory> in [[.passwords], [.cookies], [.bookmarks, .passwords, .cookies]] {
+            XCTAssertTrue(review(source, selected: selected).needsApproval)
+            let plan = source.selection(
+                preview: preview, categories: selected, extensions: [], copySettings: false, diaPins: [])
+            var activity = ImportActivity()
+            XCTAssertNil(activity.review(plan))
+            let approval = try XCTUnwrap(activity.approval)
+            XCTAssertEqual(approval.service, "Arc Safe Storage")
+            for standalone in [true, false] {
+                let view = BrowserImportApproval(approval: approval, importOnly: standalone) { _ in
+                    XCTFail("Rendering must never confirm an import")
+                }
+                let skipTitle = standalone ? "Cancel Import" : "Skip Import"
+                XCTAssertEqual(view.skipTitle, selected.contains(.bookmarks) ? "Import Other Data Only" : skipTitle)
+                let width: CGFloat = standalone ? 840 : 640
+                let host = NSHostingView(rootView: view.frame(width: width, height: 540))
+                XCTAssertNil(host.window)
+                host.setFrameSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
+                XCTAssertEqual(host.bounds.height, 540, accuracy: 0.5)
+                if let path = ProcessInfo.processInfo.environment["AVEN_IMPORT_REVIEW_RENDERS"] {
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    let name = selected.count > 1 ? "both" : selected.contains(.cookies) ? "cookies" : "passwords"
+                    let url = URL(fileURLWithPath: path).appendingPathComponent("approval-\(name)-\(Int(width)).png")
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSkippingProtectedDataAppliesOnlyReviewedBookmarks() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try chromium(root, source: .arc, count: 1)
+        let selection = source.selection(
+            preview: source.preview(), categories: [.bookmarks, .cookies, .passwords, .extensions],
+            extensions: [], copySettings: true, diaPins: [])
+        var activity = ImportActivity()
+        XCTAssertNil(activity.review(selection))
+        let approval = try XCTUnwrap(activity.approval)
+        let categories = try XCTUnwrap(activity.resolve(approval, decision: .skip, currentSelection: selection))
+        guard categories == [.bookmarks] else { return XCTFail("Only bookmarks should remain") }
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let report = await store.importArc(try XCTUnwrap(source.arc), categories: categories)
+        XCTAssertFalse(report.hasFailures)
+        XCTAssertEqual(report.profiles.flatMap(\.rows).map(\.category), [.bookmarks])
+        XCTAssertEqual(store.workspace.spaces.last?.tabs.map(\.title), ["Saved link"])
     }
 
     @MainActor
