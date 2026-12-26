@@ -8,6 +8,7 @@
 #include "aven_embedder/page_screenshot.h"
 #include "aven_embedder/full_page_capture.inc"
 #include "aven_embedder/sidebar_playback.h"
+#include "aven_embedder/site_script.h"
 #include "aven_embedder/web_file_input.h"
 #include "aven_embedder/web_prompt_text.h"
 #include "aven_embedder/aven_network_browser.h"
@@ -1051,6 +1052,28 @@ class PageDelegate : public content::WebContentsObserver,
       }
     });
   }
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override {
+    AVPageImpl* page = page_;
+    if (!page)
+      return;
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (![sink
+            respondsToSelector:@selector(approvedSiteScript:origin:profile:)])
+      return;
+    NSString* origin = page.siteScriptOrigin;
+    if (!origin)
+      return;
+    auto document = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    NSString* code = [sink approvedSiteScript:page
+                                       origin:origin
+                                      profile:page->_profileID];
+    if (code.length && [page.siteScriptOrigin isEqual:origin]) {
+      aven::site_script::Run(*web_contents(), document,
+                             base::SysNSStringToUTF8(origin),
+                             base::SysNSStringToUTF16(code));
+    }
+  }
+
   void DidStopLoading() override {
     TitleWasSet(web_contents()->GetController().GetLastCommittedEntry());
   }
@@ -2336,6 +2359,13 @@ class PageDelegate : public content::WebContentsObserver,
                    result.GetBool());
       }),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+- (NSString*)siteScriptOrigin {
+  if (!_engine || !_contents || _closing || !_visible || _accessLocked ||
+      _linkPreview || _ignoresSiteStyles || _failure || !_profileDocument)
+    return nil;
+  const auto origin = aven::site_script::Origin(*_contents);
+  return origin.empty() ? nil : base::SysUTF8ToNSString(origin);
 }
 - (NSString*)profileDocument {
   return _profileDocument ?: @"";

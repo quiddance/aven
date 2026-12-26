@@ -187,7 +187,7 @@ private struct AvenSettings: View {
                     switch navigation.section {
                     case .general:
                         if navigation.showsSiteTransparency {
-                            SiteTransparencySettings(store: store)
+                            SiteTransparencySettings(store: store, browserID: navigation.browserID)
                         } else {
                             general
                         }
@@ -205,7 +205,7 @@ private struct AvenSettings: View {
                     case .links: links
                     case .liveFolders: LiveFolderSettings(store: store)
                     case .essentials:
-                        if let source = store.essentialSettingsSource(navigation.browserID) {
+                        if let source = store.browserSettingsSource(navigation.browserID) {
                             DynamicEssentialSettings(store: source).id(source.settingsWindowID)
                         } else {
                             Text("Open Settings from a regular browser window to manage Essentials.")

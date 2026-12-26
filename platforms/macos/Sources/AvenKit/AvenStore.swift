@@ -191,6 +191,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         get { librarySection == .spaces }
         set { librarySection = newValue ? .spaces : nil }
     }
+    package let siteScripts: SiteScripts
     public let styleUpdates: SiteStyleUpdates
     public let downloads: DownloadStore
     // An outgoing Quick View can outlive dismissal, even when reopening the same file.
@@ -302,6 +303,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Aven/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
+        siteScripts =
+            privateProfile == nil
+            ? (shared?.siteScripts ?? SiteScripts(workspace: self.stateURL)) : SiteScripts(workspace: nil)
         folios = privateProfile == nil ? (shared?.folios ?? FolioLibrary(workspace: self.stateURL)) : nil
         styleUpdates = shared?.styleUpdates ?? SiteStyleUpdates(cacheURL: privateProfile == nil ? directory.appendingPathComponent("site-styles-cache.json") : nil)
         downloads =
