@@ -13,7 +13,7 @@ final class SiteScriptTests: XCTestCase {
         return root.appendingPathComponent("workspace.json")
     }
 
-    func testOnlyCanonicalHTTPSOriginsCanBeKeys() throws {
+    func testOnlyCanonicalHTTPSOriginsCanBeKeys() async throws {
         for origin in [
             "http://example.test", "file:///a", "chrome://settings", "data:text/plain,hello", "https://",
             "https://example.test/a", "https://example.test/", "https://*.example.test", "https://EXAMPLE.test",
@@ -28,7 +28,7 @@ final class SiteScriptTests: XCTestCase {
         }
     }
 
-    func testApprovalIsSessionLocalAndExactAndEditsRevokeIt() throws {
+    func testApprovalIsSessionLocalAndExactAndEditsRevokeIt() async throws {
         let url = workspace()
         let scripts = SiteScripts(workspace: url)
         let key = try XCTUnwrap(SiteScriptKey(profile: profile, origin: "https://example.test"))
@@ -56,7 +56,7 @@ final class SiteScriptTests: XCTestCase {
         XCTAssertTrue(SiteScripts(workspace: url).list(profile: profile).isEmpty)
     }
 
-    func testInvalidInputAndUnavailableStorageNeverGrantPermission() throws {
+    func testInvalidInputAndUnavailableStorageNeverGrantPermission() async throws {
         let key = try XCTUnwrap(SiteScriptKey(profile: profile, origin: "https://example.test"))
         let location = workspace()
         let scripts = SiteScripts(workspace: location)
@@ -73,7 +73,7 @@ final class SiteScriptTests: XCTestCase {
         XCTAssertNil(scripts.approvedCode(for: key))
     }
 
-    func testDamagedStorageDoesNotReportAProfileCleanupAsSuccessful() throws {
+    func testDamagedStorageDoesNotReportAProfileCleanupAsSuccessful() async throws {
         let location = workspace()
         let directory = location.appendingPathExtension("site-scripts")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -86,7 +86,7 @@ final class SiteScriptTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), invalid)
     }
 
-    func testDisableAndRemoveProfileLeaveOtherEntriesUntouched() throws {
+    func testDisableAndRemoveProfileLeaveOtherEntriesUntouched() async throws {
         let url = workspace()
         let scripts = SiteScripts(workspace: url)
         let first = try XCTUnwrap(SiteScriptKey(profile: profile, origin: "https://example.test"))
