@@ -16,6 +16,11 @@ enum PageLink {
         "auth", "authorization", "signed", "lsig", "hdnts", "hdnea",
     ]
 
+    static func isProtectedParameter(_ name: String) -> Bool {
+        protectedNames.contains(name) || name.hasPrefix("x-amz-") || name.hasPrefix("x-goog-")
+            || name.hasSuffix("_signature") || name.hasSuffix("-signature") || name.hasSuffix("_sig")
+    }
+
     static func clean(_ address: URL) -> String {
         let original = address.absoluteString
         guard let scheme = address.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -33,9 +38,7 @@ enum PageLink {
             let key = field.prefix { $0 != "=" }
             guard !key.isEmpty, !key.contains("%") else { return original }
             let name = key.lowercased()
-            guard !protectedNames.contains(name), !name.hasPrefix("x-amz-"), !name.hasPrefix("x-goog-"),
-                !name.hasSuffix("_signature"), !name.hasSuffix("-signature"), !name.hasSuffix("_sig")
-            else { return original }
+            guard !isProtectedParameter(name) else { return original }
             if isTrackingParameter(name) {
                 removed = true
             } else {

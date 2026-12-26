@@ -1,3 +1,4 @@
+import AppKit
 import AvenCore
 import XCTest
 
@@ -37,5 +38,57 @@ final class SpaceSharingTests: XCTestCase {
         defer { privateStore.shutdown() }
         privateStore.navigate("https://example.test/private")
         XCTAssertNil(privateStore.spaceSharingText(privateStore.space.id))
+    }
+}
+
+extension SpaceSharingTests {
+    @MainActor
+    func testCollectionInvalidationAndIsolatedClipboard() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let store = AvenStore(
+            engine: nil, stateURL: directory.appendingPathComponent("workspace.json"), pasteboard: board)
+        defer {
+            store.shutdown()
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        store.navigate("https://example.test/guide")
+        let original = store.workspace
+        let review = try XCTUnwrap(store.linkCollection(in: store.space.id, scope: .space))
+        XCTAssertTrue(store.canPublish(review))
+        XCTAssertNil(board.string(forType: .string))
+        store.copySpaceLinks(store.space.id)
+        XCTAssertEqual(board.string(forType: .string), store.spaceSharingText(store.space.id))
+        let secondary = store.makeRegularWindowStore()
+        defer { secondary.shutdown() }
+        XCTAssertTrue(secondary.pasteboard === board)
+        XCTAssertTrue(secondary.canPublish(review))
+        XCTAssertEqual(store.workspace, original)
+        store.workspace.spaces[0].tabs[0].url = try XCTUnwrap(URL(string: "https://changed.test/"))
+        XCTAssertFalse(store.canPublish(review))
+        store.workspace = original
+        store.workspace.spaces[0].protection = SpaceProtectionSettings(method: .password)
+        XCTAssertFalse(store.canPublish(review))
+        XCTAssertFalse(store.importCollection(review.document, into: store.space.id))
+    }
+
+    @MainActor
+    func testCollectionRequiresDurableStorage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("workspace.json")
+        let store = AvenStore(engine: nil, stateURL: url, monitorDownloadFiles: false)
+        defer {
+            store.shutdown()
+            try? FileManager.default.removeItem(at: root)
+        }
+        store.navigate("https://example.test/guide")
+        let original = store.workspace
+        let doc = try XCTUnwrap(store.linkCollection(in: store.space.id, scope: .space)).document
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try Data().write(to: url.appendingPathComponent("keep"))
+        XCTAssertFalse(store.importCollection(doc, into: store.space.id))
+        XCTAssertEqual(store.workspace, original)
     }
 }
