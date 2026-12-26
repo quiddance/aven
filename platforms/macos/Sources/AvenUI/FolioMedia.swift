@@ -59,91 +59,47 @@
             )
         }
 
-        static func link(_ input: String) -> FolioMedia? {
-            let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard value.utf8.count <= 4096, let parts = URLComponents(string: value),
-                parts.scheme?.lowercased() == "https", let host = parts.host?.lowercased(),
-                parts.port == nil, parts.user == nil, parts.password == nil
-            else { return nil }
-            let path = parts.path.split(separator: "/").map(String.init)
-            func query(_ name: String) -> String? { parts.queryItems?.first { $0.name == name }?.value }
-            func token(_ s: String) -> Bool {
-                !s.isEmpty && s.utf8.count <= 128
-                    && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-            }
-            switch host {
-            case "youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com":
-                let kind: Kind = host == "music.youtube.com" ? .music : .youtube
-                let id: String?
-                if host == "youtu.be" {
-                    id = path.first
-                } else if path == ["watch"] {
-                    id = query("v")
-                } else if path.count == 2 && ["embed", "shorts", "live"].contains(path[0]) {
-                    id = path[1]
-                } else {
-                    id = nil
+        struct Provider: Decodable {
+            let kind: Kind
+            let source: String
+            let url: URL
+            let name: String
+            let label: String
+            let width: Int
+            let height: Int
+            let bar: Int
+
+            var title: String { String(label.capitalized.prefix(120)) }
+
+            static func resolve(_ source: String, matching kind: Kind? = nil) -> Self? {
+                guard !source.isEmpty, source.utf8.count <= 4096 else { return nil }
+                let expected = Array((kind?.rawValue ?? "").utf8)
+                var data = Data(count: 16 * 1024)
+                let count = data.withUnsafeMutableBytes { output in
+                    Data(source.utf8).withUnsafeBytes { input in
+                        expected.withUnsafeBufferPointer { token in
+                            aven_folio_provider(
+                                input.bindMemory(to: UInt8.self).baseAddress, input.count,
+                                token.baseAddress, token.count, output.bindMemory(to: UInt8.self).baseAddress,
+                                output.count)
+                        }
+                    }
                 }
-                let base = kind == .music ? "https://music.youtube.com" : "https://www.youtube.com"
-                if let id, token(id), id.count == 11 {
-                    return Self(
-                        kind: kind, source: base + "/watch?v=" + id, name: kind == .music ? "Track" : "Video",
-                        width: 432, height: 275)
-                }
-                if path == ["playlist"], let list = query("list"), token(list) {
-                    return Self(
-                        kind: kind, source: base + "/playlist?list=" + list, name: "Playlist",
-                        width: 432, height: 275)
-                }
-                return nil
-            case "open.spotify.com":
-                let pair = Array(path.suffix(2))
-                guard pair.count == 2, ["track", "album", "playlist", "episode", "show", "artist"].contains(pair[0]),
-                    token(pair[1]), pair[1].count == 22
-                else { return nil }
-                return Self(
-                    kind: .spotify, source: "https://open.spotify.com/" + pair.joined(separator: "/"),
-                    name: pair[0].capitalized, width: 380,
-                    height: ["track", "episode", "show"].contains(pair[0]) ? 184 : 384)
-            case "music.apple.com":
-                guard path.count >= 3, path[0].count == 2, token(path[0]),
-                    ["song", "album", "playlist", "music-video"].contains(path[1]),
-                    let id = path.last, id.utf8.count < 150,
-                    id.allSatisfy({ $0.isASCII && ($0.isNumber || $0.isLetter || ".-_".contains($0)) })
-                else { return nil }
-                var url = URLComponents()
-                url.scheme = "https"
-                url.host = host
-                url.path = "/" + path.joined(separator: "/")
-                if let song = query("i"), token(song), song.allSatisfy(\.isNumber) {
-                    url.queryItems = [URLQueryItem(name: "i", value: song)]
-                }
-                guard let source = url.string else { return nil }
-                let name =
-                    path.count > 3 ? path[2].replacingOccurrences(of: "-", with: " ").capitalized : path[1].capitalized
-                let single = path[1] == "song" || url.queryItems != nil
-                return Self(
-                    kind: .apple, source: source, name: String(name.prefix(120)), width: 400, height: single ? 223 : 498
-                )
-            default: return nil
+                guard count > 0 else { return nil }
+                return try? JSONDecoder().decode(Self.self, from: data.prefix(count))
             }
         }
 
-        var playerURL: URL? {
-            guard !kind.local, let canonical = Self.link(source), canonical.kind == kind, canonical.source == source,
-                var parts = URLComponents(string: source)
+        static func link(_ input: String) -> FolioMedia? {
+            guard let provider = Provider.resolve(input.trimmingCharacters(in: .whitespacesAndNewlines))
             else { return nil }
-            switch kind {
-            case .youtube, .music:
-                guard let item = parts.queryItems?.first, let id = item.value else { return nil }
-                let tail = item.name == "v" ? id : "videoseries?list=" + id
-                return URL(string: "https://www.youtube.com/embed/" + tail)
-            case .spotify: parts.path = "/embed" + parts.path
-            case .apple: parts.host = "embed.music.apple.com"
-            default: return nil
-            }
-            return parts.url
+            return Self(
+                kind: provider.kind, source: provider.source, name: provider.title, width: provider.width,
+                height: provider.height)
         }
+
+        var provider: Provider? { kind.local ? nil : Provider.resolve(source, matching: kind) }
+        var playerURL: URL? { provider?.url }
 
         func file(in directory: URL?) -> URL? {
             guard let directory, kind.local, let dot = source.firstIndex(of: "."),
