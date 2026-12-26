@@ -1,0 +1,103 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; script-src 'unsafe-inline'">
+<title>Player checking</title>
+<h1>Aven player fixture</h1>
+<p role="status" id="result">Checking startup, navigation and seek</p>
+<button hidden>Play</button>
+<video muted playsinline controls aria-label="Local silent audio"></video>
+<script>
+  // Only the script under test sees the synthetic location. Never navigate or send a request there.
+  const originLabel = new URL("https://www.youtube.com/");
+  const enabled = new URL(location.href).searchParams.get("filter") === "1";
+  if (enabled) {
+    ((location) => {
+      /* AVEN_PLAYER_SCRIPT */
+    })(originLabel);
+  }
+  const media = document.querySelector("video");
+  const play = document.querySelector("button");
+  const report = text => document.getElementById("result").textContent = document.title = text;
+  const check = (value, stage) => { if (!value) throw new Error(stage); };
+  const once = event => new Promise(resolve => media.addEventListener(event, resolve, { once: true }));
+
+  // Six seconds of silent PCM. A blob keeps playback and seeking independent of the network.
+  const wav = new ArrayBuffer(44 + 6 * 8000 * 2);
+  const bytes = new DataView(wav);
+  const write = (offset, text) => [...text].forEach((c, i) => bytes.setUint8(offset + i, c.charCodeAt(0)));
+  write(0, "RIFF"); bytes.setUint32(4, wav.byteLength - 8, true); write(8, "WAVEfmt ");
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+  bytes.setUint32(24, 8000, true); bytes.setUint32(28, 16000, true);
+  bytes.setUint16(32, 2, true); bytes.setUint16(34, 16, true);
+  write(36, "data"); bytes.setUint32(40, wav.byteLength - 44, true);
+  const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+  const record = () => ({
+    streamingData: { formats: [{ url }] }, videoDetails: { title: "Aven" },
+    adPlacements: [1], adSlots: [2], playerAds: [3]
+  });
+  // Use native body readers on synthetic responses. These labels never become requests.
+  function response(path, body) {
+    const result = new Response(body);
+    return Object.defineProperty(result, "url", { value: new URL(path, originLabel).href });
+  }
+  function mode(data) {
+    check(data.streamingData.formats[0].url === url && data.videoDetails.title === "Aven", "playback data");
+    const keys = ["adPlacements", "adSlots", "playerAds"];
+    if (keys.every(key => !Object.hasOwn(data, key))) return "filtered";
+    check(keys.every((key, i) => data[key]?.[0] === i + 1), "partial edit");
+    return "intact";
+  }
+  async function run() {
+    window.ytInitialPlayerResponse = record();
+    const initial = mode(window.ytInitialPlayerResponse);
+    check(initial === (enabled ? "filtered" : "intact"), "startup");
+    media.src = window.ytInitialPlayerResponse.streamingData.formats[0].url;
+    try {
+      await media.play();
+    } catch (error) {
+      if (error.name !== "NotAllowedError") throw error;
+      report("Player awaiting Play");
+      play.hidden = false;
+      await new Promise((resolve, reject) => {
+        play.onclick = () => media.play().then(resolve, reject);
+      });
+      play.hidden = true;
+    }
+    while (media.currentTime <= 0) await once("timeupdate");
+    history.pushState(null, "", "#next");
+    const next = [{ playerResponse: record(), navigation: { adSlots: [4], next: "second" } }];
+    const navigation = await response("/youtubei/v1/next", JSON.stringify(next)).json();
+    const { playerResponse, navigation: info } = navigation[0];
+    check(mode(playerResponse) === initial && info.next === "second" && info.adSlots[0] === 4, "navigation");
+    const text = await response("/youtubei/v1/player", JSON.stringify(record())).text();
+    check(mode(JSON.parse(text)) === initial, "text");
+    const malformed = '{"adSlots":';
+    check(await response("/youtubei/v1/player", malformed).text() === malformed, "malformed");
+    const other = await response("/youtubei/v1/search", JSON.stringify(record())).json();
+    check(mode(other) === "intact", "unsupported endpoint");
+    const seeked = once("seeked");
+    media.currentTime = 3;
+    await seeked;
+    while (media.currentTime <= 3) await once("timeupdate");
+    check(media.currentSrc === playerResponse.streamingData.formats[0].url && !media.error, "seek");
+    return "Player " + initial;
+  }
+  async function verify() {
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), 30000);
+      });
+      report(await Promise.race([run(), timeout]));
+    } catch (error) {
+      report("Player failed " + error.message);
+    } finally {
+      clearTimeout(timer);
+      play.hidden = true;
+      play.onclick = null;
+      media.pause();
+      URL.revokeObjectURL(url);
+    }
+  }
+  verify();
+</script>
