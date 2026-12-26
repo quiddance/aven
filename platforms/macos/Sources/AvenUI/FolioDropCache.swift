@@ -1,25 +1,14 @@
 #if AVEN_FOLIO
     import AppKit
+    import AvenCore
     import ImageIO
     import SwiftUI
     import UniformTypeIdentifiers
 
     // Inert bytes only. Rendering a saved card never executes a document or reloads a URL.
-    struct FolioLinkCache: Codable, Sendable {
-        let url: URL
-        let preview: Data?
-        let response: Data?
-        let mime: String?
-        var summary: String? = nil
+    typealias FolioLinkCache = AvenCore.FolioLinkCache
 
-        static func allowed(_ url: URL) -> Bool {
-            guard let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-                url.host?.isEmpty == false, url.user == nil, url.password == nil,
-                url.absoluteString.utf8.count <= 4096
-            else { return false }
-            return true
-        }
-
+    extension FolioLinkCache {
         static func read(_ file: URL) -> Self? {
             guard file.pathExtension == "foliolink",
                 let count = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, count <= 12 * 1024 * 1024,

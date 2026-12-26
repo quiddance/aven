@@ -24,7 +24,7 @@
 
     @MainActor
     final class FolioSharing {
-        enum Visibility: String, Codable { case invite, publicRead, publicEdit }
+        typealias Visibility = FolioPublication.Visibility
         struct Member: Decodable, Equatable {
             let signer: String
             let recipient: String
@@ -49,14 +49,7 @@
             let pending: [Invite]
             let grants: [Member]
         }
-        struct Download {
-            let body: String
-            fileprivate let id: String
-            fileprivate let digest: Data
-            let document: FolioShareDocument
-            let manifest: FolioMediaManifest?
-            let revision: Int
-        }
+        typealias Download = FolioDownload
         private let library: FolioLibrary
         private let vault: FolioShareVault
         private let base: URL
@@ -115,16 +108,6 @@
             return record
         }
 
-        // Match portable export. A page's raw HTTP response is private to the
-        // capture device and must never be included in a new publication.
-        private func pagePreview(_ bytes: Data) throws -> Data {
-            let page = try PropertyListDecoder().decode(FolioLinkCache.self, from: bytes)
-            guard FolioLinkCache.allowed(page.url) else { throw ShareFailure.invalid }
-            let preview = FolioLinkCache(
-                url: page.url, preview: page.preview, response: nil, mime: nil, summary: page.summary)
-            return try PropertyListEncoder().encode(preview)
-        }
-
         private func references(_ session: FolioSession) throws -> [String: FolioMedia] {
             var items = [String: FolioMedia]()
             for item in session.status.media.values where item.kind.local {
@@ -136,13 +119,13 @@
             return items
         }
 
-        private func sanitized(_ document: FolioShareDocument) throws -> FolioShareDocument {
+        func sanitized(_ document: FolioShareDocument) throws -> FolioShareDocument {
             guard let canvas = FolioSession(document.drawing) else { throw ShareFailure.invalid }
             let items = try references(canvas)
             guard Set(items.keys) == Set(document.assets.keys) else { throw ShareFailure.invalid }
             var assets = document.assets
             for (name, item) in items where item.kind == .page {
-                if let page = assets[name] { assets[name] = try pagePreview(page) }
+                if let page = assets[name] { assets[name] = try FolioLinkCache.pagePreview(page) }
             }
             return FolioShareDocument(
                 title: document.title, drawing: document.drawing, assets: assets, objectIDs: document.objectIDs)
@@ -161,7 +144,7 @@
                 let limit = item.kind == .page ? 12 * 1024 * 1024 : remaining
                 guard remaining > 0, let raw = try stream.read(upToCount: limit + 1), raw.count <= limit
                 else { throw ShareFailure.tooLarge }
-                let bytes = item.kind == .page && !legacy ? try pagePreview(raw) : raw
+                let bytes = item.kind == .page && !legacy ? try FolioLinkCache.pagePreview(raw) : raw
                 guard bytes.count <= remaining else { throw ShareFailure.tooLarge }
                 assets[item.source] = bytes
                 remaining -= bytes.count
@@ -186,61 +169,10 @@
             try Task.checkCancellation()
         }
 
-        /// Only an explicit share creates a publication. A pending record preserves the key
-        /// across interruption, including loss of the first successful HTTP reply.
         func publish(_ local: UUID, visibility: Visibility) async throws -> URL {
             try lock(); defer { unlock() }
             try library.persistIDs(local)
-            let document = try snapshot(local)
-            var journal = try vault.load()
-            var record =
-                journal.documents[local]
-                ?? .init(id: Data.shareRandom().folioToken, key: .shareRandom(), visibility: visibility, revision: 0)
-            guard record.withdrawalPending != true else { throw ShareFailure.unavailable }
-            guard record.visibility == visibility else { throw ShareFailure.conflict }
-            if record.revision == 0 {
-                let actor = record.actor ?? UUID()
-                record.actor = actor
-                let cache = FolioAssetCache(vault: vault, record: record)
-                var pending = try cache.prepare(document.assets)
-                let manifest = pending.manifest
-                var confirmed = manifest.digests
-                var body = try document.seal(
-                    id: record.id, revision: 1, key: record.key, actor: actor, manifest: manifest)
-                // Only this owner could have published revision one under this fresh key.
-                // A retry after a lost reply can find that revision even after local edits.
-                var published = document
-                let retry = journal.documents[local] != nil
-                journal.documents[local] = record
-                try vault.save(journal)
-                var args: [String: Any] = [
-                    "body": body, "assets": manifest.digests, "editor": visibility == .publicEdit,
-                ]
-                if visibility != .invite { args["publicKey"] = record.key.folioToken }
-                // An accepted first publish may have filled the owner's quota.
-                if retry, let remote = try? await download(local) {
-                    guard remote.revision == 1 else { throw ShareFailure.conflict }
-                    confirmed = remote.manifest?.digests ?? []
-                    published = remote.document
-                    record.revision = remote.revision
-                    body = remote.body
-                } else {
-                    try cache.save(&pending)
-                    try await upload(manifest, cache: cache)
-                    guard try snapshot(local) == document else { throw ShareFailure.unavailable }
-                    _ = try await request("publish", record.id, args)
-                    record.revision = 1
-                }
-                try FolioReplica(vault: vault, record: record).stage(body, at: record.revision)
-                record.synced = try published.fingerprint()
-                journal.documents[local] = record
-                try vault.save(journal)
-                cache.retire(keeping: confirmed)
-                if let current = try? snapshot(local), current != published {
-                    FolioApprovals.monitor(for: library.directory, id: local).schedule(self, id: local)
-                }
-            }
-            return try link(record.id)
+            return try link(await startPublication(local, visibility: visibility))
         }
 
         func publication(_ local: UUID) throws -> FolioShareVault.Record? {
@@ -279,154 +211,9 @@
             return try JSONDecoder().decode(Status.self, from: await request("status", doc.id))
         }
 
-        // A committed head is authoritative. A dirty local file is always
-        // reconciled from its exact common ancestor before it can replace that head.
         func update(_ local: UUID) async throws {
             try lock(); defer { unlock() }
-            for attempt in 0..<4 {
-                do {
-                    try await reconcile(local)
-                    return
-                } catch ManagedError.conflict where attempt < 3 { continue }
-            }
-        }
-
-        private func reconcile(_ local: UUID) async throws {
-            var journal = try vault.load()
-            guard var record = journal.documents[local], record.canSync(saved: !library.unsaved.contains(local)),
-                library.entry(local) != nil
-            else { throw ShareFailure.unavailable }
-            if let intent = record.pendingInstall, let file = library.entry(local) {
-                let prior = FolioReplica(vault: vault, record: record)
-                var result = intent.result(local: try snapshot(local).fingerprint(), modified: file.modified)
-                if result == .conflict {
-                    // A pre-upgrade install intent may have fingerprinted raw page caches.
-                    result = intent.result(
-                        local: try snapshot(local, legacy: true).fingerprint(), modified: file.modified)
-                }
-                switch result {
-                case .original: break
-                case .conflict: throw ShareFailure.conflict
-                case .installed:
-                    record.revision = intent.revision
-                    record.synced = intent.head
-                    record.pendingWrite = nil
-                }
-                record.pendingInstall = nil
-                journal.documents[local] = record
-                try vault.save(journal)
-                prior.retire(before: record.revision)
-            }
-            let generation = library.generation(local)
-            let replica = FolioReplica(vault: vault, record: record)
-            let remote = try await download(local)
-            try Task.checkCancellation()
-            let head = remote.document
-            let headHash = try head.fingerprint()
-            // A read can overtake an earlier upload. Resolve that revision with
-            // a conditional write even if the user reverted to the previous base.
-            let unsettled = record.pendingWrite != nil && remote.revision == record.revision
-            var competingWrite = false
-            if let pending = record.pendingWrite, remote.revision > record.revision {
-                // A lost response may have been followed by more commits.
-                let accepted: Bool
-                if remote.revision == record.revision + 1 {
-                    accepted = pending == remote.digest
-                } else {
-                    struct Receipt: Decodable { let digest: String }
-                    let reply = try await request("receipt", record.id, ["revision": record.revision + 1])
-                    accepted = try Data(folioToken: JSONDecoder().decode(Receipt.self, from: reply).digest) == pending
-                }
-                competingWrite = !accepted
-                if accepted {
-                    record.revision += 1
-                    let written =
-                        record.revision == remote.revision ? head : try replica.load(record.revision, digest: pending)
-                    record.synced = try written.fingerprint()
-                }
-            }
-            // Snapshot after the last await. Edits during I/O must participate.
-            guard generation == library.generation(local) else { throw ShareFailure.unavailable }
-            let current = try snapshot(local)
-            let currentHash = try current.fingerprint()
-            // A previous upload could have won the race with its replacement.
-            // Merging from the old base could then reapply edits the owner undid.
-            if competingWrite && currentHash != headHash {
-                throw ShareFailure.conflict
-            }
-            var document = current
-            let decision = FolioReconciliation.decide(
-                baseRevision: record.revision, remoteRevision: remote.revision, base: record.synced,
-                local: currentHash, remote: headHash)
-            switch decision {
-            case .unchanged, .upload: break
-            case .conflict: throw ShareFailure.conflict
-            case .install, .merge:
-                guard FolioLive.canApply(local) else { throw ShareFailure.busy }
-                if decision == .install {
-                    document = try sanitized(head)
-                } else {
-                    let ancestor = try replica.load(record.revision)
-                    guard try ancestor.fingerprint() == record.synced else { throw ShareFailure.conflict }
-                    document = try sanitized(
-                        FolioCheckpoint.rebase(current, from: sanitized(ancestor), onto: sanitized(head)))
-                }
-            }
-            do { try FolioMediaManifest.validate(document.assets) } catch FolioMediaManifest.Failure.tooLarge {
-                throw ShareFailure.tooLarge
-            }
-            let fingerprint = try document.fingerprint()
-            try Task.checkCancellation()
-            if remote.revision != replica.record.revision || !replica.hasBase {
-                try replica.stage(remote.body, at: remote.revision)
-            }
-            if fingerprint != currentHash {
-                try install(document, for: local, from: currentHash, remote: remote, journal: journal)
-            }
-            record.synced = headHash
-            record.revision = remote.revision
-            if !unsettled { record.pendingWrite = nil }
-            if record.revision != replica.record.revision || (replica.record.pendingWrite != nil && !unsettled) {
-                journal.documents[local] = record
-                try vault.save(journal)
-                replica.retire(before: record.revision)
-            }
-            let inlineMedia = remote.manifest == nil && !head.assets.isEmpty
-            guard unsettled || fingerprint != headHash || inlineMedia else {
-                FolioAssetCache(vault: vault, record: record).retire(keeping: remote.manifest?.digests ?? [])
-                FolioLive.confirmed(record, document: document)
-                return
-            }
-            let actor = record.actor ?? UUID()
-            record.actor = actor
-            let cache = FolioAssetCache(vault: vault, record: record)
-            var pending = try cache.prepare(document.assets)
-            let manifest = pending.manifest
-            let body = try document.seal(
-                id: record.id, revision: record.revision + 1, key: record.key, actor: actor, previous: head,
-                manifest: manifest, prior: remote.manifest)
-            try cache.save(&pending)
-            try await upload(manifest, cache: cache, prior: remote.manifest)
-            guard try snapshot(local).fingerprint() == fingerprint else { throw ShareFailure.unavailable }
-            try replica.stage(body, at: record.revision + 1)
-            record.pendingWrite = Data(SHA256.hash(data: Data(body.utf8)))
-            journal.documents[local] = record
-            try vault.save(journal)
-            let reply = try await request(
-                "write", record.id, ["body": body, "revision": record.revision, "assets": manifest.digests])
-            struct Ack: Decodable { let revision: Int }
-            guard try JSONDecoder().decode(Ack.self, from: reply).revision == record.revision + 1 else {
-                throw ShareFailure.invalid
-            }
-            let previous = FolioReplica(vault: vault, record: record)
-            record.synced = fingerprint
-            record.revision += 1
-            record.pendingWrite = nil
-            journal.documents[local] = record
-            try vault.save(journal)
-            previous.retire(before: record.revision)
-            cache.retire(keeping: manifest.digests)
-            FolioLive.confirmed(record, document: document)
+            try await updatePublication(local)
         }
 
         /// Download into a candidate only. A collaborator cannot overwrite local changes.
@@ -453,84 +240,9 @@
                 revision: wire.revision)
         }
 
-        /// Preserve the exact working copy before adopting a conflicting head.
-        /// Neither a new edit nor a different publication may inherit this choice.
         func keepBoth(_ local: UUID, publication: String, revision: Int) async throws -> UUID {
             try lock(); defer { unlock() }
-            var journal = try vault.load()
-            guard var doc = journal.documents[local], doc.id == publication, doc.canSync(),
-                revision > doc.revision, revision >= (doc.pendingInstall?.revision ?? 0)
-            else { throw ShareFailure.conflict }
-            let generation = library.generation(local)
-            let before = try snapshot(local)
-            let incoming = try await download(local)
-            try Task.checkCancellation()
-            guard incoming.id == publication, incoming.revision == revision,
-                library.generation(local) == generation, try snapshot(local) == before
-            else { throw ShareFailure.conflict }
-            guard FolioLive.canApply(local) else { throw ShareFailure.busy }
-            let next = try sanitized(incoming.document)
-            let copy = try library.duplicate(local)
-            let replica = FolioReplica(vault: vault, record: doc)
-            try replica.stage(incoming.body, at: incoming.revision)
-            try install(next, for: local, from: before.fingerprint(), remote: incoming, journal: journal)
-            doc.pendingInstall = nil
-            doc.revision = incoming.revision
-            doc.synced = try incoming.document.fingerprint()
-            doc.pendingWrite = nil
-            journal.documents[local] = doc
-            try vault.save(journal)
-            replica.retire(before: doc.revision)
-            FolioAssetCache(vault: vault, record: doc).retire(keeping: incoming.manifest?.digests ?? [])
-            FolioLive.confirmed(doc, document: next)
-            return copy
-        }
-
-        private func install(
-            _ next: FolioShareDocument, for local: UUID, from original: Data, remote: Download,
-            journal: FolioShareVault.Journal
-        ) throws {
-            guard let session = FolioSession(next.drawing),
-                Set(session.status.media.values.filter { $0.kind.local }.map(\.source)) == Set(next.assets.keys)
-            else { throw ShareFailure.invalid }
-            if !next.assets.isEmpty {
-                let directory = library.mediaDirectory(local)
-                try FileManager.default.createDirectory(
-                    at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                guard directory.resolvingSymlinksInPath().standardizedFileURL.path == directory.standardizedFileURL.path
-                else { throw ShareFailure.invalid }
-                for (name, bytes) in next.assets {
-                    let parts = name.split(separator: ".", omittingEmptySubsequences: false)
-                    guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil,
-                        (1...12).contains(parts[1].count),
-                        parts[1].allSatisfy({ $0.isASCII && ($0.isNumber || $0.isLetter) })
-                    else { throw ShareFailure.invalid }
-                    let file = directory.appendingPathComponent(name)
-                    if FileManager.default.fileExists(atPath: file.path) {
-                        let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                        guard file.resolvingSymlinksInPath().path == file.path,
-                            properties.isRegularFile == true, let size = properties.fileSize,
-                            size <= FolioMediaManifest.maxBytes
-                        else { throw ShareFailure.conflict }
-                        let current = try Data(contentsOf: file)
-                        if current != bytes {
-                            guard
-                                session.status.media.values.contains(where: { $0.source == name && $0.kind == .page }),
-                                try pagePreview(current) == pagePreview(bytes)
-                            else { throw ShareFailure.conflict }
-                        }
-                    } else {
-                        try bytes.write(to: file, options: .withoutOverwriting)
-                    }
-                }
-            }
-            guard let file = library.entry(local) else { throw ShareFailure.unavailable }
-            var staging = journal
-            staging.documents[local]?.pendingInstall = try .init(
-                revision: remote.revision, head: remote.document.fingerprint(), original: original,
-                modified: file.modified, replacement: next.fingerprint())
-            try vault.save(staging)
-            try library.installShared(local, title: next.title, drawing: next.drawing, objectIDs: next.objectIDs)
+            return try await preserveBoth(local, publication: publication, revision: revision)
         }
 
         func invite(_ local: UUID, editor: Bool) async throws -> URL {
@@ -605,18 +317,117 @@
                 try await Task.sleep(for: .milliseconds(50))
             }
             try lock(); defer { unlock() }
-            var journal = try vault.load()
-            guard var doc = journal.documents[local] else { return }
-            guard doc.id == expected else { throw ShareFailure.conflict }
-            doc.withdrawalPending = true
-            journal.documents[local] = doc
-            try vault.save(journal)
-            FolioLive.stop(publication: doc.id)
-            _ = try await request("unshare", doc.id)
-            journal.documents.removeValue(forKey: local)
-            try vault.save(journal)
-            FolioAssetCache(vault: vault, record: doc).retire(keeping: [])
-            FolioReplica(vault: vault, record: doc).retire(before: doc.revision + 2)
+            try await withdrawPublication(local, expected: expected)
+        }
+    }
+
+    extension FolioReplica: FolioPublicationReplica {}
+
+    extension FolioSharing: FolioPublicationHost {
+        func loadJournal() throws -> FolioShareVault.Journal { try vault.load() }
+        func saveJournal(_ journal: FolioShareVault.Journal) throws { try vault.save(journal) }
+        func newPublication(_ visibility: Visibility) -> FolioPublication {
+            .init(id: Data.shareRandom().folioToken, key: .shareRandom(), visibility: visibility, revision: 0)
+        }
+        func replica(for record: FolioPublication) -> FolioReplica { FolioReplica(vault: vault, record: record) }
+        func retireAssets(_ record: FolioPublication, keeping ids: [String]) {
+            FolioAssetCache(vault: vault, record: record).retire(keeping: ids)
+        }
+
+        func saved(_ local: UUID) -> Bool { !library.unsaved.contains(local) }
+        func modified(_ local: UUID) -> Date? { library.entry(local)?.modified }
+        func generation(_ local: UUID) -> UUID { library.generation(local) }
+        func fingerprint(_ document: FolioShareDocument) throws -> Data { try document.fingerprint() }
+        func rebase(_ current: FolioShareDocument, from base: FolioShareDocument, onto head: FolioShareDocument) throws
+            -> FolioShareDocument
+        {
+            try FolioCheckpoint.rebase(current, from: base, onto: head)
+        }
+        func duplicate(_ local: UUID) throws -> UUID { try library.duplicate(local) }
+        func replace(_ local: UUID, with next: FolioShareDocument) throws {
+            try library.installShared(local, title: next.title, drawing: next.drawing, objectIDs: next.objectIDs)
+        }
+        func installMedia(_ next: FolioShareDocument, for local: UUID) throws {
+            guard let session = FolioSession(next.drawing),
+                Set(session.status.media.values.filter { $0.kind.local }.map(\.source)) == Set(next.assets.keys)
+            else { throw ShareFailure.invalid }
+            if !next.assets.isEmpty {
+                let directory = library.mediaDirectory(local)
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard directory.resolvingSymlinksInPath().standardizedFileURL.path == directory.standardizedFileURL.path
+                else { throw ShareFailure.invalid }
+                for (name, bytes) in next.assets {
+                    let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+                    guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil,
+                        (1...12).contains(parts[1].count),
+                        parts[1].allSatisfy({ $0.isASCII && ($0.isNumber || $0.isLetter) })
+                    else { throw ShareFailure.invalid }
+                    let file = directory.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        guard file.resolvingSymlinksInPath().path == file.path,
+                            properties.isRegularFile == true, let size = properties.fileSize,
+                            size <= FolioMediaManifest.maxBytes
+                        else { throw ShareFailure.conflict }
+                        let current = try Data(contentsOf: file)
+                        if current != bytes {
+                            guard
+                                session.status.media.values.contains(where: { $0.source == name && $0.kind == .page }),
+                                try FolioLinkCache.pagePreview(current) == FolioLinkCache.pagePreview(bytes)
+                            else { throw ShareFailure.conflict }
+                        }
+                    } else {
+                        try bytes.write(to: file, options: .withoutOverwriting)
+                    }
+                }
+            }
+        }
+
+        func prepare(_ document: FolioShareDocument, record: FolioPublication, actor: UUID, previous: Download?) throws
+            -> FolioUpload
+        {
+            let cache = FolioAssetCache(vault: vault, record: record)
+            var pending = try cache.prepare(document.assets)
+            let manifest = pending.manifest
+            let prior = previous?.manifest
+            let body = try document.seal(
+                id: record.id, revision: record.revision + 1, key: record.key, actor: actor,
+                previous: previous?.document,
+                manifest: manifest, prior: prior)
+            return FolioUpload(body: body, assets: manifest.digests) {
+                try cache.save(&pending)
+                try await self.upload(manifest, cache: cache, prior: prior)
+            }
+        }
+
+        func sendFirst(_ upload: FolioUpload, record: FolioPublication) async throws {
+            var args: [String: Any] = [
+                "body": upload.body, "assets": upload.assets, "editor": record.visibility == .publicEdit,
+            ]
+            if record.visibility != .invite { args["publicKey"] = record.key.folioToken }
+            _ = try await request("publish", record.id, args)
+        }
+        func digest(_ body: String) -> Data { Data(SHA256.hash(data: Data(body.utf8))) }
+        func write(_ upload: FolioUpload, record: FolioPublication) async throws -> Int {
+            let reply = try await request(
+                "write", record.id, ["body": upload.body, "revision": record.revision, "assets": upload.assets])
+            struct Ack: Decodable { let revision: Int }
+            return try JSONDecoder().decode(Ack.self, from: reply).revision
+        }
+        func receipt(_ id: String, revision: Int) async throws -> Data {
+            struct Receipt: Decodable { let digest: String }
+            let reply = try await request("receipt", id, ["revision": revision])
+            return try Data(folioToken: JSONDecoder().decode(Receipt.self, from: reply).digest)
+        }
+        func unshare(_ id: String) async throws { _ = try await request("unshare", id) }
+        func canApply(_ local: UUID) -> Bool { FolioLive.canApply(local) }
+        func confirmed(_ record: FolioPublication, document: FolioShareDocument) {
+            FolioLive.confirmed(record, document: document)
+        }
+        func stop(_ id: String) { FolioLive.stop(publication: id) }
+        func schedule(_ local: UUID) {
+            FolioApprovals.monitor(for: library.directory, id: local).schedule(self, id: local)
         }
     }
 
