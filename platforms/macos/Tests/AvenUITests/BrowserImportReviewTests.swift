@@ -391,6 +391,60 @@ final class BrowserImportReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testDiaProfilesOffscreen() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = root.appendingPathComponent("dia.md")
+        let text = """
+            # Personal
+            ## Favorites
+            - https://one.example/
+            ## Tabs
+            - https://two.example/
+            # Studio
+            ## Tabs
+            - https://three.example/
+            - https://four.example/
+            """
+        try Data(text.utf8).write(to: export)
+        let folder = root.appendingPathComponent("Application Support/Dia/User Data/Profile 2")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: folder.appendingPathComponent("History"))
+        let plan = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
+        let preview = plan.preview()
+        let meta = try XCTUnwrap(preview.diaProfileReview)
+        var mapping = [UUID: String]()
+        let binding = Binding(get: { mapping }, set: { mapping = $0 })
+        let picker = DiaProfilePicker(
+            review: meta, spaces: preview.spaces, selection: binding, pinCounts: [:], counts: { _, _ in "" },
+            destinations: meta.destinations([:], selectedSources: []))
+        let first = picker.profile(for: preview.spaces[0].id)
+        let last = picker.profile(for: preview.spaces[1].id)
+        XCTAssertNil(first.wrappedValue)
+        XCTAssertNil(last.wrappedValue)
+        for width: CGFloat in [840, 640] {
+            if width == 640 { last.wrappedValue = "Profile 2" }
+            var view = review(plan, preview: preview)
+            view.diaProfiles = binding
+            let host = NSHostingView(rootView: view.frame(width: width, height: 540))
+            XCTAssertNil(host.window)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, CGSize(width: width, height: 540))
+            if let path = ProcessInfo.processInfo.environment["AVEN_DIA_PROFILE_RENDERS"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let url = URL(fileURLWithPath: path).appendingPathComponent("dia-\(Int(width)).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            }
+        }
+        XCTAssertNil(first.wrappedValue)
+        XCTAssertEqual(last.wrappedValue, "Profile 2")
+        last.wrappedValue = nil
+        XCTAssertTrue(mapping.isEmpty)
+    }
+
+    @MainActor
     func testDiaPinBindingKeepsDuplicatesIndependentAcrossPages() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }

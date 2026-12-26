@@ -4,7 +4,7 @@ import Foundation
 public struct ArcBrowserImport: Sendable {
     public struct Profile: Identifiable, Sendable {
         public let id: String
-        public let name: String
+        public fileprivate(set) var name: String
         let files: [LocalBrowserImport.Category: [URL]]
         let chromeBookmarks: ChromeBookmarkFiles?
         let favicons: BrowserFaviconImport?
@@ -23,7 +23,8 @@ public struct ArcBrowserImport: Sendable {
     public let profiles: [Profile]
     public let organization: ArcSidebarImport?
     public let organizationIssue: String?
-    public let profileNotice: String?
+    let diaProfileReview: DiaProfileReview?
+    public var profileNotice: String? { diaProfileReview?.explanation }
     public let name: String
     package private(set) var layout: BrowserOrganizationImport?
 
@@ -33,10 +34,19 @@ public struct ArcBrowserImport: Sendable {
         return review.entries.isEmpty ? nil : review
     }
 
-    fileprivate func selectingDiaPins(_ ids: Set<UUID>) -> Self {
-        guard source == .dia, let layout, !ids.isEmpty else { return self }
+    package func diaDestinations(
+        _ choices: [UUID: String], categories: [BrowserImportCategory], extensionIDs: Set<String>?
+    ) -> DiaProfileReview.Destinations? {
+        guard categories.contains(.spaces), let diaProfileReview else { return nil }
+        let ids = profiles.filter { $0.hasData(categories, extensionIDs: extensionIDs) }.map(\.id)
+        return diaProfileReview.destinations(choices, selectedSources: Set(ids))
+    }
+
+    fileprivate func selectingDia(pins: Set<UUID>, profiles: [UUID: String]) -> Self {
+        guard let diaProfileReview, let layout else { return self }
         var copy = self
-        copy.layout = DiaPinReview.applying(ids, to: layout)
+        let bound = diaProfileReview.applying(profiles, to: layout)
+        copy.layout = DiaPinReview.applying(pins, to: bound)
         return copy
     }
 
@@ -74,7 +84,6 @@ public struct ArcBrowserImport: Sendable {
         }
         var organization: ArcSidebarImport?
         var issue: String?
-        var profileNotice: String?
         if source == .arc, folderLayout == .container, let root,
             let sidebar = scan.file(in: root, named: "StorableSidebar.json", limit: 16 * 1024 * 1024)
         {
@@ -134,17 +143,7 @@ public struct ArcBrowserImport: Sendable {
                 do {
                     let imported = try DiaMarkdownImport(
                         data: LocalBrowserImport.read(diaExport, limit: 16 * 1024 * 1024))
-                    if directories.count == 1, let id = directories.keys.first {
-                        importedLayout = .init(
-                            spaces: imported.layout.spaces.map { .init(space: $0.space, profile: id) },
-                            skipped: imported.layout.skipped)
-                        profileNotice =
-                            "All exported Spaces will share one new profile using the selected Dia website data."
-                    } else {
-                        importedLayout = imported.layout
-                        profileNotice =
-                            "The export doesn’t identify website-data stores. Exported Spaces get empty profiles; other selected data uses separate source-data profiles."
-                    }
+                    importedLayout = imported.layout
                     issue =
                         "Tab titles, Space icons, pin flags and folder collapse state aren’t in Dia’s export. Groups become collapsed pinned folders; Pull Requests groups are omitted."
                 } catch {
@@ -157,20 +156,22 @@ public struct ArcBrowserImport: Sendable {
                     "Choose Dia’s Markdown export on the source screen to include profiles, Favorites, groups and tabs."
             }
         }
-        self.profileNotice = profileNotice
         organizationIssue =
             organization?.hasUnassignedProfiles == true
             ? "Some Arc Space profile links are unavailable. These Spaces will stay in separate profiles without copying sign-ins."
             : issue
         var ids = Set(importedLayout?.profileIDs ?? [])
         ids.formUnion(directories.keys)
-        guard ids.count <= 256 else {
+        // Export placeholders and scanned Dia profiles can overlap at apply time.
+        // The destination coordinator still caps actual destinations at 256.
+        guard ids.count <= 256 || (source == .dia && directories.count <= 256) else {
+            diaProfileReview = nil
             layout = nil
             scan.issues.insert(.tooManyProfiles)
             profiles = []; return
         }
         layout = importedLayout
-        profiles = ids.sorted().map { id in
+        var scanned = ids.sorted().map { id in
             var directory = directories[id]
             if directory == nil, let userData, ArcSidebarImport.validProfileDirectory(id),
                 !id.hasPrefix("Unassigned "), !BrowserFolderLayout.reserved(id),
@@ -211,7 +212,9 @@ public struct ArcBrowserImport: Sendable {
                 id.hasPrefix("Unassigned ")
                 ? importedLayout?.spaces.first { $0.profile == id }?.space.name ?? "Separate profile"
                 : source == .opera && id == "Opera" ? "Main profile" : id
-            let metadata = cache[id] ?? directory.flatMap { cache[$0.lastPathComponent] }
+            let metadata =
+                source == .dia && directory == nil
+                ? nil : cache[id] ?? directory.flatMap { cache[$0.lastPathComponent] }
             let name = String(
                 (metadata?["name"] as? String ?? fallback)
                     .trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
@@ -222,6 +225,18 @@ public struct ArcBrowserImport: Sendable {
                 extensions: includeProfileData
                     ? directory.map { ChromiumExtensionImport.discover(in: $0, scan: scan) } ?? [] : [])
         }
+        if source == .dia, let importedLayout {
+            let sources = scanned.filter { directories[$0.id] != nil }.map { (id: $0.id, name: $0.name) }
+            let review = DiaProfileReview(layout: importedLayout, sources: sources)
+            let labels = Dictionary(uniqueKeysWithValues: review.options.map { ($0.id, $0.name) })
+            for index in scanned.indices {
+                if let label = labels[scanned[index].id] { scanned[index].name = label }
+            }
+            diaProfileReview = review
+        } else {
+            diaProfileReview = nil
+        }
+        profiles = scanned
     }
 }
 
@@ -229,13 +244,17 @@ extension AvenStore {
     public func importArc(
         _ plan: ArcBrowserImport, categories selection: [LocalBrowserImport.Category],
         extensions selectionIDs: Set<String>? = nil, extensionSettings: Bool = false,
-        diaPins: Set<UUID> = [], progress: BrowserImportObserver? = nil
+        diaPins: Set<UUID> = [], diaProfiles: [UUID: String] = [:], progress: BrowserImportObserver? = nil
     ) async
         -> BrowserImportReport
     {
         var report = BrowserImportReport(source: plan.name)
         var categories = BrowserImportCategory.selected(selection, available: plan.categories)
-        let source = categories.contains(.spaces) ? plan.selectingDiaPins(diaPins) : plan
+        if plan.diaDestinations(diaProfiles, categories: categories, extensionIDs: selectionIDs)?.exceedsLimit == true {
+            report.failure = "Import up to 256 profiles at a time. Choose fewer data categories or a smaller export."
+            return report
+        }
+        let source = categories.contains(.spaces) ? plan.selectingDia(pins: diaPins, profiles: diaProfiles) : plan
         guard !categories.isEmpty else { return report }
         do { try validateArcImport(categories) } catch {
             report.failure = error.localizedDescription
