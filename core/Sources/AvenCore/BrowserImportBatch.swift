@@ -31,6 +31,28 @@ package struct BrowserImportBatch {
     package private(set) var iconTargets = [String: [(Int, Int)]]()
     private var iconBytes = 0
 
+    // A Dia export is a single-source import. Keep the original identities
+    // through review, even when two links have identical titles and URLs.
+    package private(set) var diaLayout: BrowserOrganizationImport?
+
+    package func spacesForImport(pinning selection: Set<UUID>) -> [AvenSpace] {
+        guard let diaLayout, !selection.isEmpty else { return spaces }
+        let source = DiaPinReview.applying(selection, to: diaLayout)
+        // OrganizationImport remaps IDs one-to-one without reordering rows.
+        // Keep the reviewed destinations, folder bindings and any site icons.
+        var result = spaces
+        for (i, item) in source.spaces.enumerated() {
+            var tabs = result[i].tabs
+            for (j, tab) in item.space.tabs.enumerated() where selection.contains(tab.id) {
+                tabs[j].pinned = tab.pinned
+                tabs[j].pinnedURL = tab.pinnedURL
+                tabs[j].pinnedTitle = tab.pinnedTitle
+            }
+            result[i].tabs = tabs
+        }
+        return result
+    }
+
     package init() {}
 
     package mutating func attachIcon(_ png: Data, to address: String) -> Bool {
@@ -172,6 +194,7 @@ package struct BrowserImportBatch {
                 iconTargets[address.absoluteString, default: []].append((spaces.count + index, tabIndex))
             }
         }
+        diaLayout = format == .dia && spaces.isEmpty ? layout : nil
         profiles += additions.profiles
         spaces += additions.spaces
         duplicates += summary?.duplicates ?? 0

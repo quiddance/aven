@@ -8259,8 +8259,14 @@ struct SidebarSpacesTest {
     {
       auto picker = setup->import_;
       Check(bookmarks.profiles() && picker && picker->Begin() &&
-                picker->source_.Items().Size() == 3,
-            "Setup must limit import to bookmark sources");
+                picker->source_.Items().Size() == (picker->dia_ ? 4u : 3u),
+            "Setup must limit import to bookmarks and supported Dia exports");
+      if (picker->dia_) {
+        picker->source_.SelectedIndex(3);
+        Check(picker->Choice() == BrowserImport::Source::kDia &&
+                  !picker->Existing(),
+              "Dia must create separate Spaces during setup");
+      }
       picker->source_.SelectedIndex(2);
       Check(picker->Choice() == BrowserImport::Source::kInstalled,
             "Setup mapped installed browsers to an unsupported format");
@@ -8289,6 +8295,87 @@ struct SidebarSpacesTest {
       Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone,
             "Explicit import did not add the reviewed bookmarks");
       picker->Dismiss(false);
+    }
+    // Mount a deterministic two-page Dia review, including in standalone
+    // component tests that have no desktop Core DLL loaded.
+    {
+      auto scan = std::make_shared<bool>(false);
+      bookmarks.apply_profiles = [](void*, HWND, void* draft, bool commit,
+                                    void* sink, AvenBrowserSpace visit) {
+        if (commit)
+          return false;
+        const int pins = *static_cast<bool*>(draft);
+        visit(sink, "Home", "Dia", 0, pins, 11 - pins, 0, 1, 0, 0);
+        return true;
+      };
+      auto picker = std::make_shared<BrowserImport>(
+          shown, &state, bookmarks, setup->life_, BrowserImport::Scope::kSetup);
+      picker->dia_ = [](void* draft, int32_t offset, int32_t position,
+                        int32_t checked, int32_t* count, void* sink,
+                        AvenDiaPin row, AvenBrowserSpace summary) -> int32_t {
+        auto& selected = *static_cast<bool*>(draft);
+        if (position == 1)
+          selected = checked != 0;
+        *count = selected;
+        if (row) {
+          for (int i = offset; i < offset + 10 && i < 11; ++i)
+            row(sink, i + 1, "https://repeat.test/", "Home", !i && selected);
+        }
+        if (summary)
+          summary(sink, "Home", "Dia", 0, *count, 11 - *count, 0, 1, 0, 0);
+        return 11;
+      };
+      setup->import_section_.Children().Clear();
+      setup->import_ = picker;
+      picker->Mount(setup->import_section_);
+      Check(picker->Begin(), "Dia fixture failed to open");
+      picker->source_.SelectedIndex(3);
+      picker->ShowSources({{{L"Dia.md", L"Dia.md", AVEN_BROWSER_DIA, {}}}, {}});
+      Check(!picker->Existing() && picker->action_.IsEnabled(),
+            "Dia setup cannot preview its own Spaces");
+      picker->saved_dia_ = scan;
+      picker->Advance();
+      PumpUntil([&] { return picker->pins_.IsLoaded(); });
+      Check(!picker->pins_.IsExpanded() &&
+                picker->pin_rows_.Children().Size() == 10 &&
+                !picker->previous_.IsEnabled() && picker->next_.IsEnabled(),
+            "Dia did not start collapsed on its first page");
+      picker->pins_.IsExpanded(true);
+      auto first = picker->pin_rows_.Children()
+                       .GetAt(0)
+                       .as<Grid>()
+                       .Children()
+                       .GetAt(0)
+                       .as<Border>()
+                       .Child()
+                       .as<CheckBox>();
+      first.IsChecked(true);
+      Check(*scan && picker->profile_counts_.counts.pins == 1 &&
+                picker->profile_counts_.tabs == 10,
+            "Dia selection did not update review counts");
+      picker->ShowPins(10);
+      first.IsChecked(false);
+      Check(*scan && picker->pin_rows_.Children().Size() == 1 &&
+                picker->previous_.IsEnabled() && !picker->next_.IsEnabled(),
+            "A retired checkbox changed the remaining Dia page");
+      setup->Render(SetupPage::kBlocking, false);
+      setup->Render(SetupPage::kBookmarks, true);
+      Check(setup->import_ == picker && picker->pin_offset_ == 10 && *scan,
+            "Returning to setup lost the reviewed Dia occurrence");
+      using namespace Microsoft::UI::Xaml::Automation::Peers;
+      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+      PumpUntil([&] { return picker->back_.IsLoaded(); });
+      FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return picker->Editing(); });
+      picker->Advance();
+      Check(picker->profile_counts_.counts.pins == 1 && picker->draft_ == scan,
+            "Back replaced the reviewed Dia scan");
+      picker->Dismiss(false);
+      Check(!picker->draft_ && !picker->saved_dia_ && state.imports == 1,
+            "Cancel saved a Dia preview or retained its draft");
     }
     setup->Render(SetupPage::kSearch, false);
     RadioButtons engines{nullptr};

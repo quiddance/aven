@@ -433,9 +433,17 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
     if (motion_)
       motion_.Stop();
     motion_ = Storyboard();
-    if (import_)
+    if (import_ && import_->CanResumeDia()) {
+      import_->SuspendDia(true);
+      uint32_t index;
+      if (body_.Children().IndexOf(import_section_, index))
+        body_.Children().RemoveAt(index);
+      paused_import_ = std::move(import_);
+    } else if (import_) {
       import_->Dismiss(false);
-    import_.reset();
+      import_.reset();
+      import_section_ = nullptr;
+    }
     root_.Children().Clear();
     page_ = page;
     body_ = StackPanel();
@@ -472,15 +480,19 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
       }
       case Page::kBookmarks:
         Heading(L"Bring your bookmarks",
-                L"Review bookmarks before adding them as pins, or continue "
-                L"without importing.");
+                L"Review your selection, or continue without importing.");
         if (callbacks_.bookmarks) {
-          import_ = std::make_shared<BrowserImport>(
-              hwnd_, callbacks_.context, callbacks_.bookmarks, life_,
-              BrowserImport::Scope::kBookmarksOnly);
-          StackPanel section;
-          import_->Mount(section);
-          body_.Children().Append(section);
+          if (paused_import_) {
+            import_ = std::move(paused_import_);
+            import_->SuspendDia(false);
+          } else {
+            import_ = std::make_shared<BrowserImport>(
+                hwnd_, callbacks_.context, callbacks_.bookmarks, life_,
+                BrowserImport::Scope::kSetup);
+            import_section_ = StackPanel();
+            import_->Mount(import_section_);
+          }
+          body_.Children().Append(import_section_);
         } else {
           body_.Children().Append(
               SettingsText(L"Bookmark import is unavailable in this build."));
@@ -587,7 +599,8 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
   };
   std::vector<Engine> engines_;
   size_t engine_ = 0;
-  std::shared_ptr<BrowserImport> import_;
+  std::shared_ptr<BrowserImport> import_, paused_import_;
+  StackPanel import_section_{nullptr};
 };
 
 }  // namespace aven::winui
