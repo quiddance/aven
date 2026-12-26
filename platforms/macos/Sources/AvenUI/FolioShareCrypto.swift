@@ -5,9 +5,8 @@
     import Foundation
     import Security
 
-    enum ShareFailure: Error {
-        case invalid, tooLarge, missingMedia, unavailable, busy, conflict
-    }
+    typealias ShareFailure = FolioPublicationError
+    typealias FolioShareDocument = AvenCore.FolioShareDocument
 
     extension Data {
         var folioToken: String {
@@ -62,12 +61,7 @@
         }
     }
 
-    struct FolioShareDocument: Codable, Equatable {
-        let title: String
-        let drawing: Data
-        let assets: [String: Data]
-        var objectIDs: FolioObjectIDs?
-
+    extension FolioShareDocument {
         func fingerprint() throws -> Data {
             // Preserve saved schema 2 fingerprints. Larger media cannot have a
             // legacy base, so hash the bytes without expanding them into JSON.
@@ -108,50 +102,36 @@
         }
     }
 
+    extension FolioPublication {
+        func nameKey(_ digest: String) -> SymmetricKey {
+            HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: SymmetricKey(data: key), salt: Data(digest.utf8),
+                info: Data("folio-name-v1".utf8), outputByteCount: 32)
+        }
+
+        func visitorName(_ invite: FolioSharing.Invite) -> String? {
+            guard let contact = invite.contact, let sealed = invite.nameBox,
+                let data = try? Data(folioToken: sealed), data.count <= 156,
+                let box = try? AES.GCM.SealedBox(combined: data)
+            else { return nil }
+            let binding = ["folio-name-v1", id, invite.digest, contact.signer, contact.recipient].joined(
+                separator: ":")
+            guard
+                let clear = try? AES.GCM.open(
+                    box, using: nameKey(invite.digest), authenticating: Data(binding.utf8)),
+                let value = String(data: clear, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !value.isEmpty, value.count <= 32,
+                value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.union(.newlines).contains($0) })
+            else { return nil }
+            return value
+        }
+    }
+
     // Encrypted per-workspace journal. Labels and per-document secrets never enter
     // the browser workspace, a sync collection, or a visitor's invitation URL.
     struct FolioShareVault {
-        struct Record: Codable {
-            let id: String
-            let key: Data
-            let visibility: FolioSharing.Visibility
-            var revision: Int
-            var synced: Data?
-            var pendingWrite: Data?
-            var withdrawalPending: Bool?
-            var pendingInstall: FolioReconciliation.Install?
-
-            func canSync(saved: Bool = true) -> Bool {
-                FolioReconciliation.canSync(
-                    revision: revision, withdrawing: withdrawalPending == true, saved: saved)
-            }
-            var actor: UUID?
-            var visitorNames: [String: String]?
-
-            func nameKey(_ digest: String) -> SymmetricKey {
-                HKDF<SHA256>.deriveKey(
-                    inputKeyMaterial: SymmetricKey(data: key), salt: Data(digest.utf8),
-                    info: Data("folio-name-v1".utf8), outputByteCount: 32)
-            }
-
-            func visitorName(_ invite: FolioSharing.Invite) -> String? {
-                guard let contact = invite.contact, let sealed = invite.nameBox,
-                    let data = try? Data(folioToken: sealed), data.count <= 156,
-                    let box = try? AES.GCM.SealedBox(combined: data)
-                else { return nil }
-                let binding = ["folio-name-v1", id, invite.digest, contact.signer, contact.recipient].joined(
-                    separator: ":")
-                guard
-                    let clear = try? AES.GCM.open(
-                        box, using: nameKey(invite.digest), authenticating: Data(binding.utf8)),
-                    let value = String(data: clear, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !value.isEmpty, value.count <= 32,
-                    value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.union(.newlines).contains($0) })
-                else { return nil }
-                return value
-            }
-        }
-        struct Journal: Codable {
+        typealias Record = FolioPublication
+        struct Journal: Codable, FolioPublicationJournal {
             var documents = [UUID: Record]()
             var contacts = [UUID: NamedContact]()
         }

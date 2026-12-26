@@ -47,9 +47,9 @@
             // continuous typing without postponing publication until typing ends.
             Task { @MainActor in
                 defer { scheduled = false; sending = false }
-                var delay = 500
+                var retry = FolioPublicationRetry()
                 while queued {
-                    try await Task.sleep(for: .milliseconds(delay))
+                    try await Task.sleep(for: retry.delay)
                     if busy || confirming { continue }
                     queued = false
                     do {
@@ -58,20 +58,14 @@
                         try await client.update(id)
                         syncFailed = false
                         lastSent += 1
-                        delay = 500
-                    } catch ShareFailure.busy {
-                        queued = true
+                        retry = FolioPublicationRetry()
                     } catch {
-                        syncFailed = true
-                        switch error {
-                        case ShareFailure.conflict, ManagedError.conflict, ShareFailure.invalid,
-                            ShareFailure.missingMedia, ShareFailure.tooLarge, ManagedError.refused:
-                            break
-                        default:
-                            if delay < 16000 {
-                                queued = true
-                                delay *= 2
-                            }
+                        switch retry.failed(error) {
+                        case .busy: queued = true
+                        case .retry:
+                            syncFailed = true
+                            queued = true
+                        case .stop: syncFailed = true
                         }
                     }
                     sending = false
