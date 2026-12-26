@@ -153,18 +153,17 @@ class BrowserTitleBar {
     ColumnDefinition copy, action;
     copy.Width({1, GridUnitType::Auto});
     action.Width({1, GridUnitType::Auto});
-    address_group_.ColumnDefinitions().Append(copy);
     address_group_.ColumnDefinitions().Append(address_column_);
+    address_group_.ColumnDefinitions().Append(copy);
     address_group_.ColumnDefinitions().Append(action);
     // Keep the Page Actions anchor fixed as Reader and pinned actions appear.
     address.Control().Height(appearance::kSidebarHeaderButtonSize);
-    address.Control().Padding({5, 0, 5, 0});
+    address.Control().Padding({13, 0, 5, 0});
     center_.Background(address.Root().Background());
     center_.CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
     address.Root().Background(nullptr);
     address_field_.ColumnDefinitions().Append(ColumnDefinition());
     address_field_.Children().Append(address.Root());
-    Grid::SetColumn(address_field_, 1);
     address_group_.Children().Append(address_field_);
     center_.Child(address_group_);
     controls_ = {menu_button_, controls[0], controls[1],
@@ -177,12 +176,11 @@ class BrowserTitleBar {
     copy_button_ = copy;
     if (shortcut_labels_)
       SetButtonHint(copy, L"Copy Link", "copyURL");
-    Grid::SetColumn(copy, 0);
-    copy.Margin({0, 0, 4, 0});
-    controls_.insert(controls_.end() - 1, copy);
-    for (int i = 0; i < static_cast<int>(controls_.size()); ++i)
-      controls_[i].TabIndex(i);
-    address_group_.Children().InsertAt(0, copy);
+    Grid::SetColumn(copy, 1);
+    copy.Margin({4, 0, 0, 0});
+    copy.TabIndex(static_cast<int>(controls_.size()));
+    controls_.push_back(copy);
+    address_group_.Children().Append(copy);
   }
 
   void AttachAddressAction(const Button& button) {
@@ -199,10 +197,10 @@ class BrowserTitleBar {
                          const std::array<Button, 3>& pins,
                          const Button& reader,
                          const Button& anchor) {
-    AttachCopy(copy);
     for (const auto& pin : pins)
       AttachAddressAction(pin);
     AttachAddressAction(reader);
+    AttachCopy(copy);
     AttachAction(anchor);
   }
 

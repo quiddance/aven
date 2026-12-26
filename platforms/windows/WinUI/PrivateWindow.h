@@ -1768,21 +1768,17 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (pinned_) {
       title_bar_ = std::make_unique<BrowserTitleBar>(style_);
       title_bar_->SetControls({toggle, back_, forward_, reload_}, address_);
-      copy_ = style_.MakeButton(L"Copy Link", true);
-      copy_.Content(NamedGlyph(L"doc.on.doc", 15));
-      copy_.Width(30);
-      copy_.Height(appearance::kSidebarHeaderButtonSize);
+      copy_ = style_.MakeCopyLinkButton();
       copy_.Visibility(Visibility::Collapsed);
       copy_.IsEnabled(false);
-      ToolTipService::SetToolTip(copy_, box_value(L"Copy Link"));
       copy_.Click([weak = weak_from_this()](auto&&, auto&&) {
         if (auto self = weak.lock())
           self->CopyLink();
       });
-      title_bar_->AttachCopy(copy_);
       page_actions_ = std::make_unique<PageActions>(style_, key_.window);
       page_actions_->Anchor().Visibility(Visibility::Collapsed);
       title_bar_->AttachAddressAction(page_actions_->ReaderAnchor());
+      title_bar_->AttachCopy(copy_);
       title_bar_->AttachAction(page_actions_->Anchor());
       title_bar_->menu_opening = [weak = weak_from_this()] {
         if (auto self = weak.lock())

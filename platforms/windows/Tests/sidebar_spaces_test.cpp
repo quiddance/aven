@@ -8930,15 +8930,26 @@ struct SidebarSpacesTest {
                         rect.Y + rect.Height <= height + rounding,
                     "Title control clips native captions or the compact row");
             }
+            const auto label = address.Control().Content().as<Grid>();
+            const auto text = label.Children().GetAt(1).as<TextBlock>();
+            const auto line = bounds(text);
+            const auto area = bounds(address.Control());
+            Check(text.TextLineBounds() == TextLineBounds::Tight &&
+                      std::abs(line.Y + line.Height / 2 - area.Y -
+                               area.Height / 2) <= rounding,
+                  "Address line lost vertical centering");
+            const auto icon = actions.CopyAnchor().Content().as<FontIcon>();
+            Check(icon.Glyph() == icons::FontGlyph(L"link") &&
+                      icon.FontSize() == 16,
+                  "Copy Link must use the regular shared link icon");
             const auto back = bounds(controls[2]);
             const auto reload = bounds(controls[4]);
-            const auto field = bounds(controls[6]);
-            const auto first = bounds(controls[5]);
-            Check(first.X >= reload.X + reload.Width + 12 - rounding &&
+            const auto field = bounds(controls[5]);
+            Check(field.X >= reload.X + reload.Width + 12 - rounding &&
                       field.Width >= (private_window ? 160 : 40) - rounding &&
                       field.Width <= 240 + rounding,
                   "Compact address or navigation separation was lost");
-            const auto copy = bounds(controls[5]);
+            const auto copy = bounds(actions.CopyAnchor());
             double edge = field.X + field.Width;
             if (!private_window) {
               for (const auto& pin : actions.ExtensionPins()) {
@@ -8950,13 +8961,15 @@ struct SidebarSpacesTest {
               }
               const auto reader = bounds(actions.ReaderAnchor());
               Check(std::abs(reader.X - edge) <= rounding,
-                    "Reader lost its slot beside Page Actions");
+                    "Reader lost its slot before Copy Link");
               edge = reader.X + reader.Width;
             }
             const auto anchor = bounds(actions.Anchor());
-            Check(std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
-                      std::abs(anchor.X - edge - 4) <= rounding,
-                  "Copy/address/Page Actions order changed");
+            Check(
+                std::abs(copy.X - edge - 4) <= rounding &&
+                    std::abs(anchor.X - copy.X - copy.Width - 4) <= rounding &&
+                    controls[controls.size() - 2] == actions.CopyAnchor(),
+                "Address/Copy Link/Page Actions order changed");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,
                     "Wide title navigation is not aligned to the page");
