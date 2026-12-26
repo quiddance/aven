@@ -1,0 +1,153 @@
+name: Additional security checks
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  report:
+    name: ${{ matrix.tool }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tool: Semgrep, os: ubuntu-24.04}
+          - {tool: OSV-Scanner, os: ubuntu-24.04}
+          - {tool: PSScriptAnalyzer, os: ubuntu-24.04}
+          - {tool: govulncheck, os: macos-15}
+          - {tool: Clang, os: macos-26}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Keep tool output on the ephemeral runner. Only upload SARIF to code scanning.
+      - name: Prepare report directory
+        run: mkdir "$RUNNER_TEMP/reports"
+
+      - name: Semgrep Community Edition
+        if: matrix.tool == 'Semgrep'
+        env:
+          # semgrep/semgrep:1.190.0
+          IMAGE: semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+        run: |
+          docker pull "$IMAGE"
+          docker run --rm --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src "$IMAGE" \
+            semgrep scan --config p/default --metrics off --disable-version-check --quiet --sarif . \
+            > "$RUNNER_TEMP/reports/semgrep.sarif" 2> "$RUNNER_TEMP/semgrep.log"
+
+      - name: Install OSV-Scanner
+        if: matrix.tool == 'OSV-Scanner'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o osv-scanner \
+            https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  osv-scanner" | sha256sum -c -
+          chmod +x osv-scanner
+
+      - name: Check tracked Cargo and Go manifests
+        if: matrix.tool == 'OSV-Scanner'
+        run: |
+          inputs=()
+          while IFS= read -r -d '' file; do
+            inputs+=("--lockfile=$file")
+          done < <(git ls-files -z -- Cargo.lock go.mod '*/Cargo.lock' '*/go.mod')
+          test "${#inputs[@]}" -gt 0
+          # OSV returns 1 for advisories. Infrastructure failures must fail the job.
+          status=0
+          "$RUNNER_TEMP/osv-scanner" scan source --format sarif "${inputs[@]}" \
+            > "$RUNNER_TEMP/reports/osv.sarif" 2> "$RUNNER_TEMP/osv.log" || status=$?
+          if (( status > 1 )); then exit "$status"; fi
+
+      - name: Install PSScriptAnalyzer
+        if: matrix.tool == 'PSScriptAnalyzer'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o analyzer.zip \
+            https://github.com/PowerShell/PSScriptAnalyzer/releases/download/1.25.0/PSScriptAnalyzer.1.25.0.nupkg
+          echo "14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60  analyzer.zip" | sha256sum -c -
+          unzip -q analyzer.zip -d PSScriptAnalyzer
+
+      - name: Check Windows PowerShell scripts
+        if: matrix.tool == 'PSScriptAnalyzer'
+        run: |
+          pwsh -NoProfile -NonInteractive -File .github/scripts/powershell-report.ps1 \
+            > "$RUNNER_TEMP/powershell.log" 2>&1
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.tool == 'govulncheck'
+        with:
+          go-version-file: network/vpn/go.mod
+          cache: false
+      - name: Install OpenConnect for the macOS VPN provider
+        if: runner.os == 'macOS'
+        run: brew install openconnect
+
+      - name: Install govulncheck
+        if: matrix.tool == 'govulncheck'
+        working-directory: ${{ runner.temp }}
+        run: GOBIN="$RUNNER_TEMP" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Check both Go modules
+        if: matrix.tool == 'govulncheck'
+        env:
+          CGO_CPPFLAGS: -I/opt/homebrew/include
+          CGO_LDFLAGS: -L/opt/homebrew/lib
+          GOFLAGS: -mod=readonly
+        run: |
+          for module in updater network/vpn; do
+            name="${module##*/}"
+            (cd "$module" && "$RUNNER_TEMP/govulncheck" -format sarif ./...) \
+              > "$RUNNER_TEMP/$name.json" 2> "$RUNNER_TEMP/$name.log"
+            # Go reports locations relative to go.mod. GitHub expects repository paths.
+            jq --arg root "$module" '
+              walk(if type == "object" and .uriBaseId == "%SRCROOT%"
+                   then .uri = ($root + "/" + .uri) | del(.uriBaseId) else . end)
+            ' "$RUNNER_TEMP/$name.json" > "$RUNNER_TEMP/reports/$name.sarif"
+          done
+
+      - name: Check native sources with the macOS SDK
+        if: matrix.tool == 'Clang'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+        run: |
+          analyze_source() {
+            local name="$1"
+            shift
+            echo "Checking $name"
+            xcrun clang --analyze -Xanalyzer -analyzer-output=sarif "$@" \
+              -o "$RUNNER_TEMP/reports/$name.sarif" > "$RUNNER_TEMP/$name.log" 2>&1
+            test -s "$RUNNER_TEMP/reports/$name.sarif"
+          }
+          analyze_source bridge -fobjc-arc platforms/macos/chromium/bridge/AvenBridge.m
+          analyze_source dock -fobjc-arc platforms/macos/Sources/AvenDockTile/AvenDockTile.m
+          analyze_source pairing -Icore/Sources/AvenPairingInput modules/kit/pairing_input.c
+          analyze_source vpn -I/opt/homebrew/include network/vpn/openconnect/provider_darwin.c
+          analyze_source workspace -std=c++20 platforms/desktop/prototype/Tests/workspace_test.cc
+
+      - name: Validate and identify each report
+        env:
+          TOOL: ${{ matrix.tool }}
+        run: |
+          for file in "$RUNNER_TEMP"/reports/*.sarif; do
+            name=$(basename "$file" .sarif)
+            test -s "$file"
+            jq -e --arg id "aven/$TOOL/$name/" '
+              select(.version == "2.1.0" and (.runs | length) == 1 and .runs[0].tool.driver.name)
+              | .runs[0].automationDetails.id = $id
+            ' "$file" > "$RUNNER_TEMP/validated.json" 2> "$RUNNER_TEMP/validation.log"
+            test -s "$RUNNER_TEMP/validated.json"
+            mv "$RUNNER_TEMP/validated.json" "$file"
+          done
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/reports
+          wait-for-processing: true
