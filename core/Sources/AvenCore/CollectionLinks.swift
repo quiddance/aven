@@ -71,3 +71,17 @@ extension CollectionTransport {
         try record(receipt, remove: true)
     }
 }
+
+extension CollectionDocument {
+    package static func viewerURL(_ id: String, origin: URL) -> URL {
+        origin.appendingPathComponent("collection").appendingPathComponent(id)
+    }
+
+    package static func collectionID(_ url: URL, origin: URL?) -> String? {
+        let id = url.lastPathComponent
+        guard let origin, id.utf8.count == 43, (try? Data(snapshotToken: id))?.count == 32,
+            url.absoluteString == viewerURL(id, origin: origin).absoluteString
+        else { return nil }
+        return id
+    }
+}

@@ -18,15 +18,6 @@
 
     // This preview uses a short-lived document-scoped capability. Neither
     // credentials nor cursor samples belong in a URL or a persistent cache.
-    final class FolioNoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
-    }
-
     @MainActor
     final class FolioRelay: FolioPresenceProvider {
         private static let updates = network()
@@ -35,7 +26,7 @@
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpShouldSetCookies = false
             configuration.urlCache = nil
-            return URLSession(configuration: configuration, delegate: FolioNoRedirect(), delegateQueue: nil)
+            return URLSession(configuration: configuration, delegate: SnapshotNoRedirect(), delegateQueue: nil)
         }
         private struct Lease: Decodable { let revision: Int; let token: String }
         private struct Revision: Decodable { let revision: Int }
