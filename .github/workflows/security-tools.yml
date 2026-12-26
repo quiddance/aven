@@ -107,9 +107,11 @@ jobs:
             (cd "$module" && "$RUNNER_TEMP/govulncheck" -format sarif ./...) \
               > "$RUNNER_TEMP/$name.json" 2> "$RUNNER_TEMP/$name.log"
             # Go reports locations relative to go.mod. GitHub expects repository paths.
+            # SARIF requires unique stacks within each result.
             jq --arg root "$module" '
               walk(if type == "object" and .uriBaseId == "%SRCROOT%"
                    then .uri = ($root + "/" + .uri) | del(.uriBaseId) else . end)
+              | (.runs[].results[]? | select(.stacks != null) | .stacks) |= unique
             ' "$RUNNER_TEMP/$name.json" > "$RUNNER_TEMP/reports/$name.sarif"
           done
 
