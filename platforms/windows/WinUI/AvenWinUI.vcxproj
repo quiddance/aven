@@ -100,6 +100,7 @@
     <ClInclude Include="SidebarIcons.h" />
     <ClInclude Include="FolderPreview.h" />
     <ClInclude Include="..\chromium\pinned_folder_bridge.h" />
+    <ClInclude Include="SidebarScroll.h" />
     <ClInclude Include="SidebarSpaces.h" />
     <ClInclude Include="SpaceEditor.h" />
     <ClInclude Include="TabSidebar.h" />
