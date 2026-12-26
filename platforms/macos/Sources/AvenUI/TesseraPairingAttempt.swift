@@ -1,5 +1,6 @@
 #if AVEN_TESSERA && AVEN_PAIRING_PREVIEW && DEBUG
     import AvenCore
+    import AvenPairingInput
     import CTessera
     import Foundation
     import SystemConfiguration
@@ -54,7 +55,8 @@
             let path = root.appendingPathComponent("identity.sqlite").path
             let job = bytes.withUnsafeBufferPointer { buffer in
                 tessera_pair_v2(
-                    mode, path, "aven", buffer.baseAddress, buffer.count, sharing.name, sharing.model, sharing.platform)
+                    mode, path, AVEN_PAIRING_SCHEME, buffer.baseAddress, buffer.count, sharing.name, sharing.model,
+                    sharing.platform)
             }
             guard let job else { throw ManagedError.unavailable }
             return TesseraPairingAttempt(job)
