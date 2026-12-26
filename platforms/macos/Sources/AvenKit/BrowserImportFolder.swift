@@ -99,7 +99,7 @@ final class BrowserImportFolder: Sendable {
             source.family, name: url.lastPathComponent,
             directory: { scan.directory(in: url, named: $0) != nil },
             file: { scan.file(in: url, named: $0, limit: 512 * 1024 * 1024) != nil },
-            isChromiumProfile: { scan.chromiumProfile(url) },
+            isChromiumProfile: { scan.chromiumProfile(url, chrome: source == .chrome) },
             hasChromiumProfiles: {
                 var checked = 0
                 for entry in scan.contents(of: url) {
@@ -112,7 +112,7 @@ final class BrowserImportFolder: Sendable {
                         scan.issues.insert(.tooManyProfiles)
                         return false
                     }
-                    if scan.chromiumProfile(folder) { return true }
+                    if scan.chromiumProfile(folder, chrome: source == .chrome) { return true }
                 }
                 return false
             })
@@ -120,8 +120,9 @@ final class BrowserImportFolder: Sendable {
 }
 
 extension BrowserImportScan {
-    func chromiumProfile(_ folder: URL) -> Bool {
+    func chromiumProfile(_ folder: URL, chrome: Bool) -> Bool {
         BrowserFolderLayout.chromiumProfile(
+            chrome: chrome,
             file: { self.file(in: folder, named: $0, limit: 512 * 1024 * 1024) != nil },
             history: {
                 guard let url = self.file(in: folder, named: "History", limit: 512 * 1024 * 1024),

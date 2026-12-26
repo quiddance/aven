@@ -4,6 +4,14 @@
 
 On macOS, the existing onboarding and standalone import chooser read current Zen saved layouts and Dia's Markdown organization export, and offer Chrome Web Store extension migration from Arc, Chrome and Dia. Imports append new profiles and Spaces, preserve existing Aven data and selection, and leave imported pages unloaded. Repeating an import creates another copy. Source files are never edited.
 
+### Chrome bookmarks
+
+On macOS the Chrome picker recognizes a selected profile or a data directory containing standard profiles. Aven reads the local `Bookmarks` and account `AccountBookmarks` files on disk, in that order, under a single Bookmarks choice. No network sign-in or account lookup is involved. The scan captures file paths within the selected scope. Import reads those paths again, so counts can change if Chrome writes between review and import. Re-scan to discover newly added files.
+
+Each file has the existing 16 MiB and 20,000 entry limits. A missing sibling is normal. A valid empty folder contributes zero items. A malformed, oversized, linked or inaccessible file cannot suppress a readable sibling. For missing data, export the bookmarks as HTML in Chrome and choose **More Options → Import from Files**. Aven retains the existing URL deduplication policy within a destination, including across different folders. Preserving multiple placements is tracked separately in QUI-309.
+
+Provenance, 26 December 2026. The maintainer requested the import comparison and subsequent fixes. A synthetic two-file probe against Aven 41f2e135 reproduced the missing account tree. [Crest release notes](https://crestbrowser.com/releases/mac/) document account bookmark support. Aven uses its own Chromium bookmark reader, folder planner and profile discovery. See [shared tests](../core/Tests/AvenCoreTests/ChromeBookmarkTests.swift) and [macOS tests](../platforms/macos/Tests/AvenKitTests/ChromeBookmarkImportTests.swift). Verification uses synthetic data. Windows and Linux client work remains open under QUI-327 and QUI-328.
+
 ### Dia
 
 Choose Dia in the source picker. Standard profiles under `Application Support/Dia/User Data` provide available bookmarks, history, saved passwords, cookies and extension metadata. To include browsing organization, use Dia Settings → Advanced → Export Data, then **Choose Dia Export…** in Aven. The file is optional; cancelling the picker leaves the current choice unchanged. Invalid, unreadable, oversized or symlinked exports do not disable unrelated readable categories. Source changes clear the export choice, and stale detection results cannot replace a newer selection.

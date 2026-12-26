@@ -8,7 +8,10 @@ public struct BrowserImportPreview: Sendable {
         public let folders: Int
         public let hasNestedFolders: Bool
 
-        init(_ summaries: [BookmarkImport.Summary]) {
+        package let chromeStores: Set<ChromeBookmarkStore>
+
+        init(_ summaries: [BookmarkImport.Summary], chromeStores: Set<ChromeBookmarkStore> = []) {
+            self.chromeStores = chromeStores
             pins = summaries.reduce(0) { $0 + $1.pins }
             folders = summaries.reduce(0) { $0 + $1.folders }
             hasNestedFolders = summaries.contains(where: \.hasNestedFolders)
@@ -112,7 +115,22 @@ extension LocalBrowserImport {
         var issues = [chromium?.organizationIssue ?? zen?.organizationIssue].compactMap { $0 }
         var counts = BrowserImportPreview.Bookmarks([])
         var bookmarksReadable = categories.contains(.bookmarks)
-        if bookmarksReadable {
+        if let chromium, chromium.isChrome {
+            var summaries = [BookmarkImport.Summary]()
+            var stores = Set<ChromeBookmarkStore>()
+            for profile in chromium.profiles {
+                guard let result = profile.chromeBookmarks?.read() else { continue }
+                stores.formUnion(result.included)
+                if let tree = result.bookmarks {
+                    summaries.append(tree.preview(in: AvenSpace(name: "Preview", profileID: UUID())))
+                }
+                for failure in result.failures {
+                    issues.append("\(profile.name) — \(failure.previewWarning)")
+                }
+            }
+            counts = .init(summaries, chromeStores: stores)
+            bookmarksReadable = !summaries.isEmpty
+        } else if bookmarksReadable {
             do {
                 var summaries = [BookmarkImport.Summary]()
                 if let chromium {
