@@ -239,6 +239,11 @@ class SpacesManager {
     for (const auto& item : {copy, share, icon, mute, reset})
       menu.Items().Append(item);
     menu.Items().Append(pinned);
+    MenuFlyoutItem shared;
+    shared.Text(L"Shared Essential · Uses this Space’s profile");
+    shared.IsEnabled(false);
+    shared.Visibility(Visibility::Collapsed);
+    menu.Items().Append(shared);
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Website Profile");
     profiles.Visibility(Visibility::Collapsed);
@@ -269,13 +274,14 @@ class SpacesManager {
     menu.Opening([this, life = std::weak_ptr<int>(lifetime_),
                   anchor = make_weak(source), flyout = make_weak(menu),
                   profiles, move, id, pane, column, choice, invoke, copy, share,
-                  icon, mute, reset, pinned, replace,
+                  icon, mute, reset, pinned, replace, shared,
                   sidebar_current](auto&&, auto&&) {
       ++choice->opening;
       *invoke = {};
       for (const auto& item : {copy, share, icon, mute, reset})
         item.Visibility(Visibility::Collapsed);
       pinned.Visibility(Visibility::Collapsed);
+      shared.Visibility(Visibility::Collapsed);
       choice->commit = {};
       profiles.Visibility(Visibility::Collapsed);
       profiles.Items().Clear();
@@ -296,6 +302,8 @@ class SpacesManager {
       }
       if (row == rows.end())
         return;
+      if (row->capabilities & kSpacesSharedEssential)
+        shared.Visibility(Visibility::Visible);
       const auto choices = entry->second->profiles;
       const auto checked = row->website_profile;
       const bool can_set_profile =
@@ -1626,6 +1634,8 @@ class SpacesManager {
           row.kind == SidebarRowKind::kFolderTab)
         owned_target_ids_.push_back(
             PinnedSidebarPinCloseID(row.id, row.remove_pin));
+      if (row.capabilities & kSpacesSharedEssential)
+        owned_target_ids_.push_back(PinnedSidebarSharedEssentialID(row.id));
       for (const auto& pane : row.panes)
         targets.push_back({pane.id.c_str(), row.ticket});
     }

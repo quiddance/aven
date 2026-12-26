@@ -200,6 +200,9 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
   AVEN_WORKSPACE_EXPORT_LINK = 1u << 15,
+  AVEN_WORKSPACE_SHARED_ESSENTIAL = 1u << 16,
+  // Complete tab rows include Essentials embedded in splits.
+  AVEN_WORKSPACE_ESSENTIAL_TAB = 1u << 17,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -966,6 +969,25 @@ int32_t aven_core_workspace_selected_close_action(
 // Read-only callback: 1 for a live page or pending creation anywhere in this
 // regular Workspace, 0 for absent. Do not mutate/release a handle in the call.
 typedef int32_t (*AvenCoreTabLoaded)(void* context, const char* tab_id);
+
+// Bind once on workspace open. The read-only callback and its context must
+// remain valid until workspace close. Called synchronously on the browser
+// executor when reconciling shared shortcuts, including non-Settings edits.
+int32_t aven_core_workspace_bind_essential_pages(
+    AvenCoreWorkspaceHandle workspace,
+    void* context,
+    AvenCoreTabLoaded loaded);
+enum AvenCoreEssentialContext {
+  AVEN_ESSENTIAL_REGULAR = 0,
+  AVEN_ESSENTIAL_DETACHED = 1,
+  AVEN_ESSENTIAL_RESTORING = 2,
+};
+// The child handle identifies the opening regular window, null for primary.
+// Release the UTF-8 JSON response with aven_core_dispose_string.
+char* aven_core_workspace_shared_essentials(AvenCoreWorkspaceHandle workspace,
+                                            AvenCoreRegularWindowHandle child,
+                                            int32_t context,
+                                            const char* request);
 
 // Returns -1 on invalid input, 0 when no open tab remains, 1 otherwise. Uses
 // Core's whole-window snapshot: ordinary saved tabs count across all Spaces;

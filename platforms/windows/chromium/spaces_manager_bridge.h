@@ -80,6 +80,9 @@ constexpr uint64_t SpacesManagerCapability(SpacesManagerAction action) {
 }
 
 // Presentation facts share the existing mask without changing its ABI shape.
+inline constexpr uint64_t kSpacesSharedEssential = uint64_t{1} << 54;
+static_assert(kSpacesSharedEssential >
+              SpacesManagerCapability(SpacesManagerAction::kCloseSelection));
 inline constexpr uint64_t kSpacesStorageRequired = uint64_t{1} << 56;
 inline constexpr uint64_t kSpacesStorageReady = uint64_t{1} << 57;
 inline constexpr uint64_t kSpacesStorageEncrypted = uint64_t{1} << 58;

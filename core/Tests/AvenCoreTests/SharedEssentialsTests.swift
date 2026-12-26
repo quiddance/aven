@@ -191,6 +191,32 @@ final class SharedEssentialsTests: XCTestCase {
         XCTAssertEqual(session.snapshot(in: session.primaryWindowID)?.spaces[0], protected)
     }
 
+    func testSharingEligibilityAndCrossSpacePlacementAreIndependentOfProfileEquality() throws {
+        let original = try fixture()
+        let source = original.spaces[0]
+        XCTAssertFalse(original.canToggleSharedEssentials(in: source.id, isPrivate: true, isDetached: false))
+        XCTAssertFalse(original.canToggleSharedEssentials(in: source.id, isPrivate: false, isDetached: true))
+        let session = BrowserSession<Int>(workspace: original)
+        var shared = try toggle(true, in: session)
+        let moving = shared.spaces[0].tabs[0].id
+        for index in [1, 2] {
+            let folder = AvenFolder(name: "Destination")
+            shared.spaces[index].folders = [folder]
+            let pin = AvenTab(url: try essential("sibling").url, pinned: true)
+            shared.spaces[index].tabs.append(pin)
+            XCTAssertNil(TabGrouping(moving: moving, beside: pin.id, name: "Group", in: shared))
+            for placement: TabPlacement? in [nil, .pins, .tabs, .folder(folder.id), .essentials] {
+                let transfer = TabTransfer(
+                    tabID: moving, destinationID: shared.spaces[index].id, placement: placement, before: nil,
+                    activate: false)
+                guard case .rejected(.unavailable) = transfer.decide(in: shared, isPrivate: false, hasLivePage: false)
+                else { return XCTFail("A shared Essential cannot move to another Space.") }
+            }
+        }
+        let local = TabTransfer(tabID: moving, destinationID: source.id, placement: .pins, before: nil, activate: false)
+        guard case .ready = local.decide(in: shared, isPrivate: false, hasLivePage: false) else { return XCTFail() }
+    }
+
     func testEmptyGridAcceptsNewShortcutAndRejectsLocalFiles() throws {
         var model = try fixture()
         model.selectedSpaceID = model.spaces[2].id

@@ -37,13 +37,15 @@ void BindIntegrations() {
         if (!owner || !owner->IsPinnedRegularOwner() || !query || !visit ||
             !sink || owner->PinnedSettingsContext() != context)
           return false;
-        auto result = owner->IntegrationRequest(query);
-        if (!result)
-          return false;
-        owner->SmartEffects(*result);
         const auto command =
             base::JSONReader::ReadDict(query, base::JSON_PARSE_RFC);
         const auto* action = command ? command->FindString("op") : nullptr;
+        auto result = action && *action == "sharedEssentials"
+                          ? owner->SharedEssentialsRequest(query)
+                          : owner->IntegrationRequest(query);
+        if (!result)
+          return false;
+        owner->SmartEffects(*result);
         if (action &&
             (*action == "preview" || *action == "retry" ||
              *action == "refresh") &&

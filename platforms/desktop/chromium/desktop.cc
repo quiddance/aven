@@ -1836,6 +1836,7 @@ struct Desktop::WorkspaceSpace {
     bool pinned;
     std::string raw_url;
     bool muted = false;
+    bool essential = false;
   };
   std::string space_id;
   std::string profile_id;
@@ -2480,6 +2481,10 @@ class Desktop::SwiftWorkspace {
 #if BUILDFLAG(IS_WIN)
     diagnostics_ = Symbol<&aven_core_windows_diagnostics>(
         library, "aven_core_windows_diagnostics");
+    bind_essential_pages_ = Symbol<&aven_core_workspace_bind_essential_pages>(
+        library, "aven_core_workspace_bind_essential_pages");
+    shared_essentials_ = Symbol<&aven_core_workspace_shared_essentials>(
+        library, "aven_core_workspace_shared_essentials");
 #endif
     integrations_ = Symbol<&aven_core_workspace_integrations>(
         library, "aven_core_workspace_integrations");
@@ -4181,6 +4186,7 @@ class Desktop::SwiftWorkspace {
                   !!(flags & AVEN_WORKSPACE_PINNED),
                   url,
                   !!(flags & AVEN_WORKSPACE_MUTED),
+                  !!(flags & AVEN_WORKSPACE_ESSENTIAL_TAB),
               });
             }
           });
@@ -4310,6 +4316,8 @@ class Desktop::SwiftWorkspace {
             sidebar.essentials.push_back(
                 {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
             sidebar.essentials.back().profile_id = profile_id;
+            sidebar.essentials.back().shared =
+                (flags & AVEN_WORKSPACE_SHARED_ESSENTIAL) != 0;
             return;
           }
           using Kind = SidebarEntry::Kind;
@@ -4933,6 +4941,35 @@ class Desktop::SwiftWorkspace {
         diagnostics_(workspace_, action, version, marker), dispose_);
     return response ? std::optional<std::string>(response.get()) : std::nullopt;
   }
+  void BindEssentialPages(base::WeakPtr<Desktop> owner) {
+    if (!bind_essential_pages_)
+      return;
+    // SwiftWorkspace owns both the callback context and the Core handle.
+    // Treat unreachable pages conservatively if the primary is retiring.
+    essential_owner_ = std::move(owner);
+    bind_essential_pages_(
+        workspace_, this, [](void* context, const char* id) -> int32_t {
+          const auto& primary =
+              static_cast<SwiftWorkspace*>(context)->essential_owner_;
+          if (!primary)
+            return 1;
+          return primary->RetainEssentialPage(id);
+        });
+  }
+
+  std::optional<std::string> SharedEssentials(
+      const RegularWindow* window,
+      AvenCoreEssentialContext context,
+      const std::string& request) const {
+    if (!shared_essentials_ || !essential_owner_ || (window && !window->handle))
+      return std::nullopt;
+    const std::unique_ptr<char, decltype(dispose_)> response(
+        shared_essentials_(workspace_, window ? window->handle.get() : nullptr,
+                           context, request.c_str()),
+        dispose_);
+    return response ? std::optional<std::string>(response.get()) : std::nullopt;
+  }
+
   std::optional<std::string> Integrations(const std::string& request) const {
     if (!integrations_)
       return std::nullopt;
@@ -6027,6 +6064,10 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_visit_shortcuts) visit_shortcuts_ = nullptr;
 #if BUILDFLAG(IS_WIN)
   decltype(&aven_core_windows_diagnostics) diagnostics_ = nullptr;
+  base::WeakPtr<Desktop> essential_owner_;
+  decltype(&aven_core_workspace_bind_essential_pages) bind_essential_pages_ =
+      nullptr;
+  decltype(&aven_core_workspace_shared_essentials) shared_essentials_ = nullptr;
 #endif
   decltype(&aven_core_workspace_integrations) integrations_ = nullptr;
   decltype(&aven_core_workspace_get_application_icon) get_application_icon_ = nullptr;
@@ -13077,6 +13118,7 @@ void Desktop::OpenSwiftWorkspace(base::OnceCallback<void(std::string)> ready) {
   owned_swift_workspace_ = std::move(workspace);
   swift_workspace_ = owned_swift_workspace_.get();
 #if BUILDFLAG(IS_WIN)
+  swift_workspace_->BindEssentialPages(weak_.GetWeakPtr());
   const bool use_download_index = true;
 #else
   const bool use_download_index =
@@ -17382,6 +17424,30 @@ std::optional<std::string> Desktop::IntegrationRequest(
   return swift_workspace_->Integrations(request);
 }
 
+std::optional<std::string> Desktop::SharedEssentialsRequest(
+    const std::string& request) const {
+  if (closing_ || !swift_workspace_)
+    return std::nullopt;
+  auto context =
+      IsDetachedWindow() ? AVEN_ESSENTIAL_DETACHED : AVEN_ESSENTIAL_REGULAR;
+  // A pending restore may already be loading a Website Profile. Changing
+  // that binding mid-flight would leave a selected page without an owner.
+  if (context == AVEN_ESSENTIAL_REGULAR && parts_ &&
+      std::ranges::any_of(parts_->ObservedRegularWindows(),
+                          [](const auto& owner) {
+                            return owner && !owner->restoring_tab_ids_.empty();
+                          })) {
+    // Split panes do not have standalone Essential tiles in the sidebar.
+    const auto source = swift_workspace_->Space({}, regular_window_.get());
+    if (std::ranges::any_of(source.tabs, [&](const auto& row) {
+          return row.essential && HasPendingTabRestore(row.id);
+        }))
+      context = AVEN_ESSENTIAL_RESTORING;
+  }
+  return swift_workspace_->SharedEssentials(regular_window_.get(), context,
+                                            request);
+}
+
 std::optional<std::string> Desktop::GetApplicationIcon() const {
   return swift_workspace_ ? swift_workspace_->ApplicationIcon() : std::nullopt;
 }
@@ -21227,6 +21293,59 @@ void Desktop::QueueFolderProjectionUpdate() {
     enqueue(other);
 }
 
+bool Desktop::RetainEssentialPage(const std::string& id) const {
+  if (!parts_ || HasPendingTabRestore(id))
+    return true;
+  for (const auto& owner : parts_->ObservedRegularWindows()) {
+    if (!owner || owner->swift_workspace_ != swift_workspace_)
+      continue;
+    for (const auto& page : owner->tabs_) {
+      const auto* state = TabState::Get(page.get());
+      if (!state || state->id != id)
+        continue;
+      if (owner->active_ == page.get() || state->close_committed ||
+          state->workspace_close || !state->IsClearPlaceholder() ||
+          !owner->TabPageOwnersClear(id, TabPageCheck::kEssentialOccupancy,
+                                     page.get()))
+        return true;
+      // No renderer or history exists. Recheck the persisted result after
+      // Core returns, including a possible save failure or intervening use.
+      return !base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Desktop::RefreshEssentialPlaceholder,
+                                    owner, page->GetWeakPtr(), id,
+                                    state->space_id, state->saved_url));
+    }
+  }
+  return !TabPageOwnersClear(id, TabPageCheck::kEssentialOccupancy, nullptr);
+}
+
+void Desktop::RefreshEssentialPlaceholder(
+    base::WeakPtr<content::WebContents> page,
+    std::string id,
+    std::string space,
+    GURL address) {
+  if (!page || closing_ || !swift_workspace_ || page.get() == active_ ||
+      page->GetDelegate() != this || !IsWorkspaceSpaceAccessible(space))
+    return;
+  auto* state = TabState::Get(page.get());
+  if (!state || state->id != id || state->space_id != space ||
+      state->saved_url != address || state->close_committed ||
+      state->workspace_close || !state->IsClearPlaceholder() ||
+      !TabPageOwnersClear(id, TabPageCheck::kEssentialOccupancy, page.get()))
+    return;
+  const auto saved = swift_workspace_->Space(space, regular_window_.get());
+  if (saved.space_id != space)
+    return;
+  const auto tab = std::ranges::find(saved.tabs, id, &WorkspaceSpace::Tab::id);
+  if (tab != saved.tabs.end() && (tab->url == address || tab->selected ||
+                                  !tab->pinned || tab->pending_web_navigation))
+    return;
+  // Remove only the stale container. The usual retirement path restores the
+  // current saved row, if any, without issuing a second Core close command.
+  state->close_committed = true;
+  Remove(page);
+}
+
 bool Desktop::HasPendingTabRestore(std::string_view id) const {
   if (restoring_tab_ids_.contains(id))
     return true;
@@ -21283,10 +21402,32 @@ bool Desktop::SavedTabPageAbsent(const std::string& id,
         return false;
     }
   }
-  if (!parts_ || !swift_workspace_ || parts_->RegularOwnerRetiring() ||
-      !parts_->RetainRegisteredWindow(const_cast<Desktop*>(this))) {
+  return TabPageOwnersClear(id, TabPageCheck::kExclusive, clear_source,
+                            restoring_here, selection);
+}
+
+bool Desktop::TabPageOwnersClear(const std::string& id,
+                                 TabPageCheck check,
+                                 content::WebContents* clear_source,
+                                 bool restoring_here,
+                                 const SpaceProfileChange* selection) const {
+  // Shared shortcuts only ask whether this particular tab has a page. A
+  // parked primary still owns the workspace and observes its surviving
+  // windows. Retiring a placeholder still requires its registered owner.
+  const bool occupancy = check == TabPageCheck::kEssentialOccupancy;
+  if (!parts_ || !swift_workspace_ ||
+      (!occupancy && parts_->RegularOwnerRetiring()) ||
+      ((!occupancy || clear_source) &&
+       !parts_->RetainRegisteredWindow(const_cast<Desktop*>(this)))) {
     return false;
   }
+  if (occupancy && clear_source &&
+      (closing_ || clear_source->GetDelegate() != this || !OwnsTab(id) ||
+       tab_closes_.contains(clear_source) ||
+       std::ranges::count_if(tabs_, [&](const auto& page) {
+         return page.get() == clear_source;
+       }) != 1))
+    return false;
   const auto primary = parts_->RetainWorkspaceOwner();
   const auto owners = parts_->ObservedRegularWindows();
   if (!primary || primary->swift_workspace_ != swift_workspace_ ||
@@ -21297,14 +21438,26 @@ bool Desktop::SavedTabPageAbsent(const std::string& id,
   for (const auto& owner : owners) {
     if (!owner || owner->parts_ != parts_ ||
         owner->swift_workspace_ != swift_workspace_ ||
-        (owner->HasPendingSpaceProfileChange() &&
-         (!selection || owner->space_profile_change_.get() != selection)) ||
-        owner->regular_restore_busy_ || owner->switching_space_ ||
-        owner->profile_replacement_ || owner->reconciling_regular_pages_ ||
         (owner->OwnsTab(id) && !(clear_source && owner.get() == this)) ||
         (owner->restoring_tab_ids_.contains(id) &&
          !(restoring_here && owner.get() == this)) ||
         owner->glance_adoptions_.contains(id)) {
+      return false;
+    }
+    if (occupancy) {
+      // Manage Spaces installs the same transaction on every owner. Only
+      // participating pages and matching Website Profile swaps retain a copy.
+      const auto& change = owner->space_profile_change_;
+      if (change && std::ranges::any_of(change->pages, [&](const auto& page) {
+            return page.previous == id || page.next == id;
+          }))
+        return false;
+    } else if ((owner->HasPendingSpaceProfileChange() &&
+                (!selection ||
+                 owner->space_profile_change_.get() != selection)) ||
+               owner->regular_restore_busy_ || owner->switching_space_ ||
+               owner->profile_replacement_ ||
+               owner->reconciling_regular_pages_) {
       return false;
     }
     const auto matches = [&](content::WebContents* page,
@@ -21316,11 +21469,16 @@ bool Desktop::SavedTabPageAbsent(const std::string& id,
         return false;
       if (auto* preview = owner->QuickViewForPage(page))
         return preview->source_.tab_id == id || preview->id_ == id;
-      if (page->GetDelegate() != owner.get())
+      if (!occupancy && page->GetDelegate() != owner.get())
         return true;
       const auto* state = TabState::Get(page);
       return !state || state->id == id;
     };
+    const auto& swap = owner->profile_replacement_;
+    if (occupancy && swap &&
+        ((swap->renderer_source && swap->renderer_source->id == id) ||
+         matches(swap->page.get())))
+      return false;
     if (matches(owner->retiring_profile_page_.get()) ||
         matches(owner->checking_page_) ||
         std::ranges::any_of(

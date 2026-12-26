@@ -19,8 +19,7 @@ extension AvenStore {
     }
 
     package var canToggleSharedEssentials: Bool {
-        !isShutDown && !isPrivate && !isTabWindow && space.protection == nil
-            && (workspace.sharesEssentials || workspace.canShareEssentials(in: space.id))
+        !isShutDown && workspace.canToggleSharedEssentials(in: space.id, isPrivate: isPrivate, isDetached: isTabWindow)
     }
 
     package func setSharedEssentials(_ enabled: Bool) {

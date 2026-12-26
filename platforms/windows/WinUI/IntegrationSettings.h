@@ -23,6 +23,10 @@ class Panel {
   }
 
   void RefreshStatus() {
+    if (sharing_) {
+      RefreshSharing();
+      return;
+    }
     if (labels_.empty() || section_ != L"live")
       return;
     Object current;
@@ -74,6 +78,11 @@ class Panel {
     generation_.reset();
     querying_ = false;
     picker_ = nullptr;
+    sharing_ = nullptr;
+    sharing_help_ = nullptr;
+    sharing_source_.clear();
+    essential_rows_ = nullptr;
+    updating_sharing_ = false;
     if (status_timer_) {
       status_timer_.Stop();
       status_timer_ = nullptr;
@@ -116,7 +125,8 @@ class Panel {
   }
 
   void Unavailable(const hstring& error) {
-    Reset();
+    if (!sharing_)
+      Reset();
     data_ = Object();
     root_.Children().Append(message_);
     Error(error.empty() ? hstring(L"This Space or profile is unavailable.")
@@ -196,6 +206,8 @@ class Panel {
   void Reload(const hstring& focus = {}) {
     Reset();
     Object result;
+    if (section_ == L"essential" && !Sharing())
+      return;
     if (!ReadSettings(result, /*refresh=*/false))
       return;
     data_ = result;
@@ -221,6 +233,83 @@ class Panel {
       Live();
     else
       Essentials();
+  }
+
+  bool Sharing() {
+    constexpr auto title = L"Share Essentials across Spaces";
+    sharing_ = ToggleSwitch();
+    Automation::AutomationProperties::SetName(sharing_, title);
+    sharing_help_ = SettingsText(L"", 12, false, true);
+    sharing_help_.Margin({16, 0, 16, 12});
+    StackPanel card;
+    AppendSettingsRow(card, title, sharing_);
+    card.Children().Append(sharing_help_);
+    root_.Children().Append(SettingsCard(card));
+    sharing_.Toggled([this, life = std::weak_ptr<int>(generation_)](
+                         const auto& sender, auto&&) {
+      if (!life.expired() && !updating_sharing_ && !querying_)
+        RefreshSharing(sender.template as<ToggleSwitch>().IsOn());
+    });
+    if (!RefreshSharing())
+      return false;
+    if (space_.empty())
+      space_ = sharing_source_;
+    return true;
+  }
+
+  bool RefreshSharing(std::optional<bool> change = std::nullopt) {
+    auto request = Action(L"sharedEssentials", sharing_source_);
+    if (change)
+      request.SetNamedValue(L"enabled", Value::CreateBooleanValue(*change));
+    Object state;
+    if (!Dispatch(request, state))
+      return false;
+    const bool enabled = Flag(state, L"enabled");
+    const bool refresh = change || sharing_.IsOn() != enabled;
+    sharing_source_ = Text(state, L"source");
+    const bool available =
+        Flag(state, L"available") && !sharing_source_.empty();
+    auto hint = Text(state, L"reason");
+    if (!available && hint.empty())
+      hint =
+          L"Reopen Settings from a regular browser window to change sharing.";
+    if (available) {
+      if (enabled) {
+        hint =
+            L"Each Space uses its own profile. Turning this off restores "
+            L"local grids and keeps new items in Pins.";
+      } else {
+        hint = L"Use the grid from “" + Text(state, L"name") +
+               L"” in all regular Spaces, each with its own profile. "
+               L"Other grids move to Pins until you turn sharing off.";
+      }
+    }
+    updating_sharing_ = true;
+    sharing_.IsOn(enabled);
+    sharing_.IsEnabled(available);
+    sharing_help_.Text(hint);
+    Automation::AutomationProperties::SetHelpText(sharing_, hint);
+    updating_sharing_ = false;
+    if (change) {
+      const auto error = Text(state, L"error");
+      if (!error.empty())
+        Error(error);
+      else
+        message_.Visibility(Visibility::Collapsed);
+    }
+    // Keep the switch, picker, draft preview preferences and focus intact.
+    if (refresh && essential_rows_) {
+      Object current;
+      if (!ReadSettings(current, /*refresh=*/true))
+        return false;
+      if (Text(current, L"profile") != Text(data_, L"profile")) {
+        Reload();
+        return false;
+      }
+      data_ = current;
+      EssentialRows();
+    }
+    return true;
   }
 
   void Context() {
@@ -432,19 +521,30 @@ class Panel {
     Editor(form, Scoped(data_, L"liveSave", item));
   }
 
+  void EssentialRows() {
+    essential_rows_.Children().Clear();
+    const auto tabs = Rows(data_, L"tabs");
+    essential_rows_.Visibility(tabs.empty() ? Visibility::Collapsed
+                                            : Visibility::Visible);
+    if (tabs.empty())
+      return;
+    essential_rows_.Children().Append(
+        SettingsText(L"Your Essentials", 14, true));
+    StackPanel rows;
+    for (const auto& tab : tabs)
+      AppendSettingsRow(
+          rows, Text(tab, L"name").c_str(),
+          ButtonFor(L"Customize Preview", [this, tab] { EditEssential(tab); }));
+    essential_rows_.Children().Append(SettingsCard(rows));
+  }
+
   void Essentials() {
     Preferences(false);
     auto services = Rows(data_, L"services");
-    const auto tabs = Rows(data_, L"tabs");
-    if (!tabs.empty()) {
-      Section(L"Your Essentials");
-      StackPanel rows;
-      for (const auto& tab : tabs)
-        AppendSettingsRow(rows, Text(tab, L"name").c_str(),
-                          ButtonFor(L"Customize Preview",
-                                    [this, tab] { EditEssential(tab); }));
-      root_.Children().Append(SettingsCard(rows));
-    }
+    essential_rows_ = StackPanel();
+    essential_rows_.Spacing(16);
+    root_.Children().Append(essential_rows_);
+    EssentialRows();
     Section(L"Services");
     Form form;
     for (const auto& service : services) {
@@ -491,6 +591,11 @@ class Panel {
   std::shared_ptr<int> generation_;
   std::optional<LiveSpace> live_space_;
   ComboBox picker_{nullptr};
+  ToggleSwitch sharing_{nullptr};
+  TextBlock sharing_help_{nullptr};
+  StackPanel essential_rows_{nullptr};
+  hstring sharing_source_;
+  bool updating_sharing_ = false;
   bool querying_ = false;
   Object data_;
   hstring section_;
