@@ -15,14 +15,22 @@ package struct ExtensionPanelTarget<Page: Equatable>: Equatable {
         self.page = page
     }
 
-    package enum Decision {
-        case present, dismiss, discard
-    }
+    package typealias Decision = ExtensionPanelDecision
 
     package func toggle(
         _ id: String, current: Self?, openTarget: Self?, openID: String?
     ) -> Decision {
-        guard current == self, !id.isEmpty else { return .discard }
-        return openTarget == self && openID == id ? .dismiss : .present
+        Decision.resolve(id, current: current == self, ownsPanel: openTarget == self, openID: openID)
+    }
+}
+
+package enum ExtensionPanelDecision: Int32 {
+    case discard, present, dismiss
+
+    package static func resolve(
+        _ id: String, current: Bool, ownsPanel: Bool, openID: String?
+    ) -> Self {
+        guard current, !id.isEmpty else { return .discard }
+        return ownsPanel && openID == id ? .dismiss : .present
     }
 }

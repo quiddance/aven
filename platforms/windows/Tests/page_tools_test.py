@@ -267,6 +267,10 @@ struct Window {
   struct Item {int key=1; bool selected=true,enabled=true;};
   struct {Item extensions[1];} data;
   struct {int runs=0; bool Run(int,int){++runs;return true;}} extension_panel_;
+  bool RunExtension(int page,int text,bool priv,const std::string& space,const std::string& id){
+    assert(!priv && space==sidebar.space_id && id==profile);
+    return extension_panel_.Run(page,text);
+  }
   bool Admit(uint64_t token,PageTool command){
 GUARDS
   const int value=1, text=1;
@@ -404,6 +408,7 @@ struct Window {
     Page* ConsentParent(const extensions::Extension*){return popup;}
     bool ActiveFor(Page*){return popup && foreground==2;}
   } extension_panel_;
+  decltype(extension_panel_)* extension_dock_=nullptr;
 };
 bool ApplicationQuitPending(){return false;}
 struct Decision {
@@ -434,6 +439,11 @@ int main(){
   assert(!d.Current()); registry->enabled=d.requester.get(); assert(d.Current());
   d.parent=std::make_shared<Page>(); d.parent->native=d.native_parent.get();
   assert(!d.Current());
+  decltype(d.owner->extension_panel_) dock{d.parent.get()};
+  d.owner->extension_dock_=&dock;
+  assert(d.Current());
+  dock.popup=d.source.page.get();assert(!d.Current());
+  d.owner->extension_dock_=nullptr;assert(!d.Current());
   d.owner->extension_panel_.popup=d.parent.get(); assert(d.Current());
   assert(!d.Current(true)); foreground=2; assert(d.Current(true)); assert(!d.Current());
   d.parent->pending=true; assert(!d.Current(true)); d.parent->pending=false;

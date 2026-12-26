@@ -36,7 +36,7 @@ class ShortcutDispatchTest(unittest.TestCase):
 #include <memory>
 #include <string_view>
 enum { WM_KEYDOWN=256, WM_KEYFIRST=256, WM_KEYLAST=265,
-       WM_MOUSEFIRST=512, WM_MOUSELAST=526, VK_ESCAPE=27, VK_F11=122, GA_ROOTOWNER=3 };
+       WM_MOUSEFIRST=512, WM_MOUSELAST=526, VK_ESCAPE=27, VK_LEFT=37, VK_DOWN=40, VK_F11=122, GA_ROOTOWNER=3 };
 using HWND=int;
 struct MSG { HWND hwnd; int message, wParam; bool ctrl=false; };
 HWND GetForegroundWindow(){return 1;}
@@ -60,6 +60,9 @@ struct Window {
     }
   } website_fullscreen_;
   struct { int pin_prompt=1,pin_reset=1; } native_spaces_;
+  int resized=0;
+  Window* ExtensionViewport(bool priv){return priv ? nullptr : this;}
+  bool HandleResizeKey(MSG message){assert(message.wParam==VK_LEFT); ++resized;return true;}
   struct { bool id(){return false;} } web_prompt_;
   struct { bool pending=false; bool drawsNothing(){return pending;} } output;
   Window* capture_=nullptr;
@@ -109,12 +112,14 @@ int main(){
   assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}));
   assert(w.sheet==5 && !w.browser && !w.Admit({0}) && w.Admit({1}));
   assert(!w.Admit({0},"fullscreen")); // F11 cannot start browser fullscreen under the sheet.
+  assert(w.PreTranslate({3,WM_KEYDOWN,VK_LEFT}) && !w.resized);
   w.native_spaces_.pin_prompt=0;
   assert(!w.Admit({0})); // Page consent is still outstanding.
   w.website_fullscreen_.active=true;
   assert(!w.Admit({0},"resetSpacePins") && w.website_fullscreen_.active);
   assert(w.Admit({0},"fullscreen") && !w.website_fullscreen_.active);
   w.native_spaces_.pin_reset=0;
+  assert(w.PreTranslate({2,WM_KEYDOWN,VK_LEFT}) && w.resized==1 && !w.browser);
   assert(w.Admit({0}) && w.Renderer()==Result::NOT_HANDLED);
   w.website_fullscreen_.active=true;
   assert(w.Renderer(4,VK_ESCAPE)==Result::NOT_HANDLED && w.website_fullscreen_.active);

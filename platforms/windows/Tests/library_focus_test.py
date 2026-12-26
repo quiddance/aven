@@ -132,6 +132,10 @@ DevToolsWindow* DevToolsWindow::GetInstanceForInspectedWebContents(Page* page){
   return inspector().inspected==page?&inspector():nullptr;
 }
 struct Window {
+  struct ExtensionDock {
+    HWND PanelEndpoint(Page*,HWND){return unknown;}
+  } panel;
+  ExtensionDock* extension_dock_=nullptr;
   HWND host_=owner;
   std::unique_ptr<views::Widget> renderer_=std::make_unique<views::Widget>();
   Page page{page_hwnd,this},frontend{dock_hwnd,nullptr},other{unknown,this};
@@ -172,6 +176,11 @@ int main(){
   assert(!unique()&&!saved());
   children={page_hwnd,unknown};
   assert(!unique()&&!saved());
+  w.extension_dock_=&w.panel;
+  assert(unique()==page_hwnd);
+  children={unknown};assert(!unique());
+  children={page_hwnd,unknown,dock_hwnd};assert(!unique());
+  w.extension_dock_=nullptr;
   auto& tools=DevToolsWindow::inspector();
   tools={&w.page,&w.frontend,&w.frontend};
   w.panes_[0].tools->page=&w.frontend;
