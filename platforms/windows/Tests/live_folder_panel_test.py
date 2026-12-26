@@ -67,7 +67,7 @@ struct Object {
 };
 enum class Visibility { Visible, Collapsed };
 enum class TextWrapping { Wrap };
-enum class SettingsSection { kPrivacy, kLiveFolders, kEssentials };
+enum class SettingsSection { kPrivacy, kLiveFolders, kEssentials, kGeneral };
 struct Thickness { int a,b,c,d; };
 struct Button { hstring name; };
 std::map<hstring, std::function<void()>> buttons;
@@ -91,11 +91,29 @@ struct TextBlock {
 TextBlock SettingsText(hstring text, int=14, bool=false, bool=false) { return text; }
 struct FrameworkElement {};
 struct ToggleSwitch : FrameworkElement {
-  bool on = false;
-  void IsOn(bool value) { on=value; }
-  bool IsOn() const { return on; }
-  void Toggled(auto) const {}
+  struct State {
+    bool on = false;
+    bool enabled = true;
+    hstring hint;
+    std::function<void(const ToggleSwitch&)> toggled;
+  };
+  std::shared_ptr<State> state = std::make_shared<State>();
+  ToggleSwitch() = default;
+  ToggleSwitch(std::nullptr_t) : state(nullptr) {}
+  operator bool() const { return !!state; }
+  void IsOn(bool value) const {
+    if (state->on == value) return;
+    state->on=value;
+    if (state->toggled) state->toggled(*this);
+  }
+  bool IsOn() const { return state->on; }
+  template<class T> const T& as() const { return *this; }
+  void IsEnabled(bool enabled) const { state->enabled = enabled; }
+  void Toggled(auto callback) const {
+    state->toggled = [callback](const ToggleSwitch& toggle){ callback(toggle,0); };
+  }
 };
+ToggleSwitch sharing(nullptr);
 struct TextBox : FrameworkElement {
   mutable hstring value;
   void Text(hstring text) const { value=text; }
@@ -144,6 +162,10 @@ void SetName(const Button& button, hstring name) {
   assert(buttons.insert(std::move(callback)).inserted);
 }
 void SetName(const auto&, hstring) {}
+void SetName(const ToggleSwitch& toggle, const wchar_t* name) {
+  if (hstring(name) == L"Share Essentials across Spaces") sharing = toggle;
+}
+void SetHelpText(const ToggleSwitch& toggle, hstring hint) { toggle.state->hint = hint; }
 }
 }
 std::function<void()> tick;
@@ -164,6 +186,10 @@ struct Queue {
   Microsoft::UI::Dispatching::DispatcherQueueTimer CreateTimer() { return {}; }
 };
 struct StackPanel {
+  bool active = true;
+  StackPanel() = default;
+  StackPanel(std::nullptr_t) : active(false) {}
+  operator bool() const { return active; }
   void Visibility(::Visibility) const {}
   void Spacing(int) {}
   StackPanel Children() const { return {}; }
@@ -350,6 +376,47 @@ int main() {
   general.Show(SettingsSection::kLiveFolders);
   general.Show(SettingsSection::kLiveFolders);
   assert(reads == 3 && controls.size() == 2 && buttons.contains(L"Connect"));
+
+  // The opening browser supplies BEEF. The preview picker independently returns CAFE.
+  bool enabled = false, available = true, refuse = false;
+  int writes = 0;
+  Panel dynamic([&](const Object& request){
+    if (Text(request,L"op") == L"settings") {
+      assert(Text(request,L"section") == L"essential");
+      assert(Text(request,L"space") == (writes ? L"CAFE" : L"BEEF"));
+      return response();
+    }
+    assert(Text(request,L"op") == L"sharedEssentials");
+    Object state;
+    if (request.HasKey(L"enabled")) {
+      ++writes;
+      assert(Text(request,L"id") == L"BEEF" && !request.HasKey(L"space"));
+      if (refuse) Put(state,L"error",L"Save failed");
+      else enabled = Flag(request,L"enabled");
+    }
+    Put(state,L"source",L"BEEF");
+    Put(state,L"name",L"My Space");
+    Put(state,L"enabled",Value::CreateBooleanValue(enabled));
+    Put(state,L"available",Value::CreateBooleanValue(available));
+    return state;
+  });
+  dynamic.Show(SettingsSection::kEssentials);
+  assert(sharing && !sharing.IsOn() && sharing.state->enabled);
+  assert(sharing.state->hint.find(L"My Space") != hstring::npos);
+  auto switch_before = sharing;
+  sharing.IsOn(true);
+  assert(writes == 1 && enabled && sharing.IsOn() && sharing.state == switch_before.state);
+  refuse = true;
+  sharing.IsOn(false);
+  assert(writes == 2 && enabled && sharing.IsOn());
+  enabled = false;
+  available = false;
+  dynamic.RefreshStatus();
+  assert(!sharing.IsOn() && !sharing.state->enabled && writes == 2);
+  assert(sharing.state->hint.find(L"Reopen Settings") != hstring::npos);
+  dynamic.Show(SettingsSection::kGeneral);
+  switch_before.IsOn(true);
+  assert(writes == 2);
 }
 """
         PEERS.LinksSettingsTests.compile_run(self, fixture.replace("METHODS", "\n".join(methods)))

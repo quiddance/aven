@@ -44,6 +44,9 @@ inline std::string PinnedSidebarPinAwayID(std::string_view id) {
 inline std::string PinnedSidebarMetadataID(std::string_view id) {
   return "aven:tab-metadata:" + std::string(id);
 }
+inline std::string PinnedSidebarSharedEssentialID(std::string_view id) {
+  return "aven:shared-essential:" + std::string(id);
+}
 inline std::string PinnedSidebarQuickViewID(std::string_view id) {
   return "aven:quick-view:" + std::string(id);
 }

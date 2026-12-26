@@ -738,6 +738,8 @@ void PublishNativeSpaces() {
             capabilities |=
                 SpacesManagerCapability(SpacesManagerAction::kShare);
         }
+        if (row.flags & AVEN_WORKSPACE_SHARED_ESSENTIAL)
+          capabilities |= kSpacesSharedEssential;
         if (row.flags & AVEN_WORKSPACE_EDIT_PINNED_URL)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kEditPinnedURL);

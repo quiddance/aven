@@ -33,6 +33,7 @@ private enum Flag {
     static let pendingWebNavigation: UInt32 = 1 << 7
     static let muted: UInt32 = 1 << 8
     static let pickedLocalFile: UInt32 = 1 << 14
+    static let essentialTab: UInt32 = 1 << 17
 }
 
 private struct Row {
@@ -164,6 +165,13 @@ final class DesktopWorkspace {
         let file = try WorkspaceFile(path: path, supportsProtection: supportsProtection, encrypted: encrypted)
         session = BrowserSession(workspace: try file.load())
         self.file = file
+    }
+
+    private(set) var essentialPagesBound = false
+
+    func bindEssentialPages(_ loaded: @escaping (UUID) -> Bool) {
+        session.hasEssentialPage = loaded
+        essentialPagesBound = true
     }
 
     var rawSnapshot: Workspace? { session.snapshot(in: session.primaryWindowID) }
@@ -2151,6 +2159,8 @@ extension Workspace {
             | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
             | (tab.muted == true ? Flag.muted : 0)
             | (tab.hasFileSelection(in: space.profileID) ? Flag.pickedLocalFile : 0)
+            | (kind == .tab && tab.isEssential ? Flag.essentialTab : 0)
+            | tab.desktopSharedEssentialFlag
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,

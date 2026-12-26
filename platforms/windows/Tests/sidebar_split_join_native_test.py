@@ -148,7 +148,7 @@ enum class SidebarDragPageState{kUnavailable,kPlaceholder,kLive};
 struct PinnedTarget {
  PinnedSidebarAction action=PinnedSidebarAction::kSelect;SidebarRowKind kind=SidebarRowKind::kRegular;
  std::string placement;base::WeakPtr<Page>page;std::vector<base::WeakPtr<Page>>group;
- bool collapsed=false;uint64_t ticket=0;bool local=true,pin_away=false;
+ bool collapsed=false;uint64_t ticket=0;bool local=true,pin_away=false,shared_essential=false;
  std::optional<int>pin_action,saved_pin_removal;base::WeakPtr<Page>pin_page;
  std::optional<int>saved_tab;std::string split_tab;
 MATCHES

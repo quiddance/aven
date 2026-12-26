@@ -5354,6 +5354,7 @@ class WindowsWindow final : public Desktop,
     std::optional<SavedRegularTab> saved_tab = std::nullopt;
     bool local = true;
     bool pin_away = false;
+    bool shared_essential = false;
     std::string split_tab = {};
 
     bool NeedsCommandRefresh() const {
@@ -5386,6 +5387,7 @@ class WindowsWindow final : public Desktop,
     bool Matches(const PinnedTarget& other) const {
       return action == other.action && kind == other.kind &&
              local == other.local && pin_away == other.pin_away &&
+             shared_essential == other.shared_essential &&
              placement == other.placement && page.get() == other.page.get() &&
              collapsed == other.collapsed && pin_action == other.pin_action &&
              pin_page.get() == other.pin_page.get() &&
@@ -5652,6 +5654,8 @@ class WindowsWindow final : public Desktop,
           tab(SidebarRowKind::kEssential, row.id, row.title, row.icon, row.page,
               row.in_other_window, {}, nullptr, std::nullopt, row.pin_action,
               row.pin_page));
+      if (auto target = targets.find(row.id); target != targets.end())
+        target->second.shared_essential = row.shared;
       if (pinned_reorder_bound_ && !row.in_other_window &&
           targets.contains(row.id) && CanPresentPinnedDrag(targets.at(row.id)))
         projection.rows.back().reorder_profile = row.profile_id;
@@ -5821,6 +5825,8 @@ class WindowsWindow final : public Desktop,
       std::vector<std::string> pin_close_ids;
       std::vector<std::string> pin_away_ids;
       std::vector<std::string> metadata_ids;
+      std::vector<std::string> shared_ids;
+      shared_ids.reserve(projection->targets.size());
       std::vector<std::string> quick_view_ids;
       std::vector<std::string> toast_ids;
       toast_ids.reserve(projection->targets.size());
@@ -5856,6 +5862,10 @@ class WindowsWindow final : public Desktop,
         if (HasRetainedQuickView(id)) {
           quick_view_ids.push_back(PinnedSidebarQuickViewID(id));
           targets.push_back({quick_view_ids.back().c_str(), target.ticket});
+        }
+        if (target.shared_essential) {
+          shared_ids.push_back(PinnedSidebarSharedEssentialID(id));
+          targets.push_back({shared_ids.back().c_str(), target.ticket});
         }
         if (target.pin_away) {
           pin_away_ids.push_back(PinnedSidebarPinAwayID(id));

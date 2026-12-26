@@ -2229,6 +2229,9 @@ class SidebarSpaces {
           copy.ticket && ticket(PinnedSidebarPinAwayID(row.id)) == copy.ticket;
       copy.quick_view = copy.ticket &&
                         ticket(PinnedSidebarQuickViewID(row.id)) == copy.ticket;
+      copy.shared_essential =
+          copy.ticket &&
+          ticket(PinnedSidebarSharedEssentialID(row.id)) == copy.ticket;
       copy.metadata =
           copy.ticket && ticket(PinnedSidebarMetadataID(row.id)) == copy.ticket;
       copy.pin_close_ticket = ticket(PinnedSidebarPinCloseID(row.id, false));
@@ -2788,6 +2791,7 @@ class SidebarSpaces {
     uint64_t pin_close_ticket = 0;
     bool remove_pin = false;
     bool away = false, metadata = false, quick_view = false;
+    bool shared_essential = false;
     size_t visible_children = 0;
     bool operator==(const Row&) const = default;
   };
@@ -5558,6 +5562,7 @@ class SidebarSpaces {
            left.pin_close_ticket == right.pin_close_ticket &&
            left.remove_pin == right.remove_pin && left.away == right.away &&
            left.metadata == right.metadata &&
+           left.shared_essential == right.shared_essential &&
            left.quick_view == right.quick_view &&
            std::ranges::equal(left.panes, right.panes,
                               [](const Pane& a, const Pane& b) {
@@ -5577,6 +5582,7 @@ class SidebarSpaces {
            left.can_add_to_split == right.can_add_to_split &&
            left.split_id == right.split_id &&
            left.pin_close_ticket == right.pin_close_ticket &&
+           left.shared_essential == right.shared_essential &&
            left.quick_view == right.quick_view &&
            std::ranges::equal(left.panes, right.panes,
                               [](const Pane& a, const Pane& b) {
@@ -8926,8 +8932,13 @@ class SidebarSpaces {
         }
         if (pinned())
           UpdatePinnedTabMenu(row, control, 0);
-        Name(button, hstring(L"Essential " + row.title));
-        ToolTipService::SetToolTip(button, box_value(hstring(row.title)));
+        const auto label = hstring(
+            (row.shared_essential ? L"Shared Essential " : L"Essential ") +
+            row.title);
+        Name(button, label);
+        ToolTipService::SetToolTip(
+            button,
+            box_value(row.shared_essential ? label : hstring(row.title)));
         EssentialVisual(row, control);
         break;
       }
