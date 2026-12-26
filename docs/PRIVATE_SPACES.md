@@ -119,3 +119,9 @@ Promotion must retain the working runtime and an independently backed-up fresh W
 The encrypted-storage SDK is Custos (`quiddance/custos`), checked out beside Aven at `../custos`. macOS uses `CustosMac` and the signed `CustosGuardian` helper. Windows packages `custos.dll` and the `Custos/` notices; Linux packages `custos-owner` and `custos-linux.json`. Desktop staging accepts `--custos-sdk`; Windows packaging uses `tools/windows_custos.py`. Rebuild matching SDK and client artifacts before staging a renamed runtime.
 
 This rename does not change protected-Space behavior, saved vaults, recovery kits or OS credential identities. The existing `.aven-crypto-export` removal staging path, `macos-aven-crypto` runtime-slot owner marker and Windows Core bridge export retain their compatibility names. Historical receipts retain their original paths and hashes. The SDK documents its retained format identifiers in `docs/formats.md`.
+
+### Host settings, 26 December 2026
+
+Aven supplies `Aven Vault` to the macOS guardian for new images. The Windows Chromium vault adapter supplies `Aven Private Space`, `Aven Private Storage`, `aven_private_storage` and `AVEN_VAULT` to match the existing packaged provider and controller. The Linux adapter sets `CUSTOS_MOUNT_NAMESPACE=aven-crypto` on the owner process. Keep these values stable across creation, reopening and recovery. Rebuild the Windows SDK and host together.
+
+QUI-295 follows the first-party integration in Aven 41f2e135 and Custos a90a222. Verification covers the existing private Space tests, package fixtures, Custos recovery suites and host cross-compiler checks for the native adapters. Live hardware and mount recovery remain separate platform checks.

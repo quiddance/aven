@@ -18,6 +18,7 @@ SOURCES = {
     "include/custos.h": "include/custos.h",
     "include/custos_windows_client.h": "windows/include/custos_windows_client.h",
     "include/custos_windows_native.h": "windows/include/custos_windows_native.h",
+    "include/custos_windows_names.h": "windows/include/custos_windows_names.h",
     "include/custos_windows_provider.h": "windows/include/custos_windows_provider.h",
     "include/custos_windows_files.h": "windows/include/custos_windows_files.h",
     "include/custos_windows_storage.h": "windows/include/custos_windows_storage.h",
