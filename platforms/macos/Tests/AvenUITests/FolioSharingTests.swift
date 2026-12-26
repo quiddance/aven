@@ -18,7 +18,7 @@
                 XCTAssertEqual(FolioEndpoints.viewer?.scheme, "https")
                 XCTAssertNotEqual(FolioEndpoints.live, FolioEndpoints.viewer)
             #else
-                XCTAssertEqual(TesseraProvider().availability, .inactive)
+                XCTAssertEqual(try TesseraProvider.managedRoot().lastPathComponent, "ManagedFolioPreview")
             #endif
         }
 

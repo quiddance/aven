@@ -80,22 +80,23 @@ Implementation sources were the 21 December 2026 Aven requirements, Aven `2b7d8a
 
 [QUI-279](https://linear.app/quiddance/issue/QUI-279), 26 December 2026.
 The standalone build strips sharing options. For an optimized local qualification
-use the sibling checkout layout above plus a compatible Tessera checkout. Build
+use the sibling checkout layout above plus compatible Tessera and Aven Web checkouts. Build
 the native dependencies first. These synthetic names exercise linkage only.
 
 ~~~sh
 (
   set -eu
   export AVEN_TESSERA_PATH="$(cd ../tessera && pwd)"
-  export AVEN_FOLIO_DISTRIBUTION=1
+  export AVEN_FOLIO_OWNER_PATH="$(cd ../aven-web/folio-api/owner && pwd)"
+  export AVEN_FOLIO_DISTRIBUTION=1 TESSERA_SERVICE_ONLY=1
   export TESSERA_PROVIDER=https://owner.folio.example
   export AVEN_FOLIO_VIEWER_ORIGIN=https://read.folio.example
-  (cd "$AVEN_TESSERA_PATH" && cargo build --locked --release --target-dir target/folio)
+  (cd "$AVEN_FOLIO_OWNER_PATH" && cargo build --locked --release --features native --target-dir target/distribution)
   swift build --scratch-path .local/release -c release --product AvenUI
 )
 ~~~
 
-Use the same two canonical HTTPS origins with Aven Web's Folio service. Rust
+Use the same two canonical HTTPS origins with Aven Web's Folio service. The Aven adapter
 validates the pair and publishes a link symbol suffixed by the SHA-256 of the
 UTF-8 owner origin, newline and viewer origin. Swift requires the same symbol.
 An archive change also invalidates the compiled client. Check the final library
@@ -111,3 +112,9 @@ deployments or remove its journal to bypass this protection. A service migration
 will need an explicit continuity plan. A shared copy must be withdrawn using
 the original configuration. The default release continues to protect local
 files even when sharing is unavailable.
+
+The optional Aven Folio owner adapter owns the preview as well as the
+distribution protocol. For a preview build run the Folio API build-sdk.sh
+in Aven Web, set AVEN_FOLIO_OWNER_PATH and AVEN_TESSERA_PATH as above and
+set AVEN_FOLIO_SHARING=1 in a Debug build with the distribution flag unset.
+Both adapters require an explicit archive. The local-only editor needs neither.

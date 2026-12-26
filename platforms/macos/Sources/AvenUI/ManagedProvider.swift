@@ -1,4 +1,4 @@
-#if !DEBUG && (AVEN_TESSERA || AVEN_MODULES || AVEN_PAIRING_PREVIEW)
+#if !DEBUG && (AVEN_TESSERA || AVEN_MODULES || AVEN_PAIRING_PREVIEW || AVEN_FOLIO_OWNER_PREVIEW)
     #error("Identity and service bundles are development-only. Build the standalone browser for distribution.")
 #endif
 
@@ -221,12 +221,12 @@ import AvenCore
         }
 
     }
-#elseif AVEN_FOLIO_DISTRIBUTION
+#elseif AVEN_FOLIO_SHARING
     import CTessera
     struct TesseraProvider {}
 #endif
 
-#if AVEN_TESSERA || AVEN_FOLIO_DISTRIBUTION
+#if AVEN_TESSERA || AVEN_FOLIO_SHARING
     extension TesseraProvider {
         static func managedRoot() throws -> URL {
             #if AVEN_FOLIO_SHARING && DEBUG && !AVEN_FOLIO_DISTRIBUTION
