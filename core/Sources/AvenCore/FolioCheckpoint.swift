@@ -1,8 +1,6 @@
 import Foundation
 
-package enum FolioPublicationError: Error {
-    case invalid, tooLarge, missingMedia, unavailable, busy, conflict
-}
+package typealias FolioPublicationError = SnapshotError
 
 package struct FolioShareDocument: Codable, Equatable {
     package let title: String

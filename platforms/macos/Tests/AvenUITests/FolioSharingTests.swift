@@ -349,8 +349,7 @@
                 file: library.directory.appendingPathComponent(FolioLibrary.sharingJournal), key: { _ in vaultKey })
             var index = 0
             var dropReply: String?
-            let client = FolioSharing(
-                library: library,
+            let transport = WorkspaceSnapshots(
                 base: try XCTUnwrap(URL(string: ProcessInfo.processInfo.environment["AVEN_FOLIO_ORIGIN"] ?? "")),
                 vault: vault,
                 accessible: { true }
@@ -365,6 +364,7 @@
                 return reply
             }
             if ProcessInfo.processInfo.environment["AVEN_COLLECTION_INTEROP"] == "1" {
+                let client = CollectionSnapshots(transport: transport)
                 var source = AvenSpace(name: "Field notes", profileID: UUID())
                 let folder = AvenFolder(name: "Reading")
                 var guide = AvenTab(
@@ -394,13 +394,13 @@
                 try send("collection-url", Data(url.absoluteString.utf8))
                 let guestFile = dir.appendingPathComponent("guest.json")
                 let saved: UUID
-                let reader: FolioSharing
+                let reader: CollectionSnapshots
                 do {
                     let guest = AvenStore(engine: nil, stateURL: guestFile, monitorDownloadFiles: false)
                     defer { guest.shutdown() }
                     let guestProfile = guest.space.profileID
-                    reader = FolioSharing(
-                        library: try XCTUnwrap(guest.folios),
+                    _ = try XCTUnwrap(guest.folios)
+                    let guestTransport = WorkspaceSnapshots(
                         base: client.collectionOrigin,
                         vault: FolioShareVault(file: dir.appendingPathComponent("guest-vault")) { _ in
                             XCTFail("A recipient must not need an owner key")
@@ -410,6 +410,7 @@
                         XCTFail("Import must use the public reader")
                         throw ShareFailure.unavailable
                     }
+                    reader = CollectionSnapshots(transport: guestTransport)
                     let received = try await reader.readCollection(url)
                     XCTAssertEqual(received, doc)
                     XCTAssertTrue(guest.importCollection(received, into: guest.space.id))
@@ -437,6 +438,7 @@
                 XCTAssertNotEqual(replacement, url)
                 try await client.revokeCollection(replacement.lastPathComponent)
             }
+            let client = FolioSharing(library: library, transport: transport)
             let canvas = try XCTUnwrap(FolioSession())
             canvas.send(FolioPasteText, text: "A shared paragraph")
             XCTAssertEqual(canvas.status.count, 1)
