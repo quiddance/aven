@@ -1763,8 +1763,8 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(std::u16string)> done);
   bool StartSpaceChangeRenderers(std::shared_ptr<SpaceProfileChange> request);
 #if BUILDFLAG(IS_WIN)
-  const SpaceProfileChange* PendingSelectionChange() const;
-  bool SelectionPagesCurrent(const SpaceProfileChange& request) const;
+  const SpaceProfileChange* PendingSpacePageConsent() const;
+  bool SpaceChangePagesCurrent(const SpaceProfileChange& request) const;
   bool ProjectMissingSplitPane(const std::string& id,
                                std::set<std::string>& elsewhere) const;
 #endif

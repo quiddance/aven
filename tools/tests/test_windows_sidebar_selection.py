@@ -19,13 +19,24 @@ def native_selection():
     source = (DESKTOP / "desktop.cc").read_text()
     native = (WINDOWS / "spaces_manager_native.h").read_text()
     bridge = (WINDOWS / "spaces_manager_bridge.h").read_text()
-    # Stop at unrelated profile-loading paths. Selection always takes the
-    # change branch and finishes by restoring each existing window once.
+    # Complete the profile load synchronously. Use the actual consent, save
+    # and renderer retirement paths with a lightweight placeholder instead
+    # of Chromium navigation history, favicon setup and profile enrollment.
     start = method(source, "bool Desktop::StartSpaceChangeRenderers(")
-    start = start[: start.index("  LoadWorkspaceProfiles(")] + "  std::abort();\n}"
+    start = start[: start.index("  LoadWorkspaceProfiles(")] + "  AdvanceSpaceProfileChange({}, true); return true;\n}"
     advance = method(source, "void Desktop::AdvanceSpaceProfileChange(")
-    advance = advance.replace("  const auto alive = weak_.GetWeakPtr();", "")
-    advance = advance[: advance.index("    else {\n#if BUILDFLAG(IS_WIN)")] + "    else std::abort();\n  }\n}"
+    advance = (
+        advance[: advance.index("    else {\n#if BUILDFLAG(IS_WIN)")]
+        + "    else std::abort();\n    return;\n  }\n"
+        + advance[advance.index("  auto* profile = LoadedProfile(request->target);") :]
+    )
+    advance = (
+        advance[: advance.index("    auto state = std::make_unique<TabState>(")]
+        + "    replacement->owner = owner; replacement->id = current.next;\n"
+        + advance[
+            advance.index("    if (owner->active_ == page)", advance.index("    replacement->SetDelegate(owner);")) :
+        ]
+    )
     unload = method(source, "void Desktop::BeforeUnloadFired(")
     unload = unload[
         unload.index("  if (IsPendingSpaceProfileUnload(page))") : unload.index("  if (profile_replacement_")
@@ -50,11 +61,12 @@ def native_selection():
         method(source, "void Desktop::AnswerSpacePinReset("),
         method(source, "bool Desktop::CommitSpaceChange("),
         start,
-        method(source, "const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange("),
+        method(source, "const Desktop::SpaceProfileChange* Desktop::PendingSpacePageConsent("),
         method(source, "bool Desktop::SelectPage("),
+        method(source, "void Desktop::ActivateContents("),
         method(source, "bool Desktop::ProjectMissingSplitPane("),
         method(source, "std::vector<SplitGroup> Desktop::GetSplitGroups("),
-        method(source, "bool Desktop::SelectionPagesCurrent("),
+        method(source, "bool Desktop::SpaceChangePagesCurrent("),
         method(source, "bool Desktop::RecheckSpaceProfileChange("),
         method(source, "void Desktop::CancelSpaceProfileChange("),
         method(source, "bool Desktop::IsPendingSpaceProfileUnload("),
@@ -69,6 +81,54 @@ def native_selection():
 
 
 class NativeSelectionTests(unittest.TestCase):
+    def test_protection_cannot_prepare_against_core_that_omits_managed_rows(self):
+        source = (DESKTOP / "desktop.cc").read_text()
+        prepare = method(
+            source, "std::pair<std::optional<Desktop::SpaceChange>, std::u16string>\nDesktop::PrepareSpaceChange("
+        )
+        bridge = (DESKTOP.parent / "prototype/aven_core_bridge.h").read_text()
+        fixture = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+SPACE_OPERATIONS;
+struct Desktop {
+  struct SpaceChange {
+    std::string space, moving, target, folder, before;
+    int32_t operation, method, placement;
+  };
+  struct LegacyCore {
+    std::pair<std::optional<SpaceChange>, std::u16string> ChangeSpace(
+        int*, int phase, SpaceChange plan, const std::u16string&, bool) {
+      // Legacy Core accepts only phases 0 through 2. Its old prepare would
+      // return an apparently valid plan with no retiring Live Folder items.
+      if (phase > 2) return {std::nullopt, u"unsupported"};
+      return {plan, {}};
+    }
+  } core;
+  LegacyCore* swift_workspace_ = &core;
+  std::unique_ptr<int> regular_window_;
+  bool CanTraversePageFocus() const { return true; }
+  PREPARE
+};
+int main() {
+  Desktop owner;
+  auto prepare = [&](int op) {
+    return owner.PrepareSpaceChange(op, "space", {}, 2, {}, {}, {}, {}, 0);
+  };
+  assert(prepare(AVEN_SPACE_CHANGE_CREATE_PRIVATE).first);
+  auto protect = prepare(AVEN_SPACE_CHANGE_PROTECT);
+  assert(!protect.first && protect.second == u"unsupported");
+}
+"""
+        fixture = fixture.replace("SPACE_OPERATIONS", method(bridge, "enum AvenCoreSpaceChangeOperation"))
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, fixture.replace("PREPARE", prepare.replace("Desktop::", ""))
+        )
+
     def test_late_refusal_exact_ownership_and_retry(self):
         peers = r"""
 #include <algorithm>
@@ -143,6 +203,10 @@ struct Uuid {
 using GURL = std::u16string;
 struct Desktop;
 using WindowsWindow = Desktop;
+struct Profile {
+  bool IsRegularProfile() const { return true; }
+  bool IsOffTheRecord() const { return false; }
+} original_profile, target_profile;
 namespace content {
 struct WebContents;
 struct WeakDocumentPtr {
@@ -152,6 +216,13 @@ struct WeakDocumentPtr {
 };
 struct WebContents {
   using ScopedIgnoreInputEvents = int;
+  struct CreateParams { Profile* profile; bool initially_hidden = false; };
+  static inline int creations = 0;
+  static std::unique_ptr<WebContents> Create(CreateParams params) {
+    assert(params.profile == &target_profile && params.initially_hidden);
+    ++creations;
+    return std::make_unique<WebContents>(nullptr, "");
+  }
   Desktop* owner;
   std::string id, space_id = "source", profile = "original";
   GURL saved_url = u"https://example.test";
@@ -166,7 +237,7 @@ struct WebContents {
   auto GetWeakPtr() { return base::WeakPtr<WebContents>(this); }
   auto GetWeakDocumentPtr() { return WeakDocumentPtr{this, generation}; }
   auto GetLastCommittedURL() { return saved_url; }
-  auto GetBrowserContext() { return profile; }
+  auto GetBrowserContext() { return profile == "original" ? &original_profile : &target_profile; }
   auto& GetController() { return *this; }
   bool IsRenderFrameLive() { return !unpresented_placeholder; }
   bool IsClearPlaceholder() const { return unpresented_placeholder && !pending; }
@@ -287,10 +358,14 @@ struct Desktop {
       std::vector<Row> tabs;
     };
     SpaceData Space(std::string, Window*) { std::abort(); }
-    void ChangeSpaceProfile(int, Window*, std::string, std::string, std::string, std::string,
-                            std::string, uint64_t, std::string&,
-                            std::vector<SpaceProfileChange::Replacement>&, bool) {
-      std::abort();
+    std::u16string ChangeSpaceProfile(int phase, Window*, std::string, std::string, std::string,
+                                      std::u16string, std::u16string, uint64_t, std::string&,
+                                      std::vector<SpaceProfileChange::Replacement>&, bool) {
+      if (phase == 2) return {};
+      assert(phase == 1);
+      if (!writable) return u"storage unavailable";
+      ++commits;
+      return {};
     }
     std::pair<bool, std::u16string> ChangeSpace(Window*, int phase, SpaceChange, std::string, bool) {
       assert(phase == 1);
@@ -348,7 +423,15 @@ struct Desktop {
   int cancels = 0, restores = 0;
   std::u16string supplied;
   std::vector<base::WeakPtr<Desktop>> RegularWindowOwners() const { return owners; }
-  std::string LoadedProfile(std::string id) const { return id; }
+  Profile* LoadedProfile(std::string id) const {
+    return id == "original" ? &original_profile : &target_profile;
+  }
+  bool ActivatePlayback(TabState*) { std::abort(); }
+  void FocusActive() { std::abort(); }
+  bool CanFocusAfterSpaceSwitch() const { return false; }
+  void FocusRegularTabWhenActive(TabState*) { std::abort(); }
+  TabState* active() { return active_; }
+  void QueueFolderProjectionUpdate() { assert(swift_workspace_->commits == 1); }
   std::string* ProfileID(TabState* page) const { return &page->profile; }
   bool IsWorkspaceSpaceAccessible(const std::string& id) const { return unlocked && !id.empty(); }
   bool IsWorkspaceProfileAccessible(const std::string&) const { return unlocked; }
@@ -420,6 +503,76 @@ struct Desktop {
 """
         main = r"""
 int main() {
+  // A manager column has a live managed page in another window and an
+  // unloaded row. No managed address may acquire a replacement.
+  for (int change = 0; change <= 8; ++change) {
+    Desktop first, second;
+    second.swift_workspace_ = first.swift_workspace_;
+    first.owners = second.owners = {&first, &second};
+    auto* bound = first.active_ = first.Add("bound");
+    first.find_ = Desktop::Find{bound};
+    auto* managed = second.Add("managed");
+    auto* other = change <= 1 || change == 8 ? second.Add("other") : nullptr;
+    second.active_ = other ? other : managed;
+    second.regular_window_->tab_ids.insert("managed");
+    second.find_ = Desktop::Find{second.active_};
+    TabState::creations = 0;
+    auto request = std::make_shared<Desktop::SpaceProfileChange>();
+    request->initiator = &first;
+    request->source = "original";
+    request->target = "destination";
+    request->space = "source";
+    request->manager = true;
+    bool finished = false, saved = false;
+    request->done = {[&](std::u16string error) { finished = true; saved = error.empty(); }};
+    auto* ordinary = change == 7 ? nullptr : first.Add("ordinary");
+    if (ordinary)
+      request->replacements.push_back({"ordinary", "new", ordinary->saved_url, {}});
+    request->replacements.push_back({"managed", "", managed->saved_url, {}});
+    request->replacements.push_back({"unloaded", "", managed->saved_url, {}});
+    if (change == 8) {
+      request->change.emplace().operation = AVEN_SPACE_CHANGE_PROTECT;
+      for (auto& row : request->replacements) row.profile = "original";
+    }
+    assert(first.StartSpaceChangeRenderers(request));
+    if (ordinary) {
+      assert(ordinary->prompts == 1 && !managed->prompts);
+      // Windows activates the dialog's page before it displays the prompt.
+      first.ActivateContents(ordinary);
+      assert(!first.SelectPage(ordinary) && first.active_ == bound && first.find_ && first.find_->page == bound);
+      first.Decide(true);
+      assert(!ordinary->closes && !ordinary->close_committed);
+    }
+    assert(managed->prompts == 1 && !managed->closes && !finished && second.find_);
+    second.ActivateContents(managed);
+    if (other) assert(!second.SelectPage(managed) && second.active_ == other && second.find_ && second.find_->page == other);
+    std::set<std::string> elsewhere;
+    assert(first.ProjectMissingSplitPane("managed", elsewhere));
+    assert(first.ProjectMissingSplitPane("unloaded", elsewhere));
+    assert(elsewhere == std::set<std::string>{"managed"});
+    if (change == 2) first.swift_workspace_->writable = false;
+    if (change == 3) ++managed->generation;
+    if (change == 4) first.unlocked = false;
+    if (change == 5) first.Add("unloaded");
+    if (change == 6) second.closing_ = true;
+    second.Decide(change != 1 && change != 8);
+    assert(finished && saved == (change == 0 || change == 7));
+    assert(!first.space_profile_change_ && !second.space_profile_change_);
+    assert(!bound->closes && !bound->prompts && first.active_ == bound && first.find_ && first.find_->page == bound);
+    if (other) assert(second.active_ == other && second.find_ && second.find_->page == other);
+    assert(TabState::creations == (change == 0 || change == 2));
+    assert(first.swift_workspace_->commits == saved);
+    if (!saved) {
+      assert(!ordinary->closes && !managed->closes && second.find_ && second.active_ == (other ? other : managed));
+      assert(!managed->close_committed && !ordinary->close_committed);
+      assert(second.regular_window_->tab_ids.contains("managed") && !second.restores);
+      continue;
+    }
+    assert(managed->closes == 1 && !second.OwnsTab("managed"));
+    if (!other) assert(!second.find_ && !second.active_ && second.tabs_.empty());
+    assert(second.regular_window_->tab_ids.empty() && first.restores == 1 && second.restores == 1);
+    if (ordinary) assert(ordinary->closes == 1 && first.OwnsTab("new"));
+  }
   using Action = Desktop::SpacesManagerAction;
   for (int change = 0; change <= 13; ++change) {
     Desktop first, second;
