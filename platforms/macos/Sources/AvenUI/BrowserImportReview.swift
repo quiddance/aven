@@ -83,7 +83,13 @@ struct BrowserImportReview: View {
                             if !categories.isEmpty { Divider() }
                             extensionSection(preview)
                         }
-                        if !preview.issues.isEmpty {
+                        if importer.chrome?.isChrome == true, !preview.issues.isEmpty {
+                            ForEach(Array(preview.issues.enumerated()), id: \.offset) { _, issue in
+                                Label(issue, avenSymbol: "exclamationmark.triangle")
+                                    .font(.system(size: 13)).foregroundStyle(OnboardingStyle.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else if !preview.issues.isEmpty {
                             DisclosureGroup("Import notes (\(preview.issues.count))") {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(Array(preview.issues.enumerated()), id: \.offset) { _, issue in
@@ -223,6 +229,10 @@ struct BrowserImportReview: View {
     private func detail(_ category: LocalBrowserImport.Category, preview: BrowserImportPreview) -> String {
         switch category {
         case .bookmarks:
+            if let stores = preview.bookmarks?.chromeStores, !stores.isEmpty {
+                if stores.count > 1 { return "Local and account bookmarks." }
+                return stores.contains(.account) ? "Account bookmarks." : "Local bookmarks."
+            }
             return preview.bookmarks?.hasNestedFolders == true
                 ? "Pins and nested folders."
                 : "Saved links and folders."

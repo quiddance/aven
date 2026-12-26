@@ -63,18 +63,20 @@ package enum BrowserFolderLayout: Sendable {
     /// A lone generic filename needs stronger evidence outside a configured browser directory.
     /// Never open credential stores to validate a profile.
     package static func chromiumProfile(
-        file: (String) -> Bool, history: () -> Bool, json: (String) -> Data?
+        chrome: Bool = false, file: (String) -> Bool, history: () -> Bool, json: (String) -> Data?
     ) -> Bool {
-        let markers = chromiumFiles.filter(file)
+        let names = chrome ? chromiumFiles + [ChromeBookmarkStore.account.rawValue] : chromiumFiles
+        let markers = names.filter(file)
         guard let first = markers.first else { return false }
         if markers.count > 1 { return true }
         switch first {
         case "History": return history()
-        case "Bookmarks", "Preferences", "Secure Preferences":
+        case "Bookmarks", ChromeBookmarkStore.account.rawValue, "Preferences", "Secure Preferences":
             guard let data = json(first),
                 let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return false }
-            return first == "Bookmarks" ? object["roots"] is [String: Any] : object["extensions"] is [String: Any]
+            return ChromeBookmarkStore(rawValue: first) != nil
+                ? object["roots"] is [String: Any] : object["extensions"] is [String: Any]
         default: return true
         }
     }

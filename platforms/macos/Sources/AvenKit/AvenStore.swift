@@ -2354,11 +2354,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         let includingSpaces = categories.contains(.spaces)
         let profiles = source.profiles.filter { profile in
             includingSpaces && source.layout?.profileIDs.contains(profile.id) == true
-                || categories.contains { category in
-                    category == .extensions
-                        ? profile.extensions.contains { extensionIDs?.contains("\(profile.id)/\($0.id)") ?? true }
-                        : !(profile.files[category] ?? []).isEmpty
-                }
+                || profile.hasData(categories, extensionIDs: extensionIDs)
         }
         guard !isPrivate, canPersist, !profiles.isEmpty else { throw WorkspaceMigrationError.unavailableWorkspace }
         return try prepareBrowserImport(

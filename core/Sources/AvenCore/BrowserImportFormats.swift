@@ -47,7 +47,7 @@ package enum BrowserProfileSelection {
 }
 
 extension BookmarkImport {
-    package static func chromium(_ data: Data, opera: Bool = false) throws -> BookmarkImport {
+    package static func chromium(_ data: Data, opera: Bool = false, chrome: Bool = false) throws -> BookmarkImport {
         let decoder = JSONDecoder()
         let standard = try decoder.decode(ChromiumBookmarks.self, from: data).roots
         var roots = [standard.bookmarkBar, standard.other, standard.synced].compactMap { $0 }
@@ -56,15 +56,16 @@ extension BookmarkImport {
             let custom = try decoder.decode(OperaBookmarks.self, from: data).roots.customRoot
             roots += [custom?.userRoot, custom?.unsorted].compactMap { $0 }
         }
-        // Fresh Opera profiles can have a valid tree with no ordinary bookmarks.
-        return try BookmarkImport(allowEmpty: opera && !roots.isEmpty) { collect in
+        // Empty Chrome stores commonly coexist with a populated sibling.
+        let strict = opera || chrome
+        return try BookmarkImport(allowEmpty: strict && !roots.isEmpty) { collect in
             func visit(_ node: ChromiumBookmarks.Node, path: [String]) throws {
                 guard path.count < 32 else { throw WorkspaceMigrationError.invalidBookmarks }
                 if node.type == "url", let url = node.url {
                     try collect(url, node.name, path)
                 } else if node.type == "folder", let children = node.children {
                     for child in children { try visit(child, path: path + [node.name]) }
-                } else if opera {
+                } else if strict {
                     throw WorkspaceMigrationError.invalidBookmarks
                 }
             }

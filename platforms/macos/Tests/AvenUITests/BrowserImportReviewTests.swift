@@ -88,6 +88,53 @@ final class BrowserImportReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testChromeBookmarksOffscreen() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Application Support/Google/Chrome/Default")
+        func save(_ label: String, _ file: String) throws {
+            try write(
+                [
+                    "roots": [
+                        "bookmark_bar": [
+                            "name": "Saved", "type": "folder",
+                            "children": [
+                                ["name": label, "type": "url", "url": "https://\(label).example/"]
+                            ],
+                        ]
+                    ]
+                ], to: folder.appendingPathComponent(file))
+        }
+        func capture(_ view: some View, _ name: String) throws {
+            let host = NSHostingView(rootView: view.frame(width: 740, height: 540))
+            XCTAssertNil(host.window)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, CGSize(width: 740, height: 540))
+            if let path = ProcessInfo.processInfo.environment["AVEN_CHROME_RENDERS"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: path).appendingPathComponent("\(name).png"))
+            }
+        }
+        try save("local", "Bookmarks")
+        try save("account", "AccountBookmarks")
+        let source = LocalBrowserImport(source: .chrome, library: root, includeProfileData: false)
+        XCTAssertEqual(source.preview().bookmarks?.chromeStores, [.local, .account])
+        try capture(review(source), "combined")
+        try Data("invalid".utf8).write(to: folder.appendingPathComponent("AccountBookmarks"))
+        XCTAssertEqual(source.preview().bookmarks?.chromeStores, [.local])
+        try capture(review(source), "partial")
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        let report = await store.importArc(try XCTUnwrap(source.chrome), categories: [.bookmarks])
+        let results = BrowserImportResults(report: report, finishTitle: "Done", onBack: {}, onFinish: {})
+        XCTAssertEqual(results.title, "Import finished with issues")
+        try capture(results, "results")
+    }
+
+    @MainActor
     func testEncryptedDataReviewWithoutAWindow() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
