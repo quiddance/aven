@@ -18,12 +18,16 @@ class VPNPackagingTests(unittest.TestCase):
                 mock.patch.object(vpn, "SLOT", slot),
                 mock.patch.object(vpn.platform, "system", return_value="Darwin"),
                 mock.patch.object(vpn.platform, "machine", return_value="arm64"),
-                mock.patch.object(vpn, "run", return_value="go fixture"),
+                mock.patch.object(vpn, "run", return_value="go fixture") as runner,
                 mock.patch.object(vpn, "digest", return_value="hash"),
                 mock.patch.object(vpn, "dependencies", return_value={"library": slot / "library"}),
             ):
                 with self.assertRaisesRegex(ValueError, "SDK changed"):
                     vpn.build()
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.args[1:], ("version",))
+                self.assertEqual(runner.call_args.kwargs["cwd"], vpn.MODULE)
+                self.assertEqual(runner.call_args.kwargs["env"]["GOMODCACHE"], str(vpn.ROOT / ".local/go-mod"))
             self.assertEqual(binary.read_bytes(), b"working provider")
 
     def testExplicitFixtureBinaryUsesNormalDependencyPackagingWithoutBuildingProduction(self):

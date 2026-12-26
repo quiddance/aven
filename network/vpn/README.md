@@ -75,15 +75,15 @@ tests.
 ## Build and checks
 
 The current Mac development build uses the installed OpenConnect **9.21** public
-header/library, Apple Security/CoreFoundation and the pinned Go module. It does
-not install or change system VPN settings. From this directory, with the SDK
-include/library paths supplied by the build environment:
+header/library, Apple Security/CoreFoundation and Go 1.27.5 or newer. It does
+not install or change system VPN settings. On Apple Silicon, run the tests and
+build from this directory. Use the builder to keep the helper and its receipt
+together. Before changing toolchains, follow the [rollback instructions](THIRD_PARTY.md).
 
 ```sh
 CGO_CPPFLAGS=-I/opt/homebrew/include CGO_LDFLAGS=-L/opt/homebrew/lib \
   GOMAXPROCS=4 go test -p 1 -tags vpnfixtures -race ./...
-CGO_CPPFLAGS=-I/opt/homebrew/include CGO_LDFLAGS=-L/opt/homebrew/lib \
-  go build -o ../../.local/vpn-macos-arm64/aven-vpn ./cmd/aven-vpn
+python3 ../../tools/vpn.py
 ```
 
 The `vpnfixtures` tag includes Aven-authored native authentication forms and a
