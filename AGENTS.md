@@ -46,6 +46,10 @@ When the work is complete, launch independent review agents at higher reasoning 
 
 Before starting the next task, verify that this task’s PR has merged into `main` and that the merge commit is present on the fetched branch. A push, passing CI, approval or a closed but unmerged PR does not satisfy this requirement. Keep parity gaps open until the user confirms the feature. Follow [Platform development](docs/PLATFORM_DEVELOPMENT.md) for the full workflow and shared build rules.
 
+## Sharing Aven work across platforms
+
+The maintainer authorizes [sharing first-party work](docs/PLATFORM_DEVELOPMENT.md#sharing-aven-work-across-platforms) among Aven clients, their companion repositories and the corresponding Quiddance Linear projects. This includes uploading Aven screenshots from isolated, synthetic tests to relevant Linear issues and reusing them on linked parity issues without separate permission for each platform. Check the destination audience and preserve provenance. This permission does not authorize widening access, publishing private material or sharing personal data, credentials or restricted third-party material.
+
 ## Shared behavior
 
 All non-UI behavior that can be shared across platforms must have one shared implementation. Before adding or changing a feature, check AvenCore and the relevant shared libraries. Reuse or extend the existing implementation. If a rule lives in a single client and another client needs it, move the rule into the shared layer and migrate both callers in the same change. This includes ranking, validation, command semantics, state transitions, persistence and error handling.

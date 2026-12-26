@@ -18,15 +18,6 @@
 
     // This preview uses a short-lived document-scoped capability. Neither
     // credentials nor cursor samples belong in a URL or a persistent cache.
-    final class FolioNoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
-    }
-
     @MainActor
     final class FolioRelay: FolioPresenceProvider {
         private static let updates = network()
@@ -35,7 +26,7 @@
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpShouldSetCookies = false
             configuration.urlCache = nil
-            return URLSession(configuration: configuration, delegate: FolioNoRedirect(), delegateQueue: nil)
+            return URLSession(configuration: configuration, delegate: SnapshotNoRedirect(), delegateQueue: nil)
         }
         private struct Lease: Decodable { let revision: Int; let token: String }
         private struct Revision: Decodable { let revision: Int }
@@ -178,8 +169,7 @@
         }
 
         func observe(_ client: FolioSharing, monitor: FolioApprovals) async {
-            var backoff = 1
-            var initial = true
+            var retry = FolioSubscriptionRetry()
             while !Task.isCancelled && !stopped {
                 do {
                     guard let record = try client.publication(local), record.canSync() else { return }
@@ -194,7 +184,10 @@
                     while !Task.isCancelled && !stopped && ContinuousClock.now < relay.renew {
                         guard let current = try client.publication(local), current.id == record.id, current.canSync()
                         else { return }
-                        if initial || head > current.revision || monitor.syncFailed || previews?.ready != true {
+                        if retry.needsUpdate(
+                            head: head, revision: current.revision, pending: monitor.syncFailed,
+                            previewReady: previews?.ready == true)
+                        {
                             guard !monitor.busy && !monitor.sending && !monitor.confirming else {
                                 try await Task.sleep(for: .milliseconds(200))
                                 continue
@@ -202,7 +195,7 @@
                             do {
                                 try await client.update(local)
                                 monitor.resetSync()
-                                initial = false
+                                retry.updated()
                             } catch ShareFailure.busy {
                                 try await Task.sleep(for: .milliseconds(300))
                                 continue
@@ -210,14 +203,12 @@
                         }
                         guard let synced = try client.publication(local) else { return }
                         head = try await relay.wait(after: synced.revision)
-                        backoff = 1
+                        retry.received()
                     }
                 } catch {
                     if Task.isCancelled || stopped { return }
-                    initial = true
                     monitor.markPending()
-                    try? await Task.sleep(for: .seconds(backoff))
-                    backoff = min(30, backoff * 2)
+                    try? await Task.sleep(for: retry.disconnected())
                 }
             }
         }

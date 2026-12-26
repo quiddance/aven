@@ -1,4 +1,5 @@
 import AppKit
+import AvenCore
 import SwiftUI
 import XCTest
 
@@ -65,6 +66,132 @@ final class BrowserImportReviewTests: XCTestCase {
             }
         }
         return LocalBrowserImport(source: source, library: library, includeProfileData: true)
+    }
+
+    @MainActor
+    func testConfirmationRejectsHeldReturnAndDoubleClicks() throws {
+        for repeated in [false, true] {
+            let key = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                    isARepeat: repeated, keyCode: 36))
+            let click = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                    context: nil, eventNumber: 1, clickCount: repeated ? 2 : 1, pressure: 1))
+            XCTAssertEqual(BrowserImportApproval.acceptsConfirmation(key), !repeated)
+            XCTAssertEqual(BrowserImportApproval.acceptsConfirmation(click), !repeated)
+        }
+        XCTAssertTrue(
+            BrowserImportApproval.acceptsConfirmation(nil), "Allow assistive activation without a mouse event")
+    }
+
+    @MainActor
+    func testChromeBookmarksOffscreen() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Application Support/Google/Chrome/Default")
+        func save(_ label: String, _ file: String) throws {
+            try write(
+                [
+                    "roots": [
+                        "bookmark_bar": [
+                            "name": "Saved", "type": "folder",
+                            "children": [
+                                ["name": label, "type": "url", "url": "https://\(label).example/"]
+                            ],
+                        ]
+                    ]
+                ], to: folder.appendingPathComponent(file))
+        }
+        func capture(_ view: some View, _ name: String) throws {
+            let host = NSHostingView(rootView: view.frame(width: 740, height: 540))
+            XCTAssertNil(host.window)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, CGSize(width: 740, height: 540))
+            if let path = ProcessInfo.processInfo.environment["AVEN_CHROME_RENDERS"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: path).appendingPathComponent("\(name).png"))
+            }
+        }
+        try save("local", "Bookmarks")
+        try save("account", "AccountBookmarks")
+        let source = LocalBrowserImport(source: .chrome, library: root, includeProfileData: false)
+        XCTAssertEqual(source.preview().bookmarks?.chromeStores, [.local, .account])
+        try capture(review(source), "combined")
+        try Data("invalid".utf8).write(to: folder.appendingPathComponent("AccountBookmarks"))
+        XCTAssertEqual(source.preview().bookmarks?.chromeStores, [.local])
+        try capture(review(source), "partial")
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        let report = await store.importArc(try XCTUnwrap(source.chrome), categories: [.bookmarks])
+        let results = BrowserImportResults(report: report, finishTitle: "Done", onBack: {}, onFinish: {})
+        XCTAssertEqual(results.title, "Import finished with issues")
+        try capture(results, "results")
+    }
+
+    @MainActor
+    func testEncryptedDataReviewWithoutAWindow() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try chromium(root, source: .arc, count: 1)
+        let preview = source.preview()
+        XCTAssertFalse(review(source, selected: Set(source.defaultCategories)).needsApproval)
+        for selected: Set<BrowserImportCategory> in [[.passwords], [.cookies], [.bookmarks, .passwords, .cookies]] {
+            XCTAssertTrue(review(source, selected: selected).needsApproval)
+            let plan = source.selection(
+                preview: preview, categories: selected, extensions: [], copySettings: false, diaPins: [])
+            var activity = ImportActivity()
+            XCTAssertNil(activity.review(plan))
+            let approval = try XCTUnwrap(activity.approval)
+            XCTAssertEqual(approval.service, "Arc Safe Storage")
+            for standalone in [true, false] {
+                let view = BrowserImportApproval(approval: approval, importOnly: standalone) { _ in
+                    XCTFail("Rendering must never confirm an import")
+                }
+                let skipTitle = standalone ? "Cancel Import" : "Skip Import"
+                XCTAssertEqual(view.skipTitle, selected.contains(.bookmarks) ? "Import Other Data Only" : skipTitle)
+                let width: CGFloat = standalone ? 840 : 640
+                let host = NSHostingView(rootView: view.frame(width: width, height: 540))
+                XCTAssertNil(host.window)
+                host.setFrameSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
+                XCTAssertEqual(host.bounds.height, 540, accuracy: 0.5)
+                if let path = ProcessInfo.processInfo.environment["AVEN_IMPORT_REVIEW_RENDERS"] {
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    let name = selected.count > 1 ? "both" : selected.contains(.cookies) ? "cookies" : "passwords"
+                    let url = URL(fileURLWithPath: path).appendingPathComponent("approval-\(name)-\(Int(width)).png")
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSkippingProtectedDataAppliesOnlyReviewedBookmarks() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try chromium(root, source: .arc, count: 1)
+        let selection = source.selection(
+            preview: source.preview(), categories: [.bookmarks, .cookies, .passwords, .extensions],
+            extensions: [], copySettings: true, diaPins: [])
+        var activity = ImportActivity()
+        XCTAssertNil(activity.review(selection))
+        let approval = try XCTUnwrap(activity.approval)
+        let categories = try XCTUnwrap(activity.resolve(approval, decision: .skip, currentSelection: selection))
+        guard categories == [.bookmarks] else { return XCTFail("Only bookmarks should remain") }
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let report = await store.importArc(try XCTUnwrap(source.arc), categories: categories)
+        XCTAssertFalse(report.hasFailures)
+        XCTAssertEqual(report.profiles.flatMap(\.rows).map(\.category), [.bookmarks])
+        XCTAssertEqual(store.workspace.spaces.last?.tabs.map(\.title), ["Saved link"])
     }
 
     @MainActor
@@ -261,6 +388,60 @@ final class BrowserImportReviewTests: XCTestCase {
             XCTAssertEqual(categories.contains(.extensions), applying)
             XCTAssertEqual(extensions, eligible, "Hiding the section must retain individual choices")
         }
+    }
+
+    @MainActor
+    func testDiaProfilesOffscreen() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = root.appendingPathComponent("dia.md")
+        let text = """
+            # Personal
+            ## Favorites
+            - https://one.example/
+            ## Tabs
+            - https://two.example/
+            # Studio
+            ## Tabs
+            - https://three.example/
+            - https://four.example/
+            """
+        try Data(text.utf8).write(to: export)
+        let folder = root.appendingPathComponent("Application Support/Dia/User Data/Profile 2")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: folder.appendingPathComponent("History"))
+        let plan = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
+        let preview = plan.preview()
+        let meta = try XCTUnwrap(preview.diaProfileReview)
+        var mapping = [UUID: String]()
+        let binding = Binding(get: { mapping }, set: { mapping = $0 })
+        let picker = DiaProfilePicker(
+            review: meta, spaces: preview.spaces, selection: binding, pinCounts: [:], counts: { _, _ in "" },
+            destinations: meta.destinations([:], selectedSources: []))
+        let first = picker.profile(for: preview.spaces[0].id)
+        let last = picker.profile(for: preview.spaces[1].id)
+        XCTAssertNil(first.wrappedValue)
+        XCTAssertNil(last.wrappedValue)
+        for width: CGFloat in [840, 640] {
+            if width == 640 { last.wrappedValue = "Profile 2" }
+            var view = review(plan, preview: preview)
+            view.diaProfiles = binding
+            let host = NSHostingView(rootView: view.frame(width: width, height: 540))
+            XCTAssertNil(host.window)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, CGSize(width: width, height: 540))
+            if let path = ProcessInfo.processInfo.environment["AVEN_DIA_PROFILE_RENDERS"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let url = URL(fileURLWithPath: path).appendingPathComponent("dia-\(Int(width)).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            }
+        }
+        XCTAssertNil(first.wrappedValue)
+        XCTAssertEqual(last.wrappedValue, "Profile 2")
+        last.wrappedValue = nil
+        XCTAssertTrue(mapping.isEmpty)
     }
 
     @MainActor

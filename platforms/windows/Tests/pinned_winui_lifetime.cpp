@@ -1419,7 +1419,7 @@ bool VerifyPinnedSidebarPlacement(const Fixture& test, Owner& owner) {
       !choose(L"Essential Essential Source", L"Move to Pins") ||
       owner.placement_tab != "essential" ||
       owner.placement != PinnedTabPlacement::kPins ||
-      !choose(L"Folder Source", L"Move to Pins") ||
+      !choose(L"Folder Source", L"Top Level") ||
       owner.placement_tab != "folder-pin" ||
       owner.placement != PinnedTabPlacement::kPins) {
     std::puts("pinned_placement=bind_or_nonselected_menu_failed");

@@ -8,7 +8,10 @@ public struct BrowserImportPreview: Sendable {
         public let folders: Int
         public let hasNestedFolders: Bool
 
-        init(_ summaries: [BookmarkImport.Summary]) {
+        package let chromeStores: Set<ChromeBookmarkStore>
+
+        init(_ summaries: [BookmarkImport.Summary], chromeStores: Set<ChromeBookmarkStore> = []) {
+            self.chromeStores = chromeStores
             pins = summaries.reduce(0) { $0 + $1.pins }
             folders = summaries.reduce(0) { $0 + $1.folders }
             hasNestedFolders = summaries.contains(where: \.hasNestedFolders)
@@ -49,6 +52,10 @@ public struct BrowserImportPreview: Sendable {
         public let icon: Data?
     }
 
+    package var eligibleExtensionIDs: Set<String> {
+        Set(extensions.lazy.filter { $0.unavailableReason == nil }.map(\.id))
+    }
+
     public let source: String
     public let createsProfiles: Bool
     public let spaces: [Space]
@@ -57,11 +64,23 @@ public struct BrowserImportPreview: Sendable {
     public let profiles: [LocalBrowserImport.Category: [String]]
     public let bookmarks: Bookmarks?
     public let issues: [String]
-    public let profileNotice: String?
+    package let diaProfileReview: DiaProfileReview?
+    public var profileNotice: String? { diaProfileReview?.explanation }
     public let skippedOrganizationItems: Int
 }
 
 extension LocalBrowserImport {
+    package func selection(
+        preview: BrowserImportPreview, categories: Set<Category>, extensions: Set<String>, copySettings: Bool,
+        diaPins: Set<UUID>, diaProfiles: [UUID: String] = [:]
+    ) -> BrowserImportSelection {
+        BrowserImportSelection(
+            source: name, service: credentialKeychainService, available: self.categories, selected: categories,
+            eligibleExtensions: preview.eligibleExtensionIDs, checkedExtensions: extensions,
+            copySettings: copySettings, diaPins: diaPins,
+            diaProfiles: preview.diaProfileReview?.validated(diaProfiles) ?? [:])
+    }
+
     public func preview() -> BrowserImportPreview {
         let chromium = arc ?? chrome
         let organization = chromium?.layout ?? zen?.organization
@@ -98,7 +117,22 @@ extension LocalBrowserImport {
         var issues = [chromium?.organizationIssue ?? zen?.organizationIssue].compactMap { $0 }
         var counts = BrowserImportPreview.Bookmarks([])
         var bookmarksReadable = categories.contains(.bookmarks)
-        if bookmarksReadable {
+        if let chromium, chromium.isChrome {
+            var summaries = [BookmarkImport.Summary]()
+            var stores = Set<ChromeBookmarkStore>()
+            for profile in chromium.profiles {
+                guard let result = profile.chromeBookmarks?.read() else { continue }
+                stores.formUnion(result.included)
+                if let tree = result.bookmarks {
+                    summaries.append(tree.preview(in: AvenSpace(name: "Preview", profileID: UUID())))
+                }
+                for failure in result.failures {
+                    issues.append("\(profile.name) — \(failure.previewWarning)")
+                }
+            }
+            counts = .init(summaries, chromeStores: stores)
+            bookmarksReadable = !summaries.isEmpty
+        } else if bookmarksReadable {
             do {
                 var summaries = [BookmarkImport.Summary]()
                 if let chromium {
@@ -128,7 +162,8 @@ extension LocalBrowserImport {
             source: name, createsProfiles: chromium != nil || zen != nil,
             spaces: spaces, diaPinReview: chromium?.diaPinReview, extensions: extensions, profiles: profiles,
             bookmarks: bookmarksReadable ? counts : nil,
-            issues: issues, profileNotice: chromium?.profileNotice, skippedOrganizationItems: organization?.skipped ?? 0
+            issues: issues, diaProfileReview: chromium?.diaProfileReview,
+            skippedOrganizationItems: organization?.skipped ?? 0
         )
     }
 }

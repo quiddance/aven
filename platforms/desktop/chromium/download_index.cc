@@ -339,6 +339,11 @@ struct IndexWriteResult {
   bool committed = true;
   bool completed_changed = false;
   bool terminal_changed = false;
+  // A missing sibling can fail the batch while verified records commit.
+  std::set<std::string> verified = {};
+  bool CommittedForDrag(const std::string& id) const {
+    return committed || verified.contains(id);
+  }
 };
 
 class Backend {
@@ -1033,7 +1038,7 @@ class Backend {
     bool committed = true;
     bool terminal_changed = false;
     bool storage_failed = false;
-    std::set<std::string> new_terminal, skip_replay;
+    std::set<std::string> new_terminal, skip_replay, verified;
     std::vector<AvenDownloadRepositorySnapshot> rows;
     rows.reserve(changes.size());
 #if BUILDFLAG(IS_WIN)
@@ -1055,12 +1060,34 @@ class Backend {
           const auto id = profile + ":" + guid;
           const auto reference =
               Reference(handle, profile, id, snapshot->started);
+          // After restart Chromium can replay the original transfer after a
+          // rename was already persisted. Never replace that record with a
+          // new occupant of the engine path. Verify the resolved file again.
+          if (!reference.retry && !reference.path.empty() &&
+              reference.path != snapshot->path &&
+              reference.engine_path == snapshot->path) {
+            skip_replay.insert(guid);
+            const auto bound = base::FilePath::FromUTF8Unsafe(reference.path);
+            const auto current =
+                windows::InspectDownloadPath(bound.value(), false);
+            if (current.state == windows::DownloadFileState::kPresent &&
+                !reference.identity.empty() &&
+                current.identity == reference.identity &&
+                current.canonical_path.native() == bound.value()) {
+              verified.insert(id);
+            } else {
+              committed = false;
+            }
+            continue;
+          }
           if (reference.retry || reference.path == snapshot->path) {
             const auto rename = ReconcileRename(
                 handle, profile, id, snapshot->started, reference, &file);
             if (rename != RenameResult::kUnchanged) {
               completed_changed |= rename == RenameResult::kRenamed;
               committed &= rename != RenameResult::kRetry;
+              if (rename == RenameResult::kRenamed)
+                verified.insert(id);
               // The existing row remains authoritative. Don't retain this
               // stale path for a later raw replay if another row fails.
               skip_replay.insert(guid);
@@ -1106,8 +1133,15 @@ class Backend {
     }
     if (rows.empty()) {
       RememberFailedWrite(profile, changes, storage_failed, skip_replay);
-      return {committed, completed_changed, false};
+      return {committed, completed_changed, false, std::move(verified)};
     }
+    const auto committed_row = [&](const AvenDownloadRepositorySnapshot& row) {
+#if BUILDFLAG(IS_WIN)
+      if (row.file_identity && *row.file_identity)
+        verified.insert(profile + ":" + row.guid);
+#endif
+      completed_changed |= RecordCompletedCommit(profile, row);
+    };
     const auto status = upsert_(handle, profile.c_str(), rows.data(),
                                 static_cast<uint32_t>(rows.size()));
     if (status == AVEN_DOWNLOAD_REPOSITORY_INVALID && rows.size() > 1) {
@@ -1115,7 +1149,7 @@ class Backend {
       for (const auto& row : rows) {
         const auto row_status = upsert_(handle, profile.c_str(), &row, 1);
         if (row_status == AVEN_DOWNLOAD_REPOSITORY_OK) {
-          completed_changed |= RecordCompletedCommit(profile, row);
+          committed_row(row);
           terminal_changed |= new_terminal.contains(row.guid);
         } else {
           committed = false;
@@ -1125,7 +1159,7 @@ class Backend {
       }
     } else if (status == AVEN_DOWNLOAD_REPOSITORY_OK) {
       for (const auto& row : rows)
-        completed_changed |= RecordCompletedCommit(profile, row);
+        committed_row(row);
       terminal_changed = !new_terminal.empty();
     } else {
       committed = false;
@@ -1133,7 +1167,8 @@ class Backend {
       LOG(ERROR) << "Could not update the Aven Downloads index: " << status;
     }
     RememberFailedWrite(profile, changes, storage_failed, skip_replay);
-    return {committed, completed_changed, terminal_changed};
+    return {committed, completed_changed, terminal_changed,
+            std::move(verified)};
   }
 
  private:
@@ -1296,6 +1331,18 @@ class DesktopDownloadIndex::State {
                  base::TaskShutdownBehavior::BLOCK_SHUTDOWN}),
             directory,
             profile) {
+#if BUILDFLAG(IS_WIN)
+    if (const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll")) {
+      auto create = reinterpret_cast<void* (*)()>(
+          GetProcAddress(core, "aven_core_download_drag_create"));
+      auto destroy = reinterpret_cast<void (*)(void*)>(
+          GetProcAddress(core, "aven_core_download_drag_destroy"));
+      drag_ = reinterpret_cast<decltype(drag_)>(
+          GetProcAddress(core, "aven_core_download_drag"));
+      if (create && drag_ && destroy)
+        drag_gate_ = {create(), destroy};
+    }
+#endif
     backend_.AsyncCall(&Backend::IsAvailable)
         .Then(base::BindOnce(&State::BackendReady, weak_.GetWeakPtr()));
     backend_.AsyncCall(&Backend::CanRead)
@@ -1441,11 +1488,7 @@ class DesktopDownloadIndex::State {
         backend_.AsyncCall(&Backend::RetainUnavailableChanges)
             .WithArgs(std::move(id), std::move(changes));
       } else {
-        const auto observed = id;
-        backend_.AsyncCall(&Backend::Write)
-            .WithArgs(std::move(id), std::move(changes))
-            .Then(base::BindOnce(&State::CompletionWritten, weak_.GetWeakPtr(),
-                                 observed));
+        WriteBatch(std::move(id), std::move(changes), false);
       }
     }
     backend_.AsyncCall(&Backend::ClosePrivateUnavailable)
@@ -1473,11 +1516,7 @@ class DesktopDownloadIndex::State {
     flush_.Stop();
     while (!pending_.empty()) {
       auto [id, changes] = TakeBatch();
-      const auto observed = id;
-      backend_.AsyncCall(&Backend::Write)
-          .WithArgs(std::move(id), std::move(changes))
-          .Then(base::BindOnce(&State::CompletionWritten, weak_.GetWeakPtr(),
-                               observed));
+      WriteBatch(std::move(id), std::move(changes), false);
     }
     backend_.AsyncCall(&Backend::ClosePrivate)
         .WithArgs(profile)
@@ -1525,11 +1564,7 @@ class DesktopDownloadIndex::State {
     flush_.Stop();
     while (!pending_.empty()) {
       auto [batch_profile, changes] = TakeBatch();
-      auto committed_profile = batch_profile;
-      backend_.AsyncCall(&Backend::Write)
-          .WithArgs(std::move(batch_profile), std::move(changes))
-          .Then(base::BindOnce(&State::CompletionWritten, weak_.GetWeakPtr(),
-                               std::move(committed_profile)));
+      WriteBatch(std::move(batch_profile), std::move(changes), false);
     }
     backend_.AsyncCall(&Backend::ReadCompleted)
         .WithArgs(std::move(profile), std::move(query), std::move(before))
@@ -1555,15 +1590,26 @@ class DesktopDownloadIndex::State {
     flush_.Stop();
     while (!pending_.empty()) {
       auto [profile, changes] = TakeBatch();
-      auto observed = profile;
-      backend_.AsyncCall(&Backend::Write)
-          .WithArgs(std::move(profile), std::move(changes))
-          .Then(base::BindOnce(&State::CompletionWritten, weak_.GetWeakPtr(),
-                               std::move(observed)));
+      WriteBatch(std::move(profile), std::move(changes), false);
     }
+    // Replies from this sequenced backend follow the write completions.
+    // Stamp each page independently, including pages of a background refresh.
     backend_.AsyncCall(&Backend::ReadLibrary)
         .WithArgs(std::move(filter), std::move(before))
-        .Then(std::move(done));
+        .Then(base::BindOnce(
+            [](base::WeakPtr<State> owner,
+               base::OnceCallback<void(DesktopDownloadIndex::LibraryPage)> done,
+               DesktopDownloadIndex::LibraryPage page) {
+#if BUILDFLAG(IS_WIN)
+              if (owner) {
+                const auto version = owner->DragRevision();
+                for (auto& row : page.rows)
+                  row.drag_revision = version;
+              }
+#endif
+              std::move(done).Run(std::move(page));
+            },
+            weak_.GetWeakPtr(), std::move(done)));
   }
   void RemoveLibraryRecord(std::string profile,
                            std::string id,
@@ -1573,11 +1619,40 @@ class DesktopDownloadIndex::State {
       std::move(done).Run(false);
       return;
     }
+#if BUILDFLAG(IS_WIN)
+    if (drag_gate_)
+      drag_(drag_gate_.get(), 1, id.c_str(), 0);
+#endif
+    auto removed = id;
     backend_.AsyncCall(&Backend::RemoveLibraryRecord)
         .WithArgs(std::move(profile), std::move(id))
-        .Then(std::move(done));
+        .Then(base::BindOnce(
+            [](base::WeakPtr<State> owner, std::string id,
+               base::OnceCallback<void(bool)> done, bool ok) {
+#if BUILDFLAG(IS_WIN)
+              if (owner && owner->drag_gate_)
+                owner->drag_(owner->drag_gate_.get(), ok ? 2 : 3, id.c_str(),
+                             0);
+#endif
+              std::move(done).Run(ok);
+            },
+            weak_.GetWeakPtr(), std::move(removed), std::move(done)));
   }
 #if BUILDFLAG(IS_WIN)
+  uint64_t DragRevision() const {
+    return drag_gate_ ? drag_(drag_gate_.get(), 0, nullptr, 0) : 0;
+  }
+  bool DragCurrent(const std::string& profile,
+                   const std::string& id,
+                   uint64_t revision) const {
+    const std::string prefix = profile + ":";
+    return drag_gate_ && library_ready() &&
+           !closing_private_.contains(profile) &&
+           !private_profiles_.contains(profile) && id.starts_with(prefix) &&
+           !pending_.contains({profile, id.substr(prefix.size())}) &&
+           drag_(drag_gate_.get(), 4, id.c_str(), revision) == 1;
+  }
+
   void OpenLibraryFile(
       std::string profile,
       std::string id,
@@ -1826,19 +1901,49 @@ class DesktopDownloadIndex::State {
       return;
     writing_ = true;
     auto [profile, changes] = TakeBatch();
-    auto committed_profile = profile;
+    WriteBatch(std::move(profile), std::move(changes), true);
+  }
+
+  void WriteBatch(std::string profile,
+                  std::vector<Backend::Change> changes,
+                  bool scheduled) {
+    std::vector<std::string> ids;
+#if BUILDFLAG(IS_WIN)
+    if (drag_gate_) {
+      for (const auto& change : changes) {
+        ids.push_back(profile + ":" + change.first);
+        drag_(drag_gate_.get(), 1, ids.back().c_str(), 0);
+      }
+    }
+#endif
+    auto observed = profile;
     backend_.AsyncCall(&Backend::Write)
         .WithArgs(std::move(profile), std::move(changes))
         .Then(base::BindOnce(&State::WriteFinished, weak_.GetWeakPtr(),
-                             std::move(committed_profile)));
+                             std::move(observed), std::move(ids), scheduled));
   }
 
-  void WriteFinished(std::string profile, IndexWriteResult result) {
-    writing_ = false;
-    CompletionWritten(std::move(profile), result);
-    Flush();
+  void WriteFinished(std::string profile,
+                     std::vector<std::string> ids,
+                     bool scheduled,
+                     IndexWriteResult result) {
+#if BUILDFLAG(IS_WIN)
+    for (const auto& id : ids)
+      drag_(drag_gate_.get(), result.CommittedForDrag(id) ? 2 : 3, id.c_str(),
+            0);
+#endif
+    if (scheduled)
+      writing_ = false;
+    const auto lifetime = weak_.GetWeakPtr();
+    CompletionWritten(std::move(profile), std::move(result));
+    if (scheduled && lifetime)
+      Flush();
   }
 
+#if BUILDFLAG(IS_WIN)
+  std::unique_ptr<void, void (*)(void*)> drag_gate_{nullptr, nullptr};
+  uint64_t (*drag_)(void*, int32_t, const char*, uint64_t) = nullptr;
+#endif
   base::SequenceBound<Backend> backend_;
   std::optional<bool> backend_ready_;
   bool read_ready_ = false, library_ready_ = false;
@@ -1910,6 +2015,14 @@ void DesktopDownloadIndex::RemoveLibraryRecord(
                               std::move(done));
 }
 #if BUILDFLAG(IS_WIN)
+uint64_t DesktopDownloadIndex::DragRevision() const {
+  return state_->DragRevision();
+}
+bool DesktopDownloadIndex::DragCurrent(const std::string& profile,
+                                       const std::string& id,
+                                       uint64_t revision) const {
+  return state_->DragCurrent(profile, id, revision);
+}
 void DesktopDownloadIndex::OpenLibraryFile(
     std::string profile,
     std::string id,

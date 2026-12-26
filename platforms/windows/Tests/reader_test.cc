@@ -373,6 +373,10 @@ struct WindowsWindow {
   std::vector<ReaderEvent> events;
   bool invalidate_on_show = false;
   std::optional<bool> reconciled;
+  bool full_page_visible = true;
+  void RefreshFullPageVisibility() {
+    full_page_visible = !reader_ || !reader_->showing;
+  }
   void ReconcileDock(bool priv) {
     assert(priv ? private_reader_->showing : reader_->showing);
     reconciled = priv;
@@ -463,7 +467,7 @@ int main() {
   owner.allow = true;
   show();
   assert(!owner.find_open && owner.reader_->showing);
-  assert(owner.reconciled == false);
+  assert(owner.reconciled == false && !owner.full_page_visible);
   owner.find_open = true;
   owner.allow = false;
   show();
@@ -476,6 +480,7 @@ int main() {
   assert(owner.events.back() == ReaderEvent::kLayout);
   owner.ExitReader(false);
   assert(!owner.page_focus_handoff_.task && !owner.reader_->showing);
+  assert(owner.full_page_visible);
   focus = editor;
   show();
   assert(focus == island);

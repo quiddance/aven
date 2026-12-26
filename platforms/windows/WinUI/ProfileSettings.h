@@ -112,6 +112,7 @@ class ProfileSettings {
       AppendSettingsRow(pages, label, button);
     }
     data_.Children().Append(SettingsCard(pages));
+    BuildStreaming();
     status_ = ProfileSettingsLabel(L"");
     error_ = ProfileSettingsLabel(L"");
     for (const auto& label : {status_, error_}) {
@@ -205,6 +206,9 @@ class ProfileSettings {
     calling_ = false;
     const bool valid =
         read && next.calls == 1 && next.valid && next.selected == profile;
+    if (!valid || !next.accessible || !readable_ ||
+        snapshot_.selected != profile)
+      candidates_.IsExpanded(false);
     if (valid) {
       if (!readable_ || snapshot_.selected != profile) {
         Close();
@@ -233,6 +237,43 @@ class ProfileSettings {
 
  private:
   friend struct SidebarSpacesTest;
+  void BuildStreaming() {
+    data_.Children().Append(SettingsText(L"Streaming playback", 15, true));
+    data_.Children().Append(SettingsText(
+        L"This profile uses Chromium. This build doesn’t include "
+        L"Widevine, so videos that require it won’t play. Playback suggestions "
+        L"and automatic switching are unavailable.",
+        13, false, true));
+    const auto module = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    const auto visit =
+        module ? reinterpret_cast<decltype(&aven_core_streaming_sites_visit)>(
+                     GetProcAddress(module, "aven_core_streaming_sites_visit"))
+               : nullptr;
+    std::vector<std::string> hosts;
+    if (!visit ||
+        !visit(&hosts,
+               [](void* context, const char* host) {
+                 static_cast<std::vector<std::string>*>(context)->emplace_back(
+                     host);
+               }) ||
+        hosts.empty())
+      return;
+    StackPanel list;
+    list.Spacing(6);
+    list.Children().Append(SettingsText(
+        L"These exact sites may use protected video. Listing a site doesn’t "
+        L"confirm support or change how it opens.",
+        12, false, true));
+    for (const auto& host : hosts)
+      list.Children().Append(SettingsText(to_hstring(host).c_str(), 13));
+    candidates_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    candidates_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    candidates_.Header(box_value(L"Candidate sites"));
+    Name(candidates_, L"Candidate sites");
+    candidates_.Content(list);
+    data_.Children().Append(candidates_);
+  }
+
   bool CanAct() {
     return readable_ && !calling_ && !owner_.expired() && !snapshot_.pending &&
            can_edit_(snapshot_.selected);
@@ -545,6 +586,7 @@ class ProfileSettings {
   bool readable_ = false, calling_ = false, updating_ = false;
   std::wstring local_error_;
   StackPanel header_, data_, locked_;
+  Expander candidates_;
   DropDownButton manage_;
   Button open_space_;
   MenuFlyoutItem create_, edit_, remove_;

@@ -1,0 +1,31 @@
+name: Standalone sync provider
+
+on:
+  pull_request:
+    paths:
+      - core/sync-provider/**
+      - .github/workflows/sync-provider.yml
+
+permissions:
+  contents: read
+
+jobs:
+  public-provider:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: core/sync-provider
+      - name: Check the public provider without sibling repositories
+        working-directory: core/sync-provider
+        shell: bash
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy
+          cargo +1.96.0 fetch --locked
+          while IFS= read -r -d '' manifest; do
+            cargo +1.96.0 metadata --locked --offline --format-version 1 --manifest-path "$manifest" >/dev/null
+          done < <(find . -name Cargo.toml -print0)
+          cargo +1.96.0 fmt --check
+          cargo +1.96.0 test --locked --offline
+          cargo +1.96.0 clippy --locked --offline --all-targets -- -D warnings

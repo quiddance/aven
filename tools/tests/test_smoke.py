@@ -90,6 +90,21 @@ class SmokeRoutingTests(unittest.TestCase):
 
 
 class LocalHeadlessTests(unittest.TestCase):
+    def test_full_page_requires_own_hidden_suite_and_capable_client(self):
+        args = ["Aven.app", "version", "--full-page-only"]
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(smoke.subprocess, "Popen") as launch,
+            patch.object(smoke.Path, "read_bytes", return_value=b"aven-local-headless-v1"),
+        ):
+            for other in ("--headed", "--history-only"):
+                with self.assertRaisesRegex(ValueError, "hidden mode"):
+                    smoke.run_cli([*args, other])
+            with self.assertRaisesRegex(RuntimeError, "compatible hidden build"):
+                smoke.run_cli(args)
+            self.assertEqual(smoke.guest_mode(args[1:]), "--headless")
+            launch.assert_not_called()
+
     def test_folio_is_hidden_and_runs_alone_even_with_a_guest_override(self):
         with (
             patch.dict(os.environ, {"AVEN_SMOKE_VM": "test-guest"}),

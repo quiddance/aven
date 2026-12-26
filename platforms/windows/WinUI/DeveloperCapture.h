@@ -40,7 +40,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
         send_(data.act),
         host_(host),
         shield_(shield),
-        region_(data.region) {}
+        region_(data.region),
+        full_page_(data.event == CaptureEvent::kFullPagePreview) {}
 
   bool Matches(ShortcutRouteKey key, uint64_t serial) const {
     return key_ == key && serial_ == serial;
@@ -156,12 +157,14 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
         return false;
       return Select(bitmap);
     }
-    if (data.event != CaptureEvent::kPreview || saving_)
+    const auto expected =
+        full_page_ ? CaptureEvent::kFullPagePreview : CaptureEvent::kPreview;
+    if (data.event != expected || saving_ || (full_page_ && region_))
       return false;
     anchor_ = data.anchor;
     if (preview_shell_) {
       preview_.Source(bitmap);
-      if (!region_) {
+      if (!region_ && !full_page_) {
         const auto label = data.uses_wallpaper ? L"Use Gradient" : L"Wallpaper";
         wallpaper_.Content(box_value(label));
         Name(wallpaper_, label);
@@ -233,6 +236,9 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
       return;
     if (action == CaptureAction::kCancel)
       return Dismiss();
+    if (full_page_ &&
+        (action == CaptureAction::kHue || action == CaptureAction::kWallpaper))
+      return;
     if (busy_) {
       if (action == CaptureAction::kHue)
         next_hue_ = rect.x;
@@ -367,7 +373,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
     scroll.Content(panel);
     Grid heading;
     TextBlock title;
-    title.Text(region_ ? L"Region Capture" : L"Page Screenshot");
+    title.Text(full_page_ ? L"Full Page Capture"
+                          : (region_ ? L"Region Capture" : L"Page Screenshot"));
     Name(shell, title.Text());
     title.VerticalAlignment(VerticalAlignment::Center);
     title.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
@@ -383,7 +390,7 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
     preview_.MaxHeight(205);
     preview_.Source(bitmap);
     panel.Children().Append(preview_);
-    if (!region_) {
+    if (!region_ && !full_page_) {
       Grid style;
       hue_.Maximum(359);
       hue_.Value(210);
@@ -727,8 +734,8 @@ class DeveloperCapture : public std::enable_shared_from_this<DeveloperCapture> {
   decltype(CaptureDisplay::act) send_;
   FrameworkElement host_;
   CommandScrim& shield_;
-  bool region_, retiring_ = false, faded_ = false, saving_ = false,
-                busy_ = false;
+  bool region_, full_page_, retiring_ = false, faded_ = false, saving_ = false,
+                            busy_ = false;
   Popup popup_{nullptr};
   TextBlock status_;
   CaptureRect viewport_{}, anchor_{}, displayed_{}, target_{};

@@ -74,7 +74,9 @@ final class SharedEssentialStoreTests: XCTestCase {
         let tab = try XCTUnwrap(other.selectedTab)
         XCTAssertTrue(other.placeTab(tab.id, in: .essentials))
         XCTAssertNotEqual(primary.space.id, other.space.id)
-        let source = try XCTUnwrap(primary.essentialSettingsSource(other.settingsWindowID))
+        let source = try XCTUnwrap(primary.browserSettingsSource(other.settingsWindowID))
+        XCTAssertTrue(source === other)
+        XCTAssertTrue(source.siteScripts === primary.siteScripts)
         source.setSharedEssentials(true)
         XCTAssertEqual(primary.space.tabs.filter(\.isSharedEssential).map(\.url), [tab.url])
         other.moveTabToNewSpace(tab.id, name: "Unexpected", profileID: other.space.profileID)
@@ -82,7 +84,7 @@ final class SharedEssentialStoreTests: XCTestCase {
         other.windowTabIDs = []
         XCTAssertFalse(source.canToggleSharedEssentials)
         windows.remove(other)
-        XCTAssertNil(primary.essentialSettingsSource(other.settingsWindowID))
+        XCTAssertNil(primary.browserSettingsSource(other.settingsWindowID))
         other.shutdown()
     }
 

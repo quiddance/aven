@@ -87,14 +87,17 @@ final class BrowserImportScan {
         }
     }
 
-    func file(in folder: URL, named path: String, limit: Int) -> URL? {
+    func file(in folder: URL, named path: String, limit: Int, reportEmpty: Bool = false) -> URL? {
         let components = path.components(separatedBy: "/")
         guard let name = components.last else { return nil }
         let parent =
             components.count == 1 ? folder : directory(in: folder, named: components.dropLast().joined(separator: "/"))
         guard let parent, let item = child(in: parent, named: name, directory: false) else { return nil }
         do {
-            guard let size = try item.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { return nil }
+            guard let size = try item.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+                if reportEmpty { issues.insert(.unreadable) }
+                return nil
+            }
             guard size <= limit else {
                 issues.insert(.oversized)
                 return nil

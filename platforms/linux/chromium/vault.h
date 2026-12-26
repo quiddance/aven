@@ -157,6 +157,7 @@ class LinuxVault {
           recovery.empty() ? std::string("-") : recovery.value(), root.value()})
       command.AppendArg(argument);
     base::LaunchOptions options;
+    options.environment["CUSTOS_MOUNT_NAMESPACE"] = "aven-crypto";
     // The trusted guardian invokes the system's setuid fusermount3 helper.
     options.allow_new_privs = true;
     options.fds_to_remap = {{read_input.get(), STDIN_FILENO},

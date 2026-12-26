@@ -64,13 +64,22 @@ int main() {
     def test_matched_outside_release_and_capture_loss(self):
         source = (ROOT / "CommandScrim.h").read_text()
         body = source[source.index("  static int MouseButton") : source.index("  int top_inset_")]
-        close = source[source.index("  void CloseAfterInput") : source.index("  // A release-only")]
+        close = source[source.index("  void CloseAfterInput") : source.index("  void SetTopInset")]
+        close += links_settings_test.method(source, "  void SetOpacity(")
+        close += links_settings_test.method(source, "  BYTE DimAlpha(")
+        close += source[source.index("  bool Open(bool dim") : source.index("    const auto instance")]
+        close += "    (void)dim; (void)opacity; assert(false);\n  }"
         fields = source[source.index("  HWND window_") : source.index("\n};")]
         fixture = r"""
 #include <cassert>
 #include <cstdint>
 #include <utility>
+#include <algorithm>
+#include <cmath>
 using HWND = void*;
+using BYTE = uint8_t;
+constexpr int LWA_ALPHA = 2;
+BYTE Byte(double fraction) { return static_cast<BYTE>(std::lround(fraction * 255)); }
 using UINT = unsigned int;
 using UINT32 = uint32_t;
 using LRESULT = intptr_t;
@@ -101,6 +110,9 @@ void SetCapture(HWND window) { captured = window; }
 HWND GetCapture() { return captured; }
 void ReleaseCapture() { captured = nullptr; }
 struct CommandScrim {
+  double opacity_ = 0.12;
+  mutable BYTE alpha = 31;
+  void SetLayeredWindowAttributes(HWND, int, BYTE value, int) const { alpha = value; }
   FIELDS
   CLOSE
   ACTUAL
@@ -170,6 +182,19 @@ int main() {
   held = -1;
   lost.send(WM_TIMER, 1);
   assert(!lost.window_ && lost.calls == 1 && lost.cancellations == 1 && !lost.completions);
+  for (bool pointer : {false, true}) {
+    CommandScrim held_press;
+    held_press.finish_input_ = nullptr;
+    held_press.send(pointer ? WM_POINTERDOWN : WM_LBUTTONDOWN, 8);
+    held_press.CloseAfterInput();  // Escape before release.
+    assert(held_press.window_ && !held_press.visible() && held_press.alpha == 1);
+    assert(!held_press.Open());  // New popup must draw its own dimmer.
+    held_press.SetOpacity(0.5);
+    held_press.SetOpacity(1);
+    assert(held_press.alpha == 1);
+    held_press.send(pointer ? WM_POINTERUP : WM_LBUTTONUP, 8);
+    assert(!held_press.window_ && !captured && !held_press.calls);
+  }
   CommandScrim delayed;
   delayed.finish_input_ = nullptr;
   delayed.send(WM_LBUTTONDOWN);

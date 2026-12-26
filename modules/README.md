@@ -2,6 +2,26 @@
 
 AvenCore resolves trusted modules that contribute services, General settings sections or both. macOS is the first host. The default Swift package has no Eidos dependency. A module build links one trusted Rust bundle with one Eidos runtime. Aven never searches for modules at startup or loads extensions from the network.
 
+## Pairing input
+
+The [input validator](../core/Sources/AvenPairingInput/pairing_input.h)
+is shared by the Swift pairing model and the Rust account UI. Keep the
+module kit in this checkout so its build script can compile the C bridge
+with the target C toolchain. The bridge borrows UTF-8 bytes and never
+stores the link or digits. The provider performs the authoritative checks.
+
+For ARM64 cross builds, the bridge uses Eidos's `EIDOS_LLVM_BIN`
+(clang-cl and llvm-lib) for Windows and the NDK Clang linker and adjacent
+llvm-ar for Android. Explicit cc-rs compiler and archiver settings take
+precedence. Verified the C archive format and exports on the macOS host
+with LLVM 20 and NDK 30. These checks cover the bridge only.
+
+QUI-292, 26 December 2026. Ported from Aven 255c34a3, using the existing
+DevicePairing and module kit rules. Compared the original Swift and Rust
+implementations with the shared validator on 10,558 synthetic inputs.
+The build dependencies cc, find-msvc-tools and shlex in modules/Cargo.lock
+are available under MIT or Apache-2.0. No asset or branding changes.
+
 ## Try the example
 
 Keep the existing Custos checkout beside Aven. For the example, also place an Eidos checkout with the external host, snapshot, grouped code input and native switch APIs beside Aven. The Rust kit resolves that local dependency through `../../../eidos/crates/eidos` from its own directory. Run these commands from the Aven root on macOS.

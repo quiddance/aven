@@ -215,15 +215,14 @@ func avenIcon(_ name: String) -> NSImage? {
 }
 
 enum DockIconChoice {
-    static let domain = "dev.aven.browser.docktile"
-
     @MainActor @discardableResult
     static func apply(_ name: String, image: NSImage) -> Bool {
         NSApp.applicationIconImage = image
-        guard Bundle.main.bundleIdentifier == "dev.aven.browser",
+        guard let identifier = Bundle.main.bundleIdentifier,
+            identifier == "dev.aven.browser" || BrowserDistribution.isNightly(),
             !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--aven-smoke-") })
         else { return true }
-        return publish(name, domain: domain)
+        return publish(name, domain: identifier + ".docktile")
     }
 
     // The Dock may already be hosting the tile when the selection changes.

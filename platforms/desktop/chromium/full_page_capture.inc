@@ -49,7 +49,8 @@ class FullPage final : public base::SupportsUserData::Data,
 
   static void Capture(content::WebContents& page,
                       base::RepeatingCallback<bool()> current,
-                      Completion done) {
+                      Completion done,
+                      base::OnceClosure restore_layout = {}) {
     if (!Allowed(page) || !page.GetPrimaryMainFrame() ||
         !page.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
         (page.GetContentsMimeType() != "text/html" &&
@@ -64,6 +65,7 @@ class FullPage final : public base::SupportsUserData::Data,
           {}, "Close Developer Tools before capturing the full page");
     auto request = std::unique_ptr<FullPage>(
         new FullPage(page, std::move(current), std::move(done)));
+    request->restore_layout_ = std::move(restore_layout);
     auto client = request->weak_.GetWeakPtr();
     page.SetUserData(&kKey, std::move(request));
     if (!client->Current() || !host->AttachClient(client.get())) {
@@ -152,7 +154,10 @@ class FullPage final : public base::SupportsUserData::Data,
       error = "The page changed during capture";
     if (!page_)
       return;
+    // Keep the client alive locally and keep InFlight true through detach
+    // and layout. Both operations can reenter or close the WebContents.
     auto owner = page_->TakeUserData(&kKey);
+    page_->SetUserData(&kKey, std::make_unique<base::SupportsUserData::Data>());
     // Detach disposes the Page handler (invalidating its weak screenshot
     // callback) and resets device emulation. If it never replied, restore
     // only the two preferences it overrides. The adapter sizes the
@@ -165,6 +170,10 @@ class FullPage final : public base::SupportsUserData::Data,
       prefs.record_whole_document = record_whole_document_;
       page_->SetWebPreferences(prefs);
     }
+    if (waiting_ >= 2 && restore_layout_ && page_ && !page_->IsBeingDestroyed())
+      std::move(restore_layout_).Run();
+    if (page_)
+      page_->RemoveUserData(&kKey);
     if (!error.empty())
       png_.clear();
     std::move(done_).Run(std::move(png_), std::move(error));
@@ -176,6 +185,7 @@ class FullPage final : public base::SupportsUserData::Data,
   const GURL url_;
   base::RepeatingCallback<bool()> current_;
   Completion done_;
+  base::OnceClosure restore_layout_;
   scoped_refptr<content::DevToolsAgentHost> host_;
   base::RepeatingTimer watch_;
   base::TimeTicks deadline_;

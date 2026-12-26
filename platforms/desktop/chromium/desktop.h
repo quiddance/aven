@@ -90,7 +90,14 @@ bool CanOpenProtectedWorkspace(const base::FilePath& directory);
 class DesktopDownloadIndex;
 class DesktopParts;
 
-enum class SidebarTabPlacement { kPins, kEssentials, kFolder, kTabs };
+enum class SidebarTabPlacement {
+  kPins,
+  kEssentials,
+  kFolder,
+  kTabs,
+  kIndentPin,
+  kOutdentPin
+};
 enum class SidebarDropMode { kPlace, kGroupWithPin, kFolderEdge };
 
 enum class Command {
@@ -217,6 +224,7 @@ struct EssentialTab {
   std::optional<SidebarPinAction> pin_action = std::nullopt;
   base::WeakPtr<content::WebContents> pin_page;
   std::string profile_id = {};
+  bool shared = false;
 };
 
 struct SidebarPinReturn {
@@ -244,6 +252,7 @@ struct SidebarEntry {
   bool pin_away = false;
   std::string profile_id = {};
   base::WeakPtr<content::WebContents> pin_page;
+  std::string folder_id = {};
 };
 
 struct SidebarDisplay {
@@ -637,6 +646,8 @@ class Desktop : public content::WebContentsDelegate {
   DiagnosticsProbe BeginDiagnosticsProbe();
   std::optional<std::string> DiagnosticsRequest(int32_t action) const;
   std::optional<std::string> IntegrationRequest(const std::string& request) const;
+  std::optional<std::string> SharedEssentialsRequest(
+      const std::string& request) const;
   std::optional<std::string> GetApplicationIcon() const;
   bool SetApplicationIcon(const std::string& expected, const std::string& choice);
   std::optional<bool> GetShowFullURL() const;
@@ -1752,8 +1763,8 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(std::u16string)> done);
   bool StartSpaceChangeRenderers(std::shared_ptr<SpaceProfileChange> request);
 #if BUILDFLAG(IS_WIN)
-  const SpaceProfileChange* PendingSelectionChange() const;
-  bool SelectionPagesCurrent(const SpaceProfileChange& request) const;
+  const SpaceProfileChange* PendingSpacePageConsent() const;
+  bool SpaceChangePagesCurrent(const SpaceProfileChange& request) const;
   bool ProjectMissingSplitPane(const std::string& id,
                                std::set<std::string>& elsewhere) const;
 #endif
@@ -1939,6 +1950,17 @@ class Desktop : public content::WebContentsDelegate {
       bool restoring_here = false) const;
   void QueueFolderProjectionUpdate();
   bool HasPendingTabRestore(std::string_view id) const;
+  enum class TabPageCheck { kExclusive, kEssentialOccupancy };
+  bool TabPageOwnersClear(const std::string& id,
+                          TabPageCheck check,
+                          content::WebContents* clear_source,
+                          bool restoring_here = false,
+                          const SpaceProfileChange* selection = nullptr) const;
+  bool RetainEssentialPage(const std::string& id) const;
+  void RefreshEssentialPlaceholder(base::WeakPtr<content::WebContents> page,
+                                   std::string id,
+                                   std::string space,
+                                   GURL address);
   bool SavedPinPageAbsent(const std::string& id,
                           bool restoring_here = false) const;
   bool SavedTabPageAbsent(const std::string& id,

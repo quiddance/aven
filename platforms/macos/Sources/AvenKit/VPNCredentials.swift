@@ -40,7 +40,7 @@ actor KeychainVPNCredentials: VPNCredentialStorage {
     private static func query(_ connectionID: UUID) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Aven.VPNLogin.v1",
+            kSecAttrService as String: BrowserDistribution.name() + ".VPNLogin.v1",
             kSecAttrAccount as String: connectionID.uuidString,
             kSecAttrSynchronizable as String: false,
             kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,

@@ -318,6 +318,12 @@ struct View {NativeView own;NativeView*native=&own;int width=640,height=400,copi
 struct Page {bool alive=true,document=true;void*profile=this;View view;Desktop*delegate=nullptr;
  Desktop*GetDelegate(){return delegate;}base::WeakPtr<Page>GetWeakPtr(){return this;}
  View*GetRenderWidgetHostView(){return &view;}void*GetBrowserContext(){return profile;}};
+namespace screenshot {
+struct FullPage {
+  static inline bool busy = false;
+  static bool InFlight(Page&) { return busy; }
+};
+}
 enum class TabWindowDragMode{kInside,kOutside,kForeignWindow,kRefused};
 enum class PinnedSidebarAction{kSelect,kToggle};enum class SidebarRowKind{kRegular,kSplit,kPin};
 struct Target{uint64_t ticket=9;bool local=true;PinnedSidebarAction action=PinnedSidebarAction::kSelect;
@@ -547,6 +553,9 @@ int main(){
   if(size.height()==1600)assert(v.copied.width()==600&&v.copied.height()==375);
   s.CaptureTabWindowSnapshot(8);assert(v.copies==1);}
  {WindowsWindow s;s.Start();s.page.view.width=0;s.CaptureTabWindowSnapshot(7);assert(s.page.view.copies==0);}
+ {WindowsWindow s;s.Start();screenshot::FullPage::busy=true;s.CaptureTabWindowSnapshot(7);
+  assert(s.page.view.copies==0);screenshot::FullPage::busy=false;
+  s.CaptureTabWindowSnapshot(7);assert(s.page.view.copies==1);}
 }
 """.replace("ACTUAL", actual)
         PEER.BASE.LinksSettingsTests.compile_run(self, source)

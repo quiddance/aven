@@ -16,7 +16,9 @@
 
 namespace aven {
 
-enum class PinnedFolderRowKind : uint32_t { kFolder, kMember };
+enum class PinnedFolderRowKind : uint32_t { kFolder, kMember, kDestination };
+inline constexpr uint32_t kPinnedFolderCanCreate = 1u << 6;
+inline constexpr uint32_t kPinnedFolderCanPromote = 1u << 7;
 inline constexpr uint32_t kPinnedFolderSelected = 1u << 0;
 inline constexpr uint32_t kPinnedFolderCollapsed = 1u << 1;
 inline constexpr uint32_t kPinnedFolderManaged = 1u << 13;
@@ -25,7 +27,7 @@ inline constexpr uint32_t kPinnedFolderUnsupported = 1u << 3;
 inline constexpr uint32_t kPinnedFolderPendingNavigation = 1u << 4;
 inline constexpr uint32_t kPinnedFolderSelectAvailable = 1u << 5;
 inline constexpr uint32_t kPinnedFolderFlags =
-    ((1u << 6) - 1) | kPinnedFolderManaged;
+    ((1u << 8) - 1) | kPinnedFolderManaged;
 inline constexpr size_t kPinnedFolderImageByteLimit = 1u << 20;
 
 // All pointers are borrowed for one synchronous visitor call. Header scope is
@@ -53,7 +55,15 @@ struct PinnedFolderRow {
   AVEN_FOLDER_BORROWED const wchar_t* return_url;
 };
 
-enum class PinnedFolderEdit : uint32_t { kRename, kIcon, kRemoveKeepPins };
+enum class PinnedFolderEdit : uint32_t {
+  kRename,
+  kIcon,
+  kRemoveKeepPins,
+  kNewSubfolder,
+  kMove,
+  kIndent,
+  kOutdent
+};
 enum class PinnedFolderEditResult : uint32_t {
   kDone,
   kStale,

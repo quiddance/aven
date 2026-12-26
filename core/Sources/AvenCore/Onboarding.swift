@@ -92,6 +92,13 @@ package struct ImportActivity {
         package let kind: Kind
     }
 
+    package struct Approval: Equatable, Sendable {
+        private let id = UUID()
+        package let selection: BrowserImportSelection
+        package let service: String
+    }
+
+    package private(set) var approval: Approval?
     package private(set) var current: Request?
     package var reading: Bool { current?.kind == .reading }
     package var applying: Bool { current != nil && !reading }
@@ -99,7 +106,7 @@ package struct ImportActivity {
     package init() {}
 
     package mutating func begin(_ kind: Kind) -> Request? {
-        guard current == nil else { return nil }
+        guard current == nil, approval == nil else { return nil }
         let request = Request(kind: kind)
         current = request
         return request
@@ -111,12 +118,35 @@ package struct ImportActivity {
         return true
     }
 
-    package mutating func dismiss() { current = nil }
+    package mutating func dismiss() {
+        current = nil
+        approval = nil
+    }
 
-    package static func orderedSelection<Category: Hashable>(
-        _ categories: [Category], selected: Set<Category>
-    ) -> [Category] {
-        categories.filter { selected.contains($0) }
+    /// A pending decision blocks application, including a second press of the review button.
+    package mutating func review(_ selection: BrowserImportSelection) -> [BrowserImportCategory]? {
+        guard current == nil, approval == nil, !selection.categories.isEmpty else { return nil }
+        if let service = selection.service, !selection.protectedCategories.isEmpty {
+            approval = Approval(selection: selection, service: service)
+            return nil
+        }
+        return selection.categories
+    }
+
+    package enum Decision { case back, skip, include }
+
+    /// Returning nil keeps the user in review. An empty list skips the import entirely.
+    package mutating func resolve(
+        _ expected: Approval, decision: Decision, currentSelection: BrowserImportSelection
+    ) -> [BrowserImportCategory]? {
+        guard approval == expected else { return nil }
+        approval = nil
+        guard expected.selection == currentSelection else { return nil }
+        switch decision {
+        case .back: return nil
+        case .skip: return currentSelection.remaining
+        case .include: return currentSelection.categories
+        }
     }
 }
 

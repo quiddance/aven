@@ -1,6 +1,7 @@
 #if DEBUG
     import AppKit
     import AvenCore
+    import AvenPairingInput
     import Foundation
     import Observation
 
@@ -74,22 +75,13 @@
         }
 
         private static func validCode(_ value: String) -> Bool {
-            value.utf8.count == 8 && value.utf8.allSatisfy { (48...57).contains($0) }
+            var input = value
+            return input.withUTF8 { AvenPairingCode($0.baseAddress, $0.count) }
         }
 
-        // Screen obvious input errors only. The pinned provider must parse and verify the entire invitation.
         private static func validInvitation(_ value: String) -> Bool {
-            let prefix = "aven://pair/v1#"
-            guard value.hasPrefix(prefix), value.utf8.count <= 512 else { return false }
-            let parts = value.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
-            return parts.count == 3 && parts[1].utf8.count == 43 && parts[2].utf8.allSatisfy { (48...57).contains($0) }
-                && parts.allSatisfy {
-                    !$0.isEmpty
-                        && $0.utf8.allSatisfy {
-                            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
-                                || $0 == 95
-                        }
-                }
+            var input = value
+            return input.withUTF8 { AvenPairingInvitation($0.baseAddress, $0.count) }
         }
 
         func submit() {

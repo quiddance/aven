@@ -24,6 +24,20 @@ typedef void (*AvenCoreProfileSettingsVisitor)(void*,
                                                const char* new_document,
                                                int64_t archived_count,
                                                int32_t can_remove);
+// Read-only. Catalog membership never confers playback capability or consent.
+typedef void (*AvenCoreStreamingSiteVisitor)(void*, const char* host);
+int32_t aven_core_streaming_sites_visit(void*, AvenCoreStreamingSiteVisitor);
+enum {
+  AVEN_STREAMING_HIDDEN = 0,
+  AVEN_STREAMING_STANDARD = 1,
+  AVEN_STREAMING_LISTED = 2,
+};
+int32_t aven_core_streaming_page_status(void* workspace,
+                                        const char* space,
+                                        const char* tab,
+                                        const char* profile,
+                                        const char* committed_url,
+                                        int32_t is_private);
 // Check the destination as a new tab in the requesting extension's profile.
 int32_t aven_core_extension_destination_allowed(void* workspace,
                                                 const char* profile,

@@ -1,0 +1,4 @@
+module AvenPairingInput {
+    header "pairing_input.h"
+    export *
+}

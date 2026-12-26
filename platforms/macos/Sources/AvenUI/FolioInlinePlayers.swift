@@ -71,6 +71,7 @@
         let id: UInt32
         private static let cornerRadius: CGFloat = 14
         private weak var session: FolioSession?
+        private let provider: FolioMedia.Provider?
         private let webLayout: CGSize?
         private let artwork = NSImageView()
         private var metadata: LPMetadataProvider?
@@ -93,12 +94,8 @@
             self.id = id
             self.session = session
             // Use the provider's preferred viewport as the reference for uniform scaling.
-            webLayout =
-                item.kind.local
-                ? nil
-                : FolioMedia.link(item.source).map {
-                    CGSize(width: $0.width, height: $0.height)
-                }
+            provider = item.provider
+            webLayout = provider.map { CGSize(width: $0.width, height: $0.height) }
             super.init(frame: .zero)
             wantsLayer = true
             layer?.masksToBounds = true
@@ -106,8 +103,8 @@
             appearance = NSAppearance(named: .darkAqua)
             setAccessibilityRole(.group)
             setAccessibilityLabel(item.displayName)
-            let defaultTitle = !item.kind.local && item.displayName == FolioMedia.link(item.source)?.displayName
-            title.stringValue = defaultTitle ? item.kind.title : item.displayName
+            let defaultTitle = item.displayName == provider?.title
+            title.stringValue = defaultTitle ? (provider?.name ?? item.kind.title) : item.displayName
             title.toolTip = "Drag to move · " + item.displayName
             setAccessibilityHelp(
                 "Click the title bar to select. Drag it to move or Option-drag to duplicate. "
@@ -123,7 +120,7 @@
             artwork.isHidden = true
             addSubview(artwork)
             button(close, "xmark", "Hide player", #selector(hidePlayer))
-            if !item.kind.local, item.playerURL != nil {
+            if !item.kind.local, provider?.url != nil {
                 button(external, "arrow.up.right.square", "Open in " + item.kind.title, #selector(openOriginal))
             }
             status.stringValue = "Loading " + item.kind.title + "…"
@@ -158,7 +155,7 @@
 
         @objc func hidePlayer() { session?.hidePlayer(id) }
         @objc private func openOriginal() {
-            guard item.playerURL != nil, let url = URL(string: item.source) else { return }
+            guard provider?.url != nil, let url = URL(string: item.source) else { return }
             NSWorkspace.shared.open(url)
         }
 
@@ -191,7 +188,8 @@
                 height: (rect.height / factor * 1024).rounded() / 1024)
             bounds = CGRect(origin: .zero, size: size)
             layer?.cornerRadius = min(Self.cornerRadius * layoutScale, 18)
-            let bar = item.kind == .apple ? min(52, 48 * layoutScale) : min(36, 32 * layoutScale)
+            let strip = CGFloat(provider?.bar ?? 32)
+            let bar = min(strip + 4, strip * layoutScale)
             let width = bounds.width
             close.frame = CGRect(x: width - 32, y: 0, width: 30, height: bar)
             external.frame = close.frame.offsetBy(dx: -30, dy: 0)
@@ -223,7 +221,7 @@
                 let image = result.imageProvider
                 Task { @MainActor in
                     guard let self, self.metadata.map(ObjectIdentifier.init) == token else { return }
-                    if let name, !name.isEmpty, self.item.name == FolioMedia.link(self.item.source)?.name {
+                    if let name, !name.isEmpty, self.item.name == self.provider?.title {
                         self.title.stringValue = name
                         self.title.toolTip = name
                         self.setAccessibilityLabel(name)
@@ -301,7 +299,7 @@
                 if window != nil { player.play() }
                 return
             }
-            guard let url = item.playerURL else { failed(); return }
+            guard let url = provider?.url else { failed(); return }
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -362,7 +360,7 @@
         ) {
             let url = action.request.url
             let embedded = action.targetFrame?.isMainFrame == false
-            let allowed = url?.scheme == "https" && (embedded || url?.host == item.playerURL?.host)
+            let allowed = url?.scheme == "https" && (embedded || url?.host == provider?.url.host)
             decisionHandler(allowed ? .allow : .cancel)
             if !allowed, webView === web, !status.isHidden, action.targetFrame?.isMainFrame == true {
                 failed()

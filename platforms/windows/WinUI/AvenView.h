@@ -794,7 +794,8 @@ class AvenView {
     if (!current) {
       if ((data.event != CaptureEvent::kPick &&
            data.event != CaptureEvent::kSelect &&
-           data.event != CaptureEvent::kPreview) ||
+           data.event != CaptureEvent::kPreview &&
+           data.event != CaptureEvent::kFullPagePreview) ||
           !CanShowRecentTabs() || recent_tabs_.open() ||
           library_.blocks_page() || page_actions_.open() || !root_.IsLoaded() ||
           !root_.XamlRoot() || GetForegroundWindow() != native_ ||
@@ -3801,6 +3802,7 @@ class AvenView {
   }
 
   void PresentSidebar(bool shown, bool left, double width) {
+    spaces_.SetScrollPresented(shown);
     const UINT dpi = native_ ? GetDpiForWindow(native_) : 96;
     const bool owner_changed =
         sidebar_motion_left_ != left || sidebar_motion_owner_width_ != width_ ||

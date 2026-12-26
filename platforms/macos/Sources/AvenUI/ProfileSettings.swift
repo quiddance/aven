@@ -180,15 +180,10 @@ struct ProfileSettings: View {
         AvenPrompt(
             title: "Remove this profile from Aven?",
             message:
-                "The profile must have no Spaces, tabs, Glance windows, or archived tabs. Its site data will stay on disk.",
+                "First remove its Spaces, tabs, Glance windows and archived tabs. Removing the profile deletes its local scripts. Site data stays on disk.",
             accept: "Remove Profile", destructive: true
         ).confirm {
-            if store.removeProfile(profile) {
-                selected = nil
-            } else {
-                store.error =
-                    "Reassign this profile’s Spaces and remove its tabs, archived tabs, and Glance windows first."
-            }
+            if store.removeProfile(profile) { selected = nil }
         }
     }
 

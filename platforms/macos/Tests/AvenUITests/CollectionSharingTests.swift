@@ -10,13 +10,13 @@
             let origin = try XCTUnwrap(URL(string: "https://viewer.test"))
             let id = Data.shareRandom().folioToken
             let page = origin.appendingPathComponent("collection").appendingPathComponent(id)
-            XCTAssertEqual(FolioSharing.collectionID(page, origin: origin), id)
+            XCTAssertEqual(CollectionDocument.collectionID(page, origin: origin), id)
             for address in [
                 page.absoluteString + "/extra", page.absoluteString + "?add", page.absoluteString + "#add",
                 origin.absoluteString + "/view/" + id, "https://example.test/collection/" + id,
                 origin.absoluteString + "/collection/a",
             ] {
-                XCTAssertNil(FolioSharing.collectionID(try XCTUnwrap(URL(string: address)), origin: origin))
+                XCTAssertNil(CollectionDocument.collectionID(try XCTUnwrap(URL(string: address)), origin: origin))
             }
         }
 

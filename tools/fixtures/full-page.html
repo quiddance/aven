@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0 }
+  header { position: sticky; top: 0; height: 40px; background: red }
+  section { height: 100px; background: lime }
+  section:nth-child(even) { background: blue }
+  img, iframe { position: absolute; left: 0; width: 120px; height: 60px; border: 0 }
+  iframe { top: 4800px }
+  img { top: 5100px }
+</style>
+<header>Sticky</header>
+<iframe srcdoc="<body style='margin:0;background:aqua'>"></iframe>
+<img alt="yellow" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='120' height='60' fill='yellow'/%3E%3C/svg%3E">
+<main></main>
+<script>
+  for (let i = 0; i < 70; ++i) {
+    const row = document.createElement("section");
+    row.textContent = "Row " + i;
+    document.querySelector("main").append(row);
+  }
+  onload = async () => {
+    await document.images[0].decode();
+    scrollTo(0, 1400);
+    getSelection().selectAllChildren(document.querySelector("section"));
+    let frame = 0;
+    function report() {
+      const state = [innerWidth, innerHeight, scrollY, getSelection().toString()].join("/");
+      if (++frame % 4 === 0) document.title = state + "#" + frame;
+      requestAnimationFrame(report);
+    }
+    requestAnimationFrame(() => requestAnimationFrame(report));
+  };
+</script>

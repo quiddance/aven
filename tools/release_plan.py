@@ -48,6 +48,7 @@ MAC = Target(
         "platforms/desktop/chromium/page_screenshot.h",
         "platforms/desktop/chromium/picture_in_picture.h",
         "platforms/desktop/chromium/reader_article.h",
+        "platforms/desktop/chromium/site_script.h",
         "platforms/desktop/chromium/sidebar_playback.h",
         "platforms/desktop/chromium/web_file_input.h",
         "platforms/desktop/chromium/web_prompt_text.h",

@@ -1,3 +1,4 @@
+import AvenCore
 import AvenKit
 import SwiftUI
 
@@ -9,6 +10,7 @@ struct BrowserImportReview: View {
     @Binding var checkedExtensions: Set<String>
     @Binding var extensionSettings: Bool
     @Binding var diaPins: Set<UUID>
+    var diaProfiles: Binding<[UUID: String]> = .constant([:])
     var applying = false
     var cancelTitle = "Cancel"
     let onBack: () -> Void
@@ -19,12 +21,24 @@ struct BrowserImportReview: View {
     @State private var categoryWidth: CGFloat = OnboardingView.windowSize.width - 56
     @AccessibilityFocusState private var headingFocused: Bool
 
-    var canImport: Bool {
-        guard preview != nil, !applying else { return false }
-        if importer.categories.contains(where: { $0 != .extensions && checkedCategories.contains($0) }) { return true }
-        return checkedCategories.contains(.extensions)
-            && preview?.extensions.contains { $0.unavailableReason == nil && checkedExtensions.contains($0.id) } == true
+    private var selection: BrowserImportSelection? {
+        guard let preview else { return nil }
+        return importer.selection(
+            preview: preview, categories: checkedCategories, extensions: checkedExtensions,
+            copySettings: extensionSettings, diaPins: diaPins, diaProfiles: diaProfiles.wrappedValue)
     }
+
+    private var diaDestinations: DiaProfileReview.Destinations? {
+        guard let selection else { return nil }
+        return importer.chrome?.diaDestinations(
+            selection.diaProfiles, categories: selection.categories, extensionIDs: selection.extensions)
+    }
+
+    var canImport: Bool {
+        !applying && selection?.categories.isEmpty == false && diaDestinations?.exceedsLimit != true
+    }
+
+    var needsApproval: Bool { selection?.protectedCategories.isEmpty == false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,19 +59,12 @@ struct BrowserImportReview: View {
             if let preview {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if (checkedCategories.contains(.passwords) || checkedCategories.contains(.cookies)),
-                            let service = importer.credentialKeychainService
-                        {
-                            DisclosureGroup {
-                                Text(
-                                    "macOS may ask for your Mac login or Keychain password to unlock “\(service)”. Enter it only in the macOS dialog. Denying access skips sign-ins; other data can still import."
-                                )
-                                .font(.system(size: 12)).foregroundStyle(OnboardingStyle.secondary)
-                                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-                            } label: {
-                                Label("Sign-ins may need your Mac password", avenSymbol: "lock")
-                                    .font(.system(size: 12, weight: .medium))
-                            }
+                        if needsApproval {
+                            Label(
+                                "You’ll review encrypted data before Aven asks for Keychain access.", avenSymbol: "lock"
+                            )
+                            .font(.system(size: 13, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         let categories = importer.categories.filter { $0 != .extensions }
                         if !categories.isEmpty {
@@ -74,9 +81,22 @@ struct BrowserImportReview: View {
                             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { categoryWidth = $0 }
                         }
                         if checkedCategories.contains(.spaces), !preview.spaces.isEmpty {
-                            DisclosureGroup("Review Spaces (\(preview.spaces.count))") {
-                                spaceList(preview).padding(.top, 10)
-                            }.font(.system(size: 12))
+                            if let profiles = preview.diaProfileReview, let destinations = diaDestinations {
+                                DiaProfilePicker(
+                                    review: profiles, spaces: preview.spaces, selection: diaProfiles,
+                                    pinCounts: preview.diaPinReview?.selectedCounts(diaPins) ?? [:],
+                                    counts: spaceCounts, destinations: destinations)
+                                if preview.skippedOrganizationItems > 0 {
+                                    Text(
+                                        "\(quantity(preview.skippedOrganizationItems, "unsupported source item")) won’t be included."
+                                    )
+                                    .font(.system(size: 12)).foregroundStyle(OnboardingStyle.secondary)
+                                }
+                            } else {
+                                DisclosureGroup("Review Spaces (\(preview.spaces.count))") {
+                                    spaceList(preview).padding(.top, 10)
+                                }.font(.system(size: 12))
+                            }
                             if let review = preview.diaPinReview {
                                 DiaPinPicker(review: review, selection: $diaPins)
                             }
@@ -85,7 +105,13 @@ struct BrowserImportReview: View {
                             if !categories.isEmpty { Divider() }
                             extensionSection(preview)
                         }
-                        if !preview.issues.isEmpty {
+                        if importer.chrome?.isChrome == true, !preview.issues.isEmpty {
+                            ForEach(Array(preview.issues.enumerated()), id: \.offset) { _, issue in
+                                Label(issue, avenSymbol: "exclamationmark.triangle")
+                                    .font(.system(size: 13)).foregroundStyle(OnboardingStyle.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else if !preview.issues.isEmpty {
                             DisclosureGroup("Import notes (\(preview.issues.count))") {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(Array(preview.issues.enumerated()), id: \.offset) { _, issue in
@@ -120,7 +146,7 @@ struct BrowserImportReview: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Importing browser data")
                 }
                 Button(cancelTitle, action: onCancel)
-                Button("Import Data", action: onImport)
+                Button(needsApproval ? "Continue" : "Import Data", action: onImport)
                     .onboardingPrimary()
                     .keyboardShortcut(.defaultAction).disabled(!canImport)
             }
@@ -162,7 +188,7 @@ struct BrowserImportReview: View {
     }
 
     var eligibleExtensionIDs: Set<String> {
-        Set(preview?.extensions.filter { $0.unavailableReason == nil }.map(\.id) ?? [])
+        preview?.eligibleExtensionIDs ?? []
     }
 
     var allExtensionsChecked: Bool {
@@ -225,6 +251,10 @@ struct BrowserImportReview: View {
     private func detail(_ category: LocalBrowserImport.Category, preview: BrowserImportPreview) -> String {
         switch category {
         case .bookmarks:
+            if let stores = preview.bookmarks?.chromeStores, !stores.isEmpty {
+                if stores.count > 1 { return "Local and account bookmarks." }
+                return stores.contains(.account) ? "Account bookmarks." : "Local bookmarks."
+            }
             return preview.bookmarks?.hasNestedFolders == true
                 ? "Pins and nested folders."
                 : "Saved links and folders."
@@ -247,7 +277,6 @@ struct BrowserImportReview: View {
     }
 
     private func spaceList(_ preview: BrowserImportPreview) -> some View {
-        let counts = preview.diaPinReview?.selectedCounts(diaPins) ?? [:]
         return VStack(alignment: .leading, spacing: 10) {
             LazyVGrid(columns: columns(preview.spaces.count), alignment: .leading, spacing: 10) {
                 ForEach(allSpaces ? preview.spaces : Array(preview.spaces.prefix(6))) { space in
@@ -256,7 +285,7 @@ struct BrowserImportReview: View {
                             .foregroundStyle(OnboardingStyle.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(space.name).font(.system(size: 13, weight: .medium)).lineLimit(2).help(space.name)
-                            Text(spaceCounts(space, additionalPins: counts[space.id] ?? 0)).font(.system(size: 12))
+                            Text(spaceCounts(space, additionalPins: 0)).font(.system(size: 12))
                                 .foregroundStyle(OnboardingStyle.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             if Set(preview.spaces.map(\.profileID)).count > 1 {
@@ -285,7 +314,12 @@ struct BrowserImportReview: View {
     }
 
     private func spaceCounts(_ space: BrowserImportPreview.Space, additionalPins: Int) -> String {
-        var parts = [quantity(space.pins + additionalPins, "pin"), quantity(space.tabs - additionalPins, "tab")]
+        var parts = [String]()
+        let dia = preview?.diaProfileReview != nil
+        if !dia || space.pins + additionalPins > 0 { parts.append(quantity(space.pins + additionalPins, "pin")) }
+        if !dia || space.tabs > additionalPins || space.essentials + space.pins + space.folders + additionalPins == 0 {
+            parts.append(quantity(space.tabs - additionalPins, "tab"))
+        }
         if space.essentials > 0 { parts.insert(quantity(space.essentials, "essential"), at: 0) }
         if space.folders > 0 { parts.append(quantity(space.folders, "folder")) }
         return parts.joined(separator: " · ")

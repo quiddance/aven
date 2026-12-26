@@ -123,6 +123,7 @@ class DesktopDownloadIndex {
     // The display name can follow a rename. The native engine still reports
     // the original transfer name and path. Neither path crosses the UI ABI.
     std::string engine_name, engine_path;
+    uint64_t drag_revision = 0;
   };
   struct LibraryPage {
     int32_t status;
@@ -147,6 +148,10 @@ class DesktopDownloadIndex {
                      std::optional<Cursor> before,
                      base::OnceCallback<void(CompletedPage)> done);
 #if BUILDFLAG(IS_WIN)
+  uint64_t DragRevision() const;
+  bool DragCurrent(const std::string& profile,
+                   const std::string& id,
+                   uint64_t revision) const;
   struct ReleaseShellItem {
     using pointer = PIDLIST_ABSOLUTE;
     void operator()(pointer item) const { CoTaskMemFree(item); }

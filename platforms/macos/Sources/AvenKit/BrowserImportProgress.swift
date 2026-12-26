@@ -9,6 +9,9 @@ extension BrowserImportProgress {
             let count: Int
             if category == .spaces {
                 count = 1
+            } else if category == .bookmarks, let chrome = source?.chrome, chrome.isChrome {
+                // Include rejected files when another profile makes Bookmarks selectable.
+                count = chrome.profiles.filter { $0.chromeBookmarks != nil }.count
             } else if let chromium = source?.arc ?? source?.chrome {
                 count =
                     category == .extensions

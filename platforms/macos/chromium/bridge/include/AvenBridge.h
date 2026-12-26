@@ -163,6 +163,7 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly, nullable) NSString* siteScriptOrigin;
 @property(nonatomic, readonly) NSString* profileDocument;
 - (BOOL)canPreviewSiteStyle:(NSString*)document
                       token:(nullable NSString*)token
@@ -233,6 +234,16 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (nullable NSString*)approvedSiteScript:(id<AVPage>)page
+                                  origin:(NSString*)origin
+                                 profile:(NSString*)profile
+    NS_SWIFT_NAME(approvedSiteScript(_:origin:profile:));
+- (BOOL)routeExtensionPanel:(id<AVExtensionPopup>)view
+                 identifier:(NSString*)identifier
+                       name:(NSString*)name
+                       page:(id<AVPage>)page
+                       open:(BOOL)open
+    NS_SWIFT_NAME(routeExtensionPanel(_:id:name:page:open:));
 - (BOOL)canSaveProfileEntry:(NSURL*)url
                        page:(id<AVPage>)page
                     profile:(NSString*)profile

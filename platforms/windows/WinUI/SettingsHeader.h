@@ -380,6 +380,9 @@ class SettingsHeader {
       add(Section::kProfiles, L"Command bar search providers", L"keywords");
     if (c.downloads)
       add(Section::kProfiles, L"Downloads", L"folder location save files");
+    if (c.profile_pages)
+      add(Section::kProfiles, L"Streaming playback",
+          L"video protected Widevine candidate sites");
     if (c.autofill)
       add(Section::kAutofill, L"Form autofill", L"addresses payment cards");
     if (c.shift_click)

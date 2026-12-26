@@ -191,6 +191,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         get { librarySection == .spaces }
         set { librarySection = newValue ? .spaces : nil }
     }
+    package let siteScripts: SiteScripts
     public let styleUpdates: SiteStyleUpdates
     public let downloads: DownloadStore
     // An outgoing Quick View can outlive dismissal, even when reopening the same file.
@@ -300,8 +301,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         self.stateURL =
             stateURL
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Aven/workspace.json")
+            .appendingPathComponent(BrowserDistribution.name() + "/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
+        siteScripts =
+            privateProfile == nil
+            ? (shared?.siteScripts ?? SiteScripts(workspace: self.stateURL)) : SiteScripts(workspace: nil)
         folios = privateProfile == nil ? (shared?.folios ?? FolioLibrary(workspace: self.stateURL)) : nil
         styleUpdates = shared?.styleUpdates ?? SiteStyleUpdates(cacheURL: privateProfile == nil ? directory.appendingPathComponent("site-styles-cache.json") : nil)
         downloads =
@@ -2350,11 +2354,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         let includingSpaces = categories.contains(.spaces)
         let profiles = source.profiles.filter { profile in
             includingSpaces && source.layout?.profileIDs.contains(profile.id) == true
-                || categories.contains { category in
-                    category == .extensions
-                        ? profile.extensions.contains { extensionIDs?.contains("\(profile.id)/\($0.id)") ?? true }
-                        : !(profile.files[category] ?? []).isEmpty
-                }
+                || profile.hasData(categories, extensionIDs: extensionIDs)
         }
         guard !isPrivate, canPersist, !profiles.isEmpty else { throw WorkspaceMigrationError.unavailableWorkspace }
         return try prepareBrowserImport(

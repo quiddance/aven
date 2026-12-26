@@ -53,10 +53,11 @@ public struct TabTransfer: Equatable, Sendable {
             return .rejected(.unavailable)
         }
         let essential = placement.map { $0 == .essentials } ?? tab.isEssential
-        if essential, workspace.sharesEssentials, targetSpace.protection == nil {
-            guard AvenTab.canShareEssential(tab.pinnedURL ?? tab.url),
-                source.space == destination || !tab.isSharedEssential
-            else { return .rejected(.unavailable) }
+        if source.space != destination && tab.isSharedEssential { return .rejected(.unavailable) }
+        if essential, workspace.sharesEssentials, targetSpace.protection == nil,
+            !AvenTab.canShareEssential(tab.pinnedURL ?? tab.url)
+        {
+            return .rejected(.unavailable)
         }
         if essential, !(source.space == destination && tab.isEssential),
             targetSpace.tabs.filter(\.isEssential).count >= AvenSpace.essentialsLimit
@@ -221,7 +222,8 @@ package struct TabGrouping {
         let targetSpace = workspace.spaces[destination.space]
         let target = targetSpace.tabs[destination.tab]
         guard target.pinned, !target.isEssential, target.folderID == nil,
-            sourceSpace.tabs[source.tab].liveItem == nil
+            sourceSpace.tabs[source.tab].liveItem == nil,
+            source.space == destination.space || !sourceSpace.tabs[source.tab].isSharedEssential
         else { return nil }
         self.name = name
         sourceID = sourceSpace.id

@@ -17,7 +17,7 @@ final class EngineSmoke {
         var allowed = [
             "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
             "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-folio-only",
-            "--aven-smoke-pdf-only",
+            "--aven-smoke-pdf-only", "--aven-smoke-full-page-only",
         ]
         #if AVEN_EXAMPLE_MODULES
             allowed.append("--aven-smoke-module-settings-only")
@@ -108,6 +108,10 @@ final class EngineSmoke {
                 #else
                     finish(error: "Folio unavailable")
                 #endif
+                return
+            }
+            if arguments.contains("--aven-smoke-full-page-only") {
+                await checkFullPageCapture()
                 return
             }
             if arguments.contains("--aven-smoke-pdf-only") {
@@ -2755,10 +2759,21 @@ final class EngineSmoke {
             await waitFor({
                 panel.closed && store.extensionPanel == nil && store.selectedPage === page
                     && page.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
-                        == "DOCK"
+                        == "NEXT"
             })
         else {
             finish(error: "The tab-specific panel failed to load or close when disabled")
+            return false
+        }
+        let apiClick = await perform(buttonID)
+        guard apiClick.0 == nil, apiClick.1 == nil,
+            await waitFor({
+                store.extensionPanel == nil && store.selectedPage === page
+                    && page.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
+                        == "DONE"
+            })
+        else {
+            finish(error: "The extension panel API or its open and close events failed")
             return false
         }
         checks.append("native-extension-actions")

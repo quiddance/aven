@@ -542,13 +542,16 @@ inline bool WindowsVault::Start(base::FilePath root,
       std::string(binding->begin(), binding->end()) != identity_)
     return false;
   control_id_ = *control_id;
-  custos::windows::StorageConfiguration configuration{id,
-                                                      control_,
-                                                      data_,
-                                                      profile_path_.value(),
-                                                      identity_,
-                                                      package->engine,
-                                                      package->controller};
+  custos::windows::StorageConfiguration configuration{
+      id,
+      control_,
+      data_,
+      profile_path_.value(),
+      identity_,
+      package->engine,
+      package->controller,
+      {L"Aven Private Space", L"Aven Private Storage", L"aven_private_storage",
+       L"AVEN_VAULT"}};
   backend_ =
       std::make_unique<custos::windows::Storage>(std::move(configuration));
   hardware_ =

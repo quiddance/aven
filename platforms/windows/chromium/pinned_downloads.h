@@ -312,6 +312,7 @@ inline void PinnedDownloads::Act(Profile* current,
   const bool running = item->GetState() == Item::IN_PROGRESS;
   switch (action) {
     case DownloadAction::kInspect:
+    case DownloadAction::kDrag:
     case DownloadAction::kVerify:
       return;  // Handled by WindowsWindow with an owner-scoped ticket.
     case DownloadAction::kOpen:

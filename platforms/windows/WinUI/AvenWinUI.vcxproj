@@ -91,6 +91,7 @@
     <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadArtwork.h" />
     <ClInclude Include="DownloadFlight.h" />
+    <ClInclude Include="DownloadDrag.h" />
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />
@@ -99,6 +100,7 @@
     <ClInclude Include="SidebarIcons.h" />
     <ClInclude Include="FolderPreview.h" />
     <ClInclude Include="..\chromium\pinned_folder_bridge.h" />
+    <ClInclude Include="SidebarScroll.h" />
     <ClInclude Include="SidebarSpaces.h" />
     <ClInclude Include="SpaceEditor.h" />
     <ClInclude Include="TabSidebar.h" />

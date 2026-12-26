@@ -5,6 +5,7 @@ import SwiftUI
 struct SiteTransparencySettings: View {
     @ObservedObject var store: AvenStore
     @State private var query = ""
+    let browserID: UUID?
     @State private var editing: SiteTransparencyRule?
     @State private var hoveredHost: String?
 
@@ -24,6 +25,9 @@ struct SiteTransparencySettings: View {
                     Button("Edit Current Site…") { editing = rule(for: host) }
                 }
                 Button("Add Site…") { editing = SiteTransparencyRule(host: "", enabled: false) }
+            }
+            if let browserID, let source = store.browserSettingsSource(browserID) {
+                SiteScriptSettings(store: source).id(browserID)
             }
             if store.styleUpdates.catalog.hosts.isEmpty {
                 Text("The bundled site styles could not be loaded.")
@@ -235,5 +239,35 @@ struct HiddenSiteElements: View {
             }.frame(height: min(100, CGFloat(elements.count) * 32))
         }
         .font(.callout)
+    }
+}
+
+private struct SiteScriptSettings: View {
+    @ObservedObject var store: AvenStore
+    @State private var script: SiteScriptKey?
+
+    var body: some View {
+        if let profile = store.siteScriptProfile {
+            let entries = store.siteScripts.list(profile: profile.id)
+            HStack {
+                Text("Local JavaScript · \(profile.name)").foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Menu("Site Scripts") {
+                    if let current = store.currentSiteScript {
+                        Button("Edit Current Site…") { script = current }
+                        Divider()
+                    }
+                    ForEach(entries, id: \.key) { entry in
+                        Button {
+                            script = entry.key
+                        } label: {
+                            Text(verbatim: entry.key.origin + (entry.enabled ? " · Enabled until quit" : " · Off"))
+                        }
+                    }
+                }
+                .fixedSize().disabled(entries.isEmpty && store.currentSiteScript == nil)
+            }
+            .sheet(item: $script) { SiteScriptEditor(store: store, key: $0) }
+        }
     }
 }

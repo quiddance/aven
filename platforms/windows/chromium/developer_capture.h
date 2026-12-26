@@ -15,7 +15,10 @@ struct DeveloperCaptureState {
   std::string path;
   std::wstring site;
   base::ScopedClosureRunner preview;
-  bool region;
+  DeveloperAction action = DeveloperAction::kRegion;
+  bool region() const { return action == DeveloperAction::kRegion; }
+  bool full_page() const { return action == DeveloperAction::kFullPage; }
+  std::shared_ptr<const std::vector<uint8_t>> png;
   UINT dpi;
   float scale;
   double hue = 210;
@@ -33,7 +36,7 @@ struct DeveloperCaptureState {
 uint64_t next_capture_ = 0;
 std::unique_ptr<DeveloperCaptureState> capture_;
 
-CaptureRect CaptureBounds(views::View* view) const {
+CaptureRect CaptureBounds(views::View* view, bool visible_only = false) const {
   if (!view || !view->IsDrawn() || !renderer_ || renderer_->IsClosed() ||
       view->GetWidget() != renderer_.get())
     return {};
@@ -43,7 +46,11 @@ CaptureRect CaptureBounds(views::View* view) const {
   if (!scale || !viewport || GetParent(viewport) != host_ ||
       !ClientToScreen(viewport, &origin) || !ScreenToClient(host_, &origin))
     return {};
-  const auto bounds = view->ConvertRectToWidget(view->GetLocalBounds());
+  const auto local =
+      visible_only ? view->GetVisibleBounds() : view->GetLocalBounds();
+  if (local.IsEmpty())
+    return {};
+  const auto bounds = view->ConvertRectToWidget(local);
   return {origin.x / scale + bounds.x(), origin.y / scale + bounds.y(),
           double(bounds.width()), double(bounds.height())};
 }
@@ -104,7 +111,9 @@ bool CaptureLibraryAvailable() const {
   // Media indexes Pictures outside any encrypted Space. Do not offer that
   // implicit export even while the protected profile is unlocked.
   const auto profile = PinnedLibraryProfileID();
-  return pinned_library_bound_ && native_media_.bound &&
+  return capture_ && !capture_->route.scope && capture_->page &&
+         !capture_->page->GetBrowserContext()->IsOffTheRecord() &&
+         pinned_library_bound_ && native_media_.bound &&
          !pinned_library_closing_ && !profile.empty() &&
          !IsEncryptedPrivateProfile(profile);
 }
@@ -136,7 +145,7 @@ void PresentCapture(CaptureEvent event,
   if (!CurrentCapture(serial))
     return EndDeveloperCapture();
   if (event == CaptureEvent::kPick || event == CaptureEvent::kPreview ||
-      event == CaptureEvent::kSelect)
+      event == CaptureEvent::kFullPagePreview || event == CaptureEvent::kSelect)
     rect = capture_->viewport;
   const auto route = capture_->route;
   const CaptureDisplay data{event,
@@ -145,14 +154,15 @@ void PresentCapture(CaptureEvent event,
                             static_cast<const uint8_t*>(pixels.getPixels()),
                             pixels.width(),
                             pixels.height(),
-                            capture_->region,
+                            capture_->region(),
                             message,
                             CaptureRequest,
                             capture_->anchor,
                             CaptureLibraryAvailable(),
                             capture_->uses_wallpaper};
-  if (!publish_developer_capture_(route, data) && weak && capture_ &&
-      capture_->serial == serial)
+  const auto publish = capture_->full_page() ? publish_full_page_capture_
+                                             : publish_developer_capture_;
+  if (!publish(route, data) && weak && capture_ && capture_->serial == serial)
     EndDeveloperCapture(capture_->picker ? L"Element selection unavailable"
                                          : L"Screenshot unavailable");
 }
@@ -165,13 +175,17 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
   *old->canceled = true;
   const auto weak = weak_factory_.GetWeakPtr();
   const auto input = pinned_split_input_;
+  if (old->full_page() && old->output.drawsNothing())
+    SetFullPageBusy(old->index, false);
+  if (!weak)
+    return;
   publish_developer_capture_(old->route, {CaptureEvent::kClose,
                                           old->serial,
                                           {},
                                           nullptr,
                                           0,
                                           0,
-                                          old->region,
+                                          old->region(),
                                           L"",
                                           nullptr,
                                           {},
@@ -218,7 +232,7 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
                  active()->GetPrimaryMainFrame() &&
              IsWorkspacePageAccessible(active()) &&
              DeveloperActionsAvailable()) {
-    auto* button = pane.developer.buttons[old->region ? 3 : 2].get();
+    auto* button = pane.developer.buttons[CaptureButton(old->action)].get();
     if (button && button->IsDrawn())
       button->RequestFocus();
   }
@@ -254,7 +268,6 @@ bool BeginElementPicker(content::WebContents& page) {
     return false;
   state->route = *route;
   state->serial = ++next_capture_;
-  state->region = true;
   state->selecting = true;
   state->page = target->page;
   state->dpi = GetDpiForWindow(host_);
@@ -359,9 +372,17 @@ void BeginDeveloperCapture(ShortcutRouteKey key,
                            size_t index,
                            uint64_t ticket,
                            content::WebContents& page,
-                           bool region) {
-  if (capture_ || !publish_developer_capture_ || index >= panes_.size())
+                           DeveloperAction action) {
+  if (capture_ || !publish_developer_capture_ || index >= panes_.size() ||
+      (action == DeveloperAction::kFullPage && !SupportsFullPageCapture()))
     return;
+  if (screenshot::FullPage::InFlight(page)) {
+    if (show_pinned_toast_)
+      show_pinned_toast_(host_, PresentationContext(),
+                         L"The previous screenshot is finishing",
+                         PinnedToastSymbol::kPage);
+    return;
+  }
   auto& pane = panes_[index];
   const auto selected = ShortcutSelected(key);
   const auto* profile = ProfileID(&page);
@@ -371,12 +392,13 @@ void BeginDeveloperCapture(ShortcutRouteKey key,
   state->serial = ++next_capture_;
   state->ticket = ticket;
   state->index = index;
-  state->region = region;
+  state->action = action;
   state->page = page.GetWeakPtr();
   state->dpi = GetDpiForWindow(host_);
   state->scale = view ? view->GetDeviceScaleFactor() : 0;
   state->viewport = CaptureBounds(pane.web);
-  state->anchor = CaptureBounds(pane.developer.buttons[region ? 3 : 2]);
+  state->anchor = CaptureBounds(pane.developer.buttons[CaptureButton(action)],
+                                /*visible_only=*/state->full_page());
   const HMODULE core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
   if (core && profile && state->viewport.width >= 2 &&
       state->viewport.height >= 2 && state->anchor.width > 0) {
@@ -405,7 +427,29 @@ void BeginDeveloperCapture(ShortcutRouteKey key,
   if (!capture_->request || !CurrentCapture(serial))
     return EndDeveloperCapture(L"Screenshot unavailable", true);
   const auto weak = weak_factory_.GetWeakPtr();
-  if (region) {
+  if (capture_->full_page()) {
+    if (!CanInspectPinnedPage(&page))
+      return EndDeveloperCapture(L"Full page capture unavailable");
+    const auto source = page.GetWeakPtr();
+    SetFullPageBusy(index, true);
+    if (!weak || !capture_ || capture_->serial != serial)
+      return;
+    if (!source || !CurrentCapture(serial))
+      return EndDeveloperCapture();
+    capture_->busy = true;
+    screenshot::FullPage::Capture(
+        *source,
+        base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t serial) {
+              return owner && owner->CurrentCapture(serial) &&
+                     owner->OwnsPinnedLibraryForeground();
+            },
+            weak, serial),
+        base::BindOnce(&WindowsWindow::FullPageCaptured, weak, serial),
+        base::BindOnce(&WindowsWindow::RestoreFullPageLayout, source));
+    return;
+  }
+  if (capture_->region()) {
     auto input = page.IgnoreInputEvents(std::nullopt);
     if (!weak || !capture_ || capture_->serial != serial)
       return;
@@ -416,6 +460,84 @@ void BeginDeveloperCapture(ShortcutRouteKey key,
   screenshot::CopySurface(
       page, {0, 0, 1, 1}, false,
       base::BindOnce(&WindowsWindow::CaptureSurfaceReady, weak, serial));
+}
+
+// Keep only the bounded display bitmap and the untouched original PNG.
+// WinUI's texture size limit can be smaller than an eligible document.
+static SkBitmap FullPagePreview(
+    std::shared_ptr<const std::vector<uint8_t>> png) {
+  SkBitmap image = gfx::PNGCodec::Decode(*png);
+  if (image.drawsNothing())
+    return {};
+  const double scale =
+      std::min({1., 1024. / image.width(), 640. / image.height()});
+  SkBitmap preview;
+  if (!preview.tryAllocN32Pixels(
+          std::max(1, int(std::round(scale * image.width()))),
+          std::max(1, int(std::round(scale * image.height())))) ||
+      !image.pixmap().scalePixels(preview.pixmap(),
+                                  SkSamplingOptions(SkFilterMode::kLinear)))
+    return {};
+  preview.setImmutable();
+  return preview;
+}
+
+static void RestoreFullPageLayout(base::WeakPtr<content::WebContents> source) {
+  // Page.captureScreenshot resizes the widget, not its Aura container.
+  // Restore from the live mount even if the original owner closed, moved
+  // this tab or cancelled while Chromium was taking the screenshot.
+  if (source && !source->IsBeingDestroyed()) {
+    const auto size = source->GetContainerBounds().size();
+    auto* view = source->GetRenderWidgetHostView();
+    if (view && !size.IsEmpty() && view->GetViewBounds().size() != size)
+      view->SetSize(size);
+  }
+}
+
+void FullPageCaptured(uint64_t serial, std::string png, std::string error) {
+  if (!capture_ || capture_->serial != serial)
+    return;
+  if (!CurrentCapture(serial) || !OwnsPinnedLibraryForeground())
+    return EndDeveloperCapture();
+  if (!error.empty() || png.empty())
+    return EndDeveloperCapture(error.empty() ? L"Screenshot unavailable"
+                                             : base::UTF8ToWide(error).c_str());
+  auto& state = *capture_;
+  state.png =
+      std::make_shared<const std::vector<uint8_t>>(png.begin(), png.end());
+  if (!base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(&WindowsWindow::FullPagePreview, state.png),
+          base::BindOnce(&WindowsWindow::FullPagePreviewReady,
+                         weak_factory_.GetWeakPtr(), serial)))
+    EndDeveloperCapture(L"Screenshot unavailable");
+}
+
+void FullPagePreviewReady(uint64_t serial, SkBitmap preview) {
+  if (!capture_ || capture_->serial != serial)
+    return;
+  if (!CurrentCapture(serial) || !OwnsPinnedLibraryForeground())
+    return EndDeveloperCapture();
+  if (preview.drawsNothing())
+    return EndDeveloperCapture(L"Screenshot unavailable");
+  capture_->busy = false;
+  capture_->output = std::move(preview);
+  const auto weak = weak_factory_.GetWeakPtr();
+  SetFullPageBusy(capture_->index, false);
+  if (!weak || !capture_ || capture_->serial != serial)
+    return;
+  if (!CurrentCapture(serial) || !OwnsPinnedLibraryForeground())
+    return EndDeveloperCapture();
+  // The strip can scroll independently while the document is being captured.
+  // Anchor to the exposed part of the button, never its old position.
+  auto& strip = panes_[capture_->index].developer;
+  capture_->anchor =
+      CaptureBounds(strip.buttons[CaptureButton(DeveloperAction::kFullPage)],
+                    /*visible_only=*/true);
+  if (capture_->anchor.width <= 0 || capture_->anchor.height <= 0)
+    return EndDeveloperCapture(
+        L"Scroll back to Capture Full Page and try again");
+  PresentCapture(CaptureEvent::kFullPagePreview, capture_->output);
 }
 
 void CaptureSurfaceReady(uint64_t serial, SkBitmap raw) {
@@ -430,7 +552,7 @@ void CaptureSurfaceReady(uint64_t serial, SkBitmap raw) {
       !raw.readPixels(frame.pixmap(), 0, 0))
     return EndDeveloperCapture(L"Screenshot unavailable", true);
   frame.setImmutable();
-  if (capture_->region) {
+  if (capture_->region()) {
     capture_->selecting = true;
     PresentCapture(CaptureEvent::kSelect, frame);
   } else {
@@ -680,12 +802,15 @@ static std::optional<base::FilePath> PickCaptureDestination(
   return path;
 }
 
-static bool SaveCaptureImage(SkBitmap image,
-                             base::FilePath path,
-                             bool fixture,
-                             std::shared_ptr<std::atomic_bool> canceled) {
-  const auto png = gfx::PNGCodec::EncodeBGRASkBitmap(image, false);
-  if (!png || *canceled)
+static bool SaveCaptureImage(
+    SkBitmap image,
+    base::FilePath path,
+    bool fixture,
+    std::shared_ptr<std::atomic_bool> canceled,
+    std::shared_ptr<const std::vector<uint8_t>> original) {
+  const auto encoded =
+      original ? std::nullopt : gfx::PNGCodec::EncodeBGRASkBitmap(image, false);
+  if ((!original && !encoded) || *canceled)
     return false;
   // Keep all ancestors open through the atomic write. The marked Media
   // fixture never falls back to a real Pictures directory, even on failure.
@@ -717,8 +842,9 @@ static bool SaveCaptureImage(SkBitmap image,
         windows::DownloadFileState::kMissing)
       return false;
   }
-  return !*canceled && base::ImportantFileWriter::WriteFileAtomically(
-                           path, base::as_string_view(*png));
+  return !*canceled &&
+         base::ImportantFileWriter::WriteFileAtomically(
+             path, base::as_string_view(original ? *original : *encoded));
 }
 
 void CaptureSaveFailed(bool canceled = false) {
@@ -741,7 +867,7 @@ void WriteCapture(uint64_t serial,
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&WindowsWindow::SaveCaptureImage, capture_->output, *path,
-                     NativeMediaFixture(), capture_->canceled),
+                     NativeMediaFixture(), capture_->canceled, capture_->png),
       base::BindOnce(
           [](base::WeakPtr<WindowsWindow> owner, uint64_t serial, bool library,
              bool saved) {
@@ -768,6 +894,26 @@ static bool CaptureCopied(DWORD before, UINT png) {
          owner == GetClipboardOwner() && after == GetClipboardSequenceNumber();
 }
 
+// ScopedClipboardWriter::WriteImage always re-encodes a bitmap. Publish
+// Chromium's original bytes in the standard Windows PNG format instead.
+static bool CopyFullPage(HWND owner,
+                         UINT format,
+                         std::shared_ptr<const std::vector<uint8_t>> png) {
+  if (!format || !png || png->empty())
+    return false;
+  auto bytes = skia::CreateHGlobalForByteArray(*png);
+  if (!bytes)
+    return false;
+  bool copied = false;
+  if (OpenClipboard(owner)) {
+    copied = EmptyClipboard() && SetClipboardData(format, bytes);
+    CloseClipboard();
+  }
+  if (!copied)
+    GlobalFree(bytes);
+  return copied;
+}
+
 void HandleCaptureAction(CaptureAction action, CaptureRect rect) {
   auto& state = *capture_;
   if (state.busy || !std::isfinite(rect.x) || !std::isfinite(rect.y) ||
@@ -783,15 +929,14 @@ void HandleCaptureAction(CaptureAction action, CaptureRect rect) {
       ProbeCapture(rect, action == CaptureAction::kElement);
     return;
   }
-  if (state.output.drawsNothing())
+  if (state.output.drawsNothing() || (state.full_page() && !state.png))
     return;
   if (action == CaptureAction::kRetake) {
     const auto weak = weak_factory_.GetWeakPtr();
     const auto serial = state.serial;
     const auto index = state.index;
     const auto ticket = state.ticket;
-    const auto command =
-        state.region ? DeveloperAction::kRegion : DeveloperAction::kVisible;
+    const auto command = state.action;
     EndDeveloperCapture();
     if (weak && next_capture_ == serial)
       QueueDeveloperAction(index, ticket, command);
@@ -802,20 +947,26 @@ void HandleCaptureAction(CaptureAction action, CaptureRect rect) {
     state.busy = true;
     const auto before = GetClipboardSequenceNumber();
     const auto png = RegisterClipboardFormatW(L"PNG");
-    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
-        .WriteImage(image);
+    bool copied = true;
+    if (state.full_page())
+      copied = CopyFullPage(host_, png, state.png);
+    else
+      ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+          .WriteImage(image);
     if (!weak || !capture_ || capture_->serial != serial)
       return;
     if (!CurrentCapture(serial))
       return EndDeveloperCapture();
     capture_->busy = false;
-    if (!CaptureCopied(before, png))
+    if (!copied || !CaptureCopied(before, png))
       return PresentCapture(CaptureEvent::kError, {},
                             L"Unable to copy the screenshot. Try again.");
     EndDeveloperCapture(L"Screenshot copied", true);
-  } else if (!state.region && action == CaptureAction::kHue) {
+  } else if (state.action == DeveloperAction::kVisible &&
+             action == CaptureAction::kHue) {
     RenderCapture(std::clamp(rect.x, 0., 360.));
-  } else if (!state.region && action == CaptureAction::kWallpaper) {
+  } else if (state.action == DeveloperAction::kVisible &&
+             action == CaptureAction::kWallpaper) {
     RenderCapture(state.uses_wallpaper ? state.hue : -1);
   } else if (action == CaptureAction::kLibrary) {
     state.busy = true;

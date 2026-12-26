@@ -90,6 +90,8 @@ EDITOR_TESTS = (
     "testEditorMountsToRightOfLibraryWithoutWindow",
     "testTwoPalettesAndMenus",
     "testFileImportAndHistory",
+    "testProviderRouting",
+    "testStoredProvidersMustMatchTheirSource",
     "testFinderOpensIndependentPrivateCopiesWithoutNavigation",
     "testCancelAndInvalidFilesLeaveLibraryIntact",
     "testFinderOpenWhileCancellingImportOrExport",

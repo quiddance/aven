@@ -8,7 +8,7 @@ final class AboutWindowController: NSWindowController {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 390), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
-        window.title = "About Aven"
+        window.title = "About " + BrowserDistribution.name()
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -30,7 +30,7 @@ struct AboutView: View {
                 Image(nsImage: avenIcon(store.preferences.icon) ?? NSApp.applicationIconImage)
                     .resizable().interpolation(.high).frame(width: 80, height: 80)
                     .accessibilityHidden(true)
-                Text("Aven").font(.system(size: 23, weight: .bold))
+                Text(BrowserDistribution.name()).font(.system(size: 23, weight: .bold))
             }
             VStack(spacing: 4) {
                 Text(

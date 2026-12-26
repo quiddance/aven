@@ -198,6 +198,64 @@ int main() {
         program = fixture.replace("SELECTOR", selector).replace("SELECTION", selection).replace("REACHABLE", reachable)
         links_settings_test.LinksSettingsTests.compile_run(self, program)
 
+    def test_streaming_read_requires_a_recognized_core_result(self):
+        native = (ROOT / "chromium/page_tools_native.h").read_text()
+        start = native.index("    case PageTool::kReadStreaming: {")
+        branch = native[start : native.index("    case PageTool::kRead:", start)]
+        fixture = r"""
+#include <cassert>
+#include <optional>
+#include <string>
+#include "platforms/desktop/prototype/profile_settings_core_bridge.h"
+enum class PageTool { kReadStreaming };
+struct Core { void* workspace; };
+int code = 0;
+bool loaded = false;
+std::optional<Core> GetProfileSettingsCore() { return Core{&code}; }
+bool GetModuleHandleW(const wchar_t*) { return loaded; }
+std::string SidebarPageTabID(int page) { assert(page == 7); return "tab"; }
+auto GetProcAddress(bool, const std::string& symbol) {
+  assert(symbol == "aven_core_streaming_page_status");
+  return +[](void* workspace, const char* space, const char* tab,
+             const char* profile, const char* address, int32_t priv) {
+    assert(workspace == &code && !priv);
+    assert(std::string(space) == "space" && std::string(tab) == "tab");
+    assert(std::string(profile) == "mapped" && std::string(address) == "https://example.test/");
+    return code;
+  };
+}
+struct Snapshot {
+  std::wstring status;
+  void Visit(std::wstring* sink, bool) { *sink = status; }
+};
+bool Read(std::wstring* sink, bool visitor = true) {
+  std::string space = "space", profile_id = "mapped";
+  int page = 7;
+  bool priv = false;
+  struct URL { std::string spec() const { return "https://example.test/"; } } url;
+  Snapshot data;
+  switch (PageTool::kReadStreaming) {
+BRANCH
+  }
+}
+int main() {
+  std::wstring detail;
+  assert(!Read(&detail));
+  loaded = true;
+  for (int value : {int(AVEN_STREAMING_HIDDEN), 77}) {
+    code = value;
+    assert(!Read(&detail) && detail.empty());
+  }
+  code = AVEN_STREAMING_STANDARD;
+  assert(!Read(&detail, false) && detail.empty());
+  assert(Read(&detail) && detail.find(L"Widevine") != std::wstring::npos);
+  assert(detail.find(L"candidate") == std::wstring::npos);
+  code = AVEN_STREAMING_LISTED;
+  assert(Read(&detail) && detail.find(L"candidate") != std::wstring::npos);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("BRANCH", branch))
+
     def test_session_rechecks_after_ui_callbacks(self):
         native = (ROOT / "chromium/page_tools_native.h").read_text()
         session = native[native.index("struct ToolSession") : native.index("std::unique_ptr<tools::ActionUpdates>")]
@@ -217,7 +275,8 @@ int main() {
 #include <optional>
 #include <string>
 #include <cstdint>
-enum class PageTool { kRead, kReadAppearance, kReadPins, kToolbarExtension, kCSS, kRunExtension, kPicture };
+enum class PageTool { kRead, kReadAppearance, kReadStreaming, kReadPins, kToolbarExtension, kCSS,
+                      kRunExtension, kPicture };
 using HWND=int;
 struct PinnedPageActionTarget {
   int document;
@@ -290,6 +349,16 @@ int main(){
   w.exits=0;
   w.pinned_page_action_target_.reset();
   assert(w.Admit(4,PageTool::kReadAppearance));
+  assert(w.Admit(4,PageTool::kReadStreaming));
+  assert(!w.Admit(3,PageTool::kReadStreaming));
+  assert(!w.Admit(5,PageTool::kReadStreaming));
+  w.reader_=std::make_shared<Window::Reader>();
+  assert(!w.Admit(4,PageTool::kReadStreaming));
+  w.reader_.reset();
+  w.pinned_permission_=true;
+  assert(!w.Admit(4,PageTool::kReadStreaming));
+  w.pinned_permission_=false;
+  assert(!w.Admit(6,PageTool::kReadStreaming));
   assert(!w.Admit(3,PageTool::kReadAppearance));
   assert(!w.Admit(6,PageTool::kReadAppearance));
   assert(!w.Admit(4,PageTool::kCSS));

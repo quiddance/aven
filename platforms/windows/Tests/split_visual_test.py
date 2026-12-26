@@ -186,7 +186,7 @@ struct Sidebar {
 """
             + declarations
             + r"""
-enum class BatchPlacement {kUnchanged,kTabs,kPins,kEssentials,kFolder};
+enum class BatchPlacement {kUnchanged,kTabs,kPins,kEssentials,kFolder,kAfterPinnedSibling};
 struct BatchDestination {BatchPlacement placement;std::string space,folder,before;};
 std::string batch_space_="desk";uint64_t batch_generation_=42;
 bool InBatch(const std::string&id)const{return id=="source";}
@@ -219,17 +219,24 @@ int main(){
  auto saved=s.drag_;s.retire_batch=true;s.drag_->prepared_drop.reset();
  assert(!s.PrepareDrop(group) && !s.drag_);s.retire_batch=false;s.drag_=saved;
  s.last_[0].kind=Kind::kFolder;s.last_[1].kind=Kind::kFolderTab;
+ s.last_[1].parent="target";s.last_[1].depth=1;
  s.last_.push_back(s.last_[1]);s.last_.back().id="inside";
  auto folder=*group;folder.operation=Place::kFolderFirst;
  assert(s.BatchDrop(folder)->before=="target");
  assert(resolve(10,21)->operation==Place::kBeforeFolder);
  assert(resolve(10,38)->operation==Place::kFolderFirst && resolve(10,38)->area);
  assert(resolve(10,56)->operation==Place::kFolderFirst && !resolve(10,56)->area && resolve(10,56)->bounds.X==16);
- s.last_[2].kind=Kind::kPin;
+ s.last_[2].kind=Kind::kPin;s.last_[2].parent.clear();s.last_[2].depth=0;
  s.drag_->targets[1]={16,60,284,37};
  auto out=resolve(50,99);
  assert(out&&out->operation==Place::kAfterFolder&&out->anchor=="target"&&out->bounds.X==0);
  assert(!resolve(50,90));
+ auto edge=s.BatchDrop(*out);
+ assert(edge&&edge->placement==Sidebar::BatchPlacement::kAfterPinnedSibling&&edge->before=="target");
+ s.last_[0].parent="partial";s.last_[0].depth=1;s.last_[1].depth=2;
+ edge=s.BatchDrop(*resolve(50,99));
+ assert(edge&&edge->folder=="partial"&&edge->before=="target"&&edge->placement==Sidebar::BatchPlacement::kAfterPinnedSibling);
+ s.last_[0].parent.clear();s.last_[0].depth=0;s.last_[1].depth=1;
  s.drag_->targets[1]={16,-40,284,37};
  s.drag_->targets.push_back({0,0,300,37});
  s.drag_->batch_epoch=0;
@@ -238,7 +245,7 @@ int main(){
  s.drag_->batch_epoch=42;
  s.drag_->targets.pop_back();
  s.drag_->targets[1]={};
- s.last_.pop_back();s.last_[1].kind=Kind::kRegular;
+ s.last_.pop_back();s.last_[1].kind=Kind::kRegular;s.last_[1].parent.clear();s.last_[1].depth=0;
  assert(resolve(10,56)->operation==Place::kAfterFolder);
  s.last_[0].kind=Kind::kPin;
  assert(resolve(10,38)->operation==Place::kBefore && !resolve(10,38)->area);

@@ -25,6 +25,9 @@ enum WorkspaceStatus: Int32, Error {
 
 final class WorkspaceFile {
     private let url: URL
+    #if AVEN_DESKTOP_FOLIO
+        @MainActor private(set) lazy var folios = DesktopFolios(workspace: url)
+    #endif
     var diagnostics: DesktopDiagnostics?
     var diagnosticsDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("Aven Local Diagnostics") }
     var vpnURL: URL { url.deletingLastPathComponent().appendingPathComponent("space-vpn.json") }

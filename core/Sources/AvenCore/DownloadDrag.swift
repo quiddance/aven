@@ -40,13 +40,19 @@ package struct DownloadDragGate {
         return true
     }
 
+    // Native lists can have several independently paged views of one index.
+    // Each page retains its own publication revision until it is replaced.
+    package func current(_ id: String, at version: UInt64) -> Bool {
+        version <= revision && writing[id] == nil && !uncertain.contains(id)
+            && changed[id, default: 0] <= version
+    }
+
     package func file(
         for row: DownloadRecord, in list: List, current: DownloadRecord?, hasAccess: Bool, pendingUpdate: Bool,
         acceptsPath: (String) -> Bool, readableIdentity: (String) -> String?
     ) -> String? {
         let version = list == .downloads ? downloads : recent
-        guard hasAccess, !pendingUpdate, writing[row.id] == nil, !uncertain.contains(row.id),
-            changed[row.id, default: 0] <= version,
+        guard hasAccess, !pendingUpdate, self.current(row.id, at: version),
             current == row, let path = row.previewPath(acceptsPath: acceptsPath),
             readableIdentity(path) == row.fileIdentity
         else { return nil }

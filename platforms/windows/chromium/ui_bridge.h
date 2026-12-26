@@ -124,7 +124,8 @@ enum class DownloadAction {
   kCancel,
   kOpen,
   kInspect,
-  kVerify
+  kVerify,
+  kDrag
 };
 
 // Optional companion to DownloadDisplay. The UI owns a fresh ticket for each
@@ -144,7 +145,11 @@ struct RecentDownloads {
     kInspect,
     kVerify,
     kMissing,
-    kUnavailable
+    kUnavailable,
+    kDragTicket,
+    kStartDrag,
+    kDragging,
+    kEndDrag
   };
   Event event = Event::kSnapshot;
   AVEN_UI_BORROWED const RecentDownload* rows = nullptr;

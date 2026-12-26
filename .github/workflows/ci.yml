@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: c946dd3dc9951d0e860266bf92857a5a72a4718b
+          ref: e4c07523c95209affa03a9efa967522a9564f591
           path: custos
           persist-credentials: false
       - name: Check native WebAuthn sheet routing and cancellation
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: c946dd3dc9951d0e860266bf92857a5a72a4718b
+          ref: e4c07523c95209affa03a9efa967522a9564f591
           path: custos
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -183,7 +183,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: c946dd3dc9951d0e860266bf92857a5a72a4718b
+          ref: e4c07523c95209affa03a9efa967522a9564f591
           path: custos
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1

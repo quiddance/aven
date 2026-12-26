@@ -57,15 +57,15 @@ private func changeDesktopSpaceProfile(
         let child = source.flatMap { workspace.regularWindow(for: $0) }
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
         try workspace.changeSpaceProfile(
-            operation: operation, from: child, space: spaceID, sourceProfile: sourceID,
+            operation: operation == 3 ? 0 : operation, from: child, space: spaceID, sourceProfile: sourceID,
             targetProfile: UUID(uuidString: rawTarget), name: name, icon: icon.isEmpty ? nil : icon,
-            ticket: &ticket.pointee, manager: manager
+            ticket: &ticket.pointee, manager: manager, supportsDetach: operation == 3
         ) { profile, replacements in
             profile.uuidString.withCString { profile in
                 "".withCString { empty in visitor?(context, empty, empty, empty, profile) }
                 for (previous, next, address) in replacements {
                     previous.uuidString.withCString { previous in
-                        next.uuidString.withCString { next in
+                        (next?.uuidString ?? "").withCString { next in
                             address.absoluteString.withCString { visitor?(context, previous, next, $0, profile) }
                         }
                     }

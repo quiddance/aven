@@ -430,13 +430,16 @@ bool PerformPageTool(uint64_t token,
   const HWND owner = priv ? private_key_.window : host_;
   const auto reader = reader_;
   const bool in_reader = !priv && reader && reader->showing;
+  if (command == PageTool::kReadStreaming && (priv || in_reader))
+    return false;
   if (command == PageTool::kToolbarExtension) {
     if (GetForegroundWindow() != host_ || pinned_page_action_target_ ||
         pinned_permission_ || pinned_password_ || !can_use_page_history_ ||
         (!in_reader && !can_use_page_history_(host_)) || !weak)
       return false;
   } else if (!toolbar && command != PageTool::kRead &&
-             command != PageTool::kReadAppearance) {
+             command != PageTool::kReadAppearance &&
+             command != PageTool::kReadStreaming) {
     const auto& opened =
         priv ? private_page_action_target_ : pinned_page_action_target_;
     if (!opened || !SamePinnedPageActionTarget(*current, *opened) ||
@@ -481,6 +484,37 @@ bool PerformPageTool(uint64_t token,
       command != PageTool::kRunExtension)
     return false;
   switch (command) {
+    case PageTool::kReadStreaming: {
+      if (!visitor)
+        return false;
+      const auto core = GetProfileSettingsCore();
+      const auto module = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+      const auto status =
+          module
+              ? reinterpret_cast<decltype(&aven_core_streaming_page_status)>(
+                    GetProcAddress(module, "aven_core_streaming_page_status"))
+              : nullptr;
+      if (!core || !status)
+        return false;
+      const auto tab = SidebarPageTabID(page);
+      switch (status(core->workspace, space.c_str(), tab.c_str(),
+                     profile_id.c_str(), url.spec().c_str(), priv)) {
+        case AVEN_STREAMING_LISTED:
+          data.status =
+              L"This site is on Aven’s candidate list. Videos that "
+              L"require Widevine won’t play in this build.";
+          break;
+        case AVEN_STREAMING_STANDARD:
+          data.status =
+              L"Videos that require Widevine won’t play in this "
+              L"build.";
+          break;
+        default:
+          return false;
+      }
+      data.Visit(sink, visitor);
+      return true;
+    }
     case PageTool::kRead:
     case PageTool::kAllowAds:
     case PageTool::kAllowTrackers:

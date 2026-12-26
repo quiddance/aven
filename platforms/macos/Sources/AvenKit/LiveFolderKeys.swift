@@ -16,7 +16,7 @@ actor LiveFolderKeys: LiveFolderCredentialStorage {
         context.interactionNotAllowed = true
         return [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Aven.LiveFolders.v1",
+            kSecAttrService as String: BrowserDistribution.name() + ".LiveFolders.v1",
             kSecAttrAccount as String: profile.uuidString + ":" + source.connectionID.uuidString + ":"
                 + source.service.rawValue + ":" + (source.site?.absoluteString ?? ""),
             kSecAttrSynchronizable as String: false,

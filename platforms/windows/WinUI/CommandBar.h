@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_WINUI_COMMAND_BAR_H_
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -24,6 +25,7 @@
 #include "../chromium/command_presentation_bridge.h"
 #include "CommandScrim.h"
 #include "SidebarIcons.h"
+#include "SidebarMotion.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -423,14 +425,18 @@ class CommandBar {
     if (pending) {
       if (quit_key_)
         return true;
+      if (presented_)
+        SettleOpening();
+      else
+        StopTransition();
       quit_key_ = key;
       quit_root_visibility_ = root_.Visibility();
       quit_popup_visible_ = popup_ && popup_.IsOpen();
       input_.IsReadOnly(true);
-      popup_opened_.revoke();
+      CancelPopupFocus();
       if (quit_popup_visible_)
         popup_.IsOpen(false);
-      native_scrim_.Close();
+      native_scrim_.CloseAfterInput();
       root_.Visibility(Visibility::Collapsed);
     } else if (quit_key_) {
       quit_key_ = {};
@@ -451,7 +457,7 @@ class CommandBar {
     icons_.Clear();
     controls_.clear();
     CancelPendingInlineFocus();
-    popup_opened_.revoke();
+    CancelPopupFocus();
     StopTransition();
     if (popup_ && popup_.IsOpen())
       popup_.IsOpen(false);
@@ -499,10 +505,9 @@ class CommandBar {
   }
 
   void FinishClosingForMenu() {
-    if (!presented_ && covers_page()) {
+    if (!presented_ && native_scrim_.visible()) {
       StopTransition();
-      // Restoring Chromium focus here would dismiss the newly opened menu.
-      HideOverlay(false);
+      native_scrim_.CloseAfterInput();
     }
   }
 
@@ -568,6 +573,8 @@ class CommandBar {
   void Open(const wchar_t* text,
             bool inline_overlay = false,
             HWND island_owner = nullptr) {
+    if (quit_key_)
+      return;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto generation = ++presentation_generation_;
     const auto current = [&] {
@@ -579,16 +586,9 @@ class CommandBar {
     mouse_position_.reset();
     opening_mouse_position_ = ReadMousePosition();
     CancelPendingInlineFocus();
-    const bool was_presented = presented_;
-    const bool was_transitioning = static_cast<bool>(transition_);
-    const bool was_hidden = root_.Visibility() == Visibility::Collapsed;
-    StopTransition();
-    if (was_hidden) {
-      root_.Opacity(0);
-      offset_.Y(Windows::UI::ViewManagement::UISettings().AnimationsEnabled()
-                    ? -6
-                    : 0);
-    }
+    CancelPopupFocus();
+    if (!presented_)
+      PrepareOpening();
     if (inline_overlay && popup_ && popup_.Child())
       UseInlineOverlay(true);
     presented_ = true;
@@ -603,48 +603,6 @@ class CommandBar {
     if (!current())
       return;
     root_.Visibility(Visibility::Visible);
-    const bool opening_island_popup =
-        island_owner && !inline_overlay && popup_ && !popup_.IsOpen();
-    if (opening_island_popup) {
-      // The Island's popup TextBox cannot take focus until the popup is loaded.
-      popup_opened_ = popup_.Opened(
-          auto_revoke, [this, island_owner, lifetime, generation,
-                        opening_popup = make_weak(popup_)](auto&&, auto&&) {
-            const auto current = [&] {
-              return !lifetime.expired() &&
-                     generation == presentation_generation_ && presented_ &&
-                     popup_ && popup_ == opening_popup.get() &&
-                     popup_.IsOpen() && input_.IsLoaded() &&
-                     GetForegroundWindow() == island_owner &&
-                     IsWindowVisible(island_owner) &&
-                     IsWindowEnabled(island_owner) && !IsIconic(island_owner) &&
-                     GetWindowThreadProcessId(island_owner, nullptr) ==
-                         GetCurrentThreadId() &&
-                     !GetCapture();
-            };
-            if (!current())
-              return;
-            try {
-              input_.UpdateLayout();
-              if (!current())
-                return;
-              const auto root = input_.XamlRoot();
-              const auto island = root ? root.ContentIsland() : nullptr;
-              if (!island)
-                return;
-              const auto focus =
-                  Microsoft::UI::Input::InputFocusController::GetForIsland(
-                      island);
-              // Logical TextBox focus does not enter a native XAML Island.
-              if (!focus || !current() || !focus.TrySetFocus() || !current() ||
-                  input_.XamlRoot() != root)
-                return;
-              FocusInput();
-            } catch (const hresult_error& error) {
-              OutputDebugStringW(error.message().c_str());
-            }
-          });
-    }
     if (!inline_overlay)
       ShowPopup();
     if (!current())
@@ -659,15 +617,24 @@ class CommandBar {
         return;
     }
     // The pinned child enters its own Island after this field is laid out.
-    if (!(inline_overlay && island_owner) &&
-        (!opening_island_popup || !covers_page()) &&
-        (!island_owner || GetForegroundWindow() == island_owner)) {
+    if (island_owner && !inline_overlay && covers_page()) {
+      RequestPopupFocus(island_owner);
+    } else if (!(inline_overlay && island_owner) &&
+               (!island_owner || GetForegroundWindow() == island_owner)) {
       FocusInput();
     }
     if (!current())
       return;
-    if (!was_presented || was_transitioning)
-      Animate(true);
+    // Re-seeding a visible editor must not restart its entrance. A nested
+    // Open can also supersede the first call before it starts the storyboard.
+    if (!transition_ && root_.Opacity() == 0) {
+      try {
+        AnimateOpening();
+      } catch (const hresult_error&) {
+        if (current())
+          SettleOpening();
+      }
+    }
   }
 
   void FocusInlineInput(std::function<bool()> can_focus) {
@@ -714,24 +681,57 @@ class CommandBar {
   }
 
   void Dismiss(bool animate = true, bool restore_focus = true) {
-    if (!presented_)
-      return;
-    ++presentation_generation_;
-    CancelPendingInlineFocus();
-    StopTransition();
-    presented_ = false;
-    composing_ = false;
-    callbacks_.action(callbacks_.context, Action::kEndCommandSession, 0);
-    root_.IsHitTestVisible(covers_page());
-    if (!covers_page())
-      visibility_changed_(false, restore_focus);
-    if (animate)
-      Animate(false);
-    else
-      HideOverlay(restore_focus);
+    EndSession(animate, restore_focus, nullptr);
   }
 
  private:
+  bool EndSession(bool animate,
+                  bool restore_focus,
+                  const hstring* legacy_query) {
+    if (!presented_ || quit_key_)
+      return false;
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = ++presentation_generation_;
+    const auto binding = binding_generation_;
+    const auto current = [&] {
+      return !lifetime.expired() && generation == presentation_generation_;
+    };
+    CancelPendingInlineFocus();
+    CancelPopupFocus();
+    StopTransition();
+    presented_ = false;
+    composing_ = false;
+    // Chromium records the original focus site while the popup still exists.
+    callbacks_.action(callbacks_.context, Action::kEndCommandSession, 0);
+    if (!current())
+      return false;
+    root_.IsHitTestVisible(false);
+    if (!current())
+      return false;
+    root_.Visibility(Visibility::Collapsed);
+    if (!current())
+      return false;
+    if (popup_ && popup_.IsOpen())
+      popup_.IsOpen(false);
+    if (!current())
+      return false;
+    // Only a passive dimmer may outlive the command session. Never defer
+    // renderer focus, command dispatch or accessibility to a rendering tick.
+    if (!animate || !FadeScrim())
+      native_scrim_.CloseAfterInput();
+    if (!current())
+      return false;
+    // The legacy private adapter retires its navigation target on focus
+    // return. Submit against the ended session before releasing that target.
+    const bool submit = legacy_query && binding == binding_generation_ &&
+                        input_.Text() == *legacy_query;
+    if (submit)
+      callbacks_.submit(callbacks_.context);
+    if (current())
+      visibility_changed_(false, restore_focus);
+    return submit;
+  }
+
   static void HideInputClearButton(const DependencyObject& parent) {
     for (int32_t index = 0; index < VisualTreeHelper::GetChildrenCount(parent);
          ++index) {
@@ -840,6 +840,66 @@ class CommandBar {
                                           std::wstring(provider) + L"."));
   }
 
+  void CancelPopupFocus() {
+    popup_focus_generation_.reset();
+    popup_opened_.revoke();
+    popup_loaded_.revoke();
+  }
+
+  void RequestPopupFocus(HWND owner) {
+    // A rapid reopen can reuse an already loaded editor or report Opened
+    // before Loaded. Claim focus once, as soon as both are ready.
+    const auto generation = presentation_generation_;
+    popup_focus_generation_ = generation;
+    const auto focus = [this, owner, generation,
+                        lifetime = std::weak_ptr<int>(lifetime_),
+                        opening_popup = make_weak(popup_)] {
+      const auto current = [&] {
+        return !lifetime.expired() && popup_focus_generation_ == generation &&
+               presentation_generation_ == generation && presented_ &&
+               !quit_key_ && !composing_ && popup_ &&
+               popup_ == opening_popup.get() && covers_page() &&
+               GetForegroundWindow() == owner && IsWindowVisible(owner) &&
+               IsWindowEnabled(owner) && !IsIconic(owner) &&
+               GetWindowThreadProcessId(owner, nullptr) ==
+                   GetCurrentThreadId() &&
+               !GetCapture();
+      };
+      try {
+        if (!current()) {
+          if (!lifetime.expired() && popup_focus_generation_ == generation)
+            CancelPopupFocus();
+          return;
+        }
+        if (!input_.IsLoaded())
+          return;
+        input_.UpdateLayout();
+        if (!current() || !input_.IsLoaded())
+          return;
+        const auto root = input_.XamlRoot();
+        const auto island = root ? root.ContentIsland() : nullptr;
+        if (!island)
+          return;
+        const auto controller =
+            Microsoft::UI::Input::InputFocusController::GetForIsland(island);
+        // Logical TextBox focus alone does not enter the XAML Island.
+        if (!controller || !current() || !controller.TrySetFocus() ||
+            !current() || input_.XamlRoot() != root ||
+            !input_.Focus(FocusState::Programmatic) || !current())
+          return;
+        CancelPopupFocus();
+        input_.SelectAll();
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+      }
+    };
+    popup_opened_ =
+        popup_.Opened(auto_revoke, [focus](auto&&, auto&&) { focus(); });
+    popup_loaded_ =
+        input_.Loaded(auto_revoke, [focus](auto&&, auto&&) { focus(); });
+    focus();
+  }
+
   void CancelPendingInlineFocus() {
     inline_focus_ticket_.reset();
     inline_loaded_.revoke();
@@ -861,7 +921,7 @@ class CommandBar {
         popup_.XamlRoot(host_.XamlRoot());
         popup_.Child(root_);
       }
-      native_scrim_.Open(true, root_.Opacity());
+      native_scrim_.Open(true, scrim_opacity_);
       LayoutOverlay();
       popup_.IsOpen(true);
       if (popup_.IsConstrainedToRootBounds())
@@ -872,8 +932,8 @@ class CommandBar {
   }
 
   void UseInlineOverlay(bool retain_popup = false) {
-    popup_opened_.revoke();
-    native_scrim_.Close();
+    CancelPopupFocus();
+    native_scrim_.CloseAfterInput();
     if (popup_.IsOpen())
       popup_.IsOpen(false);
     popup_.Child(nullptr);
@@ -884,20 +944,6 @@ class CommandBar {
     if (host_.Children().Size() == 0)
       host_.Children().Append(root_);
     LayoutOverlay();
-  }
-
-  void HideOverlay(bool restore_focus = true) {
-    if (quit_key_)
-      return;
-    StopTransition();
-    popup_opened_.revoke();
-    const bool was_popup = covers_page();
-    root_.Visibility(Visibility::Collapsed);
-    if (popup_ && popup_.IsOpen())
-      popup_.IsOpen(false);
-    native_scrim_.Close();
-    if (was_popup)
-      visibility_changed_(false, restore_focus);
   }
 
   void LayoutOverlay() {
@@ -1117,15 +1163,7 @@ class CommandBar {
     }
     if (provider_only || !result_.IsEnabled())
       return false;
-    const auto submit = callbacks_.submit;
-    void* const context = callbacks_.context;
-    Dismiss();
-    if (lifetime.expired() || presented_ ||
-        presentation_generation_ != generation + 1 || input_.Text() != text) {
-      return false;
-    }
-    submit(context);
-    return true;
+    return EndSession(true, true, &text);
   }
 
   static std::optional<POINT> ReadMousePosition() {
@@ -1625,11 +1663,6 @@ class CommandBar {
   }
 
   void StopTransition() {
-    // Freeze effective values before Stop removes animation precedence.
-    const double opacity =
-        unbox_value<double>(root_.GetValue(UIElement::OpacityProperty()));
-    const double y =
-        unbox_value<double>(offset_.GetValue(TranslateTransform::YProperty()));
     ++transition_generation_;
     transition_rendering_.revoke();
     if (transition_) {
@@ -1637,20 +1670,66 @@ class CommandBar {
       transition_.Stop();
       transition_ = nullptr;
     }
-    root_.Opacity(opacity);
-    offset_.Y(y);
-    native_scrim_.SetOpacity(opacity);
   }
 
-  void Animate(bool showing) {
+  void PrepareOpening() {
+    StopTransition();
+    // Reverse a closing dimmer at its last painted alpha. If the native
+    // window cannot resume taking hits, reopen through the normal fallback.
+    if (!native_scrim_.visible() || !native_scrim_.SetPassive(false)) {
+      if (native_scrim_.visible())
+        native_scrim_.CloseAfterInput();
+      scrim_opacity_ = 0;
+    }
+    root_.Opacity(0);
+    offset_.Y(SidebarAnimationsEnabled() ? -6 : 0);
+  }
+
+  bool FadeScrim() {
+    if (scrim_opacity_ <= 0 || !native_scrim_.SetPassive(true))
+      return false;
+    using Clock = std::chrono::steady_clock;
+    const auto generation = ++transition_generation_;
+    try {
+      transition_rendering_ = CompositionTarget::Rendering(
+          auto_revoke,
+          [this, lifetime = std::weak_ptr<int>(lifetime_), generation,
+           start = Clock::now(), from = scrim_opacity_](auto&&, auto&&) {
+            if (lifetime.expired() || generation != transition_generation_)
+              return;
+            const auto elapsed =
+                std::chrono::duration<double, std::milli>(Clock::now() - start);
+            const double t =
+                elapsed.count() / appearance::kCommandBarCloseMilliseconds;
+            if (t >= 1) {
+              StopTransition();
+              native_scrim_.CloseAfterInput();
+              return;
+            }
+            scrim_opacity_ = from * (1 - SidebarSlide::Ease(t, 0.22, 1, 0.36));
+            native_scrim_.SetOpacity(scrim_opacity_);
+          });
+      return true;
+    } catch (const hresult_error&) {
+      return false;
+    }
+  }
+
+  void SettleOpening() {
+    StopTransition();
+    root_.Opacity(1);
+    offset_.Y(0);
+    scrim_opacity_ = 1;
+    native_scrim_.SetOpacity(1);
+  }
+
+  void AnimateOpening() {
     using namespace Microsoft::UI::Xaml::Media::Animation;
-    using Windows::UI::ViewManagement::UISettings;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto generation = ++transition_generation_;
     transition_ = Storyboard();
-    const auto duration = std::chrono::milliseconds(
-        showing ? appearance::kCommandBarOpenMilliseconds
-                : appearance::kCommandBarCloseMilliseconds);
+    const auto duration =
+        std::chrono::milliseconds(appearance::kCommandBarOpenMilliseconds);
     auto append = [&](const DependencyObject& target, const wchar_t* property,
                       double from, double to) {
       DoubleAnimationUsingKeyFrames animation;
@@ -1670,26 +1749,30 @@ class CommandBar {
       Storyboard::SetTargetProperty(animation, property);
       transition_.Children().Append(animation);
     };
-    append(root_, L"Opacity", root_.Opacity(), showing ? 1 : 0);
-    if (!UISettings().AnimationsEnabled())
-      offset_.Y(0);
-    else if (showing)
+    append(root_, L"Opacity", 0, 1);
+    const bool travel = SidebarAnimationsEnabled();
+    if (travel)
       append(offset_, L"Y", offset_.Y(), 0);
-    completed_ = transition_.Completed(
-        [this, lifetime, generation, showing](auto&&, auto&&) {
-          if (lifetime.expired() || generation != transition_generation_)
-            return;
-          if (showing)
-            StopTransition();
-          else
-            HideOverlay();
+    else
+      offset_.Y(0);
+    completed_ =
+        transition_.Completed([this, lifetime, generation](auto&&, auto&&) {
+          if (!lifetime.expired() && generation == transition_generation_)
+            SettleOpening();
         });
     transition_rendering_ = CompositionTarget::Rendering(
-        auto_revoke, [this, lifetime, generation](auto&&, auto&&) {
+        auto_revoke, [this, lifetime, generation, travel,
+                      from = scrim_opacity_](auto&&, auto&&) {
           if (lifetime.expired() || generation != transition_generation_)
             return;
-          native_scrim_.SetOpacity(unbox_value<double>(
-              root_.GetValue(UIElement::OpacityProperty())));
+          if (travel && !SidebarAnimationsEnabled()) {
+            SettleOpening();
+            return;
+          }
+          const auto opacity =
+              unbox_value<double>(root_.GetValue(UIElement::OpacityProperty()));
+          scrim_opacity_ = std::lerp(from, 1.0, opacity);
+          native_scrim_.SetOpacity(scrim_opacity_);
         });
     transition_.Begin();
   }
@@ -1701,10 +1784,13 @@ class CommandBar {
   bool quit_popup_visible_ = false;
   const SidebarStyle& style_;
   CommandScrim native_scrim_;
+  double scrim_opacity_ = 0;
   Grid host_, root_, leading_, provider_icon_slot_;
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
   Microsoft::UI::Xaml::Controls::Primitives::Popup::Opened_revoker
       popup_opened_;
+  FrameworkElement::Loaded_revoker popup_loaded_;
+  std::optional<uint64_t> popup_focus_generation_;
   Border scrim_, panel_, provider_badge_;
   SolidColorBrush panel_border_ = Brush({255, 0, 0, 0}, 0.12);
   SolidColorBrush provider_fill_ = Brush({255, 0, 0, 0}, 0.1);

@@ -5740,3 +5740,61 @@ diff --git a/device/fido/mac/icloud_keychain_sys.mm b/device/fido/mac/icloud_key
  }
 
  API_AVAILABLE(macos(13.3))
+diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+--- a/chrome/browser/extensions/api/side_panel/side_panel_api.cc
++++ b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+@@ -7,4 +7,9 @@
+ #include <optional>
+
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#include "extensions/browser/api/constants.h"
++#endif
+ #include "base/types/expected.h"
+ #include "base/values.h"
+@@ -88,4 +93,17 @@
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
++
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    auto window = params->options.window_id;
++    if (window == extension_misc::kCurrentWindowId)
++      window = AvenExtensionWindowId(browser_context(), GetSenderWebContents());
++    if (!AvenRouteExtensionPanel(browser_context(), extension_id(),
++                                 params->options.tab_id, window, true)) {
++      return RespondNow(Error("No matching extension panel on an active tab."));
++    }
++    return RespondNow(NoArguments());
++  }
++#endif
+
+   if (params->options.window_id) {
+@@ -132,4 +150,8 @@
+   EXTENSION_FUNCTION_VALIDATE(extension());
+   api::side_panel::PanelLayout layout = GetService()->GetSidePanelLayout();
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI())
++    layout.side = api::side_panel::Side::kRight;
++#endif
+   return RespondNow(WithArguments(layout.ToValue()));
+ }
+@@ -147,4 +169,17 @@
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
++
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    auto window = params->options.window_id;
++    if (window == extension_misc::kCurrentWindowId)
++      window = AvenExtensionWindowId(browser_context(), GetSenderWebContents());
++    if (!AvenRouteExtensionPanel(browser_context(), extension_id(),
++                                 params->options.tab_id, window, false)) {
++      return RespondNow(Error("No matching extension panel on an active tab."));
++    }
++    return RespondNow(NoArguments());
++  }
++#endif
+
+   SidePanelService* service = GetService();

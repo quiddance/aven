@@ -96,6 +96,13 @@ public struct BookmarkImport: Sendable {
         self.skipped = skipped
     }
 
+    init(combining trees: [BookmarkImport]) {
+        entries = trees.flatMap(\.entries)
+        skipped = trees.reduce(0) { $0 + $1.skipped }
+    }
+
+    var hasPins: Bool { !entries.isEmpty }
+
     public func preview(in space: AvenSpace) -> Summary {
         plan(for: space).summary
     }

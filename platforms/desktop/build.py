@@ -227,6 +227,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         marker.write_text(f"{platform}\n", encoding="utf-8")
     if platform == "windows":
         retire_windows_sources(overlay)
+        copy_if_changed(DESKTOP / "chromium/full_page_capture.inc", overlay / "full_page_capture.inc")
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
         if platform == "windows" and source.name in RETIRED_WINDOWS_INPUTS:
             continue

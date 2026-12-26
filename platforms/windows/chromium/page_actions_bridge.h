@@ -71,7 +71,9 @@ enum class PageTool {
   kAppearance,
   kReadAppearance,
   kHideElement,
-  kRestoreElement
+  kRestoreElement,
+  // Optional read. Only the display status is meaningful. No engine action.
+  kReadStreaming
 };
 struct PageToolChoice {
   const wchar_t* key;

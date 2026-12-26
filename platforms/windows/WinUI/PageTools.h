@@ -6,7 +6,7 @@ struct ToolChoice {
   std::vector<uint8_t> icon;
 };
 struct ToolModel {
-  std::wstring host, profile, css, status;
+  std::wstring host, profile, css, status, playback;
   std::vector<ToolChoice> extensions, cleanup;
   std::vector<uint8_t> favicon;
   bool priv = false, picture = false, can_picture = false, meeting = false;
@@ -63,6 +63,8 @@ const SidebarStyle& style_;
 ScrollViewer scroll_;
 StackPanel body_, overview_, extensions_, options_, subpanel_, privacy_;
 Border protection_, quick_bar_;
+Expander playback_;
+TextBlock playback_detail_;
 TextBlock counts_, failure_, reader_label_, picture_label_;
 Button settings_{nullptr};
 Button appearance_{nullptr}, picture_{nullptr}, back_{nullptr},
@@ -192,6 +194,18 @@ bool ReadTools() {
                                       &detail, ToolModel::Read);
   if (life.expired() || tools_.generation != binding.generation)
     return false;
+  if (!next.priv && !reader_showing_) {
+    const bool available = binding.perform(
+        binding.owner, binding.generation, PageTool::kReadStreaming, L"", false,
+        &next, [](void* output, const PageToolState* state) {
+          if (state && state->status)
+            static_cast<ToolModel*>(output)->playback = state->status;
+        });
+    if (life.expired() || tools_.generation != binding.generation)
+      return false;
+    if (!available)
+      next.playback.clear();
+  }
   appearance_editor_ = editor;
   hidden_elements_ = std::move(detail.cleanup);
   model_ = std::move(next);
@@ -365,6 +379,46 @@ void RenderPins(const ToolModel& snapshot) {
     ToolTipService::SetToolTip(button, nullptr);
   }
 }
+void BuildPlayback() {
+  playback_.Visibility(Visibility::Collapsed);
+  playback_.HorizontalAlignment(HorizontalAlignment::Stretch);
+  playback_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+  Name(playback_, L"Video playback, Chromium");
+  Grid header;
+  header.ColumnSpacing(9);
+  ColumnDefinition leading;
+  leading.Width({0, GridUnitType::Auto});
+  header.ColumnDefinitions().Append(leading);
+  header.ColumnDefinitions().Append(ColumnDefinition());
+  auto icon = NamedGlyph(L"play.fill", 15);
+  icon.VerticalAlignment(VerticalAlignment::Center);
+  header.Children().Append(icon);
+  StackPanel summary;
+  auto title = Caption(L"Video playback", 13, true);
+  title.TextWrapping(TextWrapping::Wrap);
+  summary.Children().Append(title);
+  auto mode = Caption(L"Chromium", 12);
+  mode.Foreground(style_.secondary());
+  summary.Children().Append(mode);
+  Grid::SetColumn(summary, 1);
+  header.Children().Append(summary);
+  playback_.Header(header);
+  StackPanel body;
+  body.Spacing(6);
+  auto active = Caption(L"Chromium", 13, true);
+  Name(active, L"Chromium, current mode");
+  body.Children().Append(Pair(active, NamedGlyph(L"checkmark", 13)));
+  auto profile =
+      Caption(L"This tab keeps your current profile and extensions.");
+  for (const auto& text : {profile, playback_detail_}) {
+    text.TextWrapping(TextWrapping::Wrap);
+    text.TextTrimming(TextTrimming::None);
+    text.FontSize(12);
+    body.Children().Append(text);
+  }
+  playback_.Content(body);
+  normal_.Children().Append(playback_);
+}
 void BuildOverview() {
   SetupPins();
   normal_.Spacing(9);
@@ -385,6 +439,7 @@ void BuildOverview() {
   }
   PaintCard(quick_bar_, bar, 4);
   normal_.Children().Append(quick_bar_);
+  BuildPlayback();
   StackPanel zoom;
   zoom.Orientation(Orientation::Horizontal);
   const wchar_t* labels[] = {L"Zoom Out", L"Reset Zoom", L"Zoom In"};
@@ -868,6 +923,12 @@ void ReflectTools(bool refresh_extensions) {
   reflecting_ = true;
   if (refresh_extensions)
     BuildExtensions();
+  const bool show_playback = has_tools_ && !model_.priv && !private_page_ &&
+                             !reader_showing_ && !model_.playback.empty();
+  if (!show_playback)
+    playback_.IsExpanded(false);
+  playback_detail_.Text(model_.playback);
+  Visible(playback_, show_playback);
   Visible(protection_, model_.blocking && !model_.priv);
   Visible(hide_element_, appearance_editor_);
   Visible(appearance_, model_.styles && !model_.priv);
@@ -890,6 +951,7 @@ void ReflectTools(bool refresh_extensions) {
   reflecting_ = false;
 }
 void PresentTools() {
+  playback_.IsExpanded(false);
   model_ = {};
   appearance_editor_ = false;
   hidden_elements_.clear();

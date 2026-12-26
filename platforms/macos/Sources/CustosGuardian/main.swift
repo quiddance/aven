@@ -1,3 +1,3 @@
 import CustosMac
 
-runVaultGuardian()
+runVaultGuardian(volumeName: "Aven Vault")

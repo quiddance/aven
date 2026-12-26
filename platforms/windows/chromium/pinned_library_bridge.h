@@ -80,6 +80,7 @@ enum class MediaLibraryAction {
   kRemove,
   kThumbnail,
   kCopyFile,
+  kDrag,
 };
 using MediaLibraryCallback = bool (*)(void*,
                                       MediaLibraryAction,

@@ -62,7 +62,7 @@ public final class BrowserUpdater {
             FileManager.default.fileExists(
                 atPath: root.appendingPathComponent("Contents/Resources/AvenUpdate.json").path)
         else { return nil }
-        let directory = supportDirectory.appendingPathComponent("Aven/Updates")
+        let directory = supportDirectory.appendingPathComponent(BrowserDistribution.name(bundle) + "/Updates")
         failureFile = directory.appendingPathComponent("LastFailure.json")
         receiptFile = directory.appendingPathComponent("PendingRelease.json")
         installedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String

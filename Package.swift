@@ -78,7 +78,8 @@ if downloadsEnabled {
             path: "\(mobile)/Tests/AvenBrowserTests"),
     ]
     let macOS = "platforms/macos"
-    var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge"]
+    targets.append(.systemLibrary(name: "AvenPairingInput", path: "core/Sources/AvenPairingInput"))
+    var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge", "AvenPairingInput"]
     var uiLinker: [LinkerSetting] = []
     var canvasLinker: [LinkerSetting] = []
     var uiFlags: [SwiftSetting] = []

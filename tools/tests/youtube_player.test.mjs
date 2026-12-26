@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const source = readFileSync(new URL(
-  "../../platforms/macos/chromium/embedder/aven_youtube_player_script.inc", import.meta.url), "utf8");
-const script = source.split('R"aven_player(')[1].split(')aven_player"')[0];
+import { fixture, script } from "../fixtures/player-filter.mjs";
+
 const endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const playback = { streamingData: { formats: [{ url: "https://example.org/video" }] } };
 const mixed = () => ({ ...playback, adPlacements: [1], playerAds: [2], adSlots: [3] });
@@ -13,7 +11,7 @@ const mixed = () => ({ ...playback, adPlacements: [1], playerAds: [2], adSlots: 
 function page(origin = "https://www.youtube.com", child = false) {
   class Response {
     constructor(url, data) { this.url = url; this.data = data; }
-    async json() { return JSON.parse(this.data); }
+    async json() { return JSON.parse(await this.data); }
     async text() { return this.data; }
   }
   class XMLHttpRequest {
@@ -63,6 +61,17 @@ test("response readers handle direct and playlist payloads, retaining large IDs"
   await assert.rejects(response.json(), SyntaxError);
 });
 
+test("aborted player reads retain the cancellation and leave the next navigation usable", async () => {
+  const p = page();
+  const aborted = new DOMException("Canceled", "AbortError");
+  for (const reader of ["json", "text"]) {
+    const response = new p.Response(endpoint, Promise.reject(aborted));
+    await assert.rejects(response[reader](), error => error === aborted);
+  }
+  const next = new p.Response("https://www.youtube.com/youtubei/v1/next", JSON.stringify(mixed()));
+  assert.deepEqual(await next.json(), playback);
+});
+
 test("XHR respects native state, errors and non-text responses", () => {
   const p = page();
   const text = JSON.stringify(mixed());
@@ -96,5 +105,40 @@ test("subframes, unrelated sites and unrelated endpoints pass through", async ()
   }
   for (const body of ['{ "duration": 10 }', '{"adSlots":', '{"caption":{"playerAds":1}}', "null"]) {
     assert.equal(await new p.Response(endpoint, body).text(), body);
+  }
+});
+
+test("offline playback fixture checks startup, navigation and seeking with both filter states", async () => {
+  const probe = fixture().split("<script>")[1].split("</script>")[0];
+  for (const enabled of [false, true]) {
+    // Each page gets its own reader prototypes. The guest supplies actual media timing.
+    class Reader extends Response {
+      json() { return super.json(); }
+      text() { return super.text(); }
+    }
+    let time = 0, navigated = false, paused = false;
+    const media = {
+      async play() { this.currentSrc = this.src; time = 0.1; },
+      pause() { paused = true; },
+      addEventListener(event, resolve) { assert.equal(event, "seeked"); this.seeked = resolve; },
+      get currentTime() { return time; },
+      set currentTime(value) {
+        assert.equal(value, 3);
+        assert.equal(navigated, true);
+        time = value + 0.1;
+        this.seeked();
+      },
+    };
+    const context = {
+      URL, Blob, Response: Reader, XMLHttpRequest: class {}, setTimeout, clearTimeout,
+      document: { querySelector: () => media, getElementById: () => ({}) },
+      location: new URL("http://127.0.0.1/player.html" + (enabled ? "?filter=1" : "")),
+      history: { pushState(_, __, hash) { navigated = hash === "#next"; } },
+    };
+    context.window = context.self = context.top = context;
+    await vm.runInNewContext(probe, context);
+    assert.equal(context.document.title, enabled ? "Player filtered" : "Player intact");
+    assert.equal(paused, true);
+    assert.ok(time > 3);
   }
 });

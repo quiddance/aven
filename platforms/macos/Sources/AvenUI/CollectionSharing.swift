@@ -24,7 +24,7 @@
 
         static func share(_ scope: LinkCollection.Scope, in space: UUID, store: AvenStore) {
             guard let snapshot = store.linkCollection(in: space, scope: scope),
-                let client = try? FolioSharing.local(store: store)
+                let client = try? CollectionSnapshots.local(store: store)
             else {
                 store.showToast("No shareable collection here", symbol: "exclamationmark")
                 return
@@ -45,7 +45,7 @@
         static func manage(_ store: AvenStore) {
             guard let parent = window(store) else { return }
             do {
-                let client = try FolioSharing.local(store: store)
+                let client = try CollectionSnapshots.local(store: store)
                 let records = try client.receipts()
                 _ = AvenPrompt.presentSheet(in: parent, title: "Shared Links", size: NSSize(width: 460, height: 440)) {
                     panel in
@@ -64,11 +64,11 @@
         static func source(_ store: AvenStore) -> URL? {
             guard store.hasSpaceSidebar, store.space.protection == nil, let url = store.selectedTab?.url,
                 url.lastPathComponent.utf8.count == 43,
-                let origin = try? FolioSharing.local(store: store).collectionOrigin
+                let origin = try? CollectionSnapshots.local(store: store).collectionOrigin
             else { return nil }
             let page = origin.appendingPathComponent("collection").appendingPathComponent(url.lastPathComponent)
             guard url.absoluteString == page.absoluteString || url.absoluteString == page.absoluteString + "#add",
-                FolioSharing.collectionID(page, origin: origin) != nil
+                CollectionDocument.collectionID(page, origin: origin) != nil
             else { return nil }
             return page
         }
@@ -86,7 +86,7 @@
             }
             Task {
                 do {
-                    let client = try FolioSharing.local(store: store)
+                    let client = try CollectionSnapshots.local(store: store)
                     let doc = try await client.readCollection(url)
                     guard current() else { return }
                     let destination = doc.kind == .space ? "as a new Space" : "to “\(target.name)”"
@@ -109,7 +109,7 @@
 
     private struct CollectionManager: View {
         @ObservedObject var store: AvenStore
-        let client: FolioSharing
+        let client: CollectionSnapshots
         @State var records: [CollectionReceipt]
         let close: () -> Void
         @State private var confirming: String?

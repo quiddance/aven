@@ -55,6 +55,12 @@ int main() {
 #include <utility>
 #define FROM_HERE 0
 namespace base {
+struct SupportsUserData { struct Data {}; };
+struct OnceClosure {
+  std::function<void()> fn;
+  explicit operator bool() const { return !!fn; }
+  void Run() { std::exchange(fn,{})(); }
+};
 struct TimeTicks { static int Now() { return 20; } };
 struct SequencedTaskRunner {
   std::function<void()> queued;
@@ -68,6 +74,12 @@ template<class T> auto BindOnce(void(T::*fn)(std::string), T* t, std::string arg
 struct FullPage;
 struct Page {
   std::unique_ptr<FullPage> active;
+  std::unique_ptr<base::SupportsUserData::Data> cleanup;
+  void SetUserData(const char*, std::unique_ptr<base::SupportsUserData::Data> marker) {
+    assert(!active);
+    cleanup=std::move(marker);
+  }
+  void RemoveUserData(const char*) { cleanup.reset(); }
   struct Prefs { bool hide_scrollbars, record_whole_document, other; } prefs{true,true,true};
   auto TakeUserData(const char*) { return std::move(active); }
   bool IsBeingDestroyed() { return false; }
@@ -85,6 +97,7 @@ struct FullPage {
   int deadline_=20, waiting_=2;
   bool current=true, finishing_=false, hide_scrollbars_=false, record_whole_document_=false;
   std::string png_="pending";
+  base::OnceClosure restore_layout_;
   struct Watch { bool stopped=false; void Stop() { stopped=true; } } watch_;
   struct Weak { FullPage* ptr; auto GetWeakPtr() { return ptr; } } weak_{this};
   struct Done {
@@ -97,16 +110,21 @@ struct FullPage {
 int main() {
   Page page;
   Host host;
-  for (int i=0; i<4; ++i) {
+  for (int i=0; i<5; ++i) {
     assert(!page.active);
     page.active=std::make_unique<FullPage>();
     auto* task=page.active.get();
     task->page_=&page;
     task->host_=&host;
     page.prefs={true,true,true};
-    bool delivered=false;
+    bool delivered=false, restored=false;
+    task->restore_layout_.fn=[&] {
+      assert(!restored && page.cleanup && host.detached==i+1);
+      assert(!page.prefs.hide_scrollbars && !page.prefs.record_whole_document);
+      restored=true;
+    };
     task->done_.fn=[&](auto data, auto error) {
-      assert(!page.active && host.detached==i+1);
+      assert(!page.active && !page.cleanup && host.detached==i+1);
       assert(!page.prefs.hide_scrollbars && !page.prefs.record_whole_document && page.prefs.other);
       assert((i==3)==error.empty());
       assert((i==3)==(data=="pending"));
@@ -114,7 +132,11 @@ int main() {
     };
     if (i==0) task->CheckRequest(); // A screenshot reply never arrives.
     if (i==1) { task->current=false; task->CheckRequest(); }
-    if (i>=2) {
+    if (i==4) {
+      task->waiting_=1;
+      page.prefs={false,false,true};
+      task->Finish("metrics failed");
+    } else if (i>=2) {
       task->waiting_=3;
       page.prefs={false,false,true};
       task->Finish({});
@@ -123,7 +145,7 @@ int main() {
     assert(task->watch_.stopped && page.active);
     task->Finish("late failure");
     std::exchange(base::SequencedTaskRunner::GetCurrentDefault()->queued, {})();
-    assert(delivered && !page.active);
+    assert(delivered && !page.active && restored==(i!=4));
   }
 }
 """

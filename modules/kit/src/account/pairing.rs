@@ -6,29 +6,21 @@ use qrcodegen::{QrCode, QrCodeEcc};
 // The provider accepts eight digits. Grouping changes only their presentation.
 const PAIRING_GROUPS: &[usize] = &[4, 4];
 
+unsafe extern "C" {
+    fn aven_kit_pairing_code(bytes: *const u8, size: usize) -> bool;
+    fn aven_kit_pairing_invitation(bytes: *const u8, size: usize) -> bool;
+}
+
 pub(super) fn valid_code(input: &str) -> bool {
-    input.len() == PAIRING_GROUPS.iter().sum::<usize>() && input.bytes().all(|b| b.is_ascii_digit())
+    // SAFETY: the validator borrows the exact UTF-8 slice for this call only.
+    unsafe { aven_kit_pairing_code(input.as_ptr(), input.len()) }
 }
-fn invitation(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("aven://pair/v1#") else {
-        return false;
-    };
-    let mut parts = rest.split('.');
-    let (Some(a), Some(b), Some(c), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    text.len() <= 512
-        && !a.is_empty()
-        && b.len() == 43
-        && !c.is_empty()
-        && [a, b].iter().all(|s| {
-            s.bytes()
-                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-'))
-        })
-        && c.bytes().all(|v| v.is_ascii_digit())
+
+fn invitation(input: &str) -> bool {
+    // SAFETY: the validator borrows the exact UTF-8 slice for this call only.
+    unsafe { aven_kit_pairing_invitation(input.as_ptr(), input.len()) }
 }
+
 fn qr(ui: &mut Ui, bytes: &[u8]) {
     let Ok(matrix) = QrCode::encode_binary(bytes, QrCodeEcc::Medium) else {
         note(
@@ -376,5 +368,19 @@ mod tests {
             "a".repeat(43)
         )));
         assert!(!invitation("aven://pair/v1#abc.b.1"));
+    }
+
+    #[test]
+    fn validate_exact_bytes_before_submission() {
+        assert!(!valid_code("١٢٣٤"));
+        assert!(!valid_code("1234\x00678"));
+        let link = format!("aven://pair/v1#_.{}.1", "-".repeat(43));
+        let limit = format!("{link}{}", "0".repeat(512 - link.len()));
+        assert!(invitation(&limit));
+        assert!(!invitation(&format!("{limit}0")));
+        assert!(!invitation(&link.replace("aven:", "other:")));
+        assert!(!invitation(&link.replace('_', "é")));
+        assert!(!invitation(&link.replace('_', "\0")));
+        assert!(!invitation(&format!("{link}.2")));
     }
 }

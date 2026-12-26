@@ -17,6 +17,9 @@ final class LibraryAcknowledgmentsTests: XCTestCase {
         }
         try Data("1.12.3\n".utf8).write(to: file)
         XCTAssertEqual(
+            LibraryAcknowledgments.release(in: root, nightly: true)?.absoluteString,
+            "https://github.com/quiddance/aven/releases/tag/macos-nightly/v1.12.3")
+        XCTAssertEqual(
             LibraryAcknowledgments.release(in: root)?.absoluteString,
             "https://github.com/quiddance/aven/releases/tag/macos/v1.12.3")
     }

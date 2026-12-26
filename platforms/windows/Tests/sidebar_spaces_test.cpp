@@ -7548,6 +7548,10 @@ struct SidebarSpacesTest {
               profiles.count_.Text() == L"Spaces using this profile: 2",
           "Profiles did not preserve the exact profile, defaults and Space "
           "count");
+    profiles.candidates_.IsExpanded(true);
+    Check(profiles.Refresh("personal") && !profiles.candidates_.IsExpanded() &&
+              profiles.Refresh("work") && !state.writes,
+          "Playback disclosure followed a profile change or wrote settings");
     profiles.OpenDraft(AVEN_PROFILE_EDIT);
     PumpUntil([&] { return profiles.dialog_ && profiles.dialog_.IsLoaded(); });
     Check(profiles.icon_picker_ &&
@@ -8704,6 +8708,13 @@ struct SidebarSpacesTest {
             site.pinned = !site.pinned;
             return true;
           }
+          if (command == PageTool::kReadStreaming) {
+            Check(!site.priv, "Private page requested streaming information");
+            PageToolState info{};
+            info.status = L"Playback test status";
+            visit(output, &info);
+            return true;
+          }
           if (command != PageTool::kRead && command != PageTool::kReadPins)
             return false;
           PageToolState snapshot{};
@@ -8753,6 +8764,19 @@ struct SidebarSpacesTest {
             !panel.trackers_switch_.IsOn() &&
             panel.counts_.Text() == L"7  Ads blocked       3  Trackers blocked",
         "A short window lost scrolling, blocking counts or capabilities");
+    Check(
+        panel.playback_.Visibility() == Visibility::Visible &&
+            !panel.playback_.IsExpanded() &&
+            Properties::GetName(panel.playback_) == L"Video playback, Chromium",
+        "Regular playback summary is missing or opened on its own");
+    panel.playback_.IsExpanded(true);
+    host.UpdateLayout();
+    Check(panel.playback_detail_.Text() == L"Playback test status" &&
+              panel.playback_detail_.TextWrapping() == TextWrapping::Wrap &&
+              panel.scroll_.ScrollableHeight() > 0 && actions.size() == 2,
+          "Playback details lost their status or changed the page");
+    panel.PresentTools();
+    Check(!panel.playback_.IsExpanded(), "Playback stayed open on reentry");
     panel.ads_switch_.IsOn(false);
     Check(!site.ads, "The site exception was not revoked");
     Check(PageActions::PinLabel(panel.model_.extensions.front(),
@@ -8814,6 +8838,8 @@ struct SidebarSpacesTest {
     panel.SetTools(&binding);
     panel.PresentTools();
     Check(panel.appearance_.Visibility() == Visibility::Collapsed &&
+              panel.playback_.Visibility() == Visibility::Collapsed &&
+              panel.playback_detail_.Text().empty() &&
               panel.settings_.Visibility() == Visibility::Collapsed &&
               panel.extensions_.Visibility() == Visibility::Collapsed &&
               !panel.share_.IsEnabled() && panel.media_.IsEnabled() &&
@@ -8930,15 +8956,26 @@ struct SidebarSpacesTest {
                         rect.Y + rect.Height <= height + rounding,
                     "Title control clips native captions or the compact row");
             }
+            const auto label = address.Control().Content().as<Grid>();
+            const auto text = label.Children().GetAt(1).as<TextBlock>();
+            const auto line = bounds(text);
+            const auto area = bounds(address.Control());
+            Check(text.TextLineBounds() == TextLineBounds::Tight &&
+                      std::abs(line.Y + line.Height / 2 - area.Y -
+                               area.Height / 2) <= rounding,
+                  "Address line lost vertical centering");
+            const auto icon = actions.CopyAnchor().Content().as<FontIcon>();
+            Check(icon.Glyph() == icons::FontGlyph(L"link") &&
+                      icon.FontSize() == 16,
+                  "Copy Link must use the regular shared link icon");
             const auto back = bounds(controls[2]);
             const auto reload = bounds(controls[4]);
-            const auto field = bounds(controls[6]);
-            const auto first = bounds(controls[5]);
-            Check(first.X >= reload.X + reload.Width + 12 - rounding &&
+            const auto field = bounds(controls[5]);
+            Check(field.X >= reload.X + reload.Width + 12 - rounding &&
                       field.Width >= (private_window ? 160 : 40) - rounding &&
                       field.Width <= 240 + rounding,
                   "Compact address or navigation separation was lost");
-            const auto copy = bounds(controls[5]);
+            const auto copy = bounds(actions.CopyAnchor());
             double edge = field.X + field.Width;
             if (!private_window) {
               for (const auto& pin : actions.ExtensionPins()) {
@@ -8950,13 +8987,15 @@ struct SidebarSpacesTest {
               }
               const auto reader = bounds(actions.ReaderAnchor());
               Check(std::abs(reader.X - edge) <= rounding,
-                    "Reader lost its slot beside Page Actions");
+                    "Reader lost its slot before Copy Link");
               edge = reader.X + reader.Width;
             }
             const auto anchor = bounds(actions.Anchor());
-            Check(std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
-                      std::abs(anchor.X - edge - 4) <= rounding,
-                  "Copy/address/Page Actions order changed");
+            Check(
+                std::abs(copy.X - edge - 4) <= rounding &&
+                    std::abs(anchor.X - copy.X - copy.Width - 4) <= rounding &&
+                    controls[controls.size() - 2] == actions.CopyAnchor(),
+                "Address/Copy Link/Page Actions order changed");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,
                     "Wide title navigation is not aligned to the page");
@@ -9059,11 +9098,10 @@ struct SidebarSpacesTest {
             view.command_bar_.presented() && !view.browsing_.IsHitTestVisible(),
             "Presented command UI admitted browsing input");
         view.command_bar_.Dismiss(true, false);
-        if (view.command_bar_.covers_page()) {
-          view.Resize(width, height, 0);
-          Check(!view.browsing_.IsHitTestVisible(),
-                "Retiring floating command UI admitted browsing input");
-        }
+        Check(!view.command_bar_.presented() &&
+                  !view.command_bar_.covers_page() &&
+                  view.browsing_.IsHitTestVisible(),
+              "Command dismissal waited for the dimmer to release input");
         view.command_bar_.FinishClosingForMenu();
         view.Resize(width, height, 0);
         Check(view.browsing_.IsHitTestVisible(),

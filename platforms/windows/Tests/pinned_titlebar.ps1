@@ -212,9 +212,9 @@ function Read-TitleSnapshot([string]$Stage) {
  }}
  $reloadBounds=$roles.Reload.Current.BoundingRectangle;$addressBounds=$roles.Address.Current.BoundingRectangle
  $gap=$addressBounds.Left-$reloadBounds.Right
- $firstBounds=if($copy.Count){$roles.CopyLink.Current.BoundingRectangle}else{$addressBounds}
- Feature-Require ($firstBounds.Left-$reloadBounds.Right -ge 12*$scale-1 -and $addressBounds.Width -ge 160*$scale-1 -and $addressBounds.Width -le 240*$scale+1) 'Navigation spacing or compact address width is invalid.'
- if($copy.Count){Feature-Require ([Math]::Abs($addressBounds.Left-$firstBounds.Right-4*$scale) -le 1) 'Copy must immediately precede the address field.'}
+ $copyBounds=$roles.CopyLink.Current.BoundingRectangle
+ Feature-Require ($gap -ge 12*$scale-1 -and $addressBounds.Width -ge 160*$scale-1 -and $addressBounds.Width -le 240*$scale+1) 'Navigation spacing or compact address width is invalid.'
+ Feature-Require ($copyBounds.Left -ge $addressBounds.Right -and [Math]::Abs($roles.PageActions.Current.BoundingRectangle.Left-$copyBounds.Right-4*$scale) -le 1) 'Copy must follow the address and immediately precede Page Actions.'
  Feature-Require (([PrivateNative]::PhysicalFrame($owner)).Equals($frame) -and
   ([AvenPinnedInput]::ViewportBounds($owner,$browserPid,$original.viewport)).Equals($viewport)) 'Window geometry changed during the finite title observation.'
  $report.title_observations.Add([ordered]@{stage=$Stage;private=$privateMode;owner=$owner.ToInt64();dpi=$dpi;
@@ -300,7 +300,7 @@ function Test-TitleCommands {
  $menuId=$snapshot.roles['Aven Menu'].GetRuntimeId()-join ','
  $focus=Wait-For 'Aven menu dismissal restores its actual invoker focus' {$focus=Feature-Focus;if($focus -and $focus.id -ceq $menuId){$focus}}
  $order=[Collections.Generic.List[string]]::new();$order.Add('Aven Menu')
- foreach($role in @('Sidebar','Back','Forward','Reload','CopyLink','Address','PageActions')){
+ foreach($role in @('Sidebar','Back','Forward','Reload','Address','CopyLink','PageActions')){
   if(!$snapshot.roles.Contains($role) -or !$snapshot.roles[$role].Current.IsEnabled){continue}
   $expectedId=$snapshot.roles[$role].GetRuntimeId()-join ','
   [AvenPinnedInput]::PressTab($focus.front,$browserPid,$focus.native,$false)

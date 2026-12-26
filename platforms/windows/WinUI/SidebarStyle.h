@@ -300,6 +300,10 @@ class SidebarStyle {
 
   bool high_contrast() const { return high_contrast_; }
 
+  Button MakeCopyLinkButton() const {
+    return MakeAddressButton(L"Copy Link", L"link");
+  }
+
   Button MakeAddressButton(const hstring& label,
                            std::wstring_view symbol) const {
     auto button = MakeButton(label, true);

@@ -20,6 +20,7 @@
 #include "../chromium/ui_bridge.h"
 #include "CommandScrim.h"
 #include "DownloadArtwork.h"
+#include "DownloadDrag.h"
 #include "DownloadFlight.h"
 #include "ShortcutUi.h"
 #include "SidebarStyle.h"
@@ -155,7 +156,10 @@ class DownloadViews {
         if (!IsOpen() && !open_library_requested_)
           ShowHover();
       } else if (hover_open_) {
-        Close();
+        if (DownloadDrag::Active(owner_))
+          ScheduleHover();
+        else
+          Close();
       }
     });
     button_.PointerEntered([this, life](auto&&, auto&&) {
@@ -1154,8 +1158,22 @@ class DownloadViews {
     row.open.IsEnabled(false);
     row.open.IsTabStop(false);
     Grid::SetColumnSpan(row.open, 2);
-    row.open.Click([this, id, life](auto&&, auto&&) {
-      if (!life.expired())
+    const auto drag = DownloadDrag::Attach(
+        row.open, owner_, id,
+        [this, id, life]() -> uint64_t {
+          if (life.expired() || !IsOpen())
+            return 0;
+          RecentDownloads query;
+          query.event = RecentDownloads::Event::kTicket;
+          query.token = id;
+          return Recent(query);
+        },
+        [this, id, life] {
+          if (!life.expired())
+            Invoke(DownloadAction::kDrag, id);
+        });
+    row.open.Click([this, id, life, drag](auto&&, auto&&) {
+      if (!life.expired() && !drag->consumed())
         Invoke(DownloadAction::kOpen, id);
     });
     grid.Children().Append(row.open);

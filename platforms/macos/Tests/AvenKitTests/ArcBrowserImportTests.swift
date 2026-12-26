@@ -129,12 +129,17 @@ final class ArcBrowserImportTests: XCTestCase {
         _ = try source(in: library)
         let profile = library.appendingPathComponent("Application Support/Arc/User Data/Profile 2")
         try FileManager.default.removeItem(at: profile)
+        let state = ["profile": ["info_cache": ["Profile 2": ["name": "Studio"]]]]
+        try JSONSerialization.data(withJSONObject: state).write(
+            to: profile.deletingLastPathComponent().appendingPathComponent("Local State"))
         let outside = library.appendingPathComponent("outside")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data([1]).write(to: outside.appendingPathComponent("Login Data"))
         try FileManager.default.createSymbolicLink(at: profile, withDestinationURL: outside)
         let plan = try XCTUnwrap(LocalBrowserImport(source: .arc, library: library, includeProfileData: true).arc)
-        XCTAssertTrue(try XCTUnwrap(plan.profiles.first { $0.id == "Profile 2" }).files.isEmpty)
+        let missing = try XCTUnwrap(plan.profiles.first { $0.id == "Profile 2" })
+        XCTAssertTrue(missing.files.isEmpty)
+        XCTAssertEqual(missing.name, "Arc — Studio")
         let windows = library.appendingPathComponent("Application Support/Arc/StorableWindows.json")
         try FileManager.default.removeItem(at: windows)
         let external = library.appendingPathComponent("outside-windows.json")

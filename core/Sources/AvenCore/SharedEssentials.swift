@@ -71,6 +71,13 @@ private struct Shortcut: Equatable {
 extension Workspace {
     package var sharesEssentials: Bool { preferences?.shareEssentials == true }
 
+    package func canToggleSharedEssentials(in space: UUID, isPrivate: Bool, isDetached: Bool) -> Bool {
+        guard !isPrivate, !isDetached, let index = spaceIndex(space), spaces[index].protection == nil else {
+            return false
+        }
+        return sharesEssentials || canShareEssentials(in: space)
+    }
+
     package func canShareEssentials(in space: UUID) -> Bool {
         guard let source = spaces.first(where: { $0.id == space }), source.protection == nil else { return false }
         let grid = source.tabs.filter(\.isEssential)

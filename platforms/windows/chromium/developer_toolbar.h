@@ -5,6 +5,7 @@ enum class DeveloperAction {
   kLocation,
   kCopy,
   kVisible,
+  kFullPage,
   kRegion,
   kConsole,
   kNetwork,
@@ -20,6 +21,12 @@ struct DeveloperOverride final : base::SupportsUserData::Data {
 };
 static inline constexpr int kDeveloperOverrideKey = 0;
 
+static constexpr size_t CaptureButton(DeveloperAction action) {
+  return action == DeveloperAction::kVisible    ? 2
+         : action == DeveloperAction::kFullPage ? 3
+                                                : 4;
+}
+
 struct DeveloperStrip {
   uint64_t ticket = 0;
   content::WeakDocumentPtr document;
@@ -29,7 +36,8 @@ struct DeveloperStrip {
   raw_ptr<views::View> root = nullptr;
   raw_ptr<DeveloperAddress> location = nullptr;
   raw_ptr<views::ScrollView> scroll = nullptr;
-  std::array<raw_ptr<views::ImageButton>, 9> buttons{};
+  std::array<raw_ptr<views::ImageButton>, 10> buttons{};
+  raw_ptr<views::Throbber> progress = nullptr;
 };
 uint64_t next_developer_ticket_ = 0;
 
@@ -87,12 +95,59 @@ void MountDeveloperStrip(size_t index) {
   auto* row = strip.scroll->SetContents(std::make_unique<views::View>());
   strip.buttons[1] = icon(*row, "link", u"Copy URL");
   strip.buttons[2] = icon(*row, "camera", u"Capture Visible Area");
-  strip.buttons[3] = icon(*row, "doc.viewfinder", u"Capture Region or Element");
-  strip.buttons[4] = icon(*row, "terminal", u"Console");
-  strip.buttons[5] = icon(*row, "network", u"Network Inspector");
-  strip.buttons[6] = icon(*row, "scope", u"Inspect Element");
-  strip.buttons[7] = icon(*row, "speedometer", u"Performance");
-  strip.buttons[8] = icon(*row, "doc.text", u"Sources");
+  strip.buttons[3] = icon(*row, "doc", u"Capture Full Page");
+  strip.progress =
+      strip.buttons[3]->AddChildView(std::make_unique<views::Throbber>(22));
+  strip.progress->SetBounds(4, 4, 22, 22);
+  strip.progress->SetCanProcessEventsWithinSubtree(false);
+  strip.progress->GetViewAccessibility().SetIsIgnored(true);
+  strip.progress->SetVisible(false);
+  strip.buttons[4] = icon(*row, "doc.viewfinder", u"Capture Region or Element");
+  strip.buttons[5] = icon(*row, "terminal", u"Console");
+  strip.buttons[6] = icon(*row, "network", u"Network Inspector");
+  strip.buttons[7] = icon(*row, "scope", u"Inspect Element");
+  strip.buttons[8] = icon(*row, "speedometer", u"Performance");
+  strip.buttons[9] = icon(*row, "doc.text", u"Sources");
+}
+
+bool SupportsFullPageCapture() const {
+  return publish_developer_capture_ && publish_full_page_capture_;
+}
+
+// Reader covers only the page. Keep the existing toolbar geometry stable
+// while removing the action from keyboard, pointer and accessibility input.
+void RefreshFullPageVisibility() {
+  const bool visible =
+      SupportsFullPageCapture() && !(reader_ && reader_->showing);
+  const auto weak = weak_factory_.GetWeakPtr();
+  for (auto& pane : panes_) {
+    if (auto* button =
+            pane.developer.buttons[CaptureButton(DeveloperAction::kFullPage)]
+                .get())
+      button->SetVisible(visible);
+    if (!weak)
+      return;
+  }
+}
+
+void SetFullPageBusy(size_t index, bool busy) {
+  auto& strip = panes_[index].developer;
+  auto* button = strip.buttons[CaptureButton(DeveloperAction::kFullPage)].get();
+  if (!button)
+    return;
+  const bool animate = busy && !gfx::Animation::PrefersReducedMotion() &&
+                       gfx::Animation::ShouldRenderRichAnimation();
+  if (animate)
+    strip.progress->Start();
+  else
+    strip.progress->Stop();
+  strip.progress->SetVisible(animate);
+  views::SetImageFromVectorIconWithColor(
+      button, icons::Vector(busy ? "xmark" : "doc"), animate ? 12 : 16,
+      {ui::kColorIcon, ui::kColorIconDisabled});
+  const auto* label = busy ? u"Cancel Full Page Capture" : u"Capture Full Page";
+  button->SetTooltipText(label);
+  button->GetViewAccessibility().SetName(label);
 }
 
 int LayoutDeveloperStrip(size_t index) {
@@ -169,18 +224,21 @@ void RefreshDeveloperStrip(size_t index) {
   };
   strip.location->SetCallback(bind(DeveloperAction::kLocation));
   constexpr std::array commands{
-      DeveloperAction::kToggle,  DeveloperAction::kCopy,
-      DeveloperAction::kVisible, DeveloperAction::kRegion,
-      DeveloperAction::kConsole, DeveloperAction::kNetwork,
-      DeveloperAction::kInspect, DeveloperAction::kPerformance,
-      DeveloperAction::kSources};
+      DeveloperAction::kToggle,      DeveloperAction::kCopy,
+      DeveloperAction::kVisible,     DeveloperAction::kFullPage,
+      DeveloperAction::kRegion,      DeveloperAction::kConsole,
+      DeveloperAction::kNetwork,     DeveloperAction::kInspect,
+      DeveloperAction::kPerformance, DeveloperAction::kSources};
   int width = 0;
   for (size_t i = 0; i < commands.size(); ++i) {
     strip.buttons[i]->SetCallback(bind(commands[i]));
-    const bool visible =
-        i < 2 || (i < 4 ? !!publish_developer_capture_ : inspect);
-    strip.buttons[i]->SetVisible(visible);
-    if (i && visible) {
+    const bool full_page = commands[i] == DeveloperAction::kFullPage;
+    const bool available =
+        full_page ? SupportsFullPageCapture()
+                  : i < 2 || (i < 5 ? !!publish_developer_capture_ : inspect);
+    strip.buttons[i]->SetVisible(available &&
+                                 !(full_page && reader_ && reader_->showing));
+    if (i && available) {
       strip.buttons[i]->SetBounds(width, 0, kDeveloperTarget, kDeveloperTarget);
       width += kDeveloperTarget;
     }
@@ -225,9 +283,35 @@ static void DeveloperMenu(ShortcutRouteKey key, uint64_t ticket, bool source) {
   }
 }
 
+bool RejectCompetingCapture(size_t index,
+                            uint64_t ticket,
+                            DeveloperAction action) {
+  if (!capture_ || (action != DeveloperAction::kVisible &&
+                    action != DeveloperAction::kFullPage &&
+                    action != DeveloperAction::kRegion))
+    return false;
+  if (show_pinned_toast_ && !capture_->picker && ticket &&
+      index < panes_.size() && panes_[index].developer.ticket == ticket &&
+      panes_[index].developer.enabled && OwnsPinnedLibraryForeground() &&
+      IsWindowEnabled(host_) && CurrentCapture(capture_->serial))
+    show_pinned_toast_(host_, PresentationContext(),
+                       L"A screenshot is already in progress",
+                       PinnedToastSymbol::kPage);
+  return true;
+}
+
 void QueueDeveloperAction(size_t index,
                           uint64_t ticket,
                           DeveloperAction action) {
+  // Handle Cancel synchronously so a queued click cannot cancel a retry.
+  if (action == DeveloperAction::kFullPage && capture_ &&
+      capture_->full_page() && capture_->output.drawsNothing() &&
+      capture_->index == index && capture_->ticket == ticket) {
+    EndDeveloperCapture();
+    return;
+  }
+  if (RejectCompetingCapture(index, ticket, action))
+    return;
   // Leave the button's mouse capture before WinUI checks the shortcut route.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
@@ -257,6 +341,9 @@ bool DeveloperActionsAvailable() const {
 void InvokeDeveloperAction(size_t index,
                            uint64_t ticket,
                            DeveloperAction action) {
+  // Another queued command may have started a capture since the click.
+  if (RejectCompetingCapture(index, ticket, action))
+    return;
   const auto weak = weak_factory_.GetWeakPtr();
   const auto key = CurrentShortcutRoute();
   if (!weak || !key || key->scope != 0 || !ticket ||
@@ -303,9 +390,9 @@ void InvokeDeveloperAction(size_t index,
     return;
   }
   if (action == DeveloperAction::kVisible ||
+      action == DeveloperAction::kFullPage ||
       action == DeveloperAction::kRegion) {
-    BeginDeveloperCapture(*key, index, ticket, *page,
-                          action == DeveloperAction::kRegion);
+    BeginDeveloperCapture(*key, index, ticket, *page, action);
     return;
   }
   if (!CanInspectPinnedPage(page.get()))

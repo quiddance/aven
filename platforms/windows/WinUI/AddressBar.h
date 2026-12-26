@@ -16,6 +16,7 @@ class AddressBar {
     button_.Height(appearance::kAddressHeight);
     button_.HorizontalAlignment(HorizontalAlignment::Stretch);
     button_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    button_.VerticalContentAlignment(VerticalAlignment::Center);
     button_.Padding({13, 0, 5, 0});
     ColumnDefinition icon_column, text_column;
     icon_column.Width({1, GridUnitType::Auto});
@@ -28,6 +29,9 @@ class AddressBar {
     Automation::AutomationProperties::SetAccessibilityView(
         lock_, Automation::Peers::AccessibilityView::Raw);
     label_.Children().Append(lock_);
+    // Center the visible line without reserving the font's extra leading.
+    address_.TextLineBounds(TextLineBounds::Tight);
+    address_.VerticalAlignment(VerticalAlignment::Center);
     address_.FontSize(13);
     address_.FontWeight(Windows::UI::Text::FontWeight{500});
     address_.Foreground(style.secondary());
