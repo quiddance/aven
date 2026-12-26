@@ -17,7 +17,7 @@ final class EngineSmoke {
         var allowed = [
             "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
             "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-folio-only",
-            "--aven-smoke-pdf-only",
+            "--aven-smoke-pdf-only", "--aven-smoke-full-page-only",
         ]
         #if AVEN_EXAMPLE_MODULES
             allowed.append("--aven-smoke-module-settings-only")
@@ -108,6 +108,10 @@ final class EngineSmoke {
                 #else
                     finish(error: "Folio unavailable")
                 #endif
+                return
+            }
+            if arguments.contains("--aven-smoke-full-page-only") {
+                await checkFullPageCapture()
                 return
             }
             if arguments.contains("--aven-smoke-pdf-only") {

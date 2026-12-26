@@ -180,7 +180,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path in ("/media-panel", "/renderer-stability", "/fullscreen", "/fullscreen-child"):
+        if self.path in ("/media-panel", "/renderer-stability", "/fullscreen", "/fullscreen-child", "/full-page"):
             body = (Path(__file__).resolve().parent / "fixtures" / (self.path[1:] + ".html")).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -633,6 +633,7 @@ def main(
     tab_switch_only=False,
     glance_focus_only=False,
     glance_colors_only=False,
+    full_page_only=False,
     folio_only=False,
     pdf_only=False,
     fullscreen_only=False,
@@ -643,6 +644,11 @@ def main(
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
+    if full_page_only and (
+        not headless
+        or b"aven-local-headless-full-page-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
+    ):
+        raise RuntimeError("Full-page checks require a compatible hidden build. No app was launched.")
     if folio_only and not headless:
         raise RuntimeError("Folio checks require hidden mode; no app was launched.")
     if module_settings_only and (
@@ -786,6 +792,8 @@ def main(
                 args.append("--aven-smoke-folio-only")
             if pdf_only:
                 args.append("--aven-smoke-pdf-only")
+            if full_page_only:
+                args.append("--aven-smoke-full-page-only")
             if glance_colors_only:
                 args.append("--aven-smoke-glance-colors-only")
             if glance_focus_only:
@@ -1056,6 +1064,13 @@ def main(
                         "pdf-preview",
                         "pdf-exit",
                     }
+                if full_page_only:
+                    expected = {
+                        "bridge-version",
+                        "aven-local-headless-full-page-v1",
+                        "full-page-retry",
+                        "full-page-pixels",
+                    }
                 if glance_colors_only:
                     expected = {"bridge-version", "glance-renderer-colors"}
                 if arc_import_only:
@@ -1258,7 +1273,7 @@ cd "$work"
             ).returncode
 
 
-HIDDEN_ONLY = {"--module-settings-only", "--folio-only"}
+HIDDEN_ONLY = {"--module-settings-only", "--folio-only", "--full-page-only"}
 
 
 def guest_mode(args):
@@ -1266,6 +1281,7 @@ def guest_mode(args):
 
 
 LOCAL_HEADLESS_SUITES = {
+    "--full-page-only",
     "--pdf-only",
     "--arc-import-only",
     "--history-only",
@@ -1327,6 +1343,7 @@ def run_cli(args):
         renderer_stability_only="--renderer-stability-only" in args[2:],
         tab_switch_only="--tab-switch-only" in args[2:],
         glance_focus_only="--glance-focus-only" in args[2:],
+        full_page_only="--full-page-only" in args[2:],
         glance_colors_only="--glance-colors-only" in args[2:],
         folio_only="--folio-only" in args[2:],
         pdf_only="--pdf-only" in args[2:],

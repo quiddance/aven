@@ -10,6 +10,7 @@ final class HeadlessSmokeTests: XCTestCase {
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-arc-import-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-history-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pdf-only"]))
+        XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-full-page-only"]))
         XCTAssertFalse(
             EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pdf-only", "--aven-smoke-history-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-vpn-only"]))
