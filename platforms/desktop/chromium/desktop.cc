@@ -4343,6 +4343,9 @@ class Desktop::SwiftWorkspace {
                                      base::UTF8ToUTF16(icon),
                                      !!(flags & AVEN_WORKSPACE_COLLAPSED)});
           auto& row = sidebar.entries.back();
+          if (entry == Kind::kFolderTab ||
+              (entry == Kind::kFolder && container != sidebar.space_id))
+            row.folder_id = container;
           if (row.IsTab() && profile_id)
             row.profile_id = profile_id;
         },
@@ -4552,6 +4555,12 @@ class Desktop::SwiftWorkspace {
       return false;
     AvenCoreWorkspaceAction action;
     switch (placement) {
+      case SidebarTabPlacement::kIndentPin:
+        action = AVEN_WORKSPACE_INDENT_PIN;
+        break;
+      case SidebarTabPlacement::kOutdentPin:
+        action = AVEN_WORKSPACE_OUTDENT_PIN;
+        break;
       case SidebarTabPlacement::kPins:
         action = AVEN_WORKSPACE_PIN_TAB;
         break;
@@ -17179,7 +17188,8 @@ std::pair<std::string, std::u16string> Desktop::ApplySpacesManager(
     return {{}, u"This Space is not available for editing."};
   auto result = swift_workspace_->ApplySpacesManager(
       expected, regular_window_.get(), operation, space, row, target, text);
-  if (!result.second.empty() || operation == AVEN_SPACES_WEB_LINKS)
+  if (!result.second.empty() || operation == AVEN_SPACES_WEB_LINKS ||
+      operation == AVEN_SPACES_FOLDER_OPTIONS)
     return result;
   const auto weak = weak_.GetWeakPtr();
   NotifyOtherWindowOfWorkspaceChange();
@@ -20350,10 +20360,7 @@ std::optional<Desktop::SidebarMetadataTarget> Desktop::CaptureSidebarMetadata(
   target.kind = kind;
   target.essential = essential;
   if (kind == Kind::kFolderTab) {
-    for (auto row = sidebar.entries.begin(); row != ordinary_row; ++row) {
-      if (row->kind == Kind::kFolder)
-        target.folder = row->id;
-    }
+    target.folder = ordinary_row->folder_id;
     if (target.folder.empty())
       return std::nullopt;
   }

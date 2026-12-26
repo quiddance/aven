@@ -103,6 +103,8 @@ enum class SpacesManagerPlacement : uint32_t {
   kPins,
   kFolder,
   kTabs,
+  // Anchor is the preceding pin or folder, including in a partial branch.
+  kAfterPinnedSibling,
 };
 
 enum class SpacesManagerProtectionMethod : uint32_t {

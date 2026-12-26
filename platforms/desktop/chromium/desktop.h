@@ -90,7 +90,14 @@ bool CanOpenProtectedWorkspace(const base::FilePath& directory);
 class DesktopDownloadIndex;
 class DesktopParts;
 
-enum class SidebarTabPlacement { kPins, kEssentials, kFolder, kTabs };
+enum class SidebarTabPlacement {
+  kPins,
+  kEssentials,
+  kFolder,
+  kTabs,
+  kIndentPin,
+  kOutdentPin
+};
 enum class SidebarDropMode { kPlace, kGroupWithPin, kFolderEdge };
 
 enum class Command {
@@ -244,6 +251,7 @@ struct SidebarEntry {
   bool pin_away = false;
   std::string profile_id = {};
   base::WeakPtr<content::WebContents> pin_page;
+  std::string folder_id = {};
 };
 
 struct SidebarDisplay {

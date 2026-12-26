@@ -999,9 +999,12 @@ PinnedFolderEditResult EditNativeSpacesFolder(HWND owner,
   if (!value || !NativeSpacesFolderCurrent(owner, token))
     return PinnedFolderEditResult::kStale;
   const auto saved = native_spaces_.folders.at(token);
-  if (saved.snapshot.managed || !saved.selected.empty() ||
-      static_cast<uint32_t>(operation) > 2)
+  if (saved.snapshot.managed || !saved.selected.empty())
     return PinnedFolderEditResult::kStale;
+  if (operation >= PinnedFolderEdit::kNewSubfolder) {
+    native_spaces_.folders.erase(token);
+    return OrganizeFolder(saved.snapshot, operation, value);
+  }
   const int action = operation == PinnedFolderEdit::kRename ? 4
                      : operation == PinnedFolderEdit::kIcon ? 5
                                                             : 6;
@@ -1208,7 +1211,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
-      static_cast<uint32_t>(request.placement) > 4 ||
+      request.placement > SpacesManagerPlacement::kAfterPinnedSibling ||
       request.text_count > 32768 || request.argument_count > 32768 ||
       (request.text_count && !request.text) ||
       (request.argument_count && !request.argument))

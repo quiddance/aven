@@ -196,7 +196,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_REPLACE_PINNED_URL = 1u << 10,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
   AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
-  // Only folder detail and Spaces Manager header rows.
+  // Folder headers and folder detail rows.
   AVEN_WORKSPACE_MANAGED_FOLDER = 1u << 13,
   AVEN_WORKSPACE_PICKED_LOCAL_FILE = 1u << 14,
   AVEN_WORKSPACE_EXPORT_LINK = 1u << 15,
@@ -229,6 +229,9 @@ enum AvenCoreWorkspaceAction {
   // Native picker only. id is the expected Space, value the file URL and
   // argument the expected Space profile. Never use for web navigation.
   AVEN_WORKSPACE_OPEN_PICKED_FILE,
+  // Only for place_tab_in_window. No explicit destination.
+  AVEN_WORKSPACE_INDENT_PIN = 40,
+  AVEN_WORKSPACE_OUTDENT_PIN,
 };
 
 // Use an absolute path in the app's own profile directory. A handle holds
@@ -389,6 +392,12 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_CLEAR_ARCHIVE,
   // Read only. Returns UTF-8 text instead of an ID, disposed identically.
   AVEN_SPACES_WEB_LINKS,
+  // Read-only UTF-8 JSON with create, top and eligible {id,path} destinations.
+  AVEN_SPACES_FOLDER_OPTIONS = 40,
+  AVEN_SPACES_CREATE_SUBFOLDER,
+  AVEN_SPACES_MOVE_FOLDER,
+  AVEN_SPACES_INDENT_FOLDER,
+  AVEN_SPACES_OUTDENT_FOLDER,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);
@@ -459,6 +468,8 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
 // tab UUIDs. Close has no destination or placement. Prefix verified unloaded
 // pins with '-' to remove them. All close members need retirement. Move uses
 // an unmarked list, destination and placement. Only rekeyed tabs retire.
+// Placement 5 carries the preceding sibling in before_id. Resolve the next
+// saved sibling in folder_id (empty for root), even when it is hidden.
 // RESET_PINS takes only a Space. Every pin retires and keeps its saved row.
 // Commit and cancel use the Space in the header returned at prepare.
 int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,

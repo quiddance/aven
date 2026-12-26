@@ -41,6 +41,12 @@ inline std::string PinnedSidebarPinCloseID(std::string_view id, bool remove) {
 inline std::string PinnedSidebarPinAwayID(std::string_view id) {
   return "aven:pin-away:" + std::string(id);
 }
+// Parent UUID then child UUID. Only a matching current child ticket
+// identifies a folder relationship. Labels are never parsed for hierarchy.
+inline std::string PinnedSidebarParentID(std::string_view parent,
+                                         std::string_view id) {
+  return "aven:parent:" + std::string(parent) + ":" + std::string(id);
+}
 inline std::string PinnedSidebarMetadataID(std::string_view id) {
   return "aven:tab-metadata:" + std::string(id);
 }
@@ -99,7 +105,9 @@ enum class PinnedTabPlacement {
   // Values 7 to 11 are reserved for split joins.
   kGroupWithPin = 12,
   kBeforeFolder,
-  kAfterFolder
+  kAfterFolder,
+  kIndentPin,
+  kOutdentPin
 };
 // Query visits copied folder identities/names synchronously, never retaining
 // its visitor/context. It is independent of sidebar disclosure/presentation.

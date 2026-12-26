@@ -55,7 +55,8 @@ extension DesktopWorkspace {
     func prepareSpaceChange(
         in window: UUID?, operation: DesktopSpaceChangeOperation, space requested: UUID?, name: String,
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
-        placement: TabPlacement? = nil, before: UUID? = nil, symbol: String = "circle.fill",
+        placement: TabPlacement? = nil, before: UUID? = nil, afterPinnedSibling: Bool = false,
+        symbol: String = "circle.fill",
         newProfile: AvenProfile? = nil
     ) throws -> SpaceProfilePlan {
         let checking = operation.isPreview
@@ -67,6 +68,11 @@ extension DesktopWorkspace {
                 || [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
+        if afterPinnedSibling {
+            guard operation == .transfer || operation == .moveSelection, before != nil else {
+                throw WorkspaceStatus.invalid
+            }
+        }
         let sourceWindow = window ?? primaryWindowID
         var updated = original
         var replacements: [(previous: UUID, next: UUID)] = []
@@ -99,7 +105,9 @@ extension DesktopWorkspace {
                 else { throw WorkspaceStatus.invalid }
                 space = target
                 profile = destination.profileID
-                let result = try batch.move(in: original, to: destination, placement: placement, before: before)
+                let result = try batch.move(
+                    in: original, to: destination, placement: placement, before: before,
+                    afterPinnedSibling: afterPinnedSibling)
                 updated = result.workspace
                 for id in batch.ids {
                     if let next = result.replacements[id] {
@@ -133,18 +141,14 @@ extension DesktopWorkspace {
             }
             if let before {
                 guard let placement, before != moving else { throw WorkspaceStatus.invalid }
-                // The header is a sentinel for the first child, even in a
-                // collapsed folder. A root edge refers to the folder itself.
-                if placement == .pins, destination.pinnedItems.contains(.folder(before)) {
-                    beforeFolder = before
-                    transferBefore = nil
-                } else {
-                    let members = destination.dropMembers(in: placement, excluding: moving)
-                    if placement == .folder(before) {
-                        transferBefore = members.first?.id
-                    } else if !members.contains(where: { $0.id == before }) {
-                        throw WorkspaceStatus.invalid
-                    }
+                let anchor = try destination.desktopAnchor(
+                    before, in: placement, excluding: [moving], after: afterPinnedSibling)
+                transferBefore = anchor.tab
+                beforeFolder = anchor.folder
+                if let tab = anchor.tab,
+                    !destination.dropMembers(in: placement, excluding: moving).contains(where: { $0.id == tab })
+                {
+                    throw WorkspaceStatus.invalid
                 }
             }
             space = target
@@ -454,7 +458,7 @@ public func changeDesktopSpace(
             let rawTarget = argumentText(target), rawTarget.isEmpty || UUID(uuidString: rawTarget) != nil,
             let rawFolder = argumentText(folder), rawFolder.isEmpty || UUID(uuidString: rawFolder) != nil,
             let rawAnchor = argumentText(anchor), rawAnchor.isEmpty || UUID(uuidString: rawAnchor) != nil,
-            (0...4).contains(placement), placement != 3 || UUID(uuidString: rawFolder) != nil
+            (0...5).contains(placement), placement != 3 || UUID(uuidString: rawFolder) != nil
         else { throw WorkspaceStatus.invalid }
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
         let child = source.flatMap { owner.regularWindow(for: $0) }
@@ -474,20 +478,24 @@ public func changeDesktopSpace(
         let prepared: DesktopWorkspace.SpaceProfilePlan
         if phase == 0 {
             guard ticket.pointee == 0, authenticated == 0,
-                (!operation.isSelection && operation != .resetSpacePins) || placement == 3 || rawFolder.isEmpty
+                (!operation.isSelection && operation != .resetSpacePins) || placement == 3 || placement == 5
+                    || rawFolder.isEmpty
             else { throw WorkspaceStatus.invalid }
+            let destination: TabPlacement?
+            switch placement {
+            case 0: destination = nil
+            case 1: destination = .essentials
+            case 2: destination = .pins
+            case 3: destination = .folder(UUID(uuidString: rawFolder)!)
+            case 5: destination = UUID(uuidString: rawFolder).map(TabPlacement.folder) ?? .pins
+            default: destination = .tabs
+            }
             prepared = try owner.prepareSpaceChange(
                 in: child?.id, operation: operation, space: UUID(uuidString: rawSpace), name: draft?.name ?? name,
                 method: method == 0 ? nil : method == 1 ? .deviceOwner : .password,
                 target: UUID(uuidString: rawTarget), moving: UUID(uuidString: rawRow),
-                placement: placement == 0
-                    ? nil
-                    : placement == 1
-                        ? .essentials
-                        : placement == 2
-                            ? .pins
-                            : placement == 3 ? .folder(UUID(uuidString: rawFolder)!) : .tabs,
-                before: UUID(uuidString: rawAnchor), symbol: draft?.symbol ?? "circle.fill",
+                placement: destination, before: UUID(uuidString: rawAnchor), afterPinnedSibling: placement == 5,
+                symbol: draft?.symbol ?? "circle.fill",
                 newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) })
             if operation.isPreview {
                 outcome(.ok, status: nil, error: error)

@@ -261,9 +261,14 @@ class FolderPreview {
     if (popup_ && popup_.IsOpen() && child == panel_)
       return true;
     if (menu_ && menu_.IsOpen()) {
-      for (const auto& item : menu_.Items())
+      for (const auto& item : menu_.Items()) {
         if (Within(item, child))
           return true;
+        if (const auto submenu = item.try_as<MenuFlyoutSubItem>())
+          for (const auto& destination : submenu.Items())
+            if (Within(destination, child))
+              return true;
+      }
     }
     if (dialog_ && phase_ == Phase::kIcon) {
       if (session_ && icon_picker_ && icon_input_ == icon_picker_->emoji &&
@@ -478,6 +483,48 @@ class FolderPreview {
     return true;
   }
 
+  std::function<std::string(const std::string&)> first_child;
+  std::function<void(const std::string&)> rename_child;
+
+  bool BeginBranch(const Source& source) {
+    if (!bound() || editing())
+      return false;
+    const auto weak = Weak();
+    const auto binding = Binding();
+    Abort(false);
+    if (weak.expired() || binding.expired() || !Query(source, Phase::kMenu))
+      return false;
+    if (data_->rows.front().flags & kPinnedFolderManaged) {
+      Abort(false);
+      return false;
+    }
+    return true;
+  }
+
+  uint64_t BranchSession() const {
+    return phase_ == Phase::kMenu && !menu_ ? session_ : 0;
+  }
+
+  bool CanMoveBranch(std::string_view parent) const {
+    if (!session_ || phase_ != Phase::kMenu || menu_ || !data_ ||
+        data_->rows.empty())
+      return false;
+    if (parent.empty())
+      return data_->rows.front().flags & kPinnedFolderCanPromote;
+    return std::ranges::any_of(data_->destinations, [&](const auto& item) {
+      return item.first == parent;
+    });
+  }
+
+  void CommitBranch(PinnedFolderEdit operation, std::string parent = {}) {
+    if (phase_ != Phase::kMenu || menu_ || !Ready() ||
+        (operation == PinnedFolderEdit::kMove && !CanMoveBranch(parent))) {
+      Abort(false);
+      return;
+    }
+    Save(operation, to_hstring(parent));
+  }
+
   void HeaderMenu(const Source& source) {
     if (!bound() || editing())
       return;
@@ -498,46 +545,70 @@ class FolderPreview {
     MenuFlyout menu;
     menu_ = menu;
     auto choice = std::make_shared<std::optional<PinnedFolderEdit>>();
+    auto destination = std::make_shared<std::string>();
     const auto item = [&](const wchar_t* name, PinnedFolderEdit edit) {
       MenuFlyoutItem command;
       command.Text(name);
       command.Click([choice, edit](auto&&, auto&&) { *choice = edit; });
       menu.Items().Append(command);
     };
+    if (data_->rows.front().flags & kPinnedFolderCanCreate)
+      item(L"New Subfolder", PinnedFolderEdit::kNewSubfolder);
     item(L"Rename…", PinnedFolderEdit::kRename);
     item(L"Change Icon…", PinnedFolderEdit::kIcon);
+    MenuFlyoutSubItem moves;
+    moves.Text(L"Move Folder to");
+    const auto append = [&](const std::string& id, const std::wstring& path) {
+      MenuFlyoutItem command;
+      command.Text(path);
+      command.Click([choice, destination, id](auto&&, auto&&) {
+        *destination = id;
+        *choice = PinnedFolderEdit::kMove;
+      });
+      moves.Items().Append(command);
+    };
+    if (data_->rows.front().flags & kPinnedFolderCanPromote)
+      append({}, L"Top Level");
+    for (const auto& [id, path] : data_->destinations)
+      append(id, path);
+    if (moves.Items().Size())
+      menu.Items().Append(moves);
     menu.Items().Append(MenuFlyoutSeparator());
-    item(L"Remove Folder, Keep Pins", PinnedFolderEdit::kRemoveKeepPins);
+    item(L"Remove Folder, Move Contents Up", PinnedFolderEdit::kRemoveKeepPins);
     menu.Opened([this, weak, binding, serial](auto&&, auto&&) {
       if (!weak.expired() && !binding.expired() && serial == serial_)
         changed_();
     });
-    menu.Closed([this, weak, binding, serial, choice](auto&&, auto&&) {
-      if (weak.expired() || binding.expired() || serial != serial_)
-        return;
-      menu_ = nullptr;
-      changed_();
-      if (weak.expired() || binding.expired() || serial != serial_)
-        return;
-      if (!*choice) {
-        Abort(true);
-        return;
-      }
-      const auto edit = **choice;
-      panel_.DispatcherQueue().TryEnqueue([this, weak, binding, serial, edit] {
-        if (weak.expired() || binding.expired() || serial != serial_)
-          return;
-        if (!Ready()) {
-          Abort(false);
-        } else if (edit == PinnedFolderEdit::kRename) {
-          Rename();
-        } else if (edit == PinnedFolderEdit::kIcon) {
-          Icon();
-        } else {
-          Save(edit, L"");
-        }
-      });
-    });
+    menu.Closed(
+        [this, weak, binding, serial, choice, destination](auto&&, auto&&) {
+          if (weak.expired() || binding.expired() || serial != serial_)
+            return;
+          menu_ = nullptr;
+          changed_();
+          if (weak.expired() || binding.expired() || serial != serial_)
+            return;
+          if (!*choice) {
+            Abort(true);
+            return;
+          }
+          const auto edit = **choice;
+          panel_.DispatcherQueue().TryEnqueue(
+              [this, weak, binding, serial, edit, destination] {
+                if (weak.expired() || binding.expired() || serial != serial_)
+                  return;
+                if (!Ready()) {
+                  Abort(false);
+                } else if (edit == PinnedFolderEdit::kRename) {
+                  Rename();
+                } else if (edit == PinnedFolderEdit::kIcon) {
+                  Icon();
+                } else if (edit == PinnedFolderEdit::kMove) {
+                  CommitBranch(edit, *destination);
+                } else {
+                  Save(edit, L"");
+                }
+              });
+        });
     try {
       menu.ShowAt(source.button);
     } catch (const hresult_error&) {
@@ -716,6 +787,7 @@ class FolderPreview {
   };
   struct Snapshot {
     std::vector<Item> rows;
+    std::vector<std::pair<std::string, std::wstring>> destinations;
     bool invalid = false;
     size_t image_bytes = 0;
     void Append(const PinnedFolderRow& row) noexcept {
@@ -736,17 +808,32 @@ class FolderPreview {
           invalid = true;
           return;
         }
+        if (row.kind == PinnedFolderRowKind::kDestination) {
+          if (rows.empty() || rows.front().id != row.container_id ||
+              rows.front().profile != row.profile_id ||
+              rows.front().id == row.id || row.flags || row.has_visited ||
+              row.favicon_available || row.live_image_size ||
+              row.saved_image_size || *row.url || *row.icon ||
+              *row.return_url || (rows.front().flags & kPinnedFolderManaged)) {
+            invalid = true;
+            return;
+          }
+          destinations.emplace_back(row.id, row.title);
+          return;
+        }
         const bool header = rows.empty();
         if ((header ? row.kind != PinnedFolderRowKind::kFolder
                     : row.kind != PinnedFolderRowKind::kMember) ||
-            (header &&
-             ((row.flags & ~(kPinnedFolderCollapsed | kPinnedFolderManaged)) ||
-              *row.url || row.has_visited || row.favicon_available ||
-              row.live_image_size || row.saved_image_size ||
-              *row.return_url)) ||
-            (!header &&
-             ((row.flags & (kPinnedFolderCollapsed | kPinnedFolderManaged)) ||
-              !(row.flags & kPinnedFolderPinned))) ||
+            (header && ((row.flags &
+                         ~(kPinnedFolderCollapsed | kPinnedFolderManaged |
+                           kPinnedFolderCanCreate | kPinnedFolderCanPromote)) ||
+                        *row.url || row.has_visited || row.favicon_available ||
+                        row.live_image_size || row.saved_image_size ||
+                        *row.return_url)) ||
+            (!header && ((row.flags &
+                          (kPinnedFolderCollapsed | kPinnedFolderManaged |
+                           kPinnedFolderCanCreate | kPinnedFolderCanPromote)) ||
+                         !(row.flags & kPinnedFolderPinned))) ||
             std::ranges::any_of(
                 rows, [&](const Item& item) { return item.id == row.id; })) {
           invalid = true;
@@ -1681,6 +1768,7 @@ class FolderPreview {
     phase_ = Phase::kRename;
     rename_ = style_.InlineTitle(hstring(data_->rows[0].title),
                                  source->title.FontWeight());
+    Name(rename_, L"Folder name");
     WatchComposition(rename_, Phase::kRename);
     const auto weak = Weak();
     const auto binding = Binding();
@@ -1800,7 +1888,9 @@ class FolderPreview {
     if (committing_ || composing_ || !Ready())
       return;
     const auto value = Trim(draft);
-    if (edit != PinnedFolderEdit::kRemoveKeepPins && value.empty()) {
+    if ((edit == PinnedFolderEdit::kRename ||
+         edit == PinnedFolderEdit::kIcon) &&
+        value.empty()) {
       Error(edit, L"Enter a name or icon before saving.");
       return;
     }
@@ -1809,6 +1899,9 @@ class FolderPreview {
     const auto serial = serial_;
     const auto api = api_;
     const auto id = folder_;
+    const bool creating = edit == PinnedFolderEdit::kNewSubfolder;
+    const auto previous =
+        creating && first_child ? first_child(id) : std::string();
     committing_ = true;
     const auto result =
         api.edit(api.context, owner_, session_, edit, value.c_str());
@@ -1822,9 +1915,17 @@ class FolderPreview {
       case PinnedFolderEditResult::kDone:
         if (serial == serial_)
           Abort(false);
-        if (restore && !weak.expired() && !binding.expired() &&
-            edit != PinnedFolderEdit::kRemoveKeepPins)
-          RestoreHeader(id);
+        if (restore && !weak.expired() && !binding.expired()) {
+          if (creating && first_child && rename_child) {
+            const auto child = first_child(id);
+            if (!child.empty() && child != previous) {
+              rename_child(child);
+              return;
+            }
+          }
+          if (edit != PinnedFolderEdit::kRemoveKeepPins)
+            RestoreHeader(id);
+        }
         return;
       case PinnedFolderEditResult::kRetry:
         Error(edit, L"Could not save this folder. Try again.");

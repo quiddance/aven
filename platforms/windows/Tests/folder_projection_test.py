@@ -34,6 +34,82 @@ int main() {
         source = source.replace("PLACE", PEER.method(preview, "double PlacementHeight("))
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_retired_branch_releases_feedback_and_late_completion_cannot_move_successor(self):
+        sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+enum class BranchOperation { Move, None };
+enum class PinnedFolderEdit { kMove };
+struct Button {
+  double* opacity;
+  explicit operator bool() const { return opacity; }
+  void Opacity(double value) const { *opacity = value; }
+};
+struct Source { Button button; Button get() const { return button; } };
+struct Drag {
+  uint64_t session;
+  Source source;
+  double opacity;
+  std::optional<std::string> target;
+};
+struct Sidebar {
+  std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
+  struct Revoker { int count = 0; void revoke() { ++count; } } branch_completion_;
+  struct View {
+    std::function<void()> pending;
+    View& DispatcherQueue() { return *this; }
+    bool TryEnqueue(std::function<void()> f) { pending = std::move(f); return true; }
+  } viewport_;
+  struct Preview {
+    int moves = 0, dismissals = 0;
+    uint64_t BranchSession() const { return 7; }
+    void Dismiss() { ++dismissals; }
+    void CommitBranch(PinnedFolderEdit, std::string parent) {
+      assert(parent == "folder");
+      ++moves;
+    }
+  } preview, *folder_preview_ = &preview;
+  uint64_t branch_serial_ = 1;
+  std::optional<Drag> branch_drag_;
+  int resets = 0;
+  bool BranchCurrent() const { return true; }
+  void HighlightBranch(std::string, bool on) { assert(!on); ++resets; }
+  void RefreshFolderBrushes() {}
+  CLEAR
+  FINISH
+};
+int main() {
+  Sidebar s;
+  double opacity = .45;
+  const Drag drag{7, {{&opacity}}, .85, "folder"};
+  s.branch_drag_ = drag;
+  s.ClearBranchDrag();
+  s.ClearBranchDrag();
+  assert(opacity == .85 && !s.branch_drag_ && s.resets == 1 && s.branch_completion_.count == 1);
+  s.branch_drag_ = drag;
+  s.branch_serial_ = 2;
+  s.FinishBranchDrag(1, BranchOperation::Move);
+  assert(s.branch_drag_ && !s.viewport_.pending);
+  s.FinishBranchDrag(2, BranchOperation::Move);
+  assert(!s.branch_drag_ && s.viewport_.pending);
+  s.branch_drag_ = drag;
+  s.branch_serial_ = 3;
+  s.viewport_.pending();
+  assert(s.preview.moves == 0 && s.branch_drag_);
+  s.FinishBranchDrag(3, BranchOperation::None);
+  assert(!s.branch_drag_ && s.preview.dismissals == 1 && s.preview.moves == 0);
+}
+"""
+        source = source.replace("CLEAR", PEER.method(sidebar, "void ClearBranchDrag("))
+        source = source.replace("FINISH", PEER.method(sidebar, "void FinishBranchDrag("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_counts_edit_trim_and_motion_only_for_changed_children(self):
         sidebar = (WINDOWS / "WinUI/SidebarSpaces.h").read_text()
         preview = (WINDOWS / "WinUI/FolderPreview.h").read_text()
@@ -41,6 +117,7 @@ int main() {
 #include <algorithm>
 #include <cassert>
 #include <span>
+#include <set>
 #include <string>
 #include <vector>
 using hstring = std::wstring;
@@ -50,6 +127,9 @@ struct Row {
   std::string id;
   bool collapsed = false;
   size_t visible_children = 0;
+  std::string parent = {};
+  size_t depth = 0;
+  std::wstring title = {}, leaf = {};
 };
 COUNT
 STATUS
@@ -82,6 +162,27 @@ int main() {
   assert(ChangedFolderRows(partial, full).empty());
   assert(ChangedFolderRows(full, {}).empty());
   assert(ChangedFolderRows(full, full).empty());
+  std::vector<Row> tree{{kFolder,"a"}, {kFolder,"b",false,0,"a"},
+                        {kFolder,"c",false,0,"b"}, {kFolderTab,"open",false,0,"c"},
+                        {kFolderTab,"sibling",false,0,"a"}, {kFolder,"d",false,0,"a"},
+                        {kFolder,"other"}};
+  tree[0].title = L"A › literal";
+  tree[1].title = L"A › literal › B › literal";
+  tree[2].title = L"A › literal › B › literal › C";
+  CountFolderChildren(tree);
+  assert(tree[0].leaf == L"A › literal" && tree[1].leaf == L"B › literal");
+  assert(tree[0].visible_children == 2 && tree[1].visible_children == 1);
+  assert(tree[2].depth == 2 && tree[3].depth == 3);
+  assert(tree[4].depth == 1 && tree[5].depth == 1 && tree[6].depth == 0);
+  auto folded = tree;
+  folded.erase(folded.begin()+4, folded.begin()+6);
+  folded[0].collapsed = folded[1].collapsed = folded[2].collapsed = true;
+  CountFolderChildren(folded);
+  assert(folded[0].visible_children == 1 && folded[1].visible_children == 1);
+  const auto nested = ChangedFolderRows(tree, folded);
+  assert(nested.size() == 2 && nested[0].child == 4 && nested[1].child == 5);
+  auto empty = std::vector<Row>{{kFolder, "a", true}, {kFolder, "other"}};
+  assert(ChangedFolderRows(tree, empty).size() == 5);
   assert(Trim(L"   Projects  \t") == L"Projects");
   assert(Trim(L" \r\n").empty());
 }
@@ -297,6 +398,7 @@ int main() {
 #include <vector>
 
 struct FlyoutPresenter {};
+struct MenuFlyoutSubItem {};
 struct UIElement {
   int id = 0, content = 0, root = 1;
   bool open = false, loaded = true, presenter = false;
