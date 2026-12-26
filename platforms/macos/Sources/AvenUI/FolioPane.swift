@@ -128,7 +128,7 @@ struct FolioList: View {
                                     Image(avenSymbol: "doc.text").accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(entry.name).lineLimit(1).fontWeight(.medium)
-                                        #if AVEN_FOLIO_SHARING && DEBUG
+                                        #if AVEN_FOLIO_SHARING
                                             if entry.objectIDs != nil && !store.isSpaceLocked(store.space.id)
                                                 && !store.isPrivate
                                                 && store.isProfileAccessible(store.selectedProfileID)
@@ -262,7 +262,7 @@ struct FolioList: View {
     }
 
     private func shared(_ entry: FolioLibrary.Entry) throws -> Bool {
-        #if AVEN_FOLIO_SHARING && DEBUG
+        #if AVEN_FOLIO_SHARING
             return try FolioSharing.local(store: store).publication(entry.id) != nil
         #else
             if try library.needsSharingClient(entry) { throw CocoaError(.fileReadNoPermission) }
@@ -375,7 +375,7 @@ struct FolioPane: View {
                             get: { library.entry(entry.id)?.title ?? "" },
                             set: {
                                 store.renameFolio(entry.id, title: $0)
-                                #if AVEN_FOLIO_SHARING && DEBUG
+                                #if AVEN_FOLIO_SHARING
                                     session?.live?.changed()
                                     FolioApprovals.edited(store, id: entry.id)
                                 #endif
@@ -391,7 +391,7 @@ struct FolioPane: View {
                         if library.unsaved.contains(entry.id) {
                             Button {
                                 library.update(entry.id)
-                                #if AVEN_FOLIO_SHARING && DEBUG
+                                #if AVEN_FOLIO_SHARING
                                     FolioApprovals.edited(store, id: entry.id)
                                 #endif
                             } label: {
@@ -408,7 +408,7 @@ struct FolioPane: View {
                         }
                     }
                     .frame(minWidth: 0, maxWidth: split ? .infinity : nil, alignment: .trailing)
-                    #if AVEN_FOLIO_SHARING && DEBUG
+                    #if AVEN_FOLIO_SHARING
                         FolioApprovalHost(store: store, entry: entry) { approvals in
                             FolioShareButton(store: store, entry: entry, approvals: approvals, session: session)
                         }.id(entry.id)
@@ -451,7 +451,7 @@ struct FolioPane: View {
                 let next = FolioSession(entry.drawing)
                 next?.shortcuts = FolioShortcuts(store.shortcutController())
                 next?.mediaDirectory = library.mediaDirectory(entry.id)
-                #if AVEN_FOLIO_SHARING && DEBUG
+                #if AVEN_FOLIO_SHARING
                     if let session { next?.restoreCamera(from: session) }
                 #endif
                 next?.browser = store
@@ -459,7 +459,7 @@ struct FolioPane: View {
                 session?.fileImport?.cancel()
                 session?.save = nil
                 next?.bindDrawing(to: library, entry: entry) { [weak store, id = entry.id] in
-                    #if AVEN_FOLIO_SHARING && DEBUG
+                    #if AVEN_FOLIO_SHARING
                         FolioApprovals.edited(store, id: id)
                     #endif
                 }

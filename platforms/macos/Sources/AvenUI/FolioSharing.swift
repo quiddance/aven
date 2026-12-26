@@ -1,8 +1,8 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenCore
     import AvenKit
     import CryptoKit
-    import CTessera
+    import CAvenFolioOwner
     import Foundation
 
     extension TesseraProvider {
@@ -14,7 +14,7 @@
                 at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = root.appendingPathComponent("identity.sqlite").path
             let job = data.withUnsafeBytes { bytes in
-                tessera_folio_v1(path, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                aven_folio_request_v1(path, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
             }
             guard let job else { throw ShareFailure.unavailable }
             // Status is bounded to 32 invites and 64 grants. Only reads return a document.
@@ -73,7 +73,7 @@
         }
 
         static func local(store: AvenStore) throws -> FolioSharing {
-            guard !store.isPrivate, let library = store.folios, let base = URL(string: "http://127.0.0.1:29480") else {
+            guard !store.isPrivate, let library = store.folios, let base = FolioEndpoints.viewer else {
                 throw ShareFailure.unavailable
             }
             return FolioSharing(
@@ -261,7 +261,7 @@
             guard doc.revision > 0 else { throw ShareFailure.unavailable }
             let response = try await request("live", doc.id)
             guard try record(local).id == doc.id else { throw ShareFailure.unavailable }
-            return try FolioRelay(base: base, record: doc, response: response, accessible: accessible)
+            return try FolioRelay(viewer: base, record: doc, response: response, accessible: accessible)
         }
 
         func publicURL(_ local: UUID) throws -> URL {

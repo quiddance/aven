@@ -1,5 +1,6 @@
-#if AVEN_FOLIO_SHARING && DEBUG
+#if AVEN_FOLIO_SHARING
     import AvenCore
+    import AvenKit
     import CryptoKit
     import Foundation
 
@@ -48,8 +49,13 @@
         let renew = ContinuousClock.now.advanced(by: .seconds(90))
         var revision: Int { lease.revision }
 
-        init(base: URL, record: FolioShareVault.Record, response: Data, accessible: @escaping () -> Bool) throws {
-            guard base.scheme == "http", base.host == "127.0.0.1" else { throw ShareFailure.unavailable }
+        init(viewer: URL, record: FolioShareVault.Record, response: Data, accessible: @escaping () -> Bool) throws {
+            #if AVEN_FOLIO_DISTRIBUTION
+                guard let base = FolioEndpoints.live else { throw ShareFailure.unavailable }
+            #else
+                guard viewer.scheme == "http", viewer.host == "127.0.0.1" else { throw ShareFailure.unavailable }
+                let base = viewer
+            #endif
             lease = try JSONDecoder().decode(Lease.self, from: response)
             key = SymmetricKey(data: record.key)
             publication = record.id

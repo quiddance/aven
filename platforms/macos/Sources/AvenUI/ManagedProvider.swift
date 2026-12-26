@@ -1,4 +1,4 @@
-#if !DEBUG && (AVEN_TESSERA || AVEN_MODULES || AVEN_PAIRING_PREVIEW)
+#if !DEBUG && (AVEN_TESSERA || AVEN_MODULES || AVEN_PAIRING_PREVIEW || AVEN_FOLIO_OWNER_PREVIEW)
     #error("Identity and service bundles are development-only. Build the standalone browser for distribution.")
 #endif
 
@@ -105,19 +105,6 @@ import AvenCore
                     generation: generation, service: response.capability, active: response.active,
                     hostedPage: response.url, currentDeviceName: response.currentDeviceName ?? "",
                     checkpoint: checkpoint))
-        }
-
-        static func managedRoot() throws -> URL {
-            #if AVEN_FOLIO_SHARING && DEBUG
-                let directory = "Aven/ManagedFolioPreview"
-            #elseif AVEN_PAIRING_PREVIEW && DEBUG
-                let directory = "Aven/ManagedPairingPreview"
-            #else
-                let directory = "Aven/Managed"
-            #endif
-            return try FileManager.default.url(
-                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
-            ).appendingPathComponent(directory, isDirectory: true)
         }
 
         func perform(_ operation: ManagedOperation) async throws -> ManagedSnapshot {
@@ -231,6 +218,27 @@ import AvenCore
 
         private func poll(_ handle: OpaquePointer, for operation: ManagedOperation) async throws -> ManagedSnapshot {
             try Self.decode(await receive(handle), for: operation)
+        }
+
+    }
+#elseif AVEN_FOLIO_SHARING
+    import CTessera
+    struct TesseraProvider {}
+#endif
+
+#if AVEN_TESSERA || AVEN_FOLIO_SHARING
+    extension TesseraProvider {
+        static func managedRoot() throws -> URL {
+            #if AVEN_FOLIO_SHARING && DEBUG && !AVEN_FOLIO_DISTRIBUTION
+                let directory = "Aven/ManagedFolioPreview"
+            #elseif AVEN_PAIRING_PREVIEW && DEBUG
+                let directory = "Aven/ManagedPairingPreview"
+            #else
+                let directory = "Aven/Managed"
+            #endif
+            return try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+            ).appendingPathComponent(directory, isDirectory: true)
         }
 
         func receive(_ handle: OpaquePointer, capacity: Int = 16384) async throws -> Data {

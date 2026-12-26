@@ -54,7 +54,7 @@
         @Published var smoothConnections = false
         var mediaDirectory: URL?
         weak var browser: AvenStore?
-        #if AVEN_FOLIO_SHARING && DEBUG
+        #if AVEN_FOLIO_SHARING
             var live: FolioLive?
             func displayedDrawing() -> Data? {
                 var count = 0
@@ -179,7 +179,7 @@
                 drawing = bytes
                 save?(bytes)
             }
-            #if AVEN_FOLIO_SHARING && DEBUG
+            #if AVEN_FOLIO_SHARING
                 if result == 2 || event == FolioMove || event == FolioMoveTransform || event == FolioRecognize
                     || event == FolioCancel || event == FolioCommit || event == FolioPreviewSize
                     || event == FolioPreviewStyle || event == FolioConnectionPreview
@@ -251,7 +251,7 @@
         private var copying = false
         private var dragging = false {
             didSet {
-                #if AVEN_FOLIO_SHARING && DEBUG
+                #if AVEN_FOLIO_SHARING
                     session.live?.dragging = dragging
                 #endif
             }
@@ -270,7 +270,7 @@
 
         init(session: FolioSession, activate: @escaping () -> Void) {
             self.session = session
-            #if AVEN_FOLIO_SHARING && DEBUG
+            #if AVEN_FOLIO_SHARING
                 initialFit = !session.restoredCamera
             #endif
             self.activate = activate
@@ -384,7 +384,7 @@
         }
 
         private func cursorPresence(_ event: NSEvent? = nil) {
-            #if AVEN_FOLIO_SHARING && DEBUG
+            #if AVEN_FOLIO_SHARING
                 guard let live = session.live else { return }
                 guard let event, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
                     visibleRect.contains(point(event))

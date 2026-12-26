@@ -368,6 +368,8 @@ Keep the artwork in the unselected Library pane. Give people a short heading and
 
 ## Sharing before Orbit
 
+**Identity boundary, 26 December 2026.** For [QUI-279](https://linear.app/quiddance/issue/QUI-279), Nick specified that Tessera must remain usable by independent applications without Folios. Both developer preview and distribution use Aven’s own protocol adapter. It supplies the JSON schema, origin checks, path, payload bounds and operation-specific enrollment policy. The identity library handles device registration and signing through its generic application interface. [Build and verification](../tools/folio-eidos/README.md#isolated-sharing-build) cover both variants. The preview keeps its separate credentials and the viewer remains read-only.
+
 **Folio 1.0, 25 December 2026.** [QUI-208](https://linear.app/quiddance/issue/QUI-208) supersedes the earlier visitor editing experiment. Only the owner can publish edits. All public and invited viewers have read-only access regardless of Orbit status. The [current exchange](UI_BEHAVIOR.md) verifies owner edits, trusted browsers and loss of access.
 
 **Requirements, 22 December 2026.** Nick requested private, invite-only and public Folios with no account or recovery flow at first share, remembered collaborators, and edits by visitors only while the owner has Orbit. The Debug preview now exposes the owner controls. The header still reports local save state. The popover separately reports publication state. Deleting a local document currently leaves any independently published snapshot online. Stop Sharing withdraws a publication before clearing its local sharing record.

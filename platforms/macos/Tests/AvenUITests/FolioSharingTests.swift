@@ -12,7 +12,14 @@
         func testPreviewKeepsAccountSettingsExcluded() {
             XCTAssertEqual(managedProvider.availability, .excluded)
             XCTAssertNil(BrowserModules.accountTitle)
-            XCTAssertEqual(TesseraProvider().availability, .inactive)
+            #if AVEN_FOLIO_DISTRIBUTION
+                XCTAssertEqual(try TesseraProvider.managedRoot().lastPathComponent, "Managed")
+                XCTAssertEqual(FolioEndpoints.live?.scheme, "https")
+                XCTAssertEqual(FolioEndpoints.viewer?.scheme, "https")
+                XCTAssertNotEqual(FolioEndpoints.live, FolioEndpoints.viewer)
+            #else
+                XCTAssertEqual(try TesseraProvider.managedRoot().lastPathComponent, "ManagedFolioPreview")
+            #endif
         }
 
         func testExplicitShareOnlyAndLocalVault() async throws {
