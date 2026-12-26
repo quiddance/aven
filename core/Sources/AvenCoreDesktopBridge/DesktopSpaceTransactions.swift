@@ -57,7 +57,7 @@ extension DesktopWorkspace {
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
         placement: TabPlacement? = nil, before: UUID? = nil, afterPinnedSibling: Bool = false,
         symbol: String = "circle.fill",
-        newProfile: AvenProfile? = nil
+        newProfile: AvenProfile? = nil, supportsDetach: Bool = true
     ) throws -> SpaceProfilePlan {
         let checking = operation.isPreview
         let operation: DesktopSpaceChangeOperation =
@@ -240,6 +240,7 @@ extension DesktopWorkspace {
                 purpose = nil
             case .protectSpace:
                 guard source.protection == nil, let method else { throw WorkspaceStatus.invalid }
+                guard supportsDetach || source.liveFolderTabIDs.isEmpty else { throw WorkspaceStatus.unsupported }
                 for tab in source.tabs where !canManageTab(tab.id, in: space, workspace: original) {
                     throw WorkspaceStatus.busy
                 }
@@ -258,7 +259,7 @@ extension DesktopWorkspace {
                 guard let result = updated.prepareProtectedSpace(space, profile: created.id, protection: settings)
                 else { throw WorkspaceStatus.invalid }
                 replacements = result
-                retiring = result.map(\.previous)
+                retiring = source.tabs.map(\.id)
                 profile = created.id
                 purpose = .enrollExisting
             case .removeProtection:
@@ -412,6 +413,7 @@ extension DesktopWorkspace {
             in: source, deselectOutside: resetPins,
             replacingOutside: plan.transferReplacement.map { pair in { _ in pair } },
             replacingOutsideTabs: plan.transferReplacement == nil ? { $0 } : nil,
+            detachingLiveFolderTabs: plan.detachedLiveFolderTabs,
             changingProtection: [.protectSpace, .createPrivateSpace, .removeProtection].contains(plan.operation)
                 ? plan.space : nil
         ) { workspace in
@@ -439,7 +441,7 @@ public typealias SpaceChangeVisitor =
 
 @c(aven_core_workspace_change_space)
 public func changeDesktopSpace(
-    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ phase: Int32, _ operation: Int32,
+    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ requestedPhase: Int32, _ operation: Int32,
     _ space: UnsafePointer<CChar>?, _ name: UnsafePointer<CChar>?, _ nameCount: UInt64, _ method: Int32,
     _ row: UnsafePointer<CChar>?, _ target: UnsafePointer<CChar>?, _ folder: UnsafePointer<CChar>?,
     _ anchor: UnsafePointer<CChar>?, _ placement: Int32,
@@ -447,6 +449,8 @@ public func changeDesktopSpace(
     _ visitor: SpaceChangeVisitor?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> Int32 {
     do {
+        let supportsDetach = requestedPhase == 3 && operation == DesktopSpaceChangeOperation.protectSpace.rawValue
+        let phase = supportsDetach ? 0 : requestedPhase
         guard let handle, let ticket, phase == 2 || visitor != nil,
             (0...2).contains(phase), (0...2).contains(method),
             authenticated == 0 || authenticated == 1,
@@ -496,7 +500,8 @@ public func changeDesktopSpace(
                 target: UUID(uuidString: rawTarget), moving: UUID(uuidString: rawRow),
                 placement: destination, before: UUID(uuidString: rawAnchor), afterPinnedSibling: placement == 5,
                 symbol: draft?.symbol ?? "circle.fill",
-                newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) })
+                newProfile: draft?.profileName.map { AvenProfile(name: $0, icon: draft?.profileIcon) },
+                supportsDetach: supportsDetach)
             if operation.isPreview {
                 outcome(.ok, status: nil, error: error)
                 return WorkspaceStatus.ok.rawValue

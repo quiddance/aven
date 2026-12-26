@@ -145,6 +145,10 @@ final class DesktopWorkspace {
         var operation: DesktopSpaceChangeOperation = .profile
         var protection: SpaceProtectionSettings?
         var retiring: [UUID] = []
+        var detachedLiveFolderTabs: Set<UUID> {
+            guard operation == .profile || operation == .protectSpace else { return [] }
+            return Set(retiring).subtracting(replacements.map(\.previous))
+        }
         var selection: DesktopSidebarBatch?
         var grouping: (source: UUID, moving: UUID, anchor: UUID)?
         var transferReplacement: (previous: UUID, next: UUID)?
@@ -1380,15 +1384,16 @@ final class DesktopWorkspace {
     func changeSpaceProfile(
         operation: Int32, from child: DesktopRegularWindow?, space: UUID, sourceProfile: UUID,
         targetProfile: UUID?, name: String, icon: String?, ticket: inout UInt64,
-        manager: Bool = false,
-        visit: (UUID, [(UUID, UUID, URL)]) -> Void
+        manager: Bool = false, supportsDetach: Bool = true,
+        visit: (UUID, [(UUID, UUID?, URL)]) -> Void
     ) throws {
         let window = child?.id ?? session.primaryWindowID
         guard !visiting, child == nil || child?.owner === self,
             let revisions = commandRevisions(in: child?.id), let current = rawCommandSnapshot(in: child?.id)
         else { throw WorkspaceStatus.invalid }
         if operation == 2 {
-            guard let plan = spaceProfilePlans[window], plan.token == ticket, plan.space == space
+            guard let plan = spaceProfilePlans[window], plan.operation == .profile,
+                plan.token == ticket, plan.space == space
             else { throw WorkspaceStatus.invalid }
             spaceProfilePlans.removeValue(forKey: window)
             ticket = 0
@@ -1402,7 +1407,7 @@ final class DesktopWorkspace {
         let plan: SpaceProfilePlan
         if operation == 0 {
             if ticket != 0 {
-                guard let menu = spaceProfilePlans[window], menu.token == ticket,
+                guard let menu = spaceProfilePlans[window], menu.operation == .profile, menu.token == ticket,
                     menu.space == space, menu.revision == revision, menu.rows == revisions.rows,
                     menu.original == current
                 else { throw WorkspaceStatus.invalid }
@@ -1410,6 +1415,9 @@ final class DesktopWorkspace {
             // A new request invalidates the previous menu/request for this exact owner.
             spaceProfilePlans.removeValue(forKey: window)
             guard nextSpaceProfileToken < UInt64.max else { throw WorkspaceStatus.unsupported }
+            let source = current.spaces[index]
+            let detached = targetProfile == sourceProfile ? [] : source.liveFolderTabIDs
+            guard supportsDetach || detached.isEmpty else { throw WorkspaceStatus.unsupported }
             if targetProfile == nil {
                 let created = try mutate(in: window) { workspace in
                     guard let profile = workspace.addProfile(name: name, icon: icon, isPrivate: false, spaceID: space)
@@ -1420,7 +1428,8 @@ final class DesktopWorkspace {
                 ticket = 0
                 return try changeSpaceProfile(
                     operation: 0, from: child, space: space, sourceProfile: sourceProfile,
-                    targetProfile: created, name: "", icon: nil, ticket: &ticket, manager: manager, visit: visit)
+                    targetProfile: created, name: "", icon: nil, ticket: &ticket, manager: manager,
+                    supportsDetach: supportsDetach, visit: visit)
             }
             guard let profile = targetProfile, name.isEmpty, icon == nil,
                 current.profilesAvailable(toSpace: space).contains(where: { $0.id == profile }),
@@ -1428,28 +1437,38 @@ final class DesktopWorkspace {
             else { throw WorkspaceStatus.invalid }
             var updated = current
             let replacements = profile == sourceProfile ? [] : updated.changeSpaceProfile(at: index, to: profile)
+            let retiring = Set(replacements.map { $0.0 }).union(detached)
+            guard retiring.allSatisfy({ canManageTab($0, in: space, workspace: current) }) else {
+                throw WorkspaceStatus.busy
+            }
             nextSpaceProfileToken += 1
             plan = SpaceProfilePlan(
                 token: nextSpaceProfileToken, revision: revision, rows: revisions.rows,
-                original: current, updated: updated, space: space, profile: profile, replacements: replacements)
+                original: current, updated: updated, space: space, profile: profile, replacements: replacements,
+                retiring: source.tabs.map(\.id).filter(retiring.contains))
             spaceProfilePlans[window] = plan
             ticket = plan.token
         } else {
-            guard let prepared = spaceProfilePlans[window], prepared.token == ticket
+            guard let prepared = spaceProfilePlans[window], prepared.operation == .profile, prepared.token == ticket
             else { throw WorkspaceStatus.invalid }
             spaceProfilePlans.removeValue(forKey: window)
             guard prepared.space == space, prepared.revision == revision, prepared.rows == revisions.rows,
-                prepared.original == current
+                prepared.original == current, profileIsAccessible(prepared.profile),
+                prepared.retiring.allSatisfy({ canManageTab($0, in: space, workspace: current) })
             else { throw WorkspaceStatus.invalid }
             plan = prepared
         }
-        let mappings = plan.replacements.compactMap { pair -> (UUID, UUID, URL)? in
-            guard let location = plan.original.tabLocation(pair.previous) else { return nil }
-            return (pair.previous, pair.next, plan.original.spaces[location.space].tabs[location.tab].url)
+        let replacements = Dictionary(uniqueKeysWithValues: plan.replacements.map { ($0.previous, $0.next) })
+        let retiring = Set(plan.retiring)
+        let mappings = current.spaces[index].tabs.compactMap { tab -> (UUID, UUID?, URL)? in
+            guard retiring.contains(tab.id) else { return nil }
+            return (tab.id, replacements[tab.id], tab.url)
         }
-        guard mappings.count == plan.replacements.count else { throw WorkspaceStatus.invalid }
+        guard mappings.count == plan.retiring.count else { throw WorkspaceStatus.invalid }
         if operation == 1 {
-            _ = try mutate(in: window, replacingOutsideTabs: { $0 }) { workspace in
+            _ = try mutate(
+                in: window, replacingOutsideTabs: { $0 }, detachingLiveFolderTabs: plan.detachedLiveFolderTabs
+            ) { workspace in
                 workspace = plan.updated
                 return plan.replacements
             }
@@ -1736,6 +1755,7 @@ final class DesktopWorkspace {
         in window: UUID, deselectOutside tabs: [UUID] = [],
         replacingOutside: ((Result) -> (previous: UUID, next: UUID))? = nil,
         replacingOutsideTabs: ((Result) -> [(previous: UUID, next: UUID)])? = nil,
+        detachingLiveFolderTabs detached: Set<UUID> = [],
         changingProtection authorized: UUID? = nil,
         _ change: (inout Workspace) throws -> Result
     ) throws -> Result {
@@ -1751,7 +1771,7 @@ final class DesktopWorkspace {
             var affectedChildren = isPrimary ? [UUID: Workspace]() : [window: previous]
             let updated = try session.updateWorkspace(
                 workspace, in: window, deselectOutside: tabs, replacingOutside: replacingOutside?(result),
-                replacingOutsideTabs: replacingOutsideTabs?(result) ?? [],
+                replacingOutsideTabs: replacingOutsideTabs?(result) ?? [], detachingLiveFolderTabs: detached,
                 refreshingSavedWindows: Dictionary(
                     uniqueKeysWithValues: activeRegularWindows.map { ($0.restorationID, $0.id) })
             ) { canonical in

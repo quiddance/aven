@@ -1908,6 +1908,12 @@ struct Desktop::SpaceProfileChange {
   bool confirming_pin_reset = false;
   bool startup_recovery = false;
   std::vector<content::WebContents::ScopedIgnoreInputEvents> selection_input;
+
+  bool HoldsPageSelection() const {
+    return !startup_recovery &&
+           (!change || !change->selection.empty() ||
+            change->operation == AVEN_SPACE_CHANGE_PROTECT);
+  }
 #endif
   std::optional<SpaceChange> change;
   base::OnceCallback<void(bool, std::u16string)> change_done;
@@ -13926,7 +13932,7 @@ bool Desktop::BeginSpaceProfileChange(std::string space, std::string source,
   request->ticket = ticket;
   std::vector<SpaceProfileChange::Replacement> replacements;
   auto error = swift_workspace_->ChangeSpaceProfile(
-      0, regular_window_.get(), request->space, request->source, target, name,
+      3, regular_window_.get(), request->space, request->source, target, name,
       icon, request->ticket, request->target, replacements, request->manager);
   if (!error.empty()) {
     ShowRegularTabCloseError(std::move(error));
@@ -14024,7 +14030,7 @@ bool Desktop::StartSpaceChangeRenderers(
     }
   }
 #if BUILDFLAG(IS_WIN)
-  if (request->change && !request->change->selection.empty()) {
+  if (request->HoldsPageSelection()) {
     const auto index = [&](const auto& page) {
       return std::ranges::find(replacements, page.previous,
                                &SpaceProfileChange::Replacement::previous);
@@ -14082,22 +14088,31 @@ void Desktop::AnswerSpacePinReset(uint64_t token, bool accepted) {
   AdvanceSpaceProfileChange({}, accepted);
 }
 
-const Desktop::SpaceProfileChange* Desktop::PendingSelectionChange() const {
+const Desktop::SpaceProfileChange* Desktop::PendingSpacePageConsent() const {
   const auto* request = space_profile_change_.get();
-  return request && request->change && !request->change->selection.empty()
-             ? request
-             : nullptr;
+  return request && request->HoldsPageSelection() ? request : nullptr;
 }
 
-bool Desktop::SelectionPagesCurrent(const SpaceProfileChange& request) const {
-  const auto& plan = *request.change;
-  if ((plan.selection_current && !plan.selection_current.Run()) ||
-      !IsWorkspaceSpaceAccessible(plan.selection_space) ||
-      !IsWorkspaceSpaceAccessible(plan.space) ||
-      RegularWindowOwners().size() != request.owners.size())
+bool Desktop::SpaceChangePagesCurrent(const SpaceProfileChange& request) const {
+  const auto owners = RegularWindowOwners();
+  if (!IsWorkspaceSpaceAccessible(request.space) ||
+      owners.size() != request.owners.size() ||
+      std::ranges::any_of(owners, [&](const auto& owner) {
+        return !owner || owner->space_profile_change_.get() != &request;
+      }))
     return false;
-  for (const auto& member : plan.selection) {
-    if (!IsWorkspaceProfileAccessible(member.profile))
+  if (!request.change) {
+    if (!IsWorkspaceProfileAccessible(request.source) ||
+        !IsWorkspaceProfileAccessible(request.target))
+      return false;
+  } else if (!request.change->selection.empty()) {
+    const auto& plan = *request.change;
+    if ((plan.selection_current && !plan.selection_current.Run()) ||
+        !IsWorkspaceSpaceAccessible(plan.selection_space))
+      return false;
+  }
+  for (const auto& member : request.replacements) {
+    if (request.change && !IsWorkspaceProfileAccessible(member.profile))
       return false;
     const auto current = std::ranges::find(request.pages, member.previous,
                                            &SpaceProfileChange::Page::previous);
@@ -14113,6 +14128,8 @@ bool Desktop::SelectionPagesCurrent(const SpaceProfileChange& request) const {
     const auto* state = page ? TabState::Get(page) : nullptr;
     auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
     if (!state || !owner || !frame || page->IsCrashed() || !current->document ||
+        (request.change && request.change->selection.empty() &&
+         current->source_space != request.space) ||
         current->document->AsRenderFrameHostIfValid() != frame ||
         !owner->SavedTabPageAbsent(member.previous, false, page, &request) ||
         (current->placeholder ? !state->IsClearPlaceholder()
@@ -14128,8 +14145,7 @@ bool Desktop::RecheckSpaceProfileChange() const {
   if (!request || !request->initiator || !swift_workspace_)
     return false;
 #if BUILDFLAG(IS_WIN)
-  if (request->change && !request->change->selection.empty() &&
-      !SelectionPagesCurrent(*request))
+  if (request->HoldsPageSelection() && !SpaceChangePagesCurrent(*request))
     return false;
 #endif
   for (const auto& owner : request->owners) {
@@ -14383,24 +14399,15 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     return;
   }
   for (auto& current : request->pages) {
+    // A detached Live Folder page participates in consent only.
+    if (current.next.empty())
+      continue;
     content::WebContents::CreateParams params(profile);
     params.initially_hidden = true;
     current.replacement = content::WebContents::Create(params);
-    if (!alive)
+    if (!alive || space_profile_change_ != request)
       return;
     if (!current.replacement || !RecheckSpaceProfileChange()) {
-      CancelSpaceProfileChange(
-          u"The page changed before its profile could change.");
-      return;
-    }
-  }
-  for (const auto& current : request->pages) {
-    if (current.owner && current.owner->find_ &&
-        current.owner->find_->web_contents() == current.page.get())
-      current.owner->DismissFind(false);
-    if (!alive)
-      return;
-    if (!RecheckSpaceProfileChange()) {
       CancelSpaceProfileChange(
           u"The page changed before its profile could change.");
       return;
@@ -14419,9 +14426,25 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
   for (auto& current : request->pages) {
     auto* owner = current.owner.get();
     auto* page = current.page.get();
+    if (!owner || !page)
+      continue;
     const auto slot = std::ranges::find(
         owner->tabs_, page, &std::unique_ptr<content::WebContents>::get);
-    CHECK(slot != owner->tabs_.end());
+    if (slot == owner->tabs_.end())
+      continue;
+    TabState::Get(page)->close_committed = true;
+    if (current.next.empty()) {
+      if (owner->active_ == page)
+        owner->active_ = nullptr;
+      if (owner->regular_window_)
+        owner->regular_window_->tab_ids.erase(current.previous);
+      owner->retiring_space_pages_.push_back(std::move(*slot));
+      owner->tabs_.erase(slot);
+#if BUILDFLAG(IS_WIN)
+      owner->QueueFolderProjectionUpdate();
+#endif
+      continue;
+    }
     auto* replacement = current.replacement.get();
     auto state = std::make_unique<TabState>(
         owner->weak_.GetWeakPtr(), replacement, owner->CanRankCommands(),
@@ -14469,9 +14492,15 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
       owner->space_profile_change_.reset();
   }
   for (const auto& current : request->pages) {
+    if (current.owner && current.page && current.owner->find_ &&
+        current.owner->find_->web_contents() == current.page.get())
+      current.owner->DismissFind(false);
     if (current.page)
       CloseApprovedPage(current.page);
   }
+#if BUILDFLAG(IS_WIN)
+  request->selection_input.clear();
+#endif
   for (const auto& owner : request->owners) {
     if (owner)
       owner->RestoreTabs(false);
@@ -14780,7 +14809,10 @@ Desktop::PrepareSpaceChange(int32_t operation, const std::string& space,
   plan.folder = folder;
   plan.before = before;
   plan.placement = placement;
-  return swift_workspace_->ChangeSpace(regular_window_.get(), 0,
+  // Older Core versions omit managed retirements. Require their rejection
+  // before preparing private storage or requesting authentication.
+  const int32_t phase = operation == AVEN_SPACE_CHANGE_PROTECT ? 3 : 0;
+  return swift_workspace_->ChangeSpace(regular_window_.get(), phase,
                                        std::move(plan), name, false);
 }
 void Desktop::CancelSpaceChange(const SpaceChange& plan) {
@@ -21909,7 +21941,7 @@ bool Desktop::NavigateToPinnedPage(base::WeakPtr<content::WebContents> page,
 bool Desktop::SelectPage(content::WebContents* page) {
 #if BUILDFLAG(IS_WIN)
   // A beforeunload dialog can activate a background pane in any owner.
-  if (page != active_ && PendingSelectionChange())
+  if (page != active_ && PendingSpacePageConsent())
     return false;
 #endif
   if (regular_restore_busy_ || !InActiveSpace(page) ||
@@ -22063,7 +22095,7 @@ bool Desktop::ProjectMissingSplitPane(const std::string& id,
   // pane. Never expose its WebContents or treat it as a restorable tab.
   if (!IsWorkspaceSpaceAccessible(active_space_id_))
     return false;
-  const auto* selection = PendingSelectionChange();
+  const auto* selection = PendingSpacePageConsent();
   for (const auto& owner : RegularWindowOwners()) {
     if (!owner || owner.get() == this || !owner->OwnsTab(id))
       continue;
@@ -25008,6 +25040,10 @@ bool Desktop::ReturnToPlayback(content::WebContents* page) {
 
 void Desktop::ActivateContents(content::WebContents* page) {
 #if BUILDFLAG(IS_WIN)
+  // The dialog activates its source before asking permission. Do not let
+  // that request raise a playback window or move focus between panes.
+  if (PendingSpacePageConsent())
+    return;
   if (page && ActivatePlayback(page))
     return;
 #endif

@@ -172,6 +172,13 @@ public struct LiveFolderItem: Codable, Equatable, Sendable {
     }
 }
 
+extension AvenSpace {
+    package var liveFolderTabIDs: Set<UUID> {
+        let managed = Set(folders.filter { $0.live != nil }.map(\.id))
+        return Set(tabs.compactMap { $0.folderID.map(managed.contains) == true ? $0.id : nil })
+    }
+}
+
 extension Workspace {
     /// The browser client supplies currently mounted pages, including other windows.
     @discardableResult
@@ -362,15 +369,17 @@ extension Workspace {
     }
 
     package mutating func detachSmartFolders(inSpace index: Int) {
-        let folders = Set(spaces[index].folders.filter { $0.live != nil }.map(\.id))
-        let removed = Set(spaces[index].tabs.filter { $0.folderID.map(folders.contains) == true }.map(\.id))
-        spaces[index].folders.removeAll { folders.contains($0.id) }
+        let removed = spaces[index].liveFolderTabIDs
+        spaces[index].folders.removeAll { $0.live != nil }
         spaces[index].tabs.removeAll { removed.contains($0.id) }
         spaces[index].splits.removeAll { !$0.tabIDs.allSatisfy { !removed.contains($0) } }
         if let selected = spaces[index].selectedTabID, removed.contains(selected) {
             spaces[index].selectedTabID = spaces[index].tabs.first?.id
         }
-        for id in removed { tabNavigation?.removeValue(forKey: id) }
+        for id in removed {
+            tabNavigation?.removeValue(forKey: id)
+            webKitNavigation?.removeValue(forKey: id)
+        }
     }
 
     package mutating func keepLiveItemAsPin(_ id: UUID) -> UUID? {

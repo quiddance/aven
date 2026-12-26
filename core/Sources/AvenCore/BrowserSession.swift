@@ -118,23 +118,44 @@ public final class BrowserSession<PageID: Equatable> {
         _ snapshot: Workspace, in window: UUID, deselectOutside tabs: [UUID] = [],
         replacingOutside replacement: (previous: UUID, next: UUID)? = nil,
         replacingOutsideTabs replacements: [(previous: UUID, next: UUID)] = [],
+        detachingLiveFolderTabs detached: Set<UUID> = [],
         refreshingSavedWindows: [UUID: UUID] = [:], persist: (Workspace) throws -> Void
     ) throws -> Bool {
         guard selections[window] != nil else { return false }
-        if !replacements.isEmpty {
-            // A Space profile change rekeys every inherited tab in one save.
+        // Most saves leave the Space list untouched. Also validate a wholly
+        // managed Space if a caller omitted every retirement by mistake.
+        let sameProfiles = workspace.spaces.elementsEqual(snapshot.spaces) {
+            $0.id == $1.id && $0.profileID == $1.profileID
+        }
+        let changedProfile =
+            !sameProfiles
+            && workspace.spaces.contains { source in
+                snapshot.spaces.contains { $0.id == source.id && $0.profileID != source.profileID }
+            }
+        if changedProfile || !replacements.isEmpty || !detached.isEmpty {
+            // Each retiring identity is either rekeyed or detached, never both.
             guard replacement == nil, tabs.isEmpty,
                 Set(replacements.map(\.previous)).count == replacements.count,
                 Set(replacements.map(\.next)).count == replacements.count
             else { return false }
-            let expected = workspace.spaces.flatMap { source -> [UUID] in
-                guard let target = snapshot.spaces.first(where: { $0.id == source.id }),
-                    target.profileID != source.profileID || (source.protection == nil && target.protection != nil)
-                else { return [] }
-                if source.protection == nil && target.protection != nil { return source.tabs.map(\.id) }
-                return source.tabs.filter { $0.profileID == nil }.map(\.id)
+            var expected = Set<UUID>()
+            var managed = Set<UUID>()
+            for source in workspace.spaces {
+                guard let target = snapshot.spaces.first(where: { $0.id == source.id }) else { continue }
+                let enrolling = source.protection == nil && target.protection != nil
+                guard target.profileID != source.profileID || enrolling else { continue }
+                if target.profileID != source.profileID {
+                    managed.formUnion(source.liveFolderTabIDs)
+                    guard !target.folders.contains(where: { $0.live != nil }),
+                        !target.tabs.contains(where: { $0.liveItem != nil })
+                    else { return false }
+                }
+                expected.formUnion(source.tabs.filter { enrolling || $0.profileID == nil }.map(\.id))
             }
-            guard Set(expected) == Set(replacements.map(\.previous)) else { return false }
+            guard detached == managed,
+                detached.isEmpty || snapshot.spaces.allSatisfy({ detached.isDisjoint(with: $0.tabs.lazy.map(\.id)) }),
+                expected.subtracting(managed) == Set(replacements.map(\.previous))
+            else { return false }
             for pair in replacements {
                 guard pair.previous != pair.next,
                     let source = workspace.tabLocation(pair.previous),
@@ -157,7 +178,7 @@ public final class BrowserSession<PageID: Equatable> {
         }
         let snapshot = resolvingEssentials(snapshot)
         var next = selections
-        for tab in tabs {
+        for tab in tabs + detached {
             for id in selections.keys where id != window { next[id]?.replace(tab, with: nil) }
         }
         if let replacement {
@@ -180,9 +201,10 @@ public final class BrowserSession<PageID: Equatable> {
         next[window] = sourceSelection?.updating(
             from: workspace, to: snapshot, incoming: RegularWindowSelection(workspace: snapshot),
             restorePrimaryDefault: window == primaryWindowID)
-        if !replacements.isEmpty {
+        if !replacements.isEmpty || !detached.isEmpty {
             saved.regularWindowStates = saved.regularWindowStates?.map { record in
-                replacements.reduce(record) { $0.replacingSelection($1.previous, with: $1.next) }
+                let pruned = detached.reduce(record) { $0.replacingSelection($1, with: nil) }
+                return replacements.reduce(pruned) { $0.replacingSelection($1.previous, with: $1.next) }
             }
         }
         saved.regularWindowStates = saved.regularWindowStates?.map { $0.updating(from: workspace, to: saved) }

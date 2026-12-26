@@ -462,11 +462,14 @@ typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            const char* next_tab,
                                            const char* address,
                                            const char* source_profile);
-// Prepare0, authenticated commit1, cancel2. Create prepare uses emptyspace,
-// commit/cancel use its returned exactspace. Header row precedes retirement
-// rows. New private/protect target IDs cannot initialize native Profiles until
-// successful authenticated commit. Existing profile-change API stays separate
-// and retains its published semantics. Only this exact owner/token may commit.
+// Prepare 0, authenticated commit 1, cancel 2. PROTECT uses prepare 3 to
+// require retirement of every live page, including Live Folder items with
+// an empty next_tab. Legacy prepare 0 refuses PROTECT with managed items.
+// Create prepares with an empty Space ID and commits or cancels with
+// the returned ID. A header row precedes the retirement rows. New private
+// and protected IDs cannot initialize native Profiles until authenticated
+// commit. The profile-change API stays separate. Only the exact owner and
+// token may commit.
 // Batch prepare takes the source Space and a counted name of comma-separated
 // tab UUIDs. Close has no destination or placement. Prefix verified unloaded
 // pins with '-' to remove them. All close members need retirement. Move uses
@@ -2442,8 +2445,11 @@ int32_t aven_core_workspace_edit_space(AvenCoreWorkspaceHandle workspace,
                                        double saturation,
                                        char** error);
 
-// Prepare (0), commit (1), or cancel (2) one exact regular owner's Space
-// profile change. Existing-target prepare is read-only. A null target first
+// Prepare (3), commit (1), or cancel (2) one exact regular owner's Space
+// profile change. A retiring Live Folder row has its original ID and address
+// and an empty next ID. Check its live document but never reopen its address.
+// Legacy prepare (0) refuses changes requiring this additional unload check.
+// Existing-target prepare is read-only. A null target first
 // atomically creates the Profile, then prepares assignment at fresh revisions.
 // This replaces that owner's previous ticket. Commit consumes the same ticket
 // only after exact revisions and owner/Space/source-profile validation, then

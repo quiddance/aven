@@ -83,12 +83,12 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
         return result
     }
 
-    package func replacingSelection(_ tab: UUID, with replacement: UUID) -> Self {
+    package func replacingSelection(_ tab: UUID, with replacement: UUID?) -> Self {
         guard selections.values.contains(tab) || tabIDs?.contains(tab) == true else { return self }
         var selection = RegularWindowSelection(spaceID: spaceID, tabs: selections)
         selection.replace(tab, with: replacement)
         var result = Self(id: id, placement: placement, selection: selection)
-        result.tabIDs = tabIDs?.map { $0 == tab ? replacement : $0 }
+        result.tabIDs = tabIDs?.compactMap { $0 == tab ? replacement : $0 }
         return result
     }
 }

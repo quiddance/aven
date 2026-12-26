@@ -442,6 +442,47 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(saves, 0)
     }
 
+    func testSpaceProfileBatchRequiresExactDetachmentsAndPrunesSavedWindows() throws {
+        for mixed in [false, true] {
+            var (model, first, _, explicit, target) = try profileChangeFixture()
+            if !mixed { model.spaces[0].tabs = [] }
+            let space = model.selectedSpaceID
+            let source = LiveFolderSource(service: .github)
+            let folder = try XCTUnwrap(model.configureLiveFolder(source, inSpace: space))
+            let url = try XCTUnwrap(URL(string: "https://github.com/example/project/pull/1"))
+            XCTAssertTrue(
+                model.refreshLiveFolder(
+                    folder, inSpace: space, revision: source.revision,
+                    items: [LiveFolderItem(key: "1", url: url, title: "Private")], openTabs: []))
+            let managed = try XCTUnwrap(model.spaces[0].tabs.last?.id)
+            model.spaces[0].selectedTabID = managed
+            var record = RegularWindowState(id: UUID(), placement: nil, workspace: model)
+            record.tabIDs = mixed ? [first, explicit, managed] : [managed]
+            model.regularWindowStates = [record]
+            let session = BrowserSession<UUID>(workspace: model)
+            let child = session.openWindow(selection: model)
+            var changed = model
+            let replacements = changed.changeSpaceProfile(at: 0, to: target)
+            for invalid: Set<UUID> in [[], [first], [managed, explicit]] {
+                XCTAssertFalse(
+                    try session.updateWorkspace(
+                        changed, in: session.primaryWindowID, replacingOutsideTabs: replacements,
+                        detachingLiveFolderTabs: invalid, persist: { _ in XCTFail("Invalid retirement") }))
+            }
+            XCTAssertEqual(session.snapshot(in: child), model)
+            var saved: Workspace?
+            XCTAssertTrue(
+                try session.updateWorkspace(
+                    changed, in: session.primaryWindowID, replacingOutsideTabs: replacements,
+                    detachingLiveFolderTabs: [managed], persist: { saved = $0 }))
+            let restored = try XCTUnwrap(saved?.regularWindowStates?.first)
+            XCTAssertNil(restored.selections[space])
+            let mapping = Dictionary(uniqueKeysWithValues: replacements)
+            XCTAssertEqual(restored.tabIDs, mixed ? [try XCTUnwrap(mapping[first]), explicit] : [])
+            XCTAssertNil(session.snapshot(in: child)?.spaces[0].selectedTabID)
+        }
+    }
+
     func testSpaceProfileBatchSaveRefusalOrUnloadVetoKeepsAllWindowsAndSavedState() throws {
         let (workspace, _, second, _, profile) = try profileChangeFixture()
         let session = BrowserSession<UUID>(workspace: workspace)
