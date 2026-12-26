@@ -34,6 +34,57 @@ final class StreamingPageTests: XCTestCase {
         }
     }
 
+    func testHBOLoginAndReturnStayInOneWebKitPage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = PlaybackTestEngine()
+        // Hold the initial load so only local HTML reaches the nonpersistent view.
+        engine.replica.delay = true
+        let store = AvenStore(engine: engine, stateURL: root.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.localProfiles.makeStore = { _ in .nonPersistent() }
+        let profile = store.space.profileID
+        let home = try XCTUnwrap(URL(string: "https://www.hbomax.com/home"))
+        let login = try XCTUnwrap(URL(string: "https://auth.hbomax.com/login"))
+        store.openTab(home, profileID: nil)
+        let id = try XCTUnwrap(store.selectedTab?.id)
+        store.tryPlayback(try XCTUnwrap(store.playbackOption(id)))
+        let page = try XCTUnwrap(store.pages[id] as? StreamingPage)
+        page.stop()
+        let web = try XCTUnwrap(page.nativeView as? WKWebView)
+        let session = try XCTUnwrap(page.session)
+        func loadFixture(_ title: String, at url: URL) async throws {
+            web.loadHTMLString("<!doctype html><title>\(title)</title>", baseURL: url)
+            for _ in 0..<150 where web.isLoading || web.title != title {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(web.title, title)
+            XCTAssertEqual(page.committedURL, url)
+            XCTAssertNil(page.failure)
+            XCTAssertTrue(store.pages[id] === page)
+            XCTAssertTrue(page.session === session)
+            XCTAssertEqual(store.profile(forTab: id), profile)
+            XCTAssertEqual(store.playbackOriginal(id), url == login ? home : nil)
+            XCTAssertEqual(page.profileDocument.isEmpty, url == login)
+        }
+        try await loadFixture("Home", at: home)
+        try await loadFixture("Sign in", at: login)
+        try await loadFixture("Signed in", at: home)
+        XCTAssertEqual(store.playbackHost(id), "www.hbomax.com")
+        XCTAssertFalse(store.automaticPlayback(id, profile: profile, url: login))
+        let other = try XCTUnwrap(store.createProfile("Other"))
+        XCTAssertTrue(store.setWebsiteProfile(other, for: "auth.hbomax.com"))
+        XCTAssertFalse(page.allows?(login) == true)
+        XCTAssertTrue(page.allows?(home) == true)
+        XCTAssertTrue(store.setWebsiteProfile(nil, for: "auth.hbomax.com"))
+        try await loadFixture("Sign in again", at: login)
+        XCTAssertTrue(store.setWebsiteProfile(other, for: "www.hbomax.com"))
+        XCTAssertNil(page.session)
+        XCTAssertNil(store.playbackHost(id))
+        XCTAssertTrue(store.setWebsiteProfile(nil, for: "www.hbomax.com"))
+        XCTAssertFalse(store.pages[id] === page)
+    }
+
     func testOriginalDestinationSurvivesSignInRedirectOnEssential() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
