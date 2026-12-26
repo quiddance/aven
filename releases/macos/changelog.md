@@ -1,18 +1,39 @@
-# Aven 1.0.1
+# Aven 1.1.0
 
 Here’s what changed in this update.
 
 ## New features
-- Pin extensions beside the sidebar toggle in each Space and manage them for the current profile from the Extensions button.
-- Middle-click a tab or split pane to close it without selecting it first.
-- Open Downloads, Media, Spaces and Archived Tabs from the Command Bar or with keyboard shortcuts.
-- Hover over the animated Library button to see recent downloads with file previews and timestamps.
-- Open PDFs in tabs and preview them in Downloads with page navigation, pinch zoom, rotation, printing and a Reveal in Finder action for saved files.
+- Links opened in new tabs and duplicates appear beside their source. A subtle background groups related tabs in the sidebar. Tabs fade in and out as the rows below slide into place.
+- See which tabs use your camera or microphone in the sidebar, switch to a tab or stop its capture.
+- When you select saved passwords or cookies protected by Keychain, Aven explains why macOS may ask for access and lets you import the rest without them.
+- Use History and Page Actions → Autofill across regular browsing and playback tabs without separate setup. Allow saved login and card lookups once or remember approval on this Mac. Turn sharing off in Autofill settings. Filling still requires authentication. When saving a new login or card in Settings, you can also create a built-in suggestion. Confirmed removals retry as you browse.
+- Save custom JavaScript for an HTTPS site and choose whether it runs in the selected tab until Aven quits.
+- Open Video playback in Page Actions to switch between Chromium for regular browsing and WebKit for protected video. This works on tabs, pins and Essentials. Suggestions appear only on likely player pages at known streaming sites. Ordinary feed videos stay quiet. Some sites may still require a separate sign-in.
+- Copy Clean Link removes common tracking parameters with Shift-Command-C. Choose Copy Exact URL from Edit to keep the complete address.
+- Choose which tabs to pin when importing a Dia Markdown export.
+- Downloads opens beside the current page. Select a file and press Space for Quick View, or drag a completed download to a webpage, Finder or another app.
+- Extensions can open a side panel from a user action and close it again on the active page.
+- Open supported extension side panels from the toolbar and resize them alongside the current page.
+- Duplicate a Folio privately, move it to Trash and restore it from the Library.
+- Capture a full web page from the Developer Mode toolbar and copy the PNG, save it or add it to your Library.
+- Nest pinned folders, move whole branches and find pins by folder path. Collapsing a branch keeps its open pins in reach.
+- Aven automatically offers Apple passkeys on supported sites when the signed Mac app has Apple’s approval.
+- On Macs without Secure Enclave, you can now create an encrypted Private Space with a password and recovery key.
+- Share Essentials across Spaces from Settings while keeping each Space’s browsing profile and previews separate.
+- Apply custom CSS on opaque sites and preview elements to hide before saving a site rule.
 
 ## Fixes
-- Aven finds Brave data in folders with different capitalization and imports Opera bookmarks without reporting an error for empty folders.
-- Page Actions shows a lock beside the site name so you can distinguish connection security from VPN status.
-- Choosing a passkey from another device now opens the sign-in steps in the requesting Aven window.
+- Sites can start multiple downloads automatically by default, and you can choose Allow, Ask or Block in Site settings.
+- Aven now imports Chrome account bookmarks alongside local bookmarks and tells you when either file couldn’t be read.
+- You can now choose which imported Dia Spaces share a profile. Each Space starts with its own profile.
+- You can choose a browser’s data folder or a single profile when Aven can’t find your data. Aven also explains how to retry an empty import.
+- On Intel Macs, video calls can use Apple’s software H.264 encoder when hardware encoding is unavailable.
+- Ordinary links that request a new tab now stay in Quick View, so you can go Back without leaving the preview.
+- Open in Split now moves a Quick View preview beside its source tab without reloading the page.
+- Clearing archived tabs preserves locked profiles. If the archive changes while you are deciding, Aven asks you to try again.
+- Aven starts loading the selected tab sooner, does less work when idle and releases unused graphics memory while keeping recent tabs ready.
+- Aven does less work when revealing the sidebar, scrolling through pins and switching between busy Spaces.
+- Manage Spaces fills the window again when the sidebar is hidden.
 
 ## Engine
 
@@ -20,12 +41,129 @@ Chromium 159.0.8154.113
 
 ## Changes and contributors
 
-- [#34](https://github.com/quiddance/aven/pull/34) shared\/task-pull-requests by nick-skriabin
-- [#33](https://github.com/quiddance/aven/pull/33) Integrate optional account, pairing and service modules for development by nick-skriabin
-- [#32](https://github.com/quiddance/aven/pull/32) Open PDFs in macOS tabs and Downloads with native controls and smooth pinch zoom by nick-skriabin
-- [#31](https://github.com/quiddance/aven/pull/31) Open Library sections from the macOS command bar and preview recent downloads by nick-skriabin
-- [#28](https://github.com/quiddance/aven/pull/28) Show passkey and security-key dialogs in the requesting Aven window on macOS by nick-skriabin
-- [#30](https://github.com/quiddance/aven/pull/30) Keep extension pins in each Space and add middle-click tab closing on macOS by nick-skriabin
-- [#27](https://github.com/quiddance/aven/pull/27) Fix Brave profile discovery and Opera bookmark imports on macOS by nick-skriabin
+- [#162](https://github.com/quiddance/aven/pull/162) chore\(shared\)\: QUI-299 Keep sync provider builds independent of private services by nick-skriabin
+- [#159](https://github.com/quiddance/aven/pull/159) fix\(macos\)\: QUI-308 Let people choose a profile for each Dia Space by nick-skriabin
+- [#154](https://github.com/quiddance/aven/pull/154) shared\/QUI-337-security-ci by nick-skriabin
+- [#157](https://github.com/quiddance/aven/pull/157) chore\(shared\)\: QUI-298 Use shared media providers for Folio paste and playback by nick-skriabin
+- [#156](https://github.com/quiddance/aven/pull/156) fix\(macos\)\: QUI-307 Import Chrome account bookmarks alongside local bookmarks by nick-skriabin
+- [#155](https://github.com/quiddance/aven/pull/155) chore\(shared\)\: QUI-297 Separate collection snapshots from the Folio editor by nick-skriabin
+- [#153](https://github.com/quiddance/aven/pull/153) feat\(macos\)\: QUI-306 Explain encrypted data before import by nick-skriabin
+- [#152](https://github.com/quiddance/aven/pull/152) chore\(shared\)\: QUI-296 Share Folio publication and recovery decisions by nick-skriabin
+- [#151](https://github.com/quiddance/aven/pull/151) windows\/QUI-269-folio-host by nick-skriabin
+- [#150](https://github.com/quiddance/aven/pull/150) windows\/QUI-229-streaming-playback by nick-skriabin
+- [#149](https://github.com/quiddance/aven/pull/149) windows\/QUI-218-live-folder-unload by nick-skriabin
+- [#147](https://github.com/quiddance/aven/pull/147) chore\(shared\)\: QUI-295 Keep private Space integration names explicit by nick-skriabin
+- [#148](https://github.com/quiddance/aven/pull/148) windows\/address-row by nick-skriabin
+- [#146](https://github.com/quiddance/aven/pull/146) macos\/nightly-releases by nick-skriabin
+- [#145](https://github.com/quiddance/aven/pull/145) macos\/QUI-303-site-scripts by nick-skriabin
+- [#144](https://github.com/quiddance/aven/pull/144) chore\(shared\)\: QUI-292 Share pairing input validation by nick-skriabin
+- [#143](https://github.com/quiddance/aven/pull/143) windows\/QUI-237-shared-essentials by nick-skriabin
+- [#142](https://github.com/quiddance/aven/pull/142) windows\/QUI-238-nested-folders by nick-skriabin
+- [#140](https://github.com/quiddance/aven/pull/140) windows\/QUI-243-full-page-capture by nick-skriabin
+- [#141](https://github.com/quiddance/aven/pull/141) macos\/QUI-234-linked-capture by nick-skriabin
+- [#139](https://github.com/quiddance/aven/pull/139) windows\/QUI-245-download-drag by nick-skriabin
+- [#138](https://github.com/quiddance/aven/pull/138) macos\/QUI-250-panel-api by nick-skriabin
+- [#137](https://github.com/quiddance/aven/pull/137) windows\/QUI-253-site-appearance by nick-skriabin
+- [#136](https://github.com/quiddance/aven/pull/136) windows\/QUI-254-extension-panels by nick-skriabin
+- [#133](https://github.com/quiddance/aven/pull/133) feat\(macos\)\: QUI-279 Isolate Folio sharing from account and sync features by nick-skriabin
+- [#135](https://github.com/quiddance/aven/pull/135) shared\/QUI-257-sync-worker by nick-skriabin
+- [#134](https://github.com/quiddance/aven/pull/134) macos\/QUI-264-shared-collections by nick-skriabin
+- [#132](https://github.com/quiddance/aven/pull/132) windows\/QUI-260-dia-pins by nick-skriabin
+- [#131](https://github.com/quiddance/aven/pull/131) chore\(macos\)\: QUI-214 Verify Folio preview upgrades and document release checks by nick-skriabin
+- [#130](https://github.com/quiddance/aven/pull/130) feat\(macos\)\: QUI-250 Host extension side panels alongside the current page by nick-skriabin
+- [#129](https://github.com/quiddance/aven/pull/129) feat\(macos\)\: QUI-232 Share Essentials across Spaces using each Space\’s profile by nick-skriabin
+- [#128](https://github.com/quiddance/aven/pull/128) feat\(macos\)\: QUI-247 Preview custom CSS and hide page elements per site by nick-skriabin
+- [#127](https://github.com/quiddance/aven/pull/127) feat\(macos\)\: QUI-251 Choose tabs to pin during Dia import by nick-skriabin
+- [#126](https://github.com/quiddance/aven/pull/126) feat\(macos\)\: QUI-234 Capture a full web page from Developer Mode by nick-skriabin
+- [#125](https://github.com/quiddance/aven/pull/125) feat\(macos\)\: QUI-262 Enable Apple passkeys in authorized builds by nick-skriabin
+- [#124](https://github.com/quiddance/aven/pull/124) feat\(web\)\: QUI-210 Upload and reuse encrypted Folio media from Aven by nick-skriabin
+- [#123](https://github.com/quiddance/aven/pull/123) windows\/QUI-179-media-codecs-integration by nick-skriabin
+- [#122](https://github.com/quiddance/aven/pull/122) fix\(macos\)\: QUI-209 Recover interrupted Folio updates and preserve conflicting edits by nick-skriabin
+- [#121](https://github.com/quiddance/aven/pull/121) windows\/QUI-140-onboarding-integration by nick-skriabin
+- [#120](https://github.com/quiddance/aven/pull/120) windows\/QUI-134-diagnostics-integration by nick-skriabin
+- [#119](https://github.com/quiddance/aven/pull/119) chore\(web\)\: QUI-208 Verify read-only Folio sharing with a native owner by nick-skriabin
+- [#118](https://github.com/quiddance/aven/pull/118) windows\/QUI-72-protected-owners-integration by nick-skriabin
+- [#117](https://github.com/quiddance/aven/pull/117) macos\/QUI-235-nested-folders by nick-skriabin
+- [#116](https://github.com/quiddance/aven/pull/116) windows\/QUI-92-private-reader-integration by nick-skriabin
+- [#114](https://github.com/quiddance/aven/pull/114) windows\/QUI-7-website-fullscreen-integration by nick-skriabin
+- [#115](https://github.com/quiddance/aven/pull/115) macos\/QUI-236-download-drag by nick-skriabin
+- [#113](https://github.com/quiddance/aven/pull/113) feat\(macos\)\: QUI-233 Copy clean links and retain exact URL copying by nick-skriabin
+- [#112](https://github.com/quiddance/aven/pull/112) feat\(macos\)\: QUI-205 Export Folios and import private copies from Finder by nick-skriabin
+- [#111](https://github.com/quiddance/aven/pull/111) feat\(macos\)\: QUI-215 Add WebKit playback and local browser profiles by nick-skriabin
+- [#110](https://github.com/quiddance/aven/pull/110) feat\(macos\)\: QUI-203 Duplicate, trash and restore Folios from the Library by nick-skriabin
+- [#109](https://github.com/quiddance/aven/pull/109) macos\/QUI-224-quick-view-links by nick-skriabin
+- [#108](https://github.com/quiddance/aven/pull/108) macos\/QUI-223-quick-view-split by nick-skriabin
+- [#107](https://github.com/quiddance/aven/pull/107) feat\(macos\)\: QUI-220 Open tabs beside their source and group connected rows by nick-skriabin
+- [#106](https://github.com/quiddance/aven/pull/106) chore\(shared\)\: QUI-219 Track macOS features in each platform project by nick-skriabin
+- [#105](https://github.com/quiddance/aven/pull/105) feat\(windows\)\: QUI-130 Configure VPN preferences from Space Settings by nick-skriabin
+- [#104](https://github.com/quiddance/aven/pull/104) feat\(windows\)\: QUI-132 Recover the isolated Space VPN helper by nick-skriabin
+- [#102](https://github.com/quiddance/aven/pull/102) fix\(windows\)\: QUI-125 Manage Live Folders in the chosen Space by nick-skriabin
+- [#103](https://github.com/quiddance/aven/pull/103) fix\(windows\)\: QUI-96 Cover split resizing during developer capture by nick-skriabin
+- [#101](https://github.com/quiddance/aven/pull/101) feat\(windows\)\: QUI-197 Reset pinned tabs in the chosen Space by nick-skriabin
+- [#100](https://github.com/quiddance/aven/pull/100) feat\(windows\)\: QUI-96 Capture a pane, region or page element by nick-skriabin
+- [#98](https://github.com/quiddance/aven/pull/98) fix\(windows\)\: QUI-7 Coordinate sidebar motion and viewport bounds by nick-skriabin
+- [#99](https://github.com/quiddance/aven/pull/99) feat\(windows\)\: QUI-105 Restore recent download previews and progress by nick-skriabin
+- [#97](https://github.com/quiddance/aven/pull/97) feat\(windows\)\: QUI-94 Restore per-pane Developer Mode and docked tools by nick-skriabin
+- [#96](https://github.com/quiddance/aven/pull/96) feat\(windows\)\: QUI-122 Restore profile controls and Settings navigation by nick-skriabin
+- [#95](https://github.com/quiddance/aven/pull/95) fix\(windows\)\: QUI-28 Restore folder hover, search and drag targets by nick-skriabin
+- [#94](https://github.com/quiddance/aven/pull/94) fix\(windows\)\: QUI-30 Restore sidebar grouping and drop placement by nick-skriabin
+- [#93](https://github.com/quiddance/aven/pull/93) feat\(windows\)\: QUI-18 Restore Space appearance and live gradient editing by nick-skriabin
+- [#92](https://github.com/quiddance/aven/pull/92) feat\(windows\)\: QUI-16 Unify Space editing and sharing by nick-skriabin
+- [#91](https://github.com/quiddance/aven/pull/91) feat\(windows\)\: QUI-23 Restore tab row actions and Essential navigation by nick-skriabin
+- [#90](https://github.com/quiddance/aven/pull/90) feat\(windows\)\: QUI-144 Review and import browser profiles and Spaces by nick-skriabin
+- [#88](https://github.com/quiddance/aven/pull/88) chore\(macos\)\: QUI-202 Build and test Folios with pinned dependencies by nick-skriabin
+- [#89](https://github.com/quiddance/aven/pull/89) fix\(windows\)\: QUI-162 Coordinate popover placement, focus and dismissal by nick-skriabin
+- [#87](https://github.com/quiddance/aven/pull/87) fix\(windows\)\: QUI-177 Open meeting links in the foreground without disturbing the call by nick-skriabin
+- [#86](https://github.com/quiddance/aven/pull/86) fix\(windows\)\: QUI-82 Bind local form offers to the selected document and profile by nick-skriabin
+- [#84](https://github.com/quiddance/aven/pull/84) fix\(windows\)\: QUI-26 Keep open pins visible and folder actions consistent by nick-skriabin
+- [#85](https://github.com/quiddance/aven/pull/85) fix\(windows\)\: QUI-13 Keep loading and recovery with the right pane by nick-skriabin
+- [#83](https://github.com/quiddance/aven/pull/83) fix\(windows\)\: QUI-163 Restore notification actions and network error pages by nick-skriabin
+- [#82](https://github.com/quiddance/aven/pull/82) fix\(windows\)\: QUI-62 Keep Glance on the right page and profile during promotion by nick-skriabin
+- [#81](https://github.com/quiddance/aven/pull/81) fix\(windows\)\: QUI-19 Keep Spaces Manager moves and sidebar order in sync by nick-skriabin
+- [#80](https://github.com/quiddance/aven/pull/80) fix\(windows\)\: QUI-120 Keep meeting Picture in Picture tied to its source by nick-skriabin
+- [#79](https://github.com/quiddance/aven/pull/79) fix\(macos\)\: QUI-188 Check split previews and retained sidebar rows on Intel by nick-skriabin
+- [#78](https://github.com/quiddance/aven/pull/78) fix\(windows\)\: QUI-36 Restore archived tabs and clear unlocked history safely by nick-skriabin
+- [#77](https://github.com/quiddance/aven/pull/77) fix\(windows\)\: QUI-12 Track Space swipes and Library returns by nick-skriabin
+- [#76](https://github.com/quiddance/aven/pull/76) fix\(windows\)\: QUI-102 Keep Library search and page focus across sections by nick-skriabin
+- [#75](https://github.com/quiddance/aven/pull/75) fix\(windows\)\: QUI-11 Reveal selected Spaces and clipped sidebar rows by nick-skriabin
+- [#74](https://github.com/quiddance/aven/pull/74) feat\(macos\)\: QUI-201 Recover damaged Folios and interrupted saves by nick-skriabin
+- [#73](https://github.com/quiddance/aven/pull/73) fix\(windows\)\: QUI-66 Restore profile routing and ordered traffic rules by nick-skriabin
+- [#72](https://github.com/quiddance/aven/pull/72) fix\(windows\)\: QUI-52 Preserve split layouts and private pane focus by nick-skriabin
+- [#70](https://github.com/quiddance/aven/pull/70) fix\(macos\)\: QUI-187 Reduce startup work, idle CPU and tab memory retention by nick-skriabin
+- [#69](https://github.com/quiddance/aven/pull/69) fix\(macos\)\: QUI-199 Protect unsaved Folio edits on quit and restart by nick-skriabin
+- [#71](https://github.com/quiddance/aven/pull/71) fix\(windows\)\: QUI-34 Preserve live tabs during tear-off and canceled drops by nick-skriabin
+- [#67](https://github.com/quiddance/aven/pull/67) fix\(windows\)\: QUI-189 Respect automatic download choices by nick-skriabin
+- [#68](https://github.com/quiddance/aven/pull/68) fix\(windows\)\: QUI-190 Reload the active page from sidebar focus by nick-skriabin
+- [#66](https://github.com/quiddance/aven/pull/66) fix\(windows\)\: QUI-31 Keep selected tab moves and closes atomic by nick-skriabin
+- [#64](https://github.com/quiddance/aven/pull/64) feat\(windows\)\: QUI-118 Restore sidebar playback and automatic video PiP by nick-skriabin
+- [#65](https://github.com/quiddance/aven/pull/65) feat\(windows\)\: QUI-98 Recover local file and page commands by nick-skriabin
+- [#62](https://github.com/quiddance/aven/pull/62) feat\(macos\)\: QUI-191 Integrate the local-first Folio editor and sharing preview by nick-skriabin
+- [#63](https://github.com/quiddance/aven/pull/63) fix\(windows\)\: QUI-56 Keep pane and split operations distinct by nick-skriabin
+- [#61](https://github.com/quiddance/aven/pull/61) feat\(windows\)\: QUI-86 Recover Page Actions and profile-aware tools by nick-skriabin
+- [#60](https://github.com/quiddance/aven/pull/60) fix\(macos\)\: QUI-188 Restore H.264 calls on software-only Intel Macs by nick-skriabin
+- [#55](https://github.com/quiddance/aven/pull/55) feat\(windows\)\: QUI-78 Route web prompts and sign-in to the originating tab by nick-skriabin
+- [#59](https://github.com/quiddance/aven/pull/59) feat\(windows\)\: QUI-185 Show and stop camera and microphone activity by source by nick-skriabin
+- [#54](https://github.com/quiddance/aven/pull/54) feat\(windows\)\: QUI-106 Reconcile renamed downloads and file actions by nick-skriabin
+- [#57](https://github.com/quiddance/aven/pull/57) fix\(windows\)\: QUI-5 Honor live window and preview vetoes during restart by nick-skriabin
+- [#58](https://github.com/quiddance/aven/pull/58) fix\(windows\)\: QUI-114 Isolate clipboard history across private and protected sessions by nick-skriabin
+- [#56](https://github.com/quiddance/aven/pull/56) fix\(windows\)\: QUI-76 Bind site permissions to the requesting document by nick-skriabin
+- [#53](https://github.com/quiddance/aven/pull/53) fix\(windows\)\: QUI-154 Preserve sandbox access and recover staged updates by nick-skriabin
+- [#51](https://github.com/quiddance/aven/pull/51) fix\(windows\)\: QUI-2 Restore regular window selections and page ownership by nick-skriabin
+- [#52](https://github.com/quiddance/aven/pull/52) feat\(windows\)\: QUI-171 Show connection status and keep addresses current by nick-skriabin
+- [#48](https://github.com/quiddance/aven/pull/48) fix\(windows\)\: QUI-159 Validate release payloads before packaging by nick-skriabin
+- [#49](https://github.com/quiddance/aven/pull/49) fix\(windows\)\: QUI-100 Deliver file selections to the original document by nick-skriabin
+- [#50](https://github.com/quiddance/aven/pull/50) fix\(windows\)\: QUI-150 Launch installed Aven with a consistent browser identity by nick-skriabin
+- [#47](https://github.com/quiddance/aven/pull/47) fix\(macos\)\: QUI-186 Reduce sidebar lag when switching Spaces and loading pages by nick-skriabin
+- [#46](https://github.com/quiddance/aven/pull/46) fix\(windows\)\: QUI-48 Return to the opener on mouse Back by nick-skriabin
+- [#45](https://github.com/quiddance/aven/pull/45) macos\/QUI-184-spaces-layout by nick-skriabin
+- [#44](https://github.com/quiddance/aven/pull/44) fix\(windows\)\: QUI-46 Keep shortcut hints and dispatch in sync by nick-skriabin
+- [#43](https://github.com/quiddance/aven/pull/43) windows\/private-session by nick-skriabin
+- [#42](https://github.com/quiddance/aven/pull/42) windows\/command-library by nick-skriabin
+- [#41](https://github.com/quiddance/aven/pull/41) windows\/command-bar-ranking by nick-skriabin
+- [#40](https://github.com/quiddance/aven/pull/40) fix\(macos\)\: QUI-182 Support custom browser import folders by nick-skriabin
+- [#39](https://github.com/quiddance/aven/pull/39) feat\(macos\)\: QUI-183 Offer encrypted Private Spaces without Secure Enclave by nick-skriabin
+- [#38](https://github.com/quiddance/aven/pull/38) chore\(shared\)\: QUI-181 Add the standalone browser sync provider contract by nick-skriabin
+- [#36](https://github.com/quiddance/aven/pull/36) feat\(macos\)\: QUI-180 Show camera and microphone sessions in the sidebar by nick-skriabin
+- [#35](https://github.com/quiddance/aven/pull/35) shared\/build-cleanup by nick-skriabin
 
-[Full comparison](https://github.com/quiddance/aven/compare/macos/v1.0.0...macos/v1.0.1)
+[Full comparison](https://github.com/quiddance/aven/compare/macos/v1.0.1...macos/v1.1.0)
