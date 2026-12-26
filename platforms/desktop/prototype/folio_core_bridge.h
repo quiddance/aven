@@ -1,0 +1,59 @@
+#ifndef AVEN_DESKTOP_FOLIO_CORE_BRIDGE_H_
+#define AVEN_DESKTOP_FOLIO_CORE_BRIDGE_H_
+
+#include "aven_core_bridge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Same events and payloads as the native Canvas client. The bridge alone
+// links Canvas. Never pass one of these panes to a raw Canvas function.
+#include "../../macos/Sources/CAvenFolio/Folio.h"
+
+typedef struct AvenCoreFolioPane* AvenCoreFolio;
+
+// Optional local-only ABI, owning UI thread only. Supply a regular workspace
+// and its child window (null for primary). Never pass private window handles.
+// Free JSON results with aven_core_dispose_string. A null result is a refusal.
+// Listing: {rows: [{id,name,recovery}], failure?: string}.
+char* aven_core_folio_list(AvenCoreWorkspaceHandle workspace,
+                           AvenCoreRegularWindowHandle child);
+// Null id creates a new document. Recovery requires an id and opens a copy.
+AvenCoreFolio aven_core_folio_open(AvenCoreWorkspaceHandle workspace,
+                                   AvenCoreRegularWindowHandle child,
+                                   const char* id,
+                                   int32_t recovery);
+// {id,title,unsaved,status}. Status is the current Canvas status object.
+char* aven_core_folio_info(AvenCoreFolio pane);
+// Edit/rename return 0 for refusal, 1 for transient or unchanged, 2 for a
+// saved edit, 3 for a Canvas interaction and 4 for an edit pending retry.
+// Coordinates use logical points. Text and titles are UTF-8.
+uint32_t aven_core_folio_edit(AvenCoreFolio pane,
+                              uint32_t event,
+                              double x,
+                              double y,
+                              double factor,
+                              const uint8_t* bytes,
+                              intptr_t length);
+uint32_t aven_core_folio_rename(AvenCoreFolio pane, const char* title);
+// Pass live UI-thread HINSTANCE and HWND and the physical client extent.
+// A failed presentation drops the surface. Keep the document for retry.
+int32_t aven_core_folio_paint_windows(AvenCoreFolio pane,
+                                      void* instance,
+                                      void* window,
+                                      uint16_t width,
+                                      uint16_t height,
+                                      double scale);
+// Detach before destroying or moving a target, even after a close veto.
+void aven_core_folio_detach(AvenCoreFolio pane);
+int32_t aven_core_folio_flush(AvenCoreFolio pane);
+// Close retries pending writes. Only success (1) consumes the handle. Keep
+// the pane alive on failure (0) and offer Retry. Closing the workspace revokes
+// presentation and edits. Only a pending write retains the exclusive file
+// lock until a successful flush or close. Always release the pane afterward.
+int32_t aven_core_folio_close(AvenCoreFolio pane);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

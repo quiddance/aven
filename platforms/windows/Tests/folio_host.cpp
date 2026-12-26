@@ -1,0 +1,258 @@
+// Windowless by default. Pass --render on Windows to exercise a hidden HWND.
+// The caller supplies an empty disposable directory and removes it afterwards.
+#include "../../desktop/prototype/folio_core_bridge.h"
+#include "../../desktop/prototype/profile_settings_core_bridge.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+#ifdef _WIN32
+#include "../WinUI/FolioSurface.h"
+#endif
+
+namespace {
+namespace fs = std::filesystem;
+
+#define REQUIRE(condition)                                                 \
+  do {                                                                     \
+    if (!(condition)) {                                                    \
+      std::cerr << "Folio check failed at " << __LINE__ << ": " #condition \
+                << std::endl;                                              \
+      std::exit(1);                                                        \
+    }                                                                      \
+  } while (false)
+
+std::string Take(char* json) {
+  REQUIRE(json);
+  std::string result(json);
+  aven_core_dispose_string(json);
+  return result;
+}
+
+bool Has(const std::string& text, std::string_view part) {
+  return text.find(part) != std::string::npos;
+}
+
+std::string Read(const fs::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  REQUIRE(file.good());
+  return std::string(std::istreambuf_iterator<char>(file), {});
+}
+
+std::string Identifier(AvenCoreFolio pane) {
+  const auto info = Take(aven_core_folio_info(pane));
+  const auto offset = info.find("\"id\":\"");
+  REQUIRE(offset != std::string::npos);
+  const auto id = info.substr(offset + 6, 36);
+  REQUIRE(id.size() == 36 &&
+          id.find_first_not_of("0123456789ABCDEF-") == std::string::npos);
+  return id;
+}
+
+bool HasRows(AvenCoreRegularWindowHandle child) {
+  bool visited = false;
+  aven_core_regular_window_visit(
+      child, &visited,
+      [](void* context, int32_t, const char*, const char*, const char*,
+         const char*, const char*, const char*,
+         uint32_t) { *static_cast<bool*>(context) = true; });
+  return visited;
+}
+
+uint32_t Edit(AvenCoreFolio pane,
+              FolioEvent event,
+              double x = 0,
+              double y = 0,
+              double factor = 1,
+              std::string_view text = {}) {
+  return aven_core_folio_edit(pane, event, x, y, factor,
+                              reinterpret_cast<const uint8_t*>(text.data()),
+                              static_cast<intptr_t>(text.size()));
+}
+
+#ifdef _WIN32
+void Render(AvenCoreFolio pane) {
+  const HINSTANCE instance = GetModuleHandleW(nullptr);
+  const HWND parent = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800,
+                                      600, nullptr, nullptr, instance, nullptr);
+  REQUIRE(parent);
+  const HWND target =
+      CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 640, 480,
+                      parent, nullptr, instance, nullptr);
+  REQUIRE(target);
+  {
+    aven::winui::FolioSurface view(pane, target);
+    REQUIRE(view.Paint());
+    REQUIRE(view.Pointer(FolioZoom, 160, 120, 1.25) == 1);
+    REQUIRE(MoveWindow(target, 0, 0, 720, 520, FALSE));
+    REQUIRE(view.Paint());
+  }
+  {
+    aven::winui::FolioSurface rebound(pane, target);
+    REQUIRE(rebound.Paint());
+  }
+  REQUIRE(DestroyWindow(target));
+  REQUIRE(DestroyWindow(parent));
+  std::cout << "Folio HWND attach, zoom, resize, detach and reattach passed"
+            << std::endl;
+}
+#endif
+
+int Run(const fs::path& directory, bool render) {
+  REQUIRE(directory.is_absolute() && fs::is_directory(directory) &&
+          fs::is_empty(directory));
+  const auto workspace = directory / "Workspace.json";
+  const auto storage = directory / "Workspace.json.folios";
+  const auto path = workspace.u8string();
+  const auto open = [&] {
+    int32_t status = -1;
+    auto owner = aven_core_workspace_open(
+        reinterpret_cast<const char*>(path.c_str()), &status, nullptr);
+    REQUIRE(owner && status == 0);
+    return owner;
+  };
+  auto owner = open();
+#ifdef _WIN32
+  auto setup = [&](int32_t action, int32_t expected) {
+    return aven_core_workspace_onboarding(owner, action, expected, 0, 0,
+                                          nullptr, nullptr, nullptr);
+  };
+  REQUIRE(setup(0, 0) == 1);
+  REQUIRE(!aven_core_folio_open(owner, nullptr, nullptr, 0));
+  const int32_t page = setup(1, 0);
+  REQUIRE(page > 0 && setup(7, page) == 0);
+#else
+  REQUIRE(!render);
+#endif
+  REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "\"rows\":[]"));
+  REQUIRE(!aven_core_folio_open(owner, nullptr, "invalid", 0));
+  REQUIRE(!aven_core_folio_open(owner, nullptr, nullptr, 1));
+  auto pane = aven_core_folio_open(owner, nullptr, nullptr, 0);
+  REQUIRE(pane);
+  const auto id = Identifier(pane);
+  const auto file = storage / (id + ".folio");
+  REQUIRE(fs::is_regular_file(file));
+  REQUIRE(aven_core_folio_rename(pane, "Field notes") == 2);
+  REQUIRE(Edit(pane, FolioSize, 640, 480) == 1);
+  REQUIRE(Edit(pane, FolioPasteText, 0, 0, 1, "tea \xF0\x9F\x8D\xB5") == 2);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), "tea "));
+  REQUIRE(Edit(pane, FolioNote) == 2);
+  REQUIRE(Edit(pane, FolioUndo) == 2);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), "\"count\":1"));
+  REQUIRE(Edit(pane, FolioRedo) == 2);
+  REQUIRE(Edit(pane, FolioPen, 20, 30) == 3);
+  REQUIRE(Edit(pane, FolioMove, 80, 90) == 1);
+  REQUIRE(Edit(pane, FolioCommit) == 2);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), "\"count\":3"));
+  const auto committed = Read(file);
+  const auto backup = storage / (id + ".recovery") / "previous.json";
+  const auto previous = Read(backup);
+  REQUIRE(previous != committed);
+  REQUIRE(aven_core_folio_rename(pane, "Field notes") == 1);
+  REQUIRE(Read(file) == committed && Read(backup) == previous);
+  REQUIRE(Edit(pane, FolioZoom, 320, 240, 1.5) == 1);
+  REQUIRE(Edit(pane, FolioPen, 35, 45) == 3);
+  REQUIRE(Edit(pane, FolioCancel) == 1);
+  REQUIRE(Edit(pane, FolioDropMedia) == 0);
+  REQUIRE(Read(file) == committed);
+  auto child = aven_core_regular_window_open(owner, nullptr);
+  REQUIRE(child);
+  REQUIRE(!aven_core_folio_open(owner, child, id.c_str(), 0));
+  auto other = aven_core_folio_open(owner, child, nullptr, 0);
+  REQUIRE(other && Identifier(other) != id);
+  aven_core_regular_window_close(child);
+  REQUIRE(!aven_core_folio_info(other));
+  REQUIRE(Edit(other, FolioNote) == 0);
+  REQUIRE(aven_core_folio_close(other) == 1);
+  REQUIRE(!Has(Read(workspace), id) && !Has(Read(workspace), "Field notes"));
+  // Clean panes must not pin a closed workspace or keep its children active.
+  child = aven_core_regular_window_open(owner, nullptr);
+  REQUIRE(child && HasRows(child));
+  other = aven_core_folio_open(owner, child, nullptr, 0);
+  REQUIRE(other);
+  aven_core_workspace_close(owner);
+  REQUIRE(!HasRows(child));
+  REQUIRE(!aven_core_folio_info(pane) && !aven_core_folio_info(other));
+  REQUIRE(Edit(pane, FolioNote) == 0 && Edit(other, FolioNote) == 0);
+  REQUIRE(aven_core_folio_rename(pane, "stale") == 0);
+  owner = open();
+  REQUIRE(!aven_core_folio_list(owner, child));
+  REQUIRE(aven_core_folio_close(pane) == 1);
+  REQUIRE(aven_core_folio_close(other) == 1);
+  aven_core_regular_window_close(child);
+  REQUIRE(Read(file) == committed && Read(backup) == previous);
+  REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "Field notes"));
+  pane = aven_core_folio_open(owner, nullptr, id.c_str(), 0);
+  REQUIRE(pane);
+  const auto restored = Take(aven_core_folio_info(pane));
+  REQUIRE(Has(restored, "\"count\":3") && Has(restored, "\"canUndo\":false"));
+#ifdef _WIN32
+  if (render)
+    Render(pane);
+#endif
+
+  // An external replacement must survive both autosave and a failed close.
+  const auto saved = storage / "saved";
+  fs::rename(file, saved);
+  std::ofstream(file, std::ios::binary) << "external";
+  REQUIRE(Edit(pane, FolioNote) == 4);
+  REQUIRE(aven_core_folio_close(pane) == 0);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), "\"unsaved\":true"));
+  REQUIRE(Read(file) == "external");
+  fs::rename(file, storage / "external");
+  fs::rename(saved, file);
+  REQUIRE(aven_core_folio_rename(pane, "Field notes") == 4);
+  REQUIRE(Read(file) == committed && Read(backup) == previous);
+  // A dirty pane retains only the file lock until retry succeeds.
+  child = aven_core_regular_window_open(owner, nullptr);
+  REQUIRE(child && HasRows(child));
+  aven_core_workspace_close(owner);
+  REQUIRE(!HasRows(child));
+  REQUIRE(!aven_core_folio_info(pane) && Edit(pane, FolioNote) == 0);
+  int32_t busy = -1;
+  REQUIRE(!aven_core_workspace_open(reinterpret_cast<const char*>(path.c_str()),
+                                    &busy, nullptr));
+  REQUIRE(busy == AVEN_WORKSPACE_BUSY);
+  REQUIRE(aven_core_folio_flush(pane) == 1);
+  owner = open();
+  REQUIRE(aven_core_folio_close(pane) == 1);
+  aven_core_regular_window_close(child);
+  pane = aven_core_folio_open(owner, nullptr, id.c_str(), 0);
+  REQUIRE(pane && Has(Take(aven_core_folio_info(pane)), "\"count\":4"));
+  REQUIRE(aven_core_folio_close(pane) == 1);
+  aven_core_workspace_close(owner);
+
+  // Damage the fixture's primary. Recovery creates a distinct private copy.
+  std::ofstream(file, std::ios::binary) << "damaged";
+  owner = open();
+  REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "\"recovery\":true"));
+  REQUIRE(!aven_core_folio_open(owner, nullptr, id.c_str(), 0));
+  pane = aven_core_folio_open(owner, nullptr, id.c_str(), 1);
+  REQUIRE(pane && Identifier(pane) != id);
+  const auto recovered = Take(aven_core_folio_info(pane));
+  REQUIRE(Has(recovered, "Field notes (Recovered)") &&
+          Has(recovered, "\"count\":3"));
+  REQUIRE(Read(file) == "damaged");
+  REQUIRE(aven_core_folio_close(pane) == 1);
+  aven_core_workspace_close(owner);
+  std::cout << "Folio local editing, reopen, window isolation, close veto, "
+               "retry and recovery passed"
+            << std::endl;
+  return 0;
+}
+}  // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+  REQUIRE(argc == 2 ||
+          (argc == 3 && std::wstring_view(argv[2]) == L"--render"));
+#else
+int main(int argc, char** argv) {
+  REQUIRE(argc == 2);
+#endif
+  return Run(argv[1], argc == 3);
+}

@@ -62,6 +62,58 @@ Aven builds the native renderer through `aven-canvas/native/Cargo.toml`. Its sta
 
 The 21 December 2026 media request adds a twelfth control, Media, between notes and shapes. Its ID is 11 to preserve previous identifiers. The host opens the file or provider link chooser. The figures below predate this addition.
 
+## Windows local host
+
+[QUI-269](https://linear.app/quiddance/issue/QUI-269) adds a development fixture. Ordinary desktop builds do not define `AVEN_DESKTOP_FOLIO`. No editor, extension, owner service, sharing SDK or public link is enabled in the Windows browser.
+
+The [desktop ABI](../../platforms/desktop/prototype/folio_core_bridge.h) takes the existing regular workspace handle and optional regular child. [WorkspaceFile](../../core/Sources/AvenCoreDesktopBridge/WorkspaceFile.swift) holds one lazy [Library](../../core/Sources/AvenCore/LocalFolioLibrary.swift) under its existing exclusive lock. Panes hold a weak reference to the workspace. Closing it immediately makes panes and child windows inert. A failed save alone retains the exclusive file lock until the pending revision can be saved. No document path comes from the caller. The Library uses the existing [FolioFiles](../../core/Sources/AvenCore/FolioFiles.swift) envelope, Rust validation, previous revision, recovery and external replacement checks. A local-only editor refuses a document that requires the sharing client.
+
+Call the bridge on the owning UI thread. A new pane has independent Canvas history. A second writer for that document is refused until the first closes. Observe the edit result and `unsaved` in the info response. Repeating the current title leaves the original and previous revision untouched and reports any pending save. On a close veto keep the handle, retry and close again. Destroy the [surface binding](../../platforms/windows/WinUI/FolioSurface.h) before closing the pane or retiring its dedicated child HWND. Detach on deactivation. A failed draw releases the surface and preserves the session. The next paint can attach again. Do not feed physical coordinates to the logical event API.
+
+### Windowless ABI check on macOS
+
+Use a dedicated test output directory in the worktree. Set `SDK` to the parent of clean Canvas and Eidos checkouts at [the pins](pins.json), for example the SDK prepared above. Select Swift 6.3 or later. This test needs neither Chromium nor the macOS UI package.
+
+~~~sh
+set -eu
+OUT="$PWD/.local/folio-host-test"
+mkdir -p "$OUT"
+mkdir "$OUT/fixture"
+cargo +1.96.0 build --locked --manifest-path "$SDK/aven-canvas/native/Cargo.toml" --target-dir "$OUT/rust"
+swiftc -swift-version 5 -package-name Aven -module-name AvenCore -emit-module -emit-library \
+  -o "$OUT/libAvenCore.dylib" -emit-module-path "$OUT/AvenCore.swiftmodule" core/Sources/AvenCore/*.swift
+swiftc -swift-version 5 -package-name Aven -module-name AvenCoreDesktopBridge -emit-module -emit-library \
+  -o "$OUT/libAvenCoreDesktopBridge.dylib" -emit-module-path "$OUT/AvenCoreDesktopBridge.swiftmodule" \
+  -I "$OUT" -L "$OUT" -lAvenCore -I platforms/macos/Sources/CAvenFolio -D AVEN_DESKTOP_FOLIO \
+  -Xlinker "$OUT/rust/debug/libcanvas_render_native.a" -framework CoreText -framework Metal \
+  -framework QuartzCore -framework CoreGraphics -liconv core/Sources/AvenCoreDesktopBridge/*.swift
+clang++ -std=c++20 platforms/windows/Tests/folio_host.cpp -L"$OUT" -lAvenCoreDesktopBridge -o "$OUT/host"
+DYLD_LIBRARY_PATH="$OUT" "$OUT/host" "$OUT/fixture"
+~~~
+
+The [fixture](../../platforms/windows/Tests/folio_host.cpp) requires an absolute empty disposable directory. It deliberately replaces and corrupts its own files. Remove the owned output after the last consumer exits using the [build cleanup procedure](../../docs/PLATFORM_DEVELOPMENT.md#build-cleanup).
+
+### Windows ARM64 qualification
+
+Build on macOS against the same pins with Rust 1.96.0 and its `aarch64-pc-windows-msvc` standard library. Use the same `SDK` and `OUT` variables as above. If the target is installed for `stable`, substitute `+stable` only after verifying that `rustc +stable --version` reports the pinned version.
+
+~~~sh
+cargo +1.96.0 rustc --locked --target aarch64-pc-windows-msvc \
+  --manifest-path "$SDK/aven-canvas/native/Cargo.toml" --target-dir "$OUT/windows" -- --print native-static-libs
+~~~
+
+Use the Windows Swift SDK to cross-compile Core and the bridge. Add `-D AVEN_DESKTOP_FOLIO -I platforms/macos/Sources/CAvenFolio` to the bridge only. The header in this include path is the existing platform-neutral Canvas contract. Link `$OUT/windows/aarch64-pc-windows-msvc/debug/canvas_render_native.lib` into the bridge with the native libraries reported by Rust. Preserve the normal Core exports. In the isolated test export definition append `aven_core_folio_` followed by `list`, `open`, `info`, `edit`, `rename`, `paint_windows`, `detach`, `flush` and `close` in order at ordinals 380–388.
+
+Cross-compile the fixture as a C++20 console program with Unicode, `NOMINMAX`, Windows 10 APIs, `/EHsc /MD`, the matching Core import library and `user32.lib`. In a disposable guest directory stage the executable, DLL and their runtime dependencies. Pass a fresh absolute empty directory to the executable. Run again with a different empty directory and `--render` to require a hidden child HWND, zoom, resize, detach and reattach. A passing windowless test does not establish GPU presentation.
+
+### Evidence and limits
+
+On 26 December 2026 the windowless C++ fixture passed against real Canvas on Apple silicon. It checked Unicode paste, notes, a pen stroke, cancel, undo, redo, rename, zoom and unchanged titles without a file write, a second window, workspace teardown with clean and unsaved panes, close veto, retry, reopening and a recovered copy. The 37 focused Swift checks passed, including [retry](../../core/Tests/AvenCoreTests/LocalFolioLibraryTests.swift), macOS Library management and native editing. The Rust ARM64 Windows archive built on macOS and the C++ fixture passed ARM64 syntax checking with Clang 24. The Windows SDK's C++ standard library requires Clang 22 or newer. Windows Swift linkage and guest presentation require separate qualification.
+
+Still open are WinUI shell integration, Eidos controls, native IME, focus, Narrator, mixed DPI, pointer and touch delivery, GPU fallback, device loss, media, split drops, owner sharing and service verification. The recovery check simulates a damaged file. It does not exercise process termination during a write. The remaining Library and portable file work is tracked in [QUI-228](https://linear.app/quiddance/issue/QUI-228) and [QUI-225](https://linear.app/quiddance/issue/QUI-225).
+
+Behavioral sources were QUI-269 and [Aven’s Folio design](../../docs/FOLIO_DESIGN.md). Implementation sources were Aven `be95c944`, its macOS Library and Canvas host, Aven Canvas `6021e78` native v1 and Eidos `a8f8bab` Canvas kind 2. The native host supplies HINSTANCE and HWND. Canvas owns the scene and Eidos chooses a compatible DX12 or Vulkan adapter. No third-party research was used.
+
 ## Offscreen comparison
 
 On 21 December 2026 the [toolbar harness](../../platforms/macos/Tests/AvenUITests/FolioToolbarTests.swift) ran on ARM64 macOS 26.5 in a Swift debug build. Each of three fresh processes discarded one warmup, then measured ten mounts and 100 state changes per variant in a 480 by 76 point host. The table reports the median of each process's median. The state changes alternated selection and connector mode. The measurement covers construction and synchronous layout work through `layoutSubtreeIfNeeded`. It excludes presentation latency, delayed callbacks, user input and GPU frame time.
