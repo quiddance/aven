@@ -3802,6 +3802,7 @@ class AvenView {
   }
 
   void PresentSidebar(bool shown, bool left, double width) {
+    spaces_.SetScrollPresented(shown);
     const UINT dpi = native_ ? GetDpiForWindow(native_) : 96;
     const bool owner_changed =
         sidebar_motion_left_ != left || sidebar_motion_owner_width_ != width_ ||

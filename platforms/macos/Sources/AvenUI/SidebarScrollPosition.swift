@@ -1,16 +1,8 @@
 import AppKit
+import AvenCore
 import SwiftUI
 
-/// Owned by the browser window. Scrolling never publishes changes to the tab rows.
-@MainActor
-final class SidebarScrollPositions {
-    private var offsets: [UUID: CGFloat] = [:]
-
-    subscript(space: UUID) -> CGFloat {
-        get { offsets[space] ?? 0 }
-        set { offsets[space] = newValue > 0 ? newValue : nil }
-    }
-}
+typealias SidebarScrollPositions = SidebarScrollOffsets<UUID>
 
 /// Read the clip view only when the sidebar leaves the window. Restore once
 /// after the new list has measured its rows and the extra room below them.
@@ -44,7 +36,7 @@ struct SidebarScrollPosition: NSViewRepresentable {
             else { return }
             restored = true
             let clip = scroll.contentView
-            let y = min(positions[space], max(0, document.frame.height - clip.bounds.height))
+            let y = positions.restoredOffset(for: space, maximum: document.frame.height - clip.bounds.height)
             guard y > 0 else { return }
             clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
             scroll.reflectScrolledClipView(clip)
