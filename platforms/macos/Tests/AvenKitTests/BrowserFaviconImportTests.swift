@@ -244,7 +244,9 @@ final class BrowserFaviconImportTests: XCTestCase {
         let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
         defer { store.shutdown() }
         let dia = LocalBrowserImport(source: .dia, library: root, includeProfileData: false, diaExport: export)
-        let diaReport = await store.importArc(try XCTUnwrap(dia.chrome), categories: [.spaces])
+        let spaceID = try XCTUnwrap(dia.preview().spaces.first?.id)
+        let diaReport = await store.importArc(
+            try XCTUnwrap(dia.chrome), categories: [.spaces], diaProfiles: [spaceID: "Default"])
         XCTAssertFalse(diaReport.hasFailures)
         let source = LocalBrowserImport(source: .zen, library: root, includeProfileData: false)
         let zenReport = await store.importZen(try XCTUnwrap(source.zen), categories: [.spaces])

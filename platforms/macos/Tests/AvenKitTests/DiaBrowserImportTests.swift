@@ -56,6 +56,8 @@ final class DiaBrowserImportTests: XCTestCase {
         }
         let exportOnly = try plan(nil)
         XCTAssertEqual(exportOnly.categories, [.spaces])
+        XCTAssertTrue(try XCTUnwrap(exportOnly.preview().profileNotice).contains("separate"))
+        XCTAssertEqual(exportOnly.preview().diaProfileReview?.options.count, 0)
         XCTAssertEqual(exportOnly.preview().spaces.count, 2)
         XCTAssertTrue(exportOnly.preview().spaces.allSatisfy { $0.profileID.hasPrefix("Unassigned Dia ") })
         let parent = try plan(root.appendingPathComponent("Application Support/Dia"))
@@ -68,7 +70,8 @@ final class DiaBrowserImportTests: XCTestCase {
         let combined = try plan(root.appendingPathComponent("Application Support/Dia/User Data"))
         XCTAssertTrue(combined.usesSelectedFolder)
         XCTAssertTrue(combined.categories.contains(.history))
-        XCTAssertEqual(Set(combined.preview().spaces.map(\.profileID)), ["Default"])
+        XCTAssertEqual(Set(combined.preview().spaces.map(\.profileID)).count, 2)
+        XCTAssertEqual(combined.preview().diaProfileReview?.options.map(\.id), ["Default"])
     }
 
     @MainActor
@@ -84,7 +87,7 @@ final class DiaBrowserImportTests: XCTestCase {
         XCTAssertEqual(plan.defaultCategories, [.spaces, .history])
         let preview = plan.preview()
         XCTAssertEqual(preview.spaces.map(\.name), ["Home", "Work"])
-        XCTAssertEqual(Set(preview.spaces.map(\.profileID)), ["Default"])
+        XCTAssertEqual(Set(preview.spaces.map(\.profileID)).count, preview.spaces.count)
         XCTAssertEqual(preview.extensions.count, 1)
         let engine = TestEngine()
         let store = AvenStore(engine: engine, stateURL: root.appendingPathComponent("aven/workspace.json"))
@@ -94,6 +97,7 @@ final class DiaBrowserImportTests: XCTestCase {
             source: plan, categories: [.spaces, .extensions], extensions: ["Default/\(extensionID)"])
         let report = await store.importArc(
             source, categories: [.spaces, .extensions], extensions: ["Default/\(extensionID)"],
+            diaProfiles: Dictionary(uniqueKeysWithValues: preview.spaces.map { ($0.id, "Default") }),
             progress: { progress.receive($0) })
         XCTAssertFalse(report.hasFailures)
         XCTAssertEqual(report.profilesCreated, 1)
@@ -140,9 +144,31 @@ final class DiaBrowserImportTests: XCTestCase {
         XCTAssertEqual(added.map(\.name), ["Home", "Work"])
         XCTAssertEqual(added.map { $0.tabs.map(\.pinned) }, [[false, true], [false]])
         XCTAssertEqual(added.first?.tabs.last?.pinnedURL?.absoluteString, link)
-        XCTAssertEqual(Set(added.map(\.profileID)).count, 1)
+        XCTAssertEqual(Set(added.map(\.profileID)).count, 2)
         XCTAssertEqual(plan.preview().spaces.map(\.pins), [0, 0])
         XCTAssertEqual(try Data(contentsOf: export), bytes)
+    }
+
+    func testDuplicateProfileLabelsStayDistinctAcrossReviewAndApplication() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ids = ["Default", "Profile 1", "Profile 2"]
+        let export = try fixture(root, profiles: ids)
+        let cache = [
+            "Default": ["name": "Work"], "Profile 1": ["name": "Work"],
+            "Profile 2": ["name": "Work (Default)"], "Unassigned Dia 1": ["name": "Wrong"],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: ["profile": ["info_cache": cache]])
+        try data.write(to: root.appendingPathComponent("Application Support/Dia/User Data/Local State"))
+        let plan = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
+        let preview = plan.preview()
+        let options = try XCTUnwrap(preview.diaProfileReview).options
+        XCTAssertEqual(Set(options.map(\.name)).count, 3)
+        XCTAssertEqual(preview.spaces.first?.profile, "Dia — Home")
+        for option in options {
+            XCTAssertEqual(plan.chrome?.profiles.first { $0.id == option.id }?.name, option.name)
+            XCTAssertEqual(preview.extensions.first { $0.profileID == option.id }?.profile, option.name)
+        }
     }
 
     func testMultipleStoresDoNotGuessExportBindingsAndBadExportKeepsOtherDataAvailable() throws {
@@ -152,6 +178,8 @@ final class DiaBrowserImportTests: XCTestCase {
         let plan = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
         XCTAssertTrue(plan.preview().spaces.allSatisfy { $0.profileID.hasPrefix("Unassigned Dia ") })
         XCTAssertEqual(plan.chrome?.profiles.count, 4)
+        XCTAssertEqual(Set(try XCTUnwrap(plan.preview().diaProfileReview).options.map(\.id)), ["Default", "Profile 2"])
+        XCTAssertEqual(plan.chrome?.profileNotice, plan.preview().profileNotice)
         try Data("invalid export".utf8).write(to: export)
         let invalid = LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
         XCTAssertFalse(invalid.categories.contains(.spaces))
@@ -164,6 +192,65 @@ final class DiaBrowserImportTests: XCTestCase {
                 .contains(.spaces))
     }
 
+    @MainActor
+    func testPartialSelectionDoesNotAttachOtherSpacesOrReadSiblings() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = try fixture(root, profiles: ["Default", "Profile 2"])
+        let directory = root.appendingPathComponent("Application Support/Dia/User Data/Profile 2")
+        let plan = try XCTUnwrap(
+            LocalBrowserImport.discover(
+                source: .dia, includeProfileData: true, diaExport: export, selectedFolder: directory,
+                requiresSelection: true, library: root))
+        let preview = plan.preview()
+        XCTAssertEqual(preview.diaProfileReview?.options.map(\.id), ["Profile 2"])
+        XCTAssertEqual(preview.extensions.map(\.profileID), ["Profile 2"])
+        XCTAssertEqual(Set(preview.spaces.map(\.profileID)).count, 2)
+        let chosen = [preview.spaces[0].id: "Default", preview.spaces[1].id: "Profile 2"]
+        let pins = Set(try XCTUnwrap(preview.diaPinReview).entries.map(\.id))
+        let selection = plan.selection(
+            preview: preview, categories: [.spaces, .extensions], extensions: Set(preview.extensions.map(\.id)),
+            copySettings: false, diaPins: pins, diaProfiles: chosen)
+        XCTAssertEqual(selection.diaProfiles, [preview.spaces[1].id: "Profile 2"])
+        let engine = TestEngine()
+        let store = AvenStore(engine: engine, stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let before = store.workspace
+        let report = await store.importArc(
+            try XCTUnwrap(plan.chrome), categories: selection.categories, extensions: selection.extensions,
+            diaPins: selection.diaPins, diaProfiles: chosen)
+        XCTAssertFalse(report.hasFailures)
+        XCTAssertEqual(report.profilesCreated, 2)
+        let restored = try Workspace.load(from: store.workspaceURL)
+        let added = Array(restored.spaces.dropFirst(before.spaces.count))
+        XCTAssertEqual(added.map(\.name), ["Home", "Work"])
+        XCTAssertNotEqual(added.first?.profileID, added.last?.profileID)
+        XCTAssertEqual(added.last?.profileID.uuidString, engine.extensionImports.first?.profile)
+        XCTAssertEqual(added.last?.tabs.first?.pinned, true)
+        XCTAssertEqual(restored.selectedSpaceID, before.selectedSpaceID)
+    }
+
+    @MainActor
+    func testUnrelatedExportCannotInheritAPreviousAssignment() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = try fixture(root)
+        func scan() -> LocalBrowserImport {
+            LocalBrowserImport(source: .dia, library: root, includeProfileData: true, diaExport: export)
+        }
+        let old = scan().preview()
+        let previous = Dictionary(uniqueKeysWithValues: old.spaces.map { ($0.id, "Default") })
+        try Data("# Home\n## Tabs\n- https://other.example/\n# Work\n## Tabs\n".utf8).write(to: export)
+        let plan = scan()
+        let store = AvenStore(engine: TestEngine(), stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let report = await store.importArc(
+            try XCTUnwrap(plan.chrome), categories: [.spaces], diaProfiles: previous)
+        XCTAssertFalse(report.hasFailures)
+        XCTAssertEqual(report.profilesCreated, 2)
+        XCTAssertEqual(Set(store.workspace.spaces.suffix(2).map(\.profileID)).count, 2)
+    }
+
     func testInstalledDiaPreviewWhenExplicitlyRequested() throws {
         guard let path = ProcessInfo.processInfo.environment["AVEN_DIA_EXPORT"] else {
             throw XCTSkip("Requires an explicitly selected local Dia export")
@@ -173,7 +260,7 @@ final class DiaBrowserImportTests: XCTestCase {
         let plan = LocalBrowserImport(source: .dia, includeProfileData: true, diaExport: file)
         let preview = plan.preview()
         XCTAssertEqual(preview.spaces.count, 4)
-        XCTAssertEqual(Set(preview.spaces.map(\.profileID)), ["Default"])
+        XCTAssertEqual(Set(preview.spaces.map(\.profileID)).count, preview.spaces.count)
         XCTAssertTrue(plan.categories.contains(.spaces))
         XCTAssertEqual(try Data(contentsOf: file), before)
         if let output = ProcessInfo.processInfo.environment["AVEN_DIA_PREVIEW_RECEIPT"] {

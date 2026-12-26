@@ -64,19 +64,21 @@ public struct BrowserImportPreview: Sendable {
     public let profiles: [LocalBrowserImport.Category: [String]]
     public let bookmarks: Bookmarks?
     public let issues: [String]
-    public let profileNotice: String?
+    package let diaProfileReview: DiaProfileReview?
+    public var profileNotice: String? { diaProfileReview?.explanation }
     public let skippedOrganizationItems: Int
 }
 
 extension LocalBrowserImport {
     package func selection(
         preview: BrowserImportPreview, categories: Set<Category>, extensions: Set<String>, copySettings: Bool,
-        diaPins: Set<UUID>
+        diaPins: Set<UUID>, diaProfiles: [UUID: String] = [:]
     ) -> BrowserImportSelection {
         BrowserImportSelection(
             source: name, service: credentialKeychainService, available: self.categories, selected: categories,
             eligibleExtensions: preview.eligibleExtensionIDs, checkedExtensions: extensions,
-            copySettings: copySettings, diaPins: diaPins)
+            copySettings: copySettings, diaPins: diaPins,
+            diaProfiles: preview.diaProfileReview?.validated(diaProfiles) ?? [:])
     }
 
     public func preview() -> BrowserImportPreview {
@@ -160,7 +162,8 @@ extension LocalBrowserImport {
             source: name, createsProfiles: chromium != nil || zen != nil,
             spaces: spaces, diaPinReview: chromium?.diaPinReview, extensions: extensions, profiles: profiles,
             bookmarks: bookmarksReadable ? counts : nil,
-            issues: issues, profileNotice: chromium?.profileNotice, skippedOrganizationItems: organization?.skipped ?? 0
+            issues: issues, diaProfileReview: chromium?.diaProfileReview,
+            skippedOrganizationItems: organization?.skipped ?? 0
         )
     }
 }
