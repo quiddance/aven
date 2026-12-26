@@ -37,6 +37,14 @@ jobs:
           fail-on-scopes: runtime, development, unknown
           retry-on-snapshot-warnings: true
 
+  additional:
+    needs: dependency-review
+    if: ${{ !cancelled() && needs.dependency-review.outputs.docs_only != 'true' }}
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/security-tools.yml
+
   codeql:
     name: CodeQL (${{ matrix.language }})
     needs: dependency-review
