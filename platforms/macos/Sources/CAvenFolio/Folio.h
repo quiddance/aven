@@ -118,6 +118,14 @@ uint32_t aven_folio_event(AvenFolio* folio,
                           double factor,
                           const uint8_t* bytes,
                           size_t count);
+// UTF-8 provider descriptor JSON. Pass an empty kind to normalize pasted
+// input or the stored kind for strict playback. Zero means no player.
+size_t aven_folio_provider(const uint8_t* input,
+                           size_t length,
+                           const uint8_t* kind,
+                           size_t kind_length,
+                           uint8_t* output,
+                           size_t capacity);
 // Rebase [base, local, committed] schema-2 data. Zero indicates conflict.
 size_t aven_folio_rebase(const uint8_t* input,
                          size_t length,
