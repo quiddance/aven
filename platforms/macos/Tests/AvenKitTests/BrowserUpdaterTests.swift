@@ -30,7 +30,28 @@ final class BrowserUpdaterTests: XCTestCase {
         XCTAssertNil(replacement.takeInstalledRelease())
     }
 
-    private func makeBundle(version: String, in root: URL) throws -> Bundle {
+    @MainActor
+    func testStableDoesNotConsumeNightlyReceipts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stable = try makeBundle(version: "1.1.0", in: root)
+        let daily = try makeBundle(version: "1.0.0", in: root, identifier: "dev.aven.browser.nightly")
+        XCTAssertEqual(BrowserDistribution.name(stable), "Aven")
+        XCTAssertEqual(BrowserDistribution.name(daily), "Aven Nightly")
+        let updater = try XCTUnwrap(BrowserUpdater(bundle: daily, supportDirectory: root))
+        let other = try XCTUnwrap(BrowserUpdater(bundle: stable, supportDirectory: root))
+        let checked = try await updater.check()
+        let staged = try await updater.prepare(XCTUnwrap(checked))
+        defer { staged.cancel() }
+        try updater.recordReleaseForShutdown(staged)
+        XCTAssertNil(other.takeInstalledRelease())
+        let receipt = root.appendingPathComponent("Aven Nightly/Updates/PendingRelease.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: receipt.path))
+    }
+
+    private func makeBundle(version: String, in root: URL, identifier: String = "dev.aven.updater-test") throws
+        -> Bundle
+    {
         let url = root.appendingPathComponent("Aven-\(version).app")
         let contents = url.appendingPathComponent("Contents")
         let helper = contents.appendingPathComponent("Helpers/aven-updater")
@@ -38,7 +59,7 @@ final class BrowserUpdaterTests: XCTestCase {
         for parent in [helper, settings].map({ $0.deletingLastPathComponent() }) {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         }
-        let plist = ["CFBundleIdentifier": "dev.aven.updater-test", "CFBundleShortVersionString": version]
+        let plist = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))
         try Data("{}".utf8).write(to: settings)

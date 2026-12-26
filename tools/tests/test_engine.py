@@ -559,7 +559,7 @@ class UpdateVerificationTests(unittest.TestCase):
             with patch.object(engine, "ROOT", root), patch.object(engine, "run") as sign:
                 self.assertTrue(engine.stage_browser_branding(app, self.lock))
                 self.assertEqual(compile_catalog.call_count, 1)
-                stage_dock.assert_called_once_with(app)
+                stage_dock.assert_called_once_with(app, nightly=False)
                 self.assertEqual(stage_artwork.call_args.args[:2], (app, self.lock))
                 self.assertEqual(compile_catalog.call_args.args[0], icon)
                 self.assertFalse(engine.stage_browser_branding(app, self.lock))
@@ -629,6 +629,12 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual(info["NSPrincipalClass"], "AvenDockTile")
             self.assertEqual(info["CFBundleIdentifier"], "dev.aven.browser.docktile")
             self.assertEqual(engine.signing_targets(app), [plugin, app])
+            with patch.object(engine, "run", side_effect=compile_plugin) as compile_tile:
+                self.assertTrue(engine.stage_dock_tile(app, nightly=True))
+                self.assertIn("-DAvenDockTile=AvenNightlyDockTile", compile_tile.call_args.args)
+            info = plistlib.loads((plugin / "Contents/Info.plist").read_bytes())
+            self.assertEqual(info["NSPrincipalClass"], "AvenNightlyDockTile")
+            self.assertEqual(info["CFBundleIdentifier"], "dev.aven.browser.nightly.docktile")
 
     def testSigningCoversMachOLeavesBeforeBundlesAndRegeneratesRequirements(self):
         with tempfile.TemporaryDirectory() as temporary:

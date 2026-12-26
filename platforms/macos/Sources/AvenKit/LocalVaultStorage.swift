@@ -14,7 +14,7 @@ struct LocalVaultStorage: ProfileVaultStorage {
         context.interactionNotAllowed = true
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Aven.ProfileVault.v1",
+            kSecAttrService as String: BrowserDistribution.name() + ".ProfileVault.v1",
             kSecAttrAccount as String: profile.uuidString,
             kSecAttrSynchronizable as String: false,
             kSecUseAuthenticationContext as String: context,

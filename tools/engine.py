@@ -607,7 +607,7 @@ def stage_engine_artwork(app, lock, directory):
     return macos_branding.stage_resources(app, workspace(lock), directory, stage_file)
 
 
-def stage_dock_tile(app):
+def stage_dock_tile(app, *, nightly=False):
     """Build the standalone AppKit plug-in loaded by the Dock after Aven quits."""
     contents = app / "Contents/PlugIns" / DOCK_PLUGIN / "Contents"
     executable = contents / "MacOS/AvenDockTile"
@@ -619,6 +619,9 @@ def stage_dock_tile(app):
     executable.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "AvenDockTile"
+        # Both bundles can be loaded into the same Dock process.
+        principal = "AvenNightlyDockTile" if nightly else "AvenDockTile"
+        identifier = "dev.aven.browser.nightly" if nightly else "dev.aven.browser"
         run(
             "xcrun",
             "clang",
@@ -628,6 +631,7 @@ def stage_dock_tile(app):
             "-mmacosx-version-min=14.0",
             "-framework",
             "AppKit",
+            *([f"-DAvenDockTile={principal}"] if nightly else []),
             ROOT / "platforms/macos/Sources/AvenDockTile/AvenDockTile.m",
             "-o",
             binary,
@@ -637,11 +641,11 @@ def stage_dock_tile(app):
         info.write_bytes(
             plistlib.dumps(
                 {
-                    "CFBundleIdentifier": "dev.aven.browser.docktile",
+                    "CFBundleIdentifier": identifier + ".docktile",
                     "CFBundlePackageType": "BNDL",
                     "CFBundleExecutable": "AvenDockTile",
                     "CFBundleVersion": AVEN_VERSION,
-                    "NSPrincipalClass": "AvenDockTile",
+                    "NSPrincipalClass": principal,
                 }
             )
         )
@@ -678,7 +682,7 @@ def configure_folio_documents(info, enabled):
         )
 
 
-def stage_browser_branding(app, lock, *, development=False):
+def stage_browser_branding(app, lock, *, development=False, nightly=False):
     bundles = [app]
     for helper in sorted(app.rglob("*.app")):
         info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
@@ -686,7 +690,7 @@ def stage_browser_branding(app, lock, *, development=False):
             bundles.append(helper)
     if len(bundles) == 1:
         raise ValueError("Notification helper bundles are missing; browser branding is incomplete")
-    changed = stage_dock_tile(app)
+    changed = stage_dock_tile(app, nightly=nightly)
     icons = app / "Contents/Resources/AvenIcons"
     icons.mkdir(exist_ok=True)
     for name in ("ivory", "cobalt", "midnight", "ember"):

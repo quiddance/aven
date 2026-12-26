@@ -300,7 +300,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         self.stateURL =
             stateURL
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Aven/workspace.json")
+            .appendingPathComponent(BrowserDistribution.name() + "/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
         folios = privateProfile == nil ? (shared?.folios ?? FolioLibrary(workspace: self.stateURL)) : nil
         styleUpdates = shared?.styleUpdates ?? SiteStyleUpdates(cacheURL: privateProfile == nil ? directory.appendingPathComponent("site-styles-cache.json") : nil)
