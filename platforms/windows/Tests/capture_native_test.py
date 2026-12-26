@@ -9,6 +9,7 @@ from platforms.windows.Tests.glance_links_test import method
 WINDOWS = Path(__file__).resolve().parents[1]
 NATIVE = (WINDOWS / "chromium/developer_capture.h").read_text()
 BRIDGE = (WINDOWS / "chromium/settings_shortcut_icon_bridge.h").read_text()
+TOOLBAR = (WINDOWS / "chromium/developer_toolbar.h").read_text()
 SHARED = (WINDOWS.parent / "desktop/chromium/page_screenshot.h").read_text()
 
 
@@ -174,6 +175,16 @@ int GetWindowThreadProcessId(int, DWORD* id) {*id=writer;return 1;}
 DWORD GetCurrentProcessId() {return 9;}
 bool IsClipboardFormatAvailable(UINT type) {if(changed)++sequence;return type==3;}
 struct Fixture {
+  struct Page {
+    bool private_window=false;
+    Page* GetBrowserContext() {return this;}
+    bool IsOffTheRecord() {return private_window;}
+  } page;
+  struct State {
+    struct { int scope=0; } route;
+    Page* page;
+  } state{{}, &page};
+  State* capture_=&state;
   bool pinned_library_bound_=true, pinned_library_closing_=false;
   struct {bool bound=true;} native_media_;
   std::string profile="regular";
@@ -185,6 +196,12 @@ struct Fixture {
 int main() {
   Fixture owner;
   assert(owner.CaptureLibraryAvailable());
+  owner.page.private_window=true;
+  assert(!owner.CaptureLibraryAvailable());
+  owner.page.private_window=false;
+  owner.state.route.scope=1;
+  assert(!owner.CaptureLibraryAvailable());
+  owner.state.route.scope=0;
   owner.profile="protected";
   assert(!owner.CaptureLibraryAvailable());
   owner.profile="";
@@ -215,7 +232,11 @@ int main() {
 struct SkBitmap {};
 namespace gfx {
 struct PNGCodec {
-  static std::optional<std::string> EncodeBGRASkBitmap(SkBitmap, bool) {return "png";}
+  static inline int encodes=0;
+  static std::optional<std::vector<uint8_t>> EncodeBGRASkBitmap(SkBitmap, bool) {
+    ++encodes;
+    return std::vector<uint8_t>{'p','n','g'};
+  }
 };
 }
 bool marked=true, safe=true, collision=false;
@@ -236,10 +257,11 @@ struct Uuid {
   std::string AsLowercaseString() const {return "fixture";}
 };
 bool CreateDirectory(FilePath p){return p.path=="test/Pictures/Aven Screenshots";}
-std::string as_string_view(std::string bytes) {return bytes;}
+std::string as_string_view(const std::vector<uint8_t>& bytes) {return {bytes.begin(),bytes.end()};}
+std::string last_png;
 struct ImportantFileWriter {
   static bool WriteFileAtomically(FilePath p,std::string png) {
-    assert(png=="png"); written=p.path; return true;
+    last_png=png; written=p.path; return true;
   }
 };
 }
@@ -257,22 +279,241 @@ base::FilePath NativeMediaFixtureRoot() {return base::FilePath(marked ? "test" :
 int main(){
   auto canceled=std::make_shared<std::atomic_bool>(false);
   marked=false;
-  assert(!SaveCaptureImage({}, {}, true, canceled));
+  assert(!SaveCaptureImage({}, {}, true, canceled, {}));
   marked=true; safe=false;
-  assert(!SaveCaptureImage({}, {}, true, canceled));
+  assert(!SaveCaptureImage({}, {}, true, canceled, {}));
   safe=true; collision=true;
-  assert(!SaveCaptureImage({}, {}, true, canceled));
+  assert(!SaveCaptureImage({}, {}, true, canceled, {}));
   collision=false; *canceled=true;
-  assert(!SaveCaptureImage({}, {}, true, canceled));
+  assert(!SaveCaptureImage({}, {}, true, canceled, {}));
   assert(written.empty() && known==0);
   *canceled=false;
-  assert(SaveCaptureImage({}, {}, true, canceled));
+  assert(SaveCaptureImage({}, {}, true, canceled, {}));
   assert(written=="test/Pictures/Aven Screenshots/Screenshot-fixture.png" && known==0);
+  assert(base::last_png=="png");
+  const int before=gfx::PNGCodec::encodes;
+  const auto original=std::make_shared<std::vector<uint8_t>>(std::initializer_list<uint8_t>{0x89,'P',0,'G'});
+  const std::string expected(original->begin(), original->end());
+  assert(SaveCaptureImage({}, {}, true, canceled, original));
+  assert(base::last_png==expected && gfx::PNGCodec::encodes==before);
+  assert(SaveCaptureImage({}, base::FilePath("chosen.png"), false, canceled, original));
+  assert(written=="chosen.png" && base::last_png==expected && gfx::PNGCodec::encodes==before);
+  *canceled=true;
+  assert(!SaveCaptureImage({}, {}, true, canceled, original) && written=="chosen.png");
 }
 """
         links_settings_test.LinksSettingsTests.compile_run(
             self, source.replace("@SAVE@", method(NATIVE, "static bool SaveCaptureImage("))
         )
+
+    def test_busy_capture_keeps_cancel_on_its_own_button(self):
+        source = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <string_view>
+#define FROM_HERE 0
+namespace base {
+template<class T> using WeakPtr=T*;
+template<class F,class... Args> auto BindOnce(F fn,Args... args) {
+  return std::bind_front(fn,args...);
+}
+struct SingleThreadTaskRunner {
+  std::function<void()> task;
+  static auto* GetCurrentDefault(){static SingleThreadTaskRunner runner;return &runner;}
+  void PostTask(int,std::function<void()> t){task=t;}
+};
+}
+enum class PinnedToastSymbol { kPage };
+@ACTION@
+struct WindowsWindow {
+  struct State {
+    bool picker=false;
+    uint64_t serial=5,ticket=11;
+    size_t index=0;
+    bool full_page()const{return true;}
+    struct {bool drawsNothing()const{return true;}} output;
+  } state;
+  State* capture_=&state;
+  struct Pane {struct {uint64_t ticket=11;bool enabled=true;} developer;};
+  std::array<Pane,2> panes_{};
+  struct Factory {WindowsWindow* w;auto GetWeakPtr(){return w;}} weak_factory_{this};
+  int host_=1, canceled=0, toasts=0, started=0;
+  uint64_t pinned_split_input_=7;
+  bool current=true;
+  WindowsWindow* PresentationContext(){return this;}
+  bool OwnsPinnedLibraryForeground()const{return true;}
+  bool IsWindowEnabled(int h)const{return h==1;}
+  bool CurrentCapture(uint64_t s)const{return s==5 && current;}
+  void EndDeveloperCapture(){++canceled;capture_=nullptr;}
+  void InvokeDeveloperAction(size_t index,uint64_t ticket,DeveloperAction action){
+    if(!RejectCompetingCapture(index,ticket,action)) ++started;
+  }
+  void (*show_pinned_toast_)(int,WindowsWindow*,const wchar_t*,PinnedToastSymbol)=
+    [](int,WindowsWindow* w,const wchar_t* text,PinnedToastSymbol) {
+      assert(std::wstring_view(text)==L"A screenshot is already in progress");
+      ++w->toasts;
+    };
+  @METHODS@
+};
+int main(){
+  using enum DeveloperAction;
+  WindowsWindow w;
+  w.panes_[1].developer.ticket=12;
+  w.QueueDeveloperAction(0,11,kVisible);
+  w.QueueDeveloperAction(0,11,kRegion);
+  w.QueueDeveloperAction(1,12,kFullPage);
+  assert(w.toasts==3 && w.capture_ && !w.canceled);
+  w.QueueDeveloperAction(0,9,kFullPage);
+  assert(w.toasts==3 && w.capture_ && !w.canceled);
+  assert(!w.RejectCompetingCapture(0,11,kConsole));
+  w.QueueDeveloperAction(0,11,kFullPage);
+  assert(!w.capture_ && w.canceled==1 && w.toasts==3);
+  auto* runner=base::SingleThreadTaskRunner::GetCurrentDefault();
+  assert(!runner->task);
+  w.QueueDeveloperAction(0,11,kFullPage);
+  w.capture_=&w.state;
+  runner->task();
+  assert(w.capture_ && w.canceled==1 && w.toasts==4 && !w.started);
+}
+"""
+        actual = "\n".join(
+            method(TOOLBAR, signature) for signature in ("bool RejectCompetingCapture(", "void QueueDeveloperAction(")
+        )
+        source = source.replace("@ACTION@", method(TOOLBAR, "enum class DeveloperAction") + ";")
+        links_settings_test.LinksSettingsTests.compile_run(self, source.replace("@METHODS@", actual))
+
+    def test_full_page_late_preview_layout_and_original_clipboard_bytes(self):
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include <utility>
+using HWND=int;
+using UINT=unsigned;
+using Bytes=std::vector<uint8_t>;
+namespace skia { Bytes* CreateHGlobalForByteArray(const Bytes& bytes) {return new Bytes(bytes);} }
+std::unique_ptr<Bytes> clipboard;
+bool open=true, write=true;
+bool OpenClipboard(HWND h){return h && open;}
+void CloseClipboard(){}
+bool EmptyClipboard(){clipboard.reset();return true;}
+bool SetClipboardData(UINT format, Bytes* b){
+  assert(format==4);
+  if(write) clipboard.reset(b);
+  return write;
+}
+void GlobalFree(Bytes* b){delete b;}
+namespace base {template<class T> using WeakPtr=std::shared_ptr<T>;}
+namespace content {
+struct WebContents {
+  struct Bounds {
+    int w;
+    Bounds size() const{return *this;}
+    bool IsEmpty() const{return w<=0;}
+    bool operator==(const Bounds&)const=default;
+  };
+  int width=600, widget=1600;
+  bool closed=false;
+  bool IsBeingDestroyed() const{return closed;}
+  Bounds GetContainerBounds() const{return {width};}
+  Bounds GetViewBounds() const{return {widget};}
+  auto GetRenderWidgetHostView(){return this;}
+  void SetSize(Bounds size){widget=size.w;}
+};
+}
+struct SkBitmap {bool empty=false;bool drawsNothing()const{return empty;}};
+enum class CaptureEvent {kFullPagePreview};
+enum class DeveloperAction {kFullPage};
+struct CaptureRect {double x,y,width,height;};
+struct POINT {int x,y;};
+int GetDpiForWindow(HWND){return 192;}
+HWND GetParent(HWND){return 1;}
+bool ClientToScreen(HWND,POINT* p){p->x=20;p->y=12;return true;}
+bool ScreenToClient(HWND,POINT*){return true;}
+namespace views {
+struct Widget {bool IsClosed()const{return false;}};
+HWND HWNDForWidget(Widget*){return 2;}
+struct View {
+  struct Rect {
+    int start=0,w=30;
+    bool IsEmpty()const{return w==0;}
+    int x()const{return start;}int y()const{return 36;}
+    int width()const{return w;}int height()const{return 30;}
+  } visible;
+  Widget* widget=nullptr;
+  bool IsDrawn()const{return true;}
+  Widget* GetWidget()const{return widget;}
+  Rect GetLocalBounds()const{return {};}
+  Rect GetVisibleBounds()const{return visible;}
+  Rect ConvertRectToWidget(Rect r)const{r.start+=20;return r;}
+};
+}
+struct Owner {
+  int host_=1;
+  std::unique_ptr<views::Widget> renderer_=std::make_unique<views::Widget>();
+  views::View button{{8,22},renderer_.get()};
+  struct Pane {struct {views::View* buttons[1]{};} developer;} panes_[2]{};
+  size_t CaptureButton(DeveloperAction)const{return 0;}
+  struct State {
+    uint64_t serial=9; bool busy=true; SkBitmap output{true}; int index=1;
+    CaptureRect anchor{120,42,30,30};
+  } state;
+  State* capture_=&state;
+  bool current=true, foreground=true;
+  int previews=0, ends=0;
+  struct {bool GetWeakPtr(){return true;}} weak_factory_;
+  bool CurrentCapture(uint64_t)const{return current;}
+  bool OwnsPinnedLibraryForeground()const{return foreground;}
+  void SetFullPageBusy(int i,bool busy){assert(i==1 && !busy);}
+  void EndDeveloperCapture(const wchar_t* = nullptr){++ends;}
+  void PresentCapture(CaptureEvent,SkBitmap image){assert(!image.empty);++previews;}
+  @METHODS@
+};
+int main(){
+  Owner o;
+  o.panes_[1].developer.buttons[0]=&o.button;
+  o.FullPagePreviewReady(8,{});
+  assert(o.state.busy && !o.ends && !o.previews);
+  o.current=false;
+  o.FullPagePreviewReady(9,{});
+  o.current=true;
+  o.FullPagePreviewReady(9,{true});
+  assert(o.ends==2 && !o.previews);
+  o.FullPagePreviewReady(9,{});
+  assert(!o.state.busy && o.previews==1 && !o.state.output.empty);
+  assert(o.state.anchor.x==38 && o.state.anchor.y==42 && o.state.anchor.width==22);
+  Owner clipped;
+  clipped.panes_[1].developer.buttons[0]=&clipped.button;
+  clipped.button.visible.w=0;
+  clipped.FullPagePreviewReady(9,{});
+  assert(clipped.ends==1 && !clipped.previews);
+  assert(clipped.CaptureBounds(&clipped.button).width==30);
+  auto page=std::make_shared<content::WebContents>();
+  page->width=350;
+  Owner::RestoreFullPageLayout(page);
+  assert(page->widget==350);
+  page->closed=true;page->width=600;
+  Owner::RestoreFullPageLayout(page);
+  assert(page->widget==350);
+  auto original=std::make_shared<Bytes>(Bytes{0x89,'P',0,'G'});
+  open=false;assert(!Owner::CopyFullPage(1,4,original));
+  open=true;write=false;assert(!Owner::CopyFullPage(1,4,original));
+  write=true;assert(Owner::CopyFullPage(1,4,original) && clipboard && *clipboard==*original);
+}
+"""
+        actual = "\n".join(
+            method(NATIVE, signature)
+            for signature in (
+                "CaptureRect CaptureBounds(",
+                "static bool CopyFullPage(",
+                "static void RestoreFullPageLayout(",
+                "void FullPagePreviewReady(",
+            )
+        )
+        links_settings_test.LinksSettingsTests.compile_run(self, source.replace("@METHODS@", actual))
 
     def test_late_action_cannot_export_or_dismiss_a_replacement(self):
         source = r"""

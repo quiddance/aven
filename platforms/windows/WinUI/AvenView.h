@@ -794,7 +794,8 @@ class AvenView {
     if (!current) {
       if ((data.event != CaptureEvent::kPick &&
            data.event != CaptureEvent::kSelect &&
-           data.event != CaptureEvent::kPreview) ||
+           data.event != CaptureEvent::kPreview &&
+           data.event != CaptureEvent::kFullPagePreview) ||
           !CanShowRecentTabs() || recent_tabs_.open() ||
           library_.blocks_page() || page_actions_.open() || !root_.IsLoaded() ||
           !root_.XamlRoot() || GetForegroundWindow() != native_ ||

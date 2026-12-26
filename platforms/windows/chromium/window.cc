@@ -65,6 +65,9 @@
 #include "aven_desktop/page_tools.h"
 #include "aven_desktop/reader_article.h"
 #include "aven_desktop/page_screenshot.h"
+#include "aven_desktop/full_page_capture.inc"
+#include "skia/ext/skia_utils_win.h"
+#include "ui/views/controls/throbber.h"
 #include "base/files/important_file_writer.h"
 #include "base/strings/string_view_util.h"
 #include "third_party/skia/include/core/SkCanvas.h"
@@ -3743,6 +3746,9 @@ class WindowsWindow final : public Desktop,
     publish_developer_capture_ = reinterpret_cast<PublishDeveloperCapture>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kPublishDeveloperCaptureSymbol));
+    publish_full_page_capture_ = reinterpret_cast<PublishDeveloperCapture>(
+        base::GetFunctionPointerFromNativeLibrary(
+            library, kPublishFullPageCaptureSymbol));
     can_reload_sidebar_ = reinterpret_cast<CanReloadSidebar>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanReloadSidebarSymbol));
@@ -4561,7 +4567,7 @@ class WindowsWindow final : public Desktop,
         OwnsPinnedLibraryForeground() &&
         GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
       if (capture_->output.drawsNothing())
-        EndDeveloperCapture(nullptr, true);
+        EndDeveloperCapture(nullptr, !capture_->full_page());
       else
         PresentCapture(CaptureEvent::kDismiss);
       return true;
@@ -13616,6 +13622,8 @@ class WindowsWindow final : public Desktop,
         !CurrentTabWindowDrag())
       return;
     auto* page = tab_window_drag_->source.target.page.get();
+    if (screenshot::FullPage::InFlight(*page))
+      return;
     auto* view = page->GetRenderWidgetHostView();
     const auto size = view->GetViewBounds().size();
     if (size.IsEmpty())
@@ -27339,6 +27347,7 @@ class WindowsWindow final : public Desktop,
   CanReloadSidebar can_reload_sidebar_ = nullptr;
   PublishDeveloperMode publish_developer_mode_ = nullptr;
   PublishDeveloperCapture publish_developer_capture_ = nullptr;
+  PublishDeveloperCapture publish_full_page_capture_ = nullptr;
   ShowPinnedToast show_pinned_toast_ = nullptr;
   ShowPinnedTabToast show_pinned_tab_toast_ = nullptr;
   std::map<uintptr_t, base::WeakPtr<content::WebContents>> sidebar_tabs_;

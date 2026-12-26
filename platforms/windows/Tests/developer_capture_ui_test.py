@@ -256,7 +256,7 @@ struct Surface {
   decltype(&send) send_ = send;
   bool popup_ = false, retiring_ = false, busy_ = false, saving_ = false, region_ = false;
   bool preview_shell_ = false, surface_ = false, hovering_ = false, pointer_ = false;
-  bool probing_ = false;
+  bool probing_ = false, full_page_ = false;
   std::optional<CaptureRect> next_hover_;
   std::optional<double> next_hue_;
   Control exports_, wallpaper_, hue_;
@@ -330,6 +330,21 @@ int main() {
   s.Request(kRetake);
   assert(!s.Receive(preview));
   assert((sent == std::vector<CaptureAction>{kHue, kHue, kWallpaper, kWallpaper, kWallpaper, kSave, kCopy, kCancel}));
+  sent.clear();
+  Surface document;
+  document.full_page_ = true;
+  assert(!document.Receive(preview));
+  preview.event = CaptureEvent::kFullPagePreview;
+  assert(document.Receive(preview) && document.popup_ && document.anchor_.x == 528);
+  document.Request(kHue, {90,0,0,0});
+  document.Request(kWallpaper);
+  assert(sent.empty());
+  document.Request(kSave);
+  assert(document.saving_ && !document.popup_);
+  error.event = CaptureEvent::kError;
+  assert(document.Receive(error) && document.popup_ && !document.saving_);
+  document.Request(kRetake);
+  assert((sent == std::vector<CaptureAction>{kSave, kRetake}));
 }
 """
         actual = methods("bool Matches(", "void Cancel(", "bool Receive(", "bool FinishUpdate()", "void Request(")

@@ -73,8 +73,10 @@ struct Window {
   enum class CaptureEvent { kDismiss };
   bool ApplicationQuitPending(){return false;}
   bool OwnsPinnedLibraryForeground(){return true;}
+  bool full=false;
+  bool full_page() const {return full;}
   int canceled=0,dismissed=0;
-  void EndDeveloperCapture(void*,bool restore){assert(restore);++canceled;capture_=nullptr;}
+  void EndDeveloperCapture(void*,bool restore){assert(restore==!full);++canceled;capture_=nullptr;}
   void PresentCapture(CaptureEvent event){assert(event==CaptureEvent::kDismiss);++dismissed;}
   void ExitReader(){assert(false);}
   bool CancelTabWindowDragForEscape(MSG){return false;}
@@ -132,6 +134,9 @@ int main(){
   assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.dismissed==1 && !w.canceled);
   w.output.pending=true;
   assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.canceled==1 && w.browser==1);
+  w.capture_=&w;
+  w.full=true;
+  assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.canceled==2 && w.browser==1);
 }
 """.replace("TRANSLATE", translate)
             .replace("GUARD", textwrap.indent(guard, "  "))

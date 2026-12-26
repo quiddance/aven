@@ -86,7 +86,8 @@ enum class CaptureEvent : uint8_t {
   kClose,
   kPick,
   kPicked,
-  kResumePicking
+  kResumePicking,
+  kFullPagePreview
 };
 // Pixels are borrowed for the synchronous display call only. All return
 // actions identify the capture, including replies from the element picker.
@@ -108,6 +109,8 @@ using PublishDeveloperCapture = bool (*)(ShortcutRouteKey,
                                          const CaptureDisplay&);
 inline constexpr char kPublishDeveloperCaptureSymbol[] =
     "AvenDeveloperCapture1";
+// Same borrowed payload, with support for the unstyled full-page event.
+inline constexpr char kPublishFullPageCaptureSymbol[] = "AvenDeveloperCapture2";
 
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;

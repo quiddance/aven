@@ -70,7 +70,11 @@ void ResetReader(bool is_private = false) {
   if (!slot)
     return;
   const auto reader = std::exchange(slot, nullptr);
-  if (!is_private || reader->owner == private_key_)
+  const auto weak = weak_factory_.GetWeakPtr();
+  if (!is_private && reader->showing)
+    RefreshFullPageVisibility();
+  if (weak && !ReaderSlot(is_private) &&
+      (!is_private || reader->owner == private_key_))
     PublishReader(is_private, ReaderDisplay{});
 }
 
@@ -170,6 +174,11 @@ bool DisplayReader(ReaderEvent event, bool is_private = false) {
         UniquePinnedRendererFocusChild(*current->page, current->viewport));
   }
   reader->showing = true;
+  const auto weak = weak_factory_.GetWeakPtr();
+  if (!is_private)
+    RefreshFullPageVisibility();
+  if (!weak || ReaderSlot(is_private) != reader || !reader->showing)
+    return false;
   ReconcileDock(is_private);
   return PublishReader(is_private, data, blocks.data());
 }
@@ -231,6 +240,10 @@ void ExitReader(bool restore_focus = true, bool is_private = false) {
   const auto activation = regular_activation_epoch_;
   auto target = std::exchange(reader->return_focus, std::nullopt);
   reader->showing = false;
+  if (!is_private)
+    RefreshFullPageVisibility();
+  if (!weak || ReaderSlot(is_private) != reader || reader->showing)
+    return;
   const bool closed = DisplayReader(ReaderEvent::kAvailable, is_private);
   if (!weak || ReaderSlot(is_private) != reader || reader->showing)
     return;
