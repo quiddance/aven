@@ -25,7 +25,7 @@ class DownloadRenameTests(unittest.TestCase):
         replay = index[start : index.index("          if (file.state !=", start)]
         window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
         hide = window[
-            window.index("  static bool MatchesDownloadTransfer(") : window.index("  bool OpenPinnedMediaFile(")
+            window.index("  static bool MatchesDownloadTransfer(") : window.index("  uint64_t DownloadGesture(")
         ]
         fixture = r"""
 #include <algorithm>
@@ -130,6 +130,7 @@ struct DownloadItem {
 };
 }
 HIDE
+std::string resolved = old_path;
 int reference_status = AVEN_DOWNLOAD_REPOSITORY_OK;
 int rename_status = AVEN_DOWNLOAD_REPOSITORY_OK;
 struct Backend {
@@ -138,7 +139,7 @@ struct Backend {
   bool VaultForProfile(const std::string&) { return false; }
   decltype(&aven_download_repository_file_reference) reference_ =
       [](void*, const char*, const char*, double, void* context, AvenDownloadFileReferenceVisitor visitor) {
-        if (!reference_status) visitor(context, "old.txt", old_path.c_str(), old_path.c_str(), original.c_str());
+        if (!reference_status) visitor(context, "old.txt", old_path.c_str(), resolved.c_str(), original.c_str());
         return reference_status;
       };
   decltype(&aven_download_repository_reconcile_rename) rename_ =
@@ -158,16 +159,20 @@ struct Backend {
     result.checked_old_path = true;
     return result;
   }
-  enum class Replay { kRetry, kRenamed, kUpsert };
+  enum class Replay { kRetry, kRenamed, kUpsert, kVerified };
   Replay replay(const InspectedDownloadPath& file) {
     bool completed_changed = false, committed = true;
-    std::set<std::string> skip_replay;
+    std::set<std::string> skip_replay, verified;
     Metadata metadata;
     for (auto* snapshot : {&metadata}) {
       REPLAY
       return Replay::kUpsert;
     }
     assert(skip_replay.contains(guid));
+    if (committed && !completed_changed) {
+      assert(verified.contains(profile + ":" + guid));
+      return Replay::kVerified;
+    }
     assert(committed == completed_changed);
     return committed ? Replay::kRenamed : Replay::kRetry;
   }
@@ -227,6 +232,15 @@ int main() {
     rename_status = AVEN_DOWNLOAD_REPOSITORY_OK;
     assert(backend.action(old).renamed);
     assert(backend.replay(old) == Backend::Replay::kRenamed);
+    resolved = "/owned/renamed.txt";
+    assert(backend.replay(old) == Backend::Replay::kVerified);
+    actual = "replacement";
+    assert(backend.replay(old) == Backend::Replay::kRetry);
+    actual = original;
+    denied = true;
+    assert(backend.replay(old) == Backend::Replay::kRetry);
+    denied = false;
+    resolved = old_path;
   }
   actual = "replacement";
   assert(!resolves(original));

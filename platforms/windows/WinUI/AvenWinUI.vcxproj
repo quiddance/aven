@@ -91,6 +91,7 @@
     <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadArtwork.h" />
     <ClInclude Include="DownloadFlight.h" />
+    <ClInclude Include="DownloadDrag.h" />
     <ClInclude Include="DownloadViews.h" />
     <ClInclude Include="SplitBoard.h" />
     <ClInclude Include="SidebarStyle.h" />

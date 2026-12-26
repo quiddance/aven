@@ -3905,6 +3905,7 @@ class WindowsWindow final : public Desktop,
   }
 
   UpdateRecentDownloads recent_downloads_ = nullptr;
+  std::map<uint64_t, uint64_t> recent_drag_revisions_;
   WindowDownloadStarted download_started_ = nullptr;
   POINT download_click_{};
   HWND download_click_window_ = nullptr;
@@ -19420,9 +19421,198 @@ class WindowsWindow final : public Desktop,
            MatchesDownloadTransfer(*item, row);
   }
 
-  bool OpenPinnedMediaFile(uint64_t token, MediaLibraryAction action) {
+  uint64_t DownloadGesture(PrivateWindowKey key,
+                           uint64_t token,
+                           RecentDownloads::Event event,
+                           uint64_t press = 0) {
+    if (!recent_downloads_)
+      return 0;
+    RecentDownloads query;
+    query.event = event;
+    query.token = token;
+    query.ticket = press;
+    return recent_downloads_(key.window, key.generation, &query);
+  }
+
+  // WinUI can deliver movement to the island while OLE is holding mouse
+  // capture, leaving its modal loop unaware even of button release. Forward
+  // the observed cursor and button state only to this UI thread's OLE
+  // capture. No button presses, releases or messages to the recipient.
+  // The OLE loop can also stall UI timers, so use a scoped worker timer.
+  struct DownloadMotion {
+    const DWORD thread = GetCurrentThreadId();
+    std::atomic_flag updating = ATOMIC_FLAG_INIT;
+    HWND target = nullptr;
+    POINT point{};
+    WPARAM keys = 0;
+    unsigned forwarded = 0;
+
+    static void CALLBACK Tick(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) {
+      auto& motion = *static_cast<DownloadMotion*>(context);
+      if (motion.updating.test_and_set())
+        return;
+      motion.Update();
+      motion.updating.clear();
+    }
+
+    void Update() {
+      GUITHREADINFO info{};
+      info.cbSize = sizeof(info);
+      if (!GetGUIThreadInfo(thread, &info))
+        return;
+      const HWND capture = info.hwndCapture;
+      DWORD process = 0;
+      wchar_t name[64] = {};
+      if (!capture || (target && target != capture) ||
+          GetWindowThreadProcessId(capture, &process) != thread ||
+          process != GetCurrentProcessId() ||
+          !GetClassNameW(capture, name, static_cast<int>(std::size(name))) ||
+          std::wstring_view(name) != L"CLIPBRDWNDCLASS")
+        return;
+      CURSORINFO position{};
+      position.cbSize = sizeof(position);
+      if (!GetCursorInfo(&position))
+        return;
+      POINT cursor = position.ptScreenPos;
+      if (!ScreenToClient(capture, &cursor))
+        return;
+      const auto down = [](int key) { return GetAsyncKeyState(key) & 0x8000; };
+      const WPARAM state = (down(VK_LBUTTON) ? MK_LBUTTON : 0) |
+                           (down(VK_RBUTTON) ? MK_RBUTTON : 0) |
+                           (down(VK_SHIFT) ? MK_SHIFT : 0) |
+                           (down(VK_CONTROL) ? MK_CONTROL : 0);
+      if (target && point.x == cursor.x && point.y == cursor.y && keys == state)
+        return;
+      if (PostMessageW(capture, WM_MOUSEMOVE, state,
+                       MAKELPARAM(cursor.x, cursor.y))) {
+        target = capture;
+        point = cursor;
+        keys = state;
+        ++forwarded;
+      }
+    }
+  };
+
+  // The caller retains the checked stream (including all deny-delete handles)
+  // for the whole synchronous OLE loop. A recipient may retain IDataObject
+  // longer, but never the right to request another copy after this drag ends.
+  void DragDownload(PrivateWindowKey key,
+                    uint64_t token,
+                    uint64_t press,
+                    const DesktopDownloadIndex::LibraryFileResult& file,
+                    std::function<bool()> current) {
+    using Event = RecentDownloads::Event;
+    const auto owner = weak_factory_.GetWeakPtr();
+    if (!press || !file.stream || file.identity.empty() || file.path.empty() ||
+        file.renamed || file.unavailable || !current())
+      return;
+    const auto input = pinned_split_input_;
+    const auto path = base::FilePath::FromUTF8Unsafe(file.path);
+    base::ScopedClosureRunner finish(base::BindOnce(
+        [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,
+           uint64_t token, uint64_t press) {
+          if (owner)
+            owner->DownloadGesture(key, token, Event::kEndDrag, press);
+        },
+        owner, key, token, press));
+    if (path.IsNetwork() || !path.IsAbsolute() ||
+        DownloadGesture(key, token, Event::kStartDrag, press) != press ||
+        !owner || GetCapture() || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+      return;
+
+    const auto live = std::make_shared<std::function<bool()>>(
+        [owner, key, token, press, current = std::move(current)] {
+          return owner &&
+                 owner->DownloadGesture(key, token, Event::kDragging, press) ==
+                     press &&
+                 owner && current();
+        });
+    const auto allowed = [thread = GetCurrentThreadId(),
+                          weak = std::weak_ptr<std::function<bool()>>(live)] {
+      if (GetCurrentThreadId() != thread)
+        return false;
+      const auto check = weak.lock();
+      return check && (*check)();
+    };
+    auto data = Microsoft::WRL::Make<windows::MediaDataObject>();
+    auto source = Microsoft::WRL::Make<windows::MediaDropSource>();
+    if (!data || !source || !data->AddFile(path.value()))
+      return;
+    data->available = [allowed, path, identity = file.identity] {
+      if (!allowed())
+        return false;
+      const auto checked = windows::InspectDownloadPath(path.value(), false);
+      return checked.state == windows::DownloadFileState::kPresent &&
+             checked.identity == identity &&
+             checked.canonical_path.native() == path.value() && allowed();
+    };
+    source->available = allowed;
+    if (!data->available() || !owner || owner->pinned_split_input_ != input ||
+        GetCapture() || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+      return;
+    // Keep renderer input and profile invalidations live in the native loop.
+    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
+    DownloadMotion motion;
+    const auto timer =
+        CreateThreadpoolTimer(&DownloadMotion::Tick, &motion, nullptr);
+    if (!timer)
+      return;
+    FILETIME start{};
+    SetThreadpoolTimer(timer, &start, 16, 0);
+    DWORD effect = DROPEFFECT_NONE;
+    const HRESULT result =
+        DoDragDrop(data.Get(), source.Get(), DROPEFFECT_COPY, &effect);
+    SetThreadpoolTimer(timer, nullptr, 0, 0);
+    WaitForThreadpoolTimerCallbacks(timer, TRUE);
+    CloseThreadpoolTimer(timer);
+    VLOG(1) << "AvenDownloadDrag end hr=" << result << " effect=" << effect
+            << " updates=" << motion.forwarded;
+  }
+
+  bool CurrentLibraryDrag(uint64_t generation,
+                          uint64_t token,
+                          uint64_t request,
+                          const DesktopDownloadIndex::LibraryRow& row,
+                          bool had_item) {
     if (!PinnedLibraryCurrent() || !PinnedMediaProfilesCurrent() ||
-        GetCapture())
+        pinned_library_->generation != generation ||
+        pinned_library_->section != LibrarySection::kDownloads ||
+        pinned_library_->reveal != request ||
+        !pinned_library_->filter.IncludesProfile(row.profile) ||
+        !IsWorkspaceProfileAccessible(row.profile) ||
+        IsEncryptedPrivateProfile(row.profile))
+      return false;
+    auto* index = PinnedLibraryDownloadIndex();
+    if (!index || !index->DragCurrent(row.profile, row.id, row.drag_revision))
+      return false;
+    const auto& rows = pinned_library_->media_rows;
+    const auto found = std::ranges::find(
+        rows, token, &PinnedLibraryState::MediaDownload::token);
+    if (found == rows.end() || found->row.profile != row.profile ||
+        found->row.id != row.id || found->row.started != row.started ||
+        found->row.name != row.name || found->row.state != 1 ||
+        found->row.flags != row.flags || (row.flags & 4) ||
+        !(found->row.actions & 1) ||
+        found->row.engine_path != row.engine_path ||
+        found->row.engine_name != row.engine_name)
+      return false;
+    auto* item = PinnedMediaDownloadItem(row);
+    return item ? item->GetState() == download::DownloadItem::COMPLETE &&
+                      !item->IsDangerous() && !item->IsInsecure() &&
+                      MatchesDownloadTransfer(*item, row)
+                : !had_item;
+  }
+
+  bool OpenPinnedMediaFile(uint64_t token, MediaLibraryAction action) {
+    const bool drag = action == MediaLibraryAction::kDrag;
+    if (!PinnedLibraryCurrent() || !PinnedMediaProfilesCurrent() ||
+        (!drag && GetCapture()))
+      return false;
+    const auto press =
+        drag ? DownloadGesture({host_, 0}, token,
+                               RecentDownloads::Event::kDragTicket)
+             : 0;
+    if (drag && !press)
       return false;
     auto& state = *pinned_library_;
     const auto found = std::ranges::find(
@@ -19450,6 +19640,9 @@ class WindowsWindow final : public Desktop,
       state.preview = request;
     else if (!thumbnail)
       state.reveal = request;
+    if (drag && !CurrentLibraryDrag(state.generation, token, request, row,
+                                    item != nullptr))
+      return false;
     const std::string path =
         item ? item->GetTargetFilePath().AsUTF8Unsafe() : std::string();
     index->OpenLibraryFile(
@@ -19458,7 +19651,7 @@ class WindowsWindow final : public Desktop,
             [](base::WeakPtr<WindowsWindow> owner, uint64_t generation,
                uint64_t token, uint64_t request, MediaLibraryAction action,
                DesktopDownloadIndex::LibraryRow original, std::string path,
-               DesktopDownloadIndex::LibraryFileResult file) {
+               uint64_t press, DesktopDownloadIndex::LibraryFileResult file) {
               if (!owner || !owner->PinnedLibraryCurrent() ||
                   owner->pinned_library_->generation != generation ||
                   !owner->PinnedMediaProfilesCurrent() ||
@@ -19539,6 +19732,17 @@ class WindowsWindow final : public Desktop,
                     file.stream.Get(), thumbnail);
                 return;
               }
+              if (action == MediaLibraryAction::kDrag) {
+                owner->DragDownload({owner->host_, 0}, token, press, file,
+                                    [owner, generation, token, request,
+                                     original, had_item = !path.empty()] {
+                                      return owner &&
+                                             owner->CurrentLibraryDrag(
+                                                 generation, token, request,
+                                                 original, had_item);
+                                    });
+                return;
+              }
               if (!file.stream || GetCapture() ||
                   GetForegroundWindow() != owner->host_) {
                 owner->ShowPinnedMediaLibrary(
@@ -19582,7 +19786,7 @@ class WindowsWindow final : public Desktop,
               }
             },
             weak_factory_.GetWeakPtr(), state.generation, token, request,
-            action, row, path),
+            action, row, path, press),
         action == MediaLibraryAction::kSelect || thumbnail);
     return true;
   }
@@ -19682,7 +19886,8 @@ class WindowsWindow final : public Desktop,
           nullptr, false);
       return false;
     }
-    if (action == MediaLibraryAction::kThumbnail)
+    if (action == MediaLibraryAction::kThumbnail ||
+        action == MediaLibraryAction::kDrag)
       return OpenPinnedMediaFile(token, action);
     const int bit = action == MediaLibraryAction::kOpen       ? 0
                     : action == MediaLibraryAction::kReveal   ? 1
@@ -23955,6 +24160,7 @@ class WindowsWindow final : public Desktop,
     if (action == MediaLibraryAction::kSelect ||
         action == MediaLibraryAction::kThumbnail ||
         action == MediaLibraryAction::kOpen ||
+        action == MediaLibraryAction::kDrag ||
         action == MediaLibraryAction::kReveal) {
       if (row.state != 1 || row.blocked ||
           item->GetState() != download::DownloadItem::COMPLETE ||
@@ -23993,6 +24199,16 @@ class WindowsWindow final : public Desktop,
                               : thumbnail ? 0
                                           : ++state.shell;
       const auto protected_profile = EncryptedPrivateParentProfile();
+      uint64_t press = 0;
+      if (action == MediaLibraryAction::kDrag) {
+        if (state.section != LibrarySection::kDownloads ||
+            !protected_profile.empty())
+          return false;
+        press = DownloadGesture(private_key_, token,
+                                RecentDownloads::Event::kDragTicket);
+        if (!press)
+          return false;
+      }
       auto vault = PrivateSpaceVault(protected_profile);
       auto private_access = BeginPrivateSpaceFileOperation(protected_profile);
       if (!protected_profile.empty() && (!vault || !private_access))
@@ -24002,7 +24218,7 @@ class WindowsWindow final : public Desktop,
           base::BindOnce(
               [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,
                  uint64_t generation, PrivateMediaState::Row row,
-                 MediaLibraryAction action, uint64_t serial,
+                 MediaLibraryAction action, uint64_t serial, uint64_t press,
                  DesktopDownloadIndex::LibraryFileResult file) {
                 if (!owner || owner->private_key_ != key ||
                     !owner->PrivateLibraryCurrent() ||
@@ -24056,6 +24272,42 @@ class WindowsWindow final : public Desktop,
                       mime.c_str(), file.stream.Get(), thumbnail);
                   return;
                 }
+                if (action == MediaLibraryAction::kDrag) {
+                  owner->DragDownload(
+                      key, row.token, press, file,
+                      [owner, key, row, generation, serial,
+                       identity = file.identity] {
+                        if (!owner || owner->private_key_ != key ||
+                            !owner->PrivateLibraryCurrent(true) ||
+                            !owner->EncryptedPrivateParentProfile().empty())
+                          return false;
+                        const auto& state = *owner->private_media_;
+                        const auto found =
+                            std::ranges::find(state.rows, row.token,
+                                              &PrivateMediaState::Row::token);
+                        const auto saved = state.identities.find(row.token);
+                        auto* item = owner->PrivateMediaItem(row);
+                        return state.open && state.generation == generation &&
+                               state.section == LibrarySection::kDownloads &&
+                               state.shell == serial &&
+                               found != state.rows.end() &&
+                               found->guid == row.guid &&
+                               found->started == row.started &&
+                               found->name == row.name &&
+                               found->path == row.path && found->state == 1 &&
+                               !found->blocked &&
+                               saved != state.identities.end() &&
+                               saved->second == identity &&
+                               !state.unavailable.contains(row.token) && item &&
+                               item->GetState() ==
+                                   download::DownloadItem::COMPLETE &&
+                               !item->IsDangerous() && !item->IsInsecure() &&
+                               !item->GetFileExternallyRemoved() &&
+                               item->GetTargetFilePath().AsUTF8Unsafe() ==
+                                   row.path;
+                      });
+                  return;
+                }
                 if (!owner->PrivateLibraryCurrent(true) ||
                     GetForegroundWindow() != key.window || GetCapture())
                   return;
@@ -24078,7 +24330,7 @@ class WindowsWindow final : public Desktop,
                 }
               },
               weak_factory_.GetWeakPtr(), private_key_, state.generation, row,
-              action, serial),
+              action, serial, press),
           std::move(vault), std::move(private_access));
       return true;
     }
@@ -24227,7 +24479,8 @@ class WindowsWindow final : public Desktop,
     auto* profile =
         off_record ? private_session_->profile.get() : PinnedDownloadsProfile();
     if (action != DownloadAction::kInspect &&
-        action != DownloadAction::kVerify && action != DownloadAction::kOpen) {
+        action != DownloadAction::kVerify && action != DownloadAction::kOpen &&
+        action != DownloadAction::kDrag) {
       list.Act(profile, action, token);
       return;
     }
@@ -24254,11 +24507,29 @@ class WindowsWindow final : public Desktop,
     const auto started = item->GetStartTime().InSecondsFSinceUnixEpoch();
     const auto guid = item->GetGuid();
     const auto id = off_record ? std::string() : PinnedLibraryProfileID();
+    uint64_t press = 0, revision = 0;
+    if (action == DownloadAction::kDrag) {
+      if (off_record ? !EncryptedPrivateParentProfile().empty()
+                     : IsEncryptedPrivateProfile(id))
+        return;
+      press = DownloadGesture(key, token, Event::kDragTicket);
+      if (!weak || !press)
+        return;
+      if (!off_record) {
+        auto* index = PinnedLibraryDownloadIndex();
+        auto stamp = recent_drag_revisions_.find(ticket);
+        if (stamp == recent_drag_revisions_.end() || !index ||
+            !index->DragCurrent(id, id + ":" + base::ToUpperASCII(guid),
+                                stamp->second))
+          return;
+        revision = stamp->second;
+      }
+    }
     auto done = base::BindOnce(
         [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,
            DownloadAction action, uint64_t token, uint64_t ticket,
            std::string profile_id, std::string path, std::string name,
-           std::string guid, double started,
+           std::string guid, double started, uint64_t press, uint64_t revision,
            DesktopDownloadIndex::LibraryFileResult file) {
           if (!owner || !owner->recent_downloads_)
             return;
@@ -24295,6 +24566,63 @@ class WindowsWindow final : public Desktop,
             result.event = file.unavailable || file.renamed
                                ? Event::kMissing
                                : Event::kUnavailable;
+          } else if (action == DownloadAction::kDrag) {
+            owner->DragDownload(
+                key, token, press, file,
+                [owner, key, token, ticket, profile_id, path, name, guid,
+                 started, revision, identity = file.identity] {
+                  if (!owner || !owner->recent_downloads_)
+                    return false;
+                  const bool session = key.generation != 0;
+                  if (session) {
+                    if (owner->private_key_ != key ||
+                        !owner->CanActOnPrivateDownload() ||
+                        !owner->EncryptedPrivateParentProfile().empty())
+                      return false;
+                    const auto& state = owner->private_media_;
+                    if (!state || !state->tokens.contains(guid))
+                      return false;
+                    const auto saved = state->tokens.at(guid);
+                    if (state->unavailable.contains(saved) ||
+                        !state->identities.contains(saved) ||
+                        state->identities.at(saved) != identity)
+                      return false;
+                  } else {
+                    auto* index = owner->PinnedLibraryDownloadIndex();
+                    if (owner->host_ != key.window ||
+                        !owner->CanActOnPinnedDownloads() ||
+                        owner->PinnedLibraryProfileID() != profile_id ||
+                        owner->IsEncryptedPrivateProfile(profile_id) ||
+                        !index ||
+                        !index->DragCurrent(
+                            profile_id,
+                            profile_id + ":" + base::ToUpperASCII(guid),
+                            revision))
+                      return false;
+                  }
+                  auto& list = session ? *owner->private_downloads_
+                                       : *owner->pinned_downloads_;
+                  auto* profile = session
+                                      ? owner->private_session_->profile.get()
+                                      : owner->PinnedDownloadsProfile();
+                  auto* item = list.Openable(profile, token);
+                  if (!item || item->GetGuid() != guid ||
+                      item->GetTargetFilePath().AsUTF8Unsafe() != path ||
+                      item->GetFileNameToReportUser()
+                              .BaseName()
+                              .AsUTF8Unsafe() != name ||
+                      item->GetStartTime().InSecondsFSinceUnixEpoch() !=
+                          started)
+                    return false;
+                  RecentDownloads check;
+                  check.event = Event::kTicket;
+                  check.token = token;
+                  check.identity = identity.c_str();
+                  return owner->recent_downloads_(key.window, key.generation,
+                                                  &check) == ticket &&
+                         owner;
+                });
+            return;
           } else if (action == DownloadAction::kOpen) {
             result.event = Event::kTicket;
             result.identity = file.identity.c_str();
@@ -24304,6 +24632,15 @@ class WindowsWindow final : public Desktop,
               list.Act(profile, action, token);
             return;
           } else {
+            if (!session && action == DownloadAction::kInspect) {
+              if (auto* index = owner->PinnedLibraryDownloadIndex()) {
+                auto& stamps = owner->recent_drag_revisions_;
+                stamps[ticket] = index->DragRevision();
+                // The popup publishes at most twelve rows at a time.
+                while (stamps.size() > 24)
+                  stamps.erase(stamps.begin());
+              }
+            }
             result.event = action == DownloadAction::kInspect ? Event::kInspect
                                                               : Event::kVerify;
             result.identity = file.identity.c_str();
@@ -24311,7 +24648,8 @@ class WindowsWindow final : public Desktop,
           }
           owner->recent_downloads_(key.window, key.generation, &result);
         },
-        weak, key, action, token, ticket, id, path, name, guid, started);
+        weak, key, action, token, ticket, id, path, name, guid, started, press,
+        revision);
     if (!off_record) {
       auto* index = PinnedLibraryDownloadIndex();
       if (!index || !index->ready() || id.empty() || path.empty() ||
@@ -24319,9 +24657,10 @@ class WindowsWindow final : public Desktop,
         std::move(done).Run({});
         return;
       }
-      index->OpenLibraryFile(id, id + ":" + base::ToUpperASCII(guid), path,
-                             name, started, std::move(done),
-                             action != DownloadAction::kOpen);
+      index->OpenLibraryFile(
+          id, id + ":" + base::ToUpperASCII(guid), path, name, started,
+          std::move(done),
+          action != DownloadAction::kOpen && action != DownloadAction::kDrag);
       return;
     }
     // The first private observation can fail transiently (e.g. a sharing
