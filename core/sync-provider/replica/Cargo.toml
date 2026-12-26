@@ -1,0 +1,15 @@
+[package]
+name = "aven-sync-replica"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aven-sync-provider = { path = ".." }
+qd-sync = { path = "../../../../qd-sync" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+aven-sync-lab = { path = "../../../../aven-services/experiments/sync" }
+tempfile = "3"

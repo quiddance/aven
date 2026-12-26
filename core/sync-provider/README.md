@@ -54,3 +54,62 @@ exchange format is experimental. No third-party implementation is required.
 The locked crate tests and Clippy passed locally. The crate stays outside the
 application build graph. No shipped account, sync or subscription behavior
 changes. Its direct dependencies are serde and serde_json from crates.io.
+
+## One exchange at a time
+
+The [worker](src/worker.rs) accepts an exclusive journal, an explicitly
+selected provider and a short-lived permit. It owns no timer. The intended
+caller is the single writer scheduled by AvenCore BrowserSync. Poll the
+turn on a local executor because the permit callback is thread-local. No browser
+registers this worker yet. Local browsing stays independent of a provider.
+
+- Give each selected data collection a separate remote collection ID, key,
+  typed model and protected local store. A workspace and the default font
+  size are distinct choices. The category identifies the local binding.
+  It cannot filter a sealed payload. The host must admit only eligible
+  data before constructing a change and validate incoming records.
+- Persist the original provider, principal, device, membership revision,
+  profile, key epoch and category together with the journal. Derive the
+  expected binding independently from verified local state on each open.
+  Never relabel an old queue after a change.
+- Supply the original permit's live validity check. Disabling sync,
+  suspension, sign-out, expiry or revocation must retire that permit even
+  if an identical selection later returns. Check scope again under the
+  provider's signing authority and under the host's storage transaction.
+- One turn offers one sealed page and prepares any reply on a detached
+  replica. Only publish the workspace after its checkpoint is durable.
+  A committed page can still leave outgoing changes pending. A missing
+  acknowledgement retains the queue. The scheduler owns retry timing.
+
+## Optional replica adapter
+
+The [replica crate](replica/src/lib.rs) runs separately from the standalone
+provider and the browser. It uses qd-sync to validate, fold, checkpoint
+and retry records. A host implements Store for its typed projection,
+holds an exclusive writer lease, protects the complete local checkpoint
+and performs atomic revision-checked replacement. Only sealed records
+and local routing metadata go into the checkpoint. The host supplies keys
+on open. Reject a missing owner, a legacy backup or a different binding.
+Never initialize a fresh queue implicitly. The lab limits checkpoints to
+4 MiB and has no compaction or migration.
+
+Use synthetic data only. From this directory run the standalone checks
+with `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`.
+For the optional tests, use sibling checkouts named browser, qd-sync at
+`ec3bd089b12c908cefc970c0bddde51fa992d533` and aven-services at
+`051f15e6cbe34849abc4d5cffa8a6bf6c03a9766`. Cargo's lockfile does not pin
+local paths. Check the source revisions separately. Run the same commands
+from `replica`. The [two-writer test](replica/tests/workspaces.rs) uses
+an in-memory relay and temporary files. Mac and Windows are logical writer
+names in each run. Neither client opens a real account or browser.
+
+26 December 2026. [QUI-257](https://linear.app/quiddance/issue/QUI-257)
+and the decision to keep live sync disabled supplied the requirements.
+Sources were Aven cfc362b6, the account capabilities in e2b65828, the
+Aven Services browser sync notes, Swift workspace probe and Rust model,
+and the qd-sync draft API at the revisions above. Separate macOS host and
+Windows ARM64 guest runs verified offline reopen, acknowledgement loss,
+concurrent edits, conflict retention, deletion, stale writes and scope
+changes. Live browser projection, protected storage, real signed delivery,
+cross-device pairing, settings replication and Windows suspend/resume
+remain outside these tests.

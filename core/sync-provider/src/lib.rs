@@ -3,7 +3,10 @@
 #![forbid(unsafe_code)]
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, PartialEq, Eq)]
+pub mod worker;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     pub origin: String,
     pub principal: [u8; 32],
@@ -11,7 +14,8 @@ pub struct Identity {
     pub revision: u64,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scope {
     pub identity: Identity,
     pub profile: u32,
@@ -99,15 +103,18 @@ pub struct Pending {
     batch: Batch,
 }
 
+impl Scope {
+    pub fn is_valid(&self) -> bool {
+        valid_origin(&self.identity.origin)
+            && self.identity.revision != 0
+            && self.profile != 0
+            && (1..=i64::MAX as u64).contains(&self.epoch)
+    }
+}
+
 impl Pending {
     pub fn new(scope: Scope, sealed: &[u8]) -> Result<Self, Error> {
-        if sealed.len() > 16384
-            || !valid_origin(&scope.identity.origin)
-            || scope.identity.revision == 0
-            || scope.profile == 0
-            || scope.epoch == 0
-            || scope.epoch > i64::MAX as u64
-        {
+        if sealed.len() > 16384 || !scope.is_valid() {
             return Err(Error::Invalid);
         }
         let batch: Batch = serde_json::from_slice(sealed).map_err(|_| Error::Invalid)?;
@@ -119,7 +126,17 @@ impl Pending {
 
     /// Return a bounded page for the replica to authenticate before use.
     pub async fn send(&self, provider: &impl Provider) -> Result<Vec<u8>, Error> {
-        if provider.verified_identity().as_ref() != Some(&self.scope.identity) {
+        self.exchange(provider, || true)
+            .await
+            .map(|(bytes, _)| bytes)
+    }
+
+    async fn exchange(
+        &self,
+        provider: &impl Provider,
+        current: impl Fn() -> bool,
+    ) -> Result<(Vec<u8>, usize), Error> {
+        if provider.verified_identity().as_ref() != Some(&self.scope.identity) || !current() {
             return Err(Error::Denied);
         }
         #[derive(Serialize)]
@@ -143,6 +160,6 @@ impl Pending {
         if page.after != self.batch.after || !valid(&page.entries) {
             return Err(Error::Invalid);
         }
-        Ok(response)
+        Ok((response, page.entries.len()))
     }
 }

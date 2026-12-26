@@ -135,3 +135,14 @@ AvenStore. On 15 December 2026 an Aven-only diagnostic traced a test host
 stall to DownloadFileWatcher.watch during initial index reconciliation.
 The fixture has no downloads. Normal stores still watch files by default.
 This changes neither Downloads controls nor ordinary browser behavior.
+
+### Shared browser sync worker, 26 December 2026
+
+[QUI-257](https://linear.app/quiddance/issue/QUI-257) adds a
+[standalone exchange worker and optional replica adapter](../core/sync-provider/README.md#one-exchange-at-a-time).
+The scheduler still requires an explicitly supplied service. No standard
+build registers a worker, connects an endpoint or exposes new controls.
+The two-writer tests exercise synthetic workspace changes only. Before
+activation, the host needs a verified provider, protected storage, explicit
+profile and data consent, a validated projection that excludes private
+and local-only state, and lifecycle checks at signing and persistence.
