@@ -9098,11 +9098,10 @@ struct SidebarSpacesTest {
             view.command_bar_.presented() && !view.browsing_.IsHitTestVisible(),
             "Presented command UI admitted browsing input");
         view.command_bar_.Dismiss(true, false);
-        if (view.command_bar_.covers_page()) {
-          view.Resize(width, height, 0);
-          Check(!view.browsing_.IsHitTestVisible(),
-                "Retiring floating command UI admitted browsing input");
-        }
+        Check(!view.command_bar_.presented() &&
+                  !view.command_bar_.covers_page() &&
+                  view.browsing_.IsHitTestVisible(),
+              "Command dismissal waited for the dimmer to release input");
         view.command_bar_.FinishClosingForMenu();
         view.Resize(width, height, 0);
         Check(view.browsing_.IsHitTestVisible(),
