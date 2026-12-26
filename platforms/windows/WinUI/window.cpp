@@ -9398,6 +9398,12 @@ extern "C" __declspec(dllexport) bool AvenDeveloperCapture1(
   }
 }
 
+extern "C" __declspec(dllexport) bool AvenDeveloperCapture2(
+    aven::ShortcutRouteKey key,
+    const aven::CaptureDisplay& data) {
+  return AvenDeveloperCapture1(key, data);
+}
+
 extern "C" __declspec(dllexport) bool AvenWebsiteFullscreen1(
     aven::ShortcutRouteKey key,
     const aven::WebsiteFullscreenDisplay& data) {
