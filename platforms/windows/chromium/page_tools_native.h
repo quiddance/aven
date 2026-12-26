@@ -4,6 +4,64 @@ ShowAvenPrompt show_prompt_ = nullptr;
 AvenPromptKey prompt_key_ = nullptr;
 SetPageTools set_page_tools_ = nullptr;
 tools::ExtensionPanel extension_panel_;
+base::WeakPtr<tools::ExtensionDock> extension_dock_;
+
+base::WeakPtr<tools::ExtensionDock> ExtensionViewport(bool priv) {
+  if (!priv)
+    return extension_dock_;
+  return private_page_ ? private_page_->dock_ : nullptr;
+}
+
+void ReconcileDock(bool priv) {
+  if (auto dock = ExtensionViewport(priv))
+    dock->Reconcile();
+}
+
+bool RunExtension(content::WebContents* page,
+                  const std::string& id,
+                  bool priv,
+                  const std::string& space,
+                  const std::string& profile) {
+  auto dock = ExtensionViewport(priv);
+  auto target = page->GetWeakPtr();
+  auto current = base::BindRepeating(
+      [](base::WeakPtr<WindowsWindow> owner,
+         base::WeakPtr<tools::ExtensionDock> dock,
+         base::WeakPtr<content::WebContents> source, bool priv,
+         std::string space, std::string profile) {
+        if (!owner || !dock ||
+            owner->ExtensionViewport(priv).get() != dock.get() || !source ||
+            source->IsBeingDestroyed() || source->IsCrashed() ||
+            source->GetVisibility() == content::Visibility::HIDDEN)
+          return false;
+        if (priv)
+          return owner->private_page_->OwnsPanelPage(source.get());
+        const auto* current = owner->ProfileID(source.get());
+        return current && *current == profile &&
+               owner->Sidebar().space_id == space &&
+               owner->active() == source.get() &&
+               owner->InActiveSpace(source.get()) &&
+               owner->IsWorkspacePageAccessible(source.get()) &&
+               owner->RegularPageMounted(source.get()) &&
+               !owner->pinned_library_ &&
+               !owner->website_fullscreen_.active() &&
+               !(owner->reader_ && owner->reader_->showing);
+      },
+      weak_factory_.GetWeakPtr(), dock, target, priv, space, profile);
+  return extension_panel_.Run(
+      page, id,
+      base::BindOnce(
+          [](base::WeakPtr<tools::ExtensionDock> dock,
+             base::WeakPtr<content::WebContents> source,
+             tools::ExtensionDock::Current current,
+             const extensions::Extension& ext) {
+            return dock && source && current.Run() &&
+                   dock->Toggle(source.get(), ext, std::move(current),
+                                &WindowsWindow::PinnedRendererEndpoint);
+          },
+          dock, target, current));
+}
+
 // Source identity is independent of focus: a Views popup can be foreground.
 // Never fall back from a closed or foreign popup to the current tab.
 static content::WebContents* ExtensionSource(content::WebContents* sender,
@@ -16,9 +74,13 @@ static content::WebContents* ExtensionSource(content::WebContents* sender,
       continue;
     auto* page = owner->active();
     if (sender) {
-      if (!owner->extension_panel_.Owns(sender))
+      if (owner->extension_dock_ &&
+          owner->extension_dock_->Source(sender, id) == page && page) {
+        if (sender->GetBrowserContext() != context)
+          return nullptr;
+      } else if (!owner->extension_panel_.Owns(sender))
         continue;
-      if (!page || owner->extension_panel_.Source(id) != page)
+      else if (!page || owner->extension_panel_.Source(id) != page)
         return nullptr;
     } else if (GetForegroundWindow() != owner->host_)
       continue;
@@ -81,6 +143,11 @@ static void ShowExtensionConsent(content::WebContents* sender,
     const bool popup = owner->extension_panel_.ActiveFor(page);
     auto* parent =
         popup ? owner->extension_panel_.ConsentParent(requester) : page;
+    // A panel shares the page's native parent. A requester-only prompt
+    // must expire with the matching extension document, even during close.
+    if (!popup && !sender && owner->extension_dock_ &&
+        owner->extension_dock_->MatchesRequester(requester))
+      parent = owner->extension_dock_->ConsentParent(requester);
     if (!parent || (sender && sender != parent) ||
         native_parent != parent->GetTopLevelNativeWindow() ||
         parent->GetBrowserContext() != profile)
@@ -121,7 +188,9 @@ static void ShowExtensionConsent(content::WebContents* sender,
         }
         if (parent.get() != source.page.get() &&
             owner->extension_panel_.ConsentParent(requester.get()) !=
-                parent.get())
+                parent.get() &&
+            (!owner->extension_dock_ || owner->extension_dock_->ConsentParent(
+                                            requester.get()) != parent.get()))
           return false;
         return popup_active
                    ? owner->extension_panel_.ActiveFor(source.page.get())
@@ -504,7 +573,7 @@ bool PerformPageTool(uint64_t token,
           return true;
         }
         case PageTool::kRunExtension:
-          return extension_panel_.Run(page, text);
+          return RunExtension(page, text, priv, space, profile_id);
         default:
           return false;
       }
@@ -601,7 +670,8 @@ bool PerformPageTool(uint64_t token,
             return false;
           auto check = CurrentPinnedPanelTarget();
           return check && SamePinnedPageActionTarget(*current, *check) &&
-                 extension_panel_.Run(check->page.get(), text);
+                 RunExtension(check->page.get(), text, false, space,
+                              profile_id);
         }
       }
       return false;

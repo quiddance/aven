@@ -214,7 +214,9 @@ inline void ActionUpdates::OnShuttingDown() {
 class PopupDelegate final : public extensions::ExtensionViewHost::Delegate {
  public:
   ~PopupDelegate() override;
-  explicit PopupDelegate(content::WebContents* page);
+  PopupDelegate(content::WebContents* page, Profile* profile);
+  explicit PopupDelegate(
+      base::RepeatingCallback<content::WebContents*()> source);
   content::WebContents* OpenURL(
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)> callback) override;
@@ -227,24 +229,36 @@ class PopupDelegate final : public extensions::ExtensionViewHost::Delegate {
   extensions::WindowController* GetExtensionWindowController() override;
 
  private:
-  base::WeakPtr<content::WebContents> page_;
-  content::WeakDocumentPtr document_;
+  base::RepeatingCallback<content::WebContents*()> source_;
 };
 
 inline PopupDelegate::~PopupDelegate() = default;
-inline PopupDelegate::PopupDelegate(content::WebContents* page)
-    : page_(page->GetWeakPtr()),
-      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()) {}
+inline PopupDelegate::PopupDelegate(content::WebContents* page,
+                                    Profile* profile)
+    : source_(base::BindRepeating(
+          [](base::WeakPtr<content::WebContents> page,
+             content::WeakDocumentPtr document,
+             bool matching_context) -> content::WebContents* {
+            return matching_context && page &&
+                           document.AsRenderFrameHostIfValid() ==
+                               page->GetPrimaryMainFrame()
+                       ? page.get()
+                       : nullptr;
+          },
+          page->GetWeakPtr(),
+          page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+          page->GetBrowserContext() == profile)) {}
+inline PopupDelegate::PopupDelegate(
+    base::RepeatingCallback<content::WebContents*()> source)
+    : source_(std::move(source)) {}
 inline content::WebContents* PopupDelegate::OpenURL(
     const content::OpenURLParams& params,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
-  if (!page_ || !page_->GetDelegate() ||
-      document_.AsRenderFrameHostIfValid() != page_->GetPrimaryMainFrame() ||
-      !params.url.SchemeIsHTTPOrHTTPS() || params.url.has_username() ||
-      params.url.has_password())
+  auto* page = source_.Run();
+  if (!page || !page->GetDelegate() || !params.url.SchemeIsHTTPOrHTTPS() ||
+      params.url.has_username() || params.url.has_password())
     return nullptr;
-  return page_->GetDelegate()->OpenURLFromTab(page_.get(), params,
-                                              std::move(callback));
+  return page->GetDelegate()->OpenURLFromTab(page, params, std::move(callback));
 }
 inline content::KeyboardEventProcessingResult
 PopupDelegate::PreHandleKeyboardEvent(content::WebContents*,
@@ -321,7 +335,9 @@ class ExtensionPanel final : public content::WebContentsObserver,
                ? web_contents()
                : nullptr;
   }
-  bool Run(content::WebContents* page, const std::string& id) {
+  bool Run(content::WebContents* page,
+           const std::string& id,
+           base::OnceCallback<bool(const extensions::Extension&)> toggle) {
     auto* context = page->GetBrowserContext();
     auto* registry = extensions::ExtensionRegistry::Get(context);
     const auto* ext =
@@ -340,13 +356,15 @@ class ExtensionPanel final : public content::WebContentsObserver,
     auto source = page->GetWeakPtr();
     auto document = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     auto result = runner->RunAction(ext, true);
-    if (result != extensions::ExtensionAction::ShowAction::kShowPopup)
-      return result !=
-             extensions::ExtensionAction::ShowAction::kToggleSidePanel;
+    using Action = extensions::ExtensionAction::ShowAction;
+    if (result != Action::kShowPopup && result != Action::kToggleSidePanel)
+      return true;
     if (!weak || !source ||
         document.AsRenderFrameHostIfValid() != source->GetPrimaryMainFrame() ||
         registry->enabled_extensions().GetByID(id) != ext)
       return false;
+    if (result == Action::kToggleSidePanel)
+      return std::move(toggle).Run(*ext);
     const auto url = action->GetPopupUrl(tab);
     if (!url.is_valid() || url.host() != id ||
         !url.SchemeIs("chrome-extension"))
@@ -360,7 +378,7 @@ class ExtensionPanel final : public content::WebContentsObserver,
       profile = profile->GetOriginalProfile();
     host_ = std::make_unique<extensions::ExtensionViewHost>(
         ext, profile, url, extensions::mojom::ViewType::kExtensionPopup,
-        std::make_unique<PopupDelegate>(page));
+        std::make_unique<PopupDelegate>(page, profile));
     auto panel = std::make_unique<ExtensionViewViews>(profile, host_.get());
     panel->SetContainer(this);
     panel->Init();

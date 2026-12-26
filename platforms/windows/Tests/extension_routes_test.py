@@ -1,4 +1,4 @@
-"""Check actual Windows popup ownership and post-install routing with controlled peers."""
+"""Check Windows popup and side panel ownership and post-install routing with controlled peers."""
 
 import unittest
 from pathlib import Path
@@ -37,6 +37,130 @@ int main() {
 """
         links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("DECISION", added[start:end]))
 
+    def test_panel_viewport_clamps_and_remembers_each_orientation(self):
+        native = (ROOT / "extension_dock.h").read_text()
+        sizing = native[native.index("  bool Stacked()") : native.index("  bool CurrentResource()")]
+        layout = native[native.index("  if (host_ && !closing_) {", native.index("void ExtensionDock::Layout")) :]
+        layout = layout[: layout.index("    gfx::Rect panel = page;")]
+        fixture = r"""
+#include <algorithm>
+#include <cassert>
+struct Dock {
+  int w=900,h=700,side_=340,bottom_=280;
+  bool host_=true,closing_=false;
+  int width() const {return w;}
+  int height() const {return h;}
+  void InvalidateLayout() {}
+  SIZING
+  int reserved() const {
+    LAYOUT
+      return grip + length;
+    }
+    return 0;
+  }
+};
+int main() {
+  Dock dock;
+  assert(!dock.Stacked() && dock.reserved()==346);
+  dock.Resize(500);
+  dock.w=560;
+  assert(!dock.Stacked() && dock.reserved()==266);
+  dock.w=559;
+  assert(dock.Stacked() && dock.reserved()==286);
+  dock.Resize(180);
+  assert(dock.reserved()==226);
+  dock.h=199;
+  assert(dock.reserved()==0);
+  dock.w=1100;
+  assert(dock.reserved()==506);
+  dock.Resize(900);
+  assert(dock.reserved()==606);
+  dock.closing_=true;
+  assert(dock.reserved()==0);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, fixture.replace("SIZING", sizing).replace("LAYOUT", layout)
+        )
+
+    def test_panel_cold_unload_and_fullscreen(self):
+        source = (ROOT / "extension_dock.h").read_text()
+        handlers = source[
+            source.index("inline void ExtensionDock::OnSidePanelServiceShutdown") : source.index(
+                "inline void ExtensionDock::WebContentsDestroyed"
+            )
+        ]
+        fixture = r"""
+#include <cassert>
+namespace content { struct BrowserContext {}; }
+namespace extensions {
+struct ExtensionRegistry {};
+struct Extension {int value; int id()const{return value;}};
+enum UnloadedExtensionReason { disabled };
+}
+struct ExtensionDock {
+  int id_=1;
+  bool closing=false,host=true;
+  void Close(bool focus){assert(!focus);closing=true;}
+  void Clear(){host=false;}
+  void OnSidePanelServiceShutdown();
+  void OnExtensionUnloaded(content::BrowserContext*,const extensions::Extension*,extensions::UnloadedExtensionReason);
+  void OnShutdown(extensions::ExtensionRegistry*);
+  void DidToggleFullscreenModeForTab(bool,bool);
+};
+HANDLERS
+int main() {
+  ExtensionDock live,opening,service,registry;
+  extensions::Extension current{1},other{2};
+  live.OnExtensionUnloaded(nullptr,&other,extensions::disabled);
+  assert(live.host && !live.closing);
+  live.DidToggleFullscreenModeForTab(true,false);
+  assert(live.closing);
+  live.OnExtensionUnloaded(nullptr,&current,extensions::disabled);
+  opening.OnExtensionUnloaded(nullptr,&current,extensions::disabled);
+  service.OnSidePanelServiceShutdown();
+  registry.OnShutdown(nullptr);
+  assert(!live.host && !opening.host && !service.host && !registry.host);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("HANDLERS", handlers))
+
+    def test_delayed_panel_prompt_cannot_grant_to_a_replacement(self):
+        patch = (ROOT / "extension_routes.patch").read_text()
+        added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+        start = added.index("          auto* frame = source.AsRenderFrameHostIfValid();")
+        end = added.index("        },", start)
+        fixture = r"""
+#include <cassert>
+#include <utility>
+struct Frame {bool active;bool IsActive(){return active;}};
+struct Document {Frame* original; Frame* AsRenderFrameHostIfValid(){return original;}};
+struct ExtensionInstallPromptClient {
+  enum class Result { ACCEPTED, ABORTED };
+  using DoneCallbackPayload = Result;
+};
+using Result=ExtensionInstallPromptClient::Result;
+struct Reply {
+  int count=0;Result value=Result::ABORTED;
+  void Run(Result answer){++count;value=answer;}
+};
+void deliver(Document source,Reply& reply,Result result){
+  RESOLVE
+}
+int main(){
+  Frame frame{true};
+  Reply granted,removed,inactive;
+  deliver({&frame},granted,Result::ACCEPTED);
+  deliver({nullptr},removed,Result::ACCEPTED);
+  frame.active=false;
+  deliver({&frame},inactive,Result::ACCEPTED);
+  assert(granted.count==1 && granted.value==Result::ACCEPTED);
+  assert(removed.count==1 && removed.value==Result::ABORTED);
+  assert(inactive.count==1 && inactive.value==Result::ABORTED);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("RESOLVE", added[start:end]))
+
     def test_popup_and_profile_admission(self):
         source = (ROOT / "page_tools_native.h").read_text()
         selector = source[
@@ -73,7 +197,13 @@ struct Popup {
   bool Owns(content::WebContents* sender) {return sender==popup;}
   content::WebContents* Source(const std::string&) {return source;}
 };
+struct Dock : Popup {
+  content::WebContents* Source(content::WebContents* sender, const std::string&) {
+    return Owns(sender) ? source : nullptr;
+  }
+};
 struct Owner {
+  Dock* extension_dock_ = nullptr;
   int host_ = 1;
   bool pinned_permission_ = false, pinned_password_ = false, accessible=true;
   content::WebContents* page = nullptr;
@@ -92,6 +222,13 @@ int main(){
   owner.extension_panel_={&popup,&page};
   owners[1]=&owner;
   assert(ExtensionSource(&popup,&a,"enabled")==&page);
+  assert(!ExtensionSource(&other,&a,"enabled"));
+  Dock dock{{&other,&page}};
+  owner.extension_dock_=&dock;
+  assert(ExtensionSource(&other,&a,"enabled")==&page);
+  assert(!ExtensionSource(&other,&b,"enabled"));
+  assert(!ExtensionSource(&other,&a,"disabled"));
+  dock.source=&foreign;
   assert(!ExtensionSource(&other,&a,"enabled"));
   assert(!ExtensionSource(&popup,&a,"disabled"));
   assert(!ExtensionSource(&popup,&b,"enabled"));

@@ -61,6 +61,7 @@
 #include "aven_desktop/ordinary_tab_reorder_bridge.h"
 #include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/aven_prompt_bridge.h"
+#include "aven_desktop/extension_dock.h"
 #include "aven_desktop/page_tools.h"
 #include "aven_desktop/reader_article.h"
 #include "aven_desktop/page_screenshot.h"
@@ -4546,6 +4547,14 @@ class WindowsWindow final : public Desktop,
     const bool prompt_visible = web_prompt_.id() ||
                                 LocalFormSession::IsPresenting(*this) ||
                                 native_spaces_.pin_prompt;
+    if (!prompt_visible && message.message == WM_KEYDOWN &&
+        message.wParam >= VK_LEFT && message.wParam <= VK_DOWN) {
+      for (bool priv : {false, true}) {
+        auto dock = ExtensionViewport(priv);
+        if (dock && dock->HandleResizeKey(message))
+          return true;
+      }
+    }
     if (!prompt_visible && capture_ && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
         OwnsPinnedLibraryForeground() &&
@@ -4944,7 +4953,9 @@ class WindowsWindow final : public Desktop,
     const bool island = pinned_api_ || regular_child_handle_;
     if (island && (!initial_layout_ || !LayoutFitsOwner(*initial_layout_)))
       return false;
-    renderer_ = std::make_unique<views::Widget>();
+    auto viewport_widget = std::make_unique<tools::PageViewportWidget>();
+    auto* viewport_host = viewport_widget.get();
+    renderer_ = std::move(viewport_widget);
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET,
         views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
@@ -4952,9 +4963,10 @@ class WindowsWindow final : public Desktop,
     params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
     renderer_->Init(std::move(params));
     renderer_->SetVisibilityAnimationTransition(views::Widget::ANIMATE_NONE);
-    board_ = renderer_->SetContentsView(
-        std::make_unique<PageBoard>(base::BindRepeating(
-            &WindowsWindow::LayoutPanes, weak_factory_.GetWeakPtr())));
+    auto* dock = viewport_host->InstallDock();
+    extension_dock_ = dock->GetDock();
+    board_ = dock->AddChildView(std::make_unique<PageBoard>(base::BindRepeating(
+        &WindowsWindow::LayoutPanes, weak_factory_.GetWeakPtr())));
     for (auto& pane : panes_) {
       pane.frame = board_->AddChildView(std::make_unique<views::View>());
       pane.frame->SetPaintToLayer();
@@ -16161,8 +16173,11 @@ class WindowsWindow final : public Desktop,
     const HWND endpoint = PinnedRendererEndpoint(page, viewport);
     if (!endpoint)
       return nullptr;
-    // Only a known, mounted inspector may accompany a single page. Both
-    // exact children must be present, in either order, with no third renderer.
+    // Admit only the exact mounted inspector and extension panel alongside
+    // the page. Neither is a fallback focus target for the page.
+    HWND panel = extension_dock_
+                     ? extension_dock_->PanelEndpoint(&page, viewport)
+                     : nullptr;
     HWND dock = nullptr;
     auto* tools = panes_[0].tools.get();
     if (tools && (tools->web_contents() || tools->IsDrawn())) {
@@ -16177,7 +16192,9 @@ class WindowsWindow final : public Desktop,
          child = GetWindow(child, GW_HWNDNEXT)) {
       if (!IsRendererFocusChild(child, viewport))
         continue;
-      if (child == dock) {
+      if (child == panel) {
+        panel = nullptr;
+      } else if (child == dock) {
         dock = nullptr;
       } else if (child == endpoint && !found) {
         found = true;
@@ -16185,7 +16202,7 @@ class WindowsWindow final : public Desktop,
         return nullptr;
       }
     }
-    return found && !dock ? endpoint : nullptr;
+    return found && !dock && !panel ? endpoint : nullptr;
   }
 
   struct PinnedQuickViewSurface {
@@ -20392,6 +20409,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void UpdatePrivatePageActions(bool opening = false) {
+    ReconcileDock(true);
     if (!private_page_actions_bound_ || !private_tab_context_)
       return;
     const auto weak = weak_factory_.GetWeakPtr();
@@ -21111,6 +21129,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void UpdatePinnedPageActions() {
+    ReconcileDock(false);
     const auto window = weak_factory_.GetWeakPtr();
     if (pinned_page_actions_bound_ && set_pinned_page_action_copy_)
       set_pinned_page_action_copy_(host_, PresentationContext(),

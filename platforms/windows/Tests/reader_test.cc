@@ -372,6 +372,11 @@ struct WindowsWindow {
   void* PresentationContext() { return this; }
   std::vector<ReaderEvent> events;
   bool invalidate_on_show = false;
+  std::optional<bool> reconciled;
+  void ReconcileDock(bool priv) {
+    assert(priv ? private_reader_->showing : reader_->showing);
+    reconciled = priv;
+  }
   std::function<void()> on_close;
 #include "platforms/windows/chromium/reader_native.h"
 #include "reader_panel.h"
@@ -458,6 +463,7 @@ int main() {
   owner.allow = true;
   show();
   assert(!owner.find_open && owner.reader_->showing);
+  assert(owner.reconciled == false);
   owner.find_open = true;
   owner.allow = false;
   show();
@@ -642,6 +648,7 @@ int main() {
   assert(private_shortcut() && child->jobs.size() == 1);
   child->jobs[0](article);
   assert(owner.private_reader_->showing);
+  assert(owner.reconciled == true);
   assert(owner.ReaderCoversPage(child.get(), true) &&
          !owner.ReaderCoversPage(child.get()) &&
          owner.ReaderCoversPage(page.get()));

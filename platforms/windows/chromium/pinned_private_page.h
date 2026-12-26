@@ -5,6 +5,8 @@
 
 #include <commctrl.h>
 
+#include "aven_desktop/extension_dock.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -368,6 +370,16 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       const blink::mojom::WindowFeatures&,
       bool user_gesture,
       bool* was_blocked) override;
+
+  base::WeakPtr<tools::ExtensionDock> dock_;
+  bool OwnsPanelPage(content::WebContents* page) const {
+    return IsOwnedWindow() && tabs_ && !tabs_presentation_failed_ &&
+           !tabs_close_dispatched_ && !close_requested_ && !close_pending_ &&
+           page && CurrentPage() == page && page->GetDelegate() == this &&
+           page->GetBrowserContext() == &*profile_ &&
+           profile_->IsOffTheRecord() && !ReaderCoversPage(page) &&
+           !website_fullscreen_.active();
+  }
 
   base::WeakPtr<content::WebContents> PageActionsPage() const {
     auto* page = CurrentPage();
@@ -1462,6 +1474,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
 
     if (split_board_ && split_board_->split())
       return MountedPrivateRenderer(page);
+    HWND panel = dock_ ? dock_->PanelEndpoint(page, viewport) : nullptr;
     HWND renderer = nullptr;
     for (HWND child = GetWindow(viewport, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
@@ -1469,11 +1482,19 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
           !IsWindowVisible(child) || !IsWindowEnabled(child)) {
         continue;
       }
+      if (child == panel) {
+        panel = nullptr;
+        continue;
+      }
       if (renderer)
         return nullptr;
       renderer = child;
     }
-    return renderer;
+    return !panel && renderer ==
+                         static_cast<content::RenderWidgetHostViewBase*>(view)
+                             ->AccessibilityGetAcceleratedWidget()
+               ? renderer
+               : nullptr;
   }
 
   void MaybeQueuePageFocus() {
@@ -2071,7 +2092,7 @@ inline PinnedPrivatePage::~PinnedPrivatePage() {
 
 inline std::unique_ptr<views::Widget> PinnedPrivatePage::MakeViewport(
     views::WebView** view) {
-  auto widget = std::make_unique<views::Widget>();
+  auto widget = std::make_unique<tools::PageViewportWidget>();
   views::Widget::InitParams params(
       views::Widget::InitParams::CLIENT_OWNS_WIDGET,
       views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
@@ -2145,7 +2166,9 @@ inline std::unique_ptr<views::Widget> PinnedPrivatePage::MakeViewport(
       &PinnedPrivatePage::QueueReaderLayout, weak_.GetWeakPtr()));
   split_board_ = board.get();
   *view = board->selected_view();
-  widget->SetContentsView(std::move(board));
+  auto* dock = widget->InstallDock();
+  dock_ = dock->GetDock();
+  dock->AddChildView(std::unique_ptr<views::View>(std::move(board)));
   UpdateViewportBackground(*widget);
   return widget;
 }

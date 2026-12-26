@@ -176,3 +176,55 @@ diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chro
    // Extensions aren't enabled by default in incognito so we confirm
    // the install in a normal window.
    Profile* current_profile = profile()->GetOriginalProfile();
+diff --git a/extensions/browser/api/permissions/permissions_api.cc b/extensions/browser/api/permissions/permissions_api.cc
+--- a/extensions/browser/api/permissions/permissions_api.cc
++++ b/extensions/browser/api/permissions/permissions_api.cc
+@@ -8,6 +8,13 @@
+ #include <utility>
+
+ #include "base/auto_reset.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "base/command_line.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "extensions/browser/view_type_utils.h"
++#endif
+ #include "base/check_is_test.h"
+ #include "base/functional/bind.h"
+ #include "base/notimplemented.h"
+@@ -474,9 +481,31 @@
+           native_window, *browser_context(),
+           std::make_unique<InstallPromptData>(
+               InstallPromptData::PERMISSIONS_PROMPT));
+-  install_ui_->ConfirmPermissions(
+-      base::BindOnce(&PermissionsRequestFunction::OnInstallPromptDone, this),
+-      extension(), std::move(total_new_permissions));
++  auto done =
++      base::BindOnce(&PermissionsRequestFunction::OnInstallPromptDone, this);
++#if BUILDFLAG(IS_WIN)
++  // Aven panels share a native parent with the page. Icon loading can
++  // outlive the panel before that parent is presented with a prompt.
++  if (render_frame_host() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop") &&
++      GetViewType(render_frame_host()) == mojom::ViewType::kExtensionSidePanel) {
++    done = base::BindOnce(
++        [](content::WeakDocumentPtr source,
++           ExtensionInstallPromptClient::DoneCallback reply,
++           ExtensionInstallPromptClient::DoneCallbackPayload result) {
++          auto* frame = source.AsRenderFrameHostIfValid();
++          if (!frame || !frame->IsActive()) {
++            std::move(reply).Run(ExtensionInstallPromptClient::DoneCallbackPayload(
++                ExtensionInstallPromptClient::Result::ABORTED));
++            return;
++          }
++          std::move(reply).Run(std::move(result));
++        },
++        render_frame_host()->GetWeakDocumentPtr(), std::move(done));
++  }
++#endif
++  install_ui_->ConfirmPermissions(std::move(done), extension(),
++                                  std::move(total_new_permissions));
+
+   // ConfirmPermissions() can call the response synchronously.
+   return did_respond() ? AlreadyResponded() : RespondLater();

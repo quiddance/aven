@@ -1,5 +1,6 @@
 #import "aven_embedder/aven_extensions.h"
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/extension_panel_url.h"
 #include "aven_embedder/aven_network_browser.h"
 
 #include <algorithm>
@@ -79,30 +80,6 @@ bool CanRunAction(const extensions::Extension& extension,
          !extensions::Manifest::IsComponentLocation(extension.location()) &&
          (!context->IsOffTheRecord() ||
           extensions::util::IsIncognitoEnabled(extension.id(), context));
-}
-
-// Use Chromium's effective options, including tab-specific opt-outs. Only
-// a packaged resource owned by this extension may receive a panel host.
-GURL PanelURL(extensions::SidePanelService* service,
-              const extensions::Extension& extension,
-              int tab) {
-  if (!service || tab < 0 || extension.manifest_version() != 3 ||
-      !extension.permissions_data()->HasAPIPermission(
-          extensions::mojom::APIPermissionID::kSidePanel)) {
-    return GURL();
-  }
-  const auto options = service->GetOptions(extension, tab);
-  if (!options.enabled.value_or(false) || !options.path ||
-      options.path->empty()) {
-    return GURL();
-  }
-  const GURL url = extension.GetResourceURL(*options.path);
-  if (!url.is_valid() || !url.SchemeIs(extensions::kExtensionScheme) ||
-      url.host() != extension.id() || url.has_username() ||
-      url.has_password() || url.has_port()) {
-    return GURL();
-  }
-  return url;
 }
 
 class PopupDelegate : public extensions::ExtensionViewHost::Delegate {
@@ -527,8 +504,9 @@ class ExtensionObserver
         context ? registry_.GetSource()->enabled_extensions().GetByID(id)
                 : nullptr;
     if (!panel_ || !extension || !CanRunAction(*extension, context) ||
-        PanelURL(panels_.GetSource(), *extension,
-                 sessions::SessionTabHelper::IdForTab(contents_.get()).id()) !=
+        aven::ActionPanelURL(
+            panels_.GetSource(), *extension,
+            sessions::SessionTabHelper::IdForTab(contents_.get()).id()) !=
             panel_url_) {
       ClosePanel();
     }
@@ -780,7 +758,7 @@ class ExtensionObserver
           ->RunAction(extension, true);
   if (result == extensions::ExtensionAction::ShowAction::kToggleSidePanel) {
     auto* service = extensions::SidePanelService::Get(context);
-    const GURL url = PanelURL(service, *extension, tab);
+    const GURL url = aven::ActionPanelURL(service, *extension, tab);
     if (!url.is_valid()) {
       completion(nil, @"This extension panel is unavailable on this tab.");
       return;

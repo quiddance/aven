@@ -170,6 +170,7 @@ bool DisplayReader(ReaderEvent event, bool is_private = false) {
         UniquePinnedRendererFocusChild(*current->page, current->viewport));
   }
   reader->showing = true;
+  ReconcileDock(is_private);
   return PublishReader(is_private, data, blocks.data());
 }
 
