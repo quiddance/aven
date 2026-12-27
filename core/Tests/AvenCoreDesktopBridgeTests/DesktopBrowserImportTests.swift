@@ -25,6 +25,118 @@ final class DesktopBrowserImportTests: XCTestCase {
         try run(DesktopWorkspace(path: url.path), url)
     }
 
+    func testDiaProfileOwnershipIsExplicitBoundToOneScanAndPreservesPins() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let original = try XCTUnwrap(owner.snapshot)
+            let before = try Data(contentsOf: url)
+            var draft: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(draft) }
+            let text = "# Studio\n## Tabs\n- https://studio.test/\n# Personal\n## Tabs\n- https://personal.test/"
+            let state = """
+                {"profile":{"info_cache":{"Default":{"name":"Work"},"Profile 2":{"name":"Work"},
+                "Profile 3":{"name":"Unselected"}}}}
+                """
+            func scan() -> Int32 {
+                Array(text.utf8).withUnsafeBufferPointer {
+                    desktopBrowserImportAdd(&draft, 4, "Export", $0.baseAddress, Int32($0.count), nil, 0, nil, 0)
+                }
+            }
+            func sources(_ second: String?) -> Int32 {
+                "Default".withCString { first in
+                    (second ?? "").withCString { other in
+                        let names: [UnsafePointer<CChar>?] = second == nil ? [first] : [first, other]
+                        return Array(state.utf8).withUnsafeBufferPointer {
+                            desktopBrowserImportDiaSources(
+                                draft, names, Int32(names.count), $0.baseAddress, Int32($0.count))
+                        }
+                    }
+                }
+            }
+            struct Rows {
+                var names = [String]()
+                var choices = [Int32]()
+                var profiles = [String]()
+            }
+            var rows = Rows()
+            let visit: DesktopDiaProfile = { out, _, option, name in
+                guard let out = out?.assumingMemoryBound(to: Rows.self) else { return }
+                if let name {
+                    out.pointee.names.append(String(cString: name))
+                } else {
+                    out.pointee.choices.append(option)
+                }
+            }
+            let summary: DesktopBrowserSpace = { out, _, profile, _, _, _, _, _, _, _ in
+                out?.assumingMemoryBound(to: Rows.self).pointee.profiles.append(String(cString: profile))
+            }
+            func choose(_ space: Int32, _ option: Int32 = 0) -> Int32 {
+                rows = Rows()
+                return withUnsafeMutablePointer(to: &rows) {
+                    desktopBrowserImportDiaProfiles(draft, space, option, $0, visit, summary)
+                }
+            }
+            XCTAssertEqual(scan(), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, summary), 1)
+            XCTAssertEqual(choose(0), 1)
+            XCTAssertTrue(rows.names.isEmpty)
+            XCTAssertEqual(choose(1, 1), 0)
+            XCTAssertEqual(sources(nil), 0)
+            desktopBrowserImportClose(draft)
+            draft = nil
+            XCTAssertEqual(scan(), 1)
+            XCTAssertEqual(sources("Guest Profile"), 0)
+            XCTAssertEqual(sources("DEFAULT"), 0)
+            XCTAssertEqual(sources(nil), 1)
+            XCTAssertEqual(sources("Profile 2"), 0)
+            XCTAssertEqual(scan(), 0)
+            XCTAssertEqual(choose(0), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, summary), 1)
+            XCTAssertEqual(choose(0), 1)
+            XCTAssertEqual(rows.names, ["Dia — Work"])
+            XCTAssertEqual(rows.choices, [0, 0])
+            XCTAssertEqual(rows.profiles, ["Dia — Studio", "Dia — Personal"])
+            XCTAssertEqual(choose(1, 2), 0)
+            XCTAssertEqual(choose(1, 1), 1)
+            XCTAssertEqual(rows.profiles, ["Dia — Work", "Dia — Personal"])
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            desktopBrowserImportClose(draft)
+            draft = nil
+
+            XCTAssertEqual(scan(), 1)
+            XCTAssertEqual(sources("Profile 2"), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, summary), 1)
+            XCTAssertEqual(choose(0), 1)
+            XCTAssertEqual(rows.choices, [0, 0])
+            XCTAssertEqual(rows.names, ["Default · Dia — Work", "Profile 2 · Dia — Work"])
+            var pins: Int32 = 0
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 1, 1, &pins, nil, nil, nil), 2)
+            XCTAssertEqual(choose(1, 2), 1)
+            XCTAssertEqual(choose(2, 2), 1)
+            XCTAssertEqual(choose(-1), 1)
+            XCTAssertEqual(rows.choices, [0, 0])
+            XCTAssertEqual(choose(1, 1), 1)
+            XCTAssertEqual(choose(2, 1), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, summary), 1)
+            XCTAssertEqual(choose(0), 1)
+            XCTAssertEqual(rows.choices, [1, 1])
+            XCTAssertEqual(rows.profiles, ["Default · Dia — Work", "Default · Dia — Work"])
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 1)
+            XCTAssertEqual(choose(0), 0)
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Reopened.json")
+            try FileManager.default.copyItem(at: url, to: copy)
+            let saved = try XCTUnwrap(DesktopWorkspace(path: copy.path).snapshot)
+            XCTAssertEqual(saved.selectedSpaceID, original.selectedSpaceID)
+            XCTAssertEqual(Array(saved.spaces.prefix(original.spaces.count)), original.spaces)
+            XCTAssertEqual(saved.profiles.count, original.profiles.count + 1)
+            let profile = try XCTUnwrap(saved.profiles.last)
+            XCTAssertEqual(profile.name, "Default · Dia — Work")
+            XCTAssertEqual(saved.spaces.suffix(2).map(\.profileID), [profile.id, profile.id])
+            XCTAssertEqual(saved.spaces.suffix(2).map { $0.tabs.first?.pinned }, [true, false])
+        }
+    }
+
     func testReviewBindsWorkspaceAndFreezesAcceptedProfilesUntilSingleCommit() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()

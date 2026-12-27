@@ -16,6 +16,22 @@ package enum BrowserImportIssue: Sendable, Hashable {
 }
 
 extension BrowserProfileSelection {
+    /// Chromium profile names are only hints. Callers limit lookup to the
+    /// directories actually present in the current authorized selection.
+    package static func profileNames(_ state: Data?) -> [String: String] {
+        guard let state, state.count <= 8 * 1024 * 1024,
+            let object = try? JSONSerialization.jsonObject(with: state) as? [String: Any],
+            let profile = object["profile"] as? [String: Any],
+            let cache = profile["info_cache"] as? [String: [String: Any]]
+        else { return [:] }
+        return cache.compactMapValues { $0["name"] as? String }
+    }
+
+    package static func profileLabel(_ name: String?, fallback: String, id: String) -> String {
+        let label = String((name ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+        return label.isEmpty || label.contains("\0") ? id : label
+    }
+
     /// Each binding has already been verified to name the same directory on this volume.
     /// If multiple sidebar IDs conflict, only an exact spelling may claim that store.
     package static func chromiumBinding(standard: String, spelling: String, bindings: [String]) -> String? {

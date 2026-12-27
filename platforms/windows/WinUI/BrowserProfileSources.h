@@ -7,6 +7,7 @@
 #include "BookmarkSources.h"
 #include "HistorySources.h"
 #include "GeckoBookmarkSources.h"
+#include "DiaProfileSources.h"
 #include "BrowserFaviconSources.h"
 #include <set>
 
@@ -17,7 +18,8 @@ struct BrowserProfileSource {
   std::wstring path;
   AvenBrowserFormat format;
   // Only folders explicitly selected or discovered under the requested browser
-  // root allow Zen metadata and clean-backup access. Exports never do.
+  // root allow Zen metadata and clean-backup access. For Dia this is
+  // exclusively the optional profile-label folder picked by the user.
   std::wstring directory;
   bool has_history = false, has_bookmarks = false;
 };
@@ -300,6 +302,14 @@ inline BookmarkRead ReadBrowserProfiles(
     }
     if (row.directory.empty() || cancelled->load())
       continue;
+    if (row.format == AVEN_BROWSER_DIA) {
+      if (!ReadDiaProfiles(draft.get(), row.directory, callbacks, cancelled))
+        return {
+            {},
+            L"Choose one local Dia profile, a data folder with up to "
+            L"256 profiles, or remove the folder to import only the export."};
+      continue;
+    }
     struct Targets {
       std::string profile;
       std::vector<std::string> urls;

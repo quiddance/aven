@@ -7,6 +7,8 @@ private final class DesktopBrowserImport {
     var sealed = false
     var diaReview: DiaPinReview?
     var selectedPins = Set<UUID>()
+    var diaProfiles: DiaProfileReview?
+    var assignments = [UUID: String]()
     weak var committed: DesktopWorkspace?
     var pendingHistory = Set<UUID>()
 }
@@ -50,7 +52,7 @@ public func desktopBrowserImportAdd(
     let draft =
         output.pointee.map { Unmanaged<DesktopBrowserImport>.fromOpaque($0).takeUnretainedValue() }
         ?? DesktopBrowserImport()
-    guard !draft.sealed else { return 0 }
+    guard !draft.sealed, draft.diaProfiles == nil else { return 0 }
     do {
         try draft.additions.add(
             format: format, name: label, data: bytes.map { Data(bytes: $0, count: Int(count)) } ?? Data(),
@@ -138,7 +140,10 @@ public func desktopBrowserImportApply(
         guard draft.diaReview != nil, draft.owner === owner else { return 0 }
     } else {
         draft.additions.prepareNames(in: workspace)
-        draft.diaReview = draft.additions.diaLayout.map(DiaPinReview.init)
+        if let layout = draft.additions.diaLayout {
+            draft.diaReview = DiaPinReview(layout)
+            if draft.diaProfiles == nil { draft.diaProfiles = DiaProfileReview(layout: layout, sources: []) }
+        }
         draft.sealed = true
     }
     owner.visiting = true
@@ -166,6 +171,75 @@ private func visitSpaces(
         }
     }
     return 1
+}
+
+// Bind a single, bounded list of directory names to this export before
+// preview. Metadata alone never creates a selectable source.
+@c(aven_core_browser_import_dia_sources)
+public func desktopBrowserImportDiaSources(
+    _ handle: UnsafeMutableRawPointer?, _ names: UnsafePointer<UnsafePointer<CChar>?>?, _ count: Int32,
+    _ bytes: UnsafePointer<UInt8>?, _ size: Int32
+) -> Int32 {
+    guard let handle, let names, (1...256).contains(count), (0...8 * 1024 * 1024).contains(size),
+        bytes != nil || size == 0
+    else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, draft.diaProfiles == nil, let layout = draft.additions.diaLayout else { return 0 }
+    let cache = BrowserProfileSelection.profileNames(bytes.map { Data(bytes: $0, count: Int(size)) })
+    var seen = Set<String>()
+    var sources = [(id: String, name: String)]()
+    for index in 0..<Int(count) {
+        guard let raw = names[index], let directory = String(validatingCString: raw),
+            let id = BrowserProfileSelection.standardChromiumName(directory), seen.insert(id).inserted
+        else { return 0 }
+        let name = BrowserProfileSelection.profileLabel(cache[id] ?? cache[directory], fallback: id, id: id)
+        sources.append((id, "Dia — \(name)"))
+    }
+    draft.diaProfiles = DiaProfileReview(layout: layout, sources: sources)
+    return 1
+}
+
+public typealias DesktopDiaProfile =
+    @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, UnsafePointer<CChar>?) -> Void
+
+// Synchronous UI-thread projection. Position -1 resets links only, 0 reads,
+// and positive positions edit a single Space. Zero represents a separate profile.
+@c(aven_core_browser_import_dia_profiles)
+public func desktopBrowserImportDiaProfiles(
+    _ handle: UnsafeMutableRawPointer?, _ position: Int32, _ option: Int32,
+    _ sink: UnsafeMutableRawPointer?, _ visit: DesktopDiaProfile?, _ summary: DesktopBrowserSpace?
+) -> Int32 {
+    guard let handle, let visit, let summary else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard let owner = draft.owner, !owner.visiting, let workspace = owner.snapshot,
+        let review = draft.diaProfiles, let layout = draft.additions.diaLayout,
+        (-1...layout.spaces.count).contains(Int(position)), (0...review.options.count).contains(Int(option)),
+        position > 0 || option == 0
+    else { return 0 }
+    owner.visiting = true
+    defer { owner.visiting = false }
+    if position != 0 {
+        var choices = draft.assignments
+        if position < 0 {
+            choices.removeAll()
+        } else {
+            let id = layout.spaces[Int(position) - 1].space.id
+            choices[id] = option == 0 ? nil : review.options[Int(option) - 1].id
+        }
+        guard let updated = draft.additions.assigningDiaProfiles(choices, review: review, in: workspace)
+        else { return 0 }
+        draft.additions = updated
+        draft.assignments = choices
+    }
+    for (index, source) in review.options.enumerated() {
+        source.name.withCString { visit(sink, 0, Int32(index + 1), $0) }
+    }
+    for (index, space) in layout.spaces.enumerated() {
+        let id = draft.assignments[space.space.id]
+        let selection = review.options.firstIndex { $0.id == id }.map { $0 + 1 } ?? 0
+        visit(sink, Int32(index + 1), Int32(selection), nil)
+    }
+    return visitSpaces(draft, sink, summary)
 }
 
 public typealias DesktopDiaPin =

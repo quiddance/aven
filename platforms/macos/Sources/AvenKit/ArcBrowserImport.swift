@@ -101,8 +101,7 @@ public struct ArcBrowserImport: Sendable {
         }
         self.organization = organization
         let state = userData.flatMap { scan.read(in: $0, named: "Local State", limit: 8 * 1024 * 1024) }
-        let json = state.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let cache = (json?["profile"] as? [String: Any])?["info_cache"] as? [String: [String: Any]] ?? [:]
+        let cache = BrowserProfileSelection.profileNames(state)
         var directories = [String: URL]()
         if folderLayout == .profile, let root {
             directories[BrowserProfileSelection.standardChromiumName(root.lastPathComponent) ?? "Selected profile"] =
@@ -215,11 +214,9 @@ public struct ArcBrowserImport: Sendable {
             let metadata =
                 source == .dia && directory == nil
                 ? nil : cache[id] ?? directory.flatMap { cache[$0.lastPathComponent] }
-            let name = String(
-                (metadata?["name"] as? String ?? fallback)
-                    .trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+            let name = BrowserProfileSelection.profileLabel(metadata, fallback: fallback, id: id)
             return Profile(
-                id: id, name: "\(source.rawValue) — \(name.isEmpty ? id : name)", files: files,
+                id: id, name: "\(source.rawValue) — \(name)", files: files,
                 chromeBookmarks: chromeBookmarks,
                 favicons: directory.flatMap { BrowserFaviconImport.discover(in: $0, format: .chromium) },
                 extensions: includeProfileData
