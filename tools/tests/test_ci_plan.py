@@ -79,7 +79,7 @@ class CheckPlanTests(unittest.TestCase):
             ("updater/main.go", {"updater", "mac"}),
             ("network/vpn/main.go", {"vpn", "mac"}),
             ("Package.swift", {"core", "mac", "folio"}),
-            ("tools/folio-eidos/pins.json", {"folio", "tooling"}),
+            ("tools/folio-eidos/pins.json", {"mac", "folio", "tooling"}),
             ("tools/folio_build.py", {"folio", "tooling"}),
             ("core/Sources/AvenCore/FolioFiles.swift", {"core", "mac", "folio"}),
             ("core/folio-files/bridge.rs", {"core", "mac", "folio"}),

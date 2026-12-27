@@ -87,7 +87,16 @@ def classify(paths):
         or native
         or updater
         or vpn
-        or touches(paths, ("platforms/macos", "platforms/ios", "assets/aven-icon", "tools/macos_application.swift"))
+        or touches(
+            paths,
+            (
+                "tools/folio-eidos/pins.json",
+                "platforms/macos",
+                "platforms/ios",
+                "assets/aven-icon",
+                "tools/macos_application.swift",
+            ),
+        )
     )
     return dict(
         core=core,
