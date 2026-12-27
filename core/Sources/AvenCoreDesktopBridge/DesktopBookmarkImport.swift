@@ -127,3 +127,25 @@ public func applyDesktopBookmarks(
         return 0
     }
 }
+
+// Each count is independent. A missing sibling never invalidates a readable tree.
+// Only the resulting bookmark plan crosses into the destination-specific review.
+@c(aven_core_chrome_bookmarks)
+public func parseDesktopChromeBookmarks(
+    _ local: UnsafePointer<UInt8>?, _ localCount: Int32,
+    _ account: UnsafePointer<UInt8>?, _ accountCount: Int32,
+    _ readable: UnsafeMutablePointer<Int32>?
+) -> UnsafeMutableRawPointer? {
+    guard let readable else { return nil }
+    let result = ChromeBookmarks { store in
+        let (bytes, count) = store == .local ? (local, localCount) : (account, accountCount)
+        if count == 0 && bytes == nil { return nil }
+        guard let bytes, count > 0, count <= BookmarkImport.maximumFileSize else {
+            throw WorkspaceMigrationError.unreadableFile
+        }
+        return Data(bytes: bytes, count: Int(count))
+    }
+    readable.pointee = (result.included.contains(.local) ? 1 : 0) | (result.included.contains(.account) ? 2 : 0)
+    guard let bookmarks = result.bookmarks else { return nil }
+    return Unmanaged.passRetained(DesktopBookmarkImport(bookmarks)).toOpaque()
+}
