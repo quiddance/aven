@@ -782,6 +782,15 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
                                                                      : 3;
   if (key.scope == 1 && private_media_ && private_media_->open)
     library = private_media_->section == LibrarySection::kMedia ? 1 : 0;
+  // The effective binding has already been resolved, including remaps.
+  // Downloads owns these commands even if the preview is loading or the
+  // row has no PDF controls. Never fall through to the mounted page.
+  if (library == 0 &&
+      (command == "zoomIn" || command == "zoomOut" || command == "resetZoom" ||
+       command == "printPage" || command == "savePage")) {
+    return !(flags & 1) && !editor_popup &&
+           ui->perform_ui(key, command.c_str());
+  }
   const auto json = key.scope == 1 ? private_session_->shortcut_intent.Run(
                                          command, selected, flags, library)
                                    : BrowserShortcutIntentJSON(

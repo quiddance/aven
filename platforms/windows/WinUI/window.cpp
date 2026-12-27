@@ -4784,7 +4784,8 @@ class AvenWindow {
       return;
     }
     StopWatchingLibraryPopup();
-    const bool owned = PrimaryOwnsActivation(next);
+    const bool owned =
+        PrimaryOwnsActivation(next) || IsDownloadPrintDialog(hwnd_, next);
     // A popup can pass activation outside the owner chain without the host
     // receiving a second WM_ACTIVATE. Follow pending Library actions.
     // If it cannot be observed, cancel pending actions conservatively.

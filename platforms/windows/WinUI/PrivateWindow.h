@@ -151,6 +151,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
                 WindowActivationState::Deactivated &&
             self->library_ && self->library_->open() &&
             !self->library_->media_open() &&
+            !IsDownloadPrintDialog(self->key_.window,
+                                   self->activation_target_) &&
+            !IsDownloadPrintDialog(self->key_.window, GetForegroundWindow()) &&
             !self->CanUseTitleMenu())
           self->CloseLibrary(false);
       }
@@ -447,6 +450,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       page_actions_->Escape();
       return true;
     }
+    if (!command_open_ && library_ && !ShortcutMenuOpen(root_) &&
+        library_->DownloadPdfShortcut(command))
+      return true;
     if (command == "copyURL")
       return CopyLink();
     if (command == "copyMarkdown" || command == "copyQuote") {
@@ -804,6 +810,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     library_activation_ = activation;
     if (!library_) {
       library_ = std::make_unique<LibraryView>(style_);
+      library_->print_focus_lost = [weak = weak_from_this()] {
+        if (auto self = weak.lock())
+          self->CloseLibrary(false);
+      };
       root_.Children().Append(library_->Root());
       library_->BindBrowsing({sidebar_host_, empty_});
       library_->BindSwipeBack([weak = weak_from_this()] {
@@ -1683,6 +1693,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
                                          UINT_PTR id,
                                          DWORD_PTR state) {
     auto* window = reinterpret_cast<PrivateWindow*>(state);
+    if (message == WM_ACTIVATE)
+      window->activation_target_ = LOWORD(wparam) == WA_INACTIVE
+                                       ? reinterpret_cast<HWND>(lparam)
+                                       : nullptr;
     if (message == WM_KEYDOWN && wparam == VK_ESCAPE && window->website_) {
       const auto self = window->weak_from_this().lock();
       if (self)
@@ -2699,6 +2713,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   bool downloads_bound_ = false;
   std::unique_ptr<LibraryView> library_;
   DownloadLibraryCallback library_download_ = nullptr;
+  HWND activation_target_ = nullptr;
   PinnedLibraryActivation library_activation_ = nullptr;
   bool library_available_ = false, media_bound_ = false;
   ContentDialog dialog_{nullptr};

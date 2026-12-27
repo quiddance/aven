@@ -2096,6 +2096,19 @@ function Invoke-PinnedLibraryWitness($Original) {
             $library.png_preview_capture=Library-Capture 'library-png-preview'
         }elseif($kind -ceq 'pdf'){
             Wait-For 'verified PDF stream decoded in selected-file preview' {Feature-One 'PDF Preview' ([Windows.Automation.ControlType]::Image)} | Out-Null
+            $null=Wait-For 'selected PDF offers Reveal' {Feature-One 'Reveal in Explorer' $featureButton}
+            $number=Wait-For 'selected PDF has a keyboard page field' {Feature-One 'Page number' $featureEdit}
+            Feature-Click $number
+            Feature-Type $number '999' -Replace
+            Feature-Key Escape ($number.GetRuntimeId() -join ',')
+            Wait-For 'Escape cancels the page edit before dismissing Downloads' {
+                (Field-Value $number) -ceq '1' -and (Feature-One 'Reveal in Explorer' $featureButton)
+            } | Out-Null
+            Feature-Require (!(Feature-One 'Save PDF' $featureButton)) 'Downloads exposed the browsing Save action.'
+            Feature-Require (!(Feature-One 'Show Preview in File Explorer' $featureButton)) 'PDF has two action headers.'
+            Feature-Click (Feature-One 'More PDF actions' $featureButton)
+            Feature-Click (Wait-For 'show PDF thumbnails' {Feature-One 'Show thumbnails' $featureMenuItem})
+            $null=Wait-For 'first page thumbnail' {Feature-One 'Go to page 1' $featureButton}
             $library.pdf_preview_capture=Library-Capture 'library-pdf-preview'
         }else{
             Wait-For 'verified audio or video stream reached native transport controls' {Library-OwnedNamed 'Media Preview'} | Out-Null
@@ -2105,7 +2118,12 @@ function Invoke-PinnedLibraryWitness($Original) {
         }
         $library.direct_downloads_media.previews[$kind]=[ordered]@{name=$row.name;file_sha256=$row.sha256;
             observation=if($kind -in @('wav','mp4')){'native transport present; Pause absent'}else{'decoded image present'}}
-        Library-Return $Original Back
+        if($kind -ceq 'pdf'){
+            Library-Return $Original Escape
+            Feature-Require (!(Feature-One 'Reveal in Explorer' $featureButton)) 'PDF controls survived Escape.'
+        }else{
+            Library-Return $Original Back
+        }
     }
     $null=Library-OpenDownloads
     $null=Library-Section Media
