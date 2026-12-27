@@ -7004,7 +7004,11 @@ Opening a Nightly build of Aven.exe without arguments uses
 `Quiddance.Aven.Nightly`. A normal build keeps its existing Aven folder and
 taskbar identity. Explicit data directories and policy overrides still apply.
 Unsigned candidates omit the update helper and feed configuration. Settings
-shows the existing unavailable state. Use a fresh extraction for a new build.
+shows the existing unavailable state. In setup and Settings, choosing to make
+Nightly the default reports that it cannot be set as the default. Windows
+Settings stays closed and existing web link registrations are preserved.
+The [registration test](../platforms/windows/Tests/browser_registration_test.py)
+checks this path with a simulated registry. Use a fresh extraction for a new build.
 Window controls, focus, shortcuts, accessibility, motion and quit are unchanged.
 
 The [installed launcher test](../platforms/windows/Tests/installed_browser_test.py)

@@ -90,7 +90,7 @@ class WindowsReleaseTests(unittest.TestCase):
             validate()
             with self.assertRaisesRegex(ValueError, "aven-updater"):
                 package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
-            for name in ("AvenUpdate.JSON", "AVEN-UPDATER.exe", "History", "WidevineCdm.dll"):
+            for name in ("AvenUpdate.JSON", "AVEN-UPDATER.exe", "register_browser.ps1", "History", "WidevineCdm.dll"):
                 (root / name).write_bytes(b"fixture")
                 with self.assertRaises(ValueError):
                     validate()

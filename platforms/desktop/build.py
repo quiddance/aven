@@ -45,6 +45,13 @@ def copy_if_changed(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
 
 
+def stage_windows_channel(client: Path, overlay: Path, *, nightly: bool) -> None:
+    source = client / "chromium"
+    if nightly:
+        source /= "nightly"
+    copy_if_changed(source / "installed_channel.h", overlay / "installed_channel.h")
+
+
 def retire_windows_sources(overlay: Path) -> None:
     """Remove only recognized v1 inputs from an idle, owned staging overlay."""
     if overlay.is_symlink() or (overlay / "tests").is_symlink():
@@ -236,13 +243,14 @@ def stage(
         marker.write_text(f"{platform}\n", encoding="utf-8")
     if platform == "windows":
         retire_windows_sources(overlay)
+        stage_windows_channel(client, overlay, nightly=windows_nightly)
         copy_if_changed(DESKTOP / "chromium/full_page_capture.inc", overlay / "full_page_capture.inc")
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
         if platform == "windows" and source.name in RETIRED_WINDOWS_INPUTS:
             continue
         if source.suffix in {".cc", ".h"} or source.name == "aven_essential_preview_script.inc":
-            if windows_nightly and source == client / "chromium/installed_channel.h":
-                source = source.parent / "nightly" / source.name
+            if platform == "windows" and source.name == "installed_channel.h":
+                continue
             copy_if_changed(source, overlay / source.name)
     copy_if_changed(DESKTOP / "prototype/aven_core_bridge.h", overlay / "aven_core_bridge.h")
     copy_if_changed(DESKTOP / "prototype/traffic_control_core_bridge.h", overlay / "traffic_control_core_bridge.h")
@@ -304,7 +312,8 @@ def stage(
             copy_if_changed(artwork / name, theme / "tiles" / name)
         (chromium / output).mkdir(parents=True, exist_ok=True)
         copy_if_changed(artwork / "Aven.ico", chromium / output / "Aven.ico")
-        copy_if_changed(client / "register_browser.ps1", chromium / output / "register_browser.ps1")
+        if not windows_nightly:
+            copy_if_changed(client / "register_browser.ps1", chromium / output / "register_browser.ps1")
     if platform == "linux":
         copy_if_changed(PLATFORMS / "windows/chromium/page_favicon.h", overlay / "page_favicon.h")
         copy_if_changed(PLATFORMS / "windows/chromium/protected_profile_ui.h", overlay / "protected_profile_ui.h")

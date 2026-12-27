@@ -163,8 +163,10 @@ def check_windows_runtime(root, arch, entries, *, nightly=False):
         check_windows_image(required(path), machine)
     if nightly:
         check_windows_data(entries)
-        if any(path.name.casefold() in {helper.name, config.name.casefold()} for path in entries):
-            raise ValueError("Unsigned Windows Nightly must not include the updater")
+        if any(
+            path.name.casefold() in {helper.name, config.name.casefold(), "register_browser.ps1"} for path in entries
+        ):
+            raise ValueError("Unsigned Windows Nightly must not include the updater or stable registration helper")
         check_windows_image(required(root / "AvenDownloadRepositoryBridge.dll"), machine)
     else:
         check_windows_image(required(helper), machine)

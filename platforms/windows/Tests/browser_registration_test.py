@@ -105,6 +105,15 @@ void reset(){writes.clear();opened.clear();creates=0;fail_create=fail_write=reti
  foreground=reinterpret_cast<HWND>(1);shell_result=33;}
 int main(){
  const base::FilePath exe(L"C:\\Aven App\\chrome.exe"),data(L"C:\\Browser Data");
+ if (aven::kWindowsNightly) {
+   reset();
+   assert(!RegisterAvenBrowser(exe,data));
+   Window owner;std::wstring error;
+   assert(!owner.OpenPinnedDefaultApps(foreground,&error,report));
+   assert(error.find(L"Nightly")!=std::wstring::npos);
+   assert(creates==0 && writes.empty() && opened.empty());
+   return 0;
+ }
  assert(RegisterAvenBrowser(exe,data));assert(writes.size()==12);
  unsigned protocols=0,commands=0;
  for(const auto& row:writes){
@@ -158,14 +167,19 @@ int main(){
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#include "peer.h"\n')
             test = root / "test.cc"
-            test.write_text(
-                harness.replace("PEER", str(root / "peer.h"))
-                .replace("ACTUAL_METHOD", method)
-                .replace("ACTUAL", str(ROOT / "platforms/windows/chromium/browser_registration.h"))
-            )
-            binary = root / "test"
-            subprocess.run([compiler, "-std=c++20", "-I", str(root), str(test), "-o", str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
+            client = ROOT / "platforms/windows/chromium"
+            for channel in (client, client / "nightly"):
+                for name in ("installed_browser.h", "installed_browser_path.h", "browser_registration.h"):
+                    shutil.copyfile(client / name, root / name)
+                shutil.copyfile(channel / "installed_channel.h", root / "installed_channel.h")
+                test.write_text(
+                    harness.replace("PEER", str(root / "peer.h"))
+                    .replace("ACTUAL_METHOD", method)
+                    .replace("ACTUAL", str(root / "browser_registration.h"))
+                )
+                binary = root / "test"
+                subprocess.run([compiler, "-std=c++20", "-I", str(root), str(test), "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
 
 
 if __name__ == "__main__":

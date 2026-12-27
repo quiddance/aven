@@ -3,6 +3,7 @@
 
 namespace aven {
 
+inline constexpr bool kWindowsNightly = true;
 inline constexpr wchar_t kInstalledAppId[] = L"Quiddance.Aven.Nightly";
 inline constexpr wchar_t kInstalledDataFolder[] = L"Aven Nightly";
 

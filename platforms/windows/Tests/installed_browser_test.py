@@ -1,5 +1,6 @@
 """Run the installed startup, effective-handler and activation code with shell peers."""
 
+import importlib.util
 import shutil
 import subprocess
 import tempfile
@@ -24,11 +25,15 @@ class InstalledBrowserTest(unittest.TestCase):
             root = Path(directory)
             for name in ("windows.h", "shlwapi.h"):
                 (root / name).touch()
-            if nightly:
-                overlay = root / "chromium"
-                overlay.mkdir()
-                for name in ("installed_browser.h", "installed_browser_path.h", "nightly/installed_channel.h"):
-                    shutil.copyfile(CHROMIUM / name, overlay / Path(name).name)
+            overlay = root / "chromium"
+            overlay.mkdir()
+            for name in ("installed_browser.h", "installed_browser_path.h"):
+                shutil.copyfile(CHROMIUM / name, overlay / name)
+            spec = importlib.util.spec_from_file_location("desktop_build", CLIENT.parent / "desktop/build.py")
+            builder = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(builder)
+            builder.stage_windows_channel(CLIENT, overlay, nightly=not nightly)
+            builder.stage_windows_channel(CLIENT, overlay, nightly=nightly)
             test = root / "test.cc"
             test.write_text(source)
             binary = root / "test"
