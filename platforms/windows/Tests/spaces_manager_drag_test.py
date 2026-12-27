@@ -86,6 +86,8 @@ struct SidebarSpaces {
   struct Row { SidebarRowKind kind; std::string id; };
   ScrollViewer scroll_;
   std::string renamed;
+  bool branch = false;
+  bool CancelBranchPress() { bool active = branch; branch = false; return active; }
   void RenameGroup(const std::string& target, const std::string& moving) { assert(moving.empty()); renamed=target; }
   STEP
 };
@@ -156,7 +158,12 @@ int main() {
   m.a.locked = m.b.locked = true;
   assert(!m.DragScrollEdge({319, 549}).step);
   assert(m.CancelDrag() && !m.CancelDrag());
+  m.list.branch = true;
+  assert(!m.CancelDrag() && m.list.branch);
   m.a.locked = m.b.locked = false;
+  m.a.folder_bound = false;
+  assert(m.CancelDrag() && !m.list.branch && !m.CancelDrag());
+  m.a.folder_bound = true;
   m.a.rows = {{kFolderTab, "pin", "existing"}};
   m.b.rows = {{kFolderTab, "dismissed", "first"}, {kFolderTab, "other-pin", "second"}};
   // A different window moved the target pin before the result arrived.

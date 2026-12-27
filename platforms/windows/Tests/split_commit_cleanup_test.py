@@ -71,6 +71,7 @@ class SplitCommitCleanupTests(unittest.TestCase):
   window_drag_callbacks_.cancel=[this](void*,int,uint64_t){++window_cancels;if(auto call=std::exchange(on_window_cancel,{}))call();};
  }
  void StopDragScroll(){}
+ bool CancelBranchPress(){return false;}
  void HideGhost(){++ghost_hides;}
  bool CurrentDragSourceControl(){if(on_eligibility)on_eligibility();return eligible;}
 """

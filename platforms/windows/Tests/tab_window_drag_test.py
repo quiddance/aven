@@ -417,6 +417,7 @@ struct Sidebar{
  bool CurrentDragSourceControl()const{return drag_&&!drag_->canceled;}
  bool HasDragPointerCapture(bool source,uint32_t pointer)const{return source&&captured&&pointer==9;}
  bool Renaming(std::string_view)const{return false;}
+ bool CancelBranchPress(){return false;}
  void HideGhost(){visible=false;}
  void HideDrag(bool=true,bool=false){HideGhost();}
  void TraceSidebarPublish(int,unsigned,double){}

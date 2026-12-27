@@ -449,8 +449,16 @@ class SpacesManager {
     });
   }
   bool CancelDrag() {
-    if (!drag_ || finishing_drag_)
+    if (finishing_drag_)
       return false;
+    if (!drag_) {
+      for (const auto& [id, column] : entries_) {
+        if (!column->locked && column->folder_bound &&
+            column->sidebar->CancelBranchPress())
+          return true;
+      }
+      return false;
+    }
     FinishDrag(false);
     return true;
   }
@@ -1496,7 +1504,7 @@ class SpacesManager {
         [] {}, [] { return false; }, [](bool) {},
         SidebarSpaces::OpenSpaceEditor{}, false, Button{nullptr});
     column.sidebar->SetManagerScope(
-        id,
+        id, scroll_,
         [this, id](const std::string& row, const Button& button) {
           return RowMenu(id, row, button);
         },
