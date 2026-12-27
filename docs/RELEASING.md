@@ -69,6 +69,25 @@ The fixture updates in `platforms/macos/Tests` use Aven 10ea6ae6 as their refere
 
 Quick View tests provide the source tab used by `GlanceCoordinator` and `QuickViewHost`. The download fixtures verify the indexed file identity and check animation under both motion settings. Split geometry assertions compare each coordinate and size to within one billionth of a point to accommodate rounding in the three-pane layout. These tests use Aven's own models, SwiftUI views and AppKit fixtures. They do not require Chromium.
 
+## Unsigned Windows Nightly
+
+For a private Windows candidate, stage a dedicated pinned Chromium checkout
+with `platforms/desktop/build.py`, the normal [Windows inputs](../platforms/windows/README.md#build-and-run)
+and `--windows-nightly`. Rebuild the launcher and engine together. Do not
+rename a stable build or reuse a development runtime. Stage Aven.exe with
+both Swift bridges and their runtime, WinUI, the content blocker, Custos,
+notices and Chromium runtime dependencies. Keep the updater and its settings
+out of this archive. Validate the fresh tree with
+`tools.package_update.check_windows_runtime(root, "amd64", list(root.rglob("*")), nightly=True)`
+for x64. Finalize sandbox access with the [installation helper](../platforms/windows/install_access.ps1)
+before testing the extracted app in an isolated account.
+
+The maintainer requested unsigned Windows pipeline tests on 27 December 2026.
+The [staging tool](../platforms/desktop/build.py) selects the [Nightly identity](../platforms/windows/chromium/nightly/installed_channel.h)
+for the existing Aven executable rules at `8d3772ae`. These candidates have
+no public release or feed approval. [Windows qualification](../platforms/windows/README.md#release-qualification)
+and distribution review remain separate.
+
 ## Apple silicon Nightly
 
 The release controller can take one daily snapshot of passing main. Nightly uses the Chromium revision already in that snapshot. It reuses a verified distribution engine or builds incrementally from matching cache layers. A missing or incompatible cache stops Nightly before any cold build. Normal release and security work own engine refreshes. Unchanged macOS inputs can skip a day.

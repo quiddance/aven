@@ -6997,6 +6997,20 @@ suite remain unverified. Local records are in
 `.local/windows-recovery-folder/` and
 `.local/windows-e2e/windows-recovery-folder/`.
 
+## Windows Nightly candidates
+
+Opening a Nightly build of Aven.exe without arguments uses
+`%LOCALAPPDATA%\Aven Nightly\User Data` and the taskbar identity
+`Quiddance.Aven.Nightly`. A normal build keeps its existing Aven folder and
+taskbar identity. Explicit data directories and policy overrides still apply.
+Unsigned candidates omit the update helper and feed configuration. Settings
+shows the existing unavailable state. Use a fresh extraction for a new build.
+Window controls, focus, shortcuts, accessibility, motion and quit are unchanged.
+
+The [installed launcher test](../platforms/windows/Tests/installed_browser_test.py)
+exercises both identities with shell substitutes. The [package tests](../tools/tests/test_windows_updater_package.py)
+cover the unsigned payload. Side-by-side operation on Windows remains unverified.
+
 ## Windows app updates — 15 December 2026
 
 In a regular window, open **Settings → General → Updates** below Web

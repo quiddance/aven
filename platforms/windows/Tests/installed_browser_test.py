@@ -17,13 +17,18 @@ def section(source, start, end):
 
 
 class InstalledBrowserTest(unittest.TestCase):
-    def run_peer(self, source):
+    def run_peer(self, source, *, nightly=False):
         compiler = shutil.which("clang++")
         self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory(prefix="aven-installed-") as directory:
             root = Path(directory)
             for name in ("windows.h", "shlwapi.h"):
                 (root / name).touch()
+            if nightly:
+                overlay = root / "chromium"
+                overlay.mkdir()
+                for name in ("installed_browser.h", "installed_browser_path.h", "nightly/installed_channel.h"):
+                    shutil.copyfile(CHROMIUM / name, overlay / Path(name).name)
             test = root / "test.cc"
             test.write_text(source)
             binary = root / "test"
@@ -149,7 +154,12 @@ int main(){
   image.clear();assert(!IsLaunchedFromChromeExe());
 }
 """
-        self.run_peer(harness.replace("STARTUP", startup).replace("FAST_ROOT", fast).replace("LAUNCH_GUARD", guard))
+        peer = harness.replace("STARTUP", startup).replace("FAST_ROOT", fast).replace("LAUNCH_GUARD", guard)
+        self.run_peer(peer)
+        nightly = peer.replace(r"Aven\\User Data", r"Aven Nightly\\User Data").replace(
+            'L"Quiddance.Aven"', 'L"Quiddance.Aven.Nightly"'
+        )
+        self.run_peer(nightly, nightly=True)
 
     def test_first_run_holds_external_links_until_the_primary_is_ready(self):
         desktop = DESKTOP.read_text()

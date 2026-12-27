@@ -7,13 +7,11 @@
 #include <string_view>
 
 #include "installed_browser_path.h"
+#include "installed_channel.h"
 
 namespace aven {
 
 // Also used during chrome_elf startup, before base::CommandLine is initialized.
-inline constexpr wchar_t kInstalledAppId[] = L"Quiddance.Aven";
-inline constexpr wchar_t kInstalledDataFolder[] = L"Aven";
-
 inline bool IsInstalledAvenExecutable() {
   std::wstring path(32768, L'\0');
   const DWORD length = ::GetModuleFileNameW(nullptr, path.data(),

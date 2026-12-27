@@ -131,12 +131,20 @@ def check_windows_image(path, machine):
         raise ValueError(f"Windows architecture or image type mismatch: {path.name}")
 
 
-def check_windows_runtime(root, arch, entries):
+def check_windows_data(entries):
+    pattern = (ROOT / "updater/windows_browser_data.regex").read_text(encoding="utf-8").strip()
+    browser_data = re.compile(pattern)
+    if any(browser_data.fullmatch(path.name) for path in entries):
+        raise ValueError("Remove browser data from the Windows installation before packaging")
+
+
+def check_windows_runtime(root, arch, entries, *, nightly=False):
     if __package__:
         from . import windows_custos
     else:
         import windows_custos
 
+    entries = list(entries)
     for path in entries:
         if path.is_symlink():
             raise ValueError(f"Unsupported release symlink: {path.relative_to(root)}")
@@ -151,14 +159,21 @@ def check_windows_runtime(root, arch, entries):
     sdk_arch = "x64" if arch == "amd64" else arch
     _, machine = windows_custos.TARGETS[sdk_arch]
     executable, helper, config = paths(root, "windows")
-    for path in (executable, helper, *(root / name for name in WINDOWS_LIBRARIES)):
+    for path in (executable, *(root / name for name in WINDOWS_LIBRARIES)):
         check_windows_image(required(path), machine)
-    if required(config).stat().st_size > 8192:  # updater/feed.go readConfig
-        raise ValueError("AvenUpdate.json exceeds the updater's configuration limit")
-    settings = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(settings, dict):
-        raise ValueError("Expected an object in AvenUpdate.json")
-    update_settings(settings.get("version"), settings.get("feed"), settings.get("publicKey"))
+    if nightly:
+        check_windows_data(entries)
+        if any(path.name.casefold() in {helper.name, config.name.casefold()} for path in entries):
+            raise ValueError("Unsigned Windows Nightly must not include the updater")
+        check_windows_image(required(root / "AvenDownloadRepositoryBridge.dll"), machine)
+    else:
+        check_windows_image(required(helper), machine)
+        if required(config).stat().st_size > 8192:  # updater/feed.go readConfig
+            raise ValueError("AvenUpdate.json exceeds the updater's configuration limit")
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("Expected an object in AvenUpdate.json")
+        update_settings(settings.get("version"), settings.get("feed"), settings.get("publicKey"))
     required(root / "icudtl.dat")
     required(root / "resources.pak")
     required(root / "AvenIcons.ttf")
@@ -271,10 +286,7 @@ def pack(args):
         raise ValueError("Configure the release installation before packaging")
     entries = sorted(root.rglob("*"))
     if args.os == "windows":
-        pattern = (ROOT / "updater/windows_browser_data.regex").read_text(encoding="utf-8").strip()
-        browser_data = re.compile(pattern)
-        if any(browser_data.fullmatch(path.name) for path in entries):
-            raise ValueError("Remove browser data from the Windows installation before packaging")
+        check_windows_data(entries)
         notice = root / "AvenUpdaterNotices.txt"
         if (
             notice.is_symlink()

@@ -75,6 +75,27 @@ class WindowsReleaseTests(unittest.TestCase):
             root=root, os="windows", arch=arch, output=root.parent / "update.tar.gz", url="https://example.test/update"
         )
 
+    def test_nightly_requires_the_bridges_and_excludes_updater_and_browser_data(self):
+        for arch in ("amd64", "arm64"):
+            root = self.candidate(arch).root
+            for name in ("aven-updater.exe", "AvenUpdate.json", "AvenUpdaterNotices.txt"):
+                (root / name).unlink()
+
+            def validate(root=root, arch=arch):
+                package_update.check_windows_runtime(root, arch, list(root.rglob("*")), nightly=True)
+
+            with self.assertRaisesRegex(ValueError, "AvenDownloadRepositoryBridge"):
+                validate()
+            shutil.copyfile(root / "AvenCoreDesktopBridge.dll", root / "AvenDownloadRepositoryBridge.dll")
+            validate()
+            with self.assertRaisesRegex(ValueError, "aven-updater"):
+                package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
+            for name in ("AvenUpdate.JSON", "AVEN-UPDATER.exe", "History", "WidevineCdm.dll"):
+                (root / name).write_bytes(b"fixture")
+                with self.assertRaises(ValueError):
+                    validate()
+                (root / name).unlink()
+
     def test_both_architectures_pack_with_their_notices(self):
         for arch in ("arm64", "amd64"):
             with self.subTest(arch=arch), redirect_stdout(StringIO()) as report:
