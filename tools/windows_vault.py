@@ -470,6 +470,73 @@ def package(cache: Path, output: Path, destination: Path, driver: Path, arch: st
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
+def check_distribution(root: Path, arch: str) -> None:
+    """Recheck source and attribution after assembling the final Windows tree."""
+    storage = root / "PrivateStorage"
+    # A build without the optional provider must not ship an orphaned library.
+    for path in root.rglob("*"):
+        if (
+            path.name.lower() in {"dokan2.dll", "avenvaultprovider.exe", "avenvaultcontrol.exe"}
+            and path.parent != storage
+        ):
+            raise ValueError("Unexpected Windows vault location")
+    if not storage.exists():
+        return
+    manifest_path = storage / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("Missing Windows vault manifest")
+    manifest = json.loads(manifest_path.read_bytes())
+    if (
+        manifest.get("architecture") != arch
+        or manifest.get("dokan") != DOKAN_VERSION
+        or manifest.get("cppcryptfs") != VERSION
+        or manifest.get("schema") != 1
+    ):
+        raise ValueError("Wrong Windows vault package")
+    files = manifest["files"]
+    pinned = distribution_pins(arch)
+    required = {
+        "AvenVaultProvider.exe",
+        "AvenVaultControl.exe",
+        "dokan2.dll",
+    }
+    if not required.issubset(files) or any(files.get(name) != value for name, value in pinned.items()):
+        raise ValueError("Incomplete or outdated Windows vault sources and notices")
+    actual = {path.relative_to(storage).as_posix(): path for path in storage.rglob("*") if path.is_file()}
+    del actual["manifest.json"]
+    if set(actual) != set(files) or any(
+        not path.stat().st_size or digest(path) != files[name] for name, path in actual.items()
+    ):
+        raise ValueError("Windows vault distribution differs from its manifest")
+
+
+def distribution_pins(arch: str) -> dict[str, str]:
+    archive = f"dokany-v{DOKAN_VERSION}.zip"
+    installer = "Dokan_ARM64.msi" if arch == "arm64" else "Dokan_x64.msi"
+    return {
+        f"source/{archive}": SOURCE_ARCHIVES[archive]["sha256"],
+        "source/platforms/windows/vault/dokan-mount-attributes.patch": DOKAN_PATCH_SHA256,
+        "source/platforms/windows/vault/build-dokan.ps1": digest(ROOT / "platforms/windows/vault/build-dokan.ps1"),
+        "source/tools/windows_vault.py": digest(Path(__file__)),
+        "notices/Dokany-Modifications.md": digest(ROOT / "platforms/windows/vault/DOKANY_MODIFICATIONS.md"),
+        "notices/GPL-3.0.txt": digest(ROOT / "platforms/windows/vault/licenses/GPL-3.0.txt"),
+        "notices/Dokany-LGPL.txt": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+        "notices/Dokany-MIT.txt": "7c7007fc460a096242df72182da1158536e62b170dea738d338bb6ebb394b27c",
+        "notices/OpenSSL-LICENSE.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+        "notices/RapidJSON-LICENSE.txt": "a140e5d46fe734a1c78f1a3c3ef207871dd75648be71fdda8e309b23ab8b1f32",
+        "notices/cppcryptfs-LICENSE.txt": "f7dce037f1f81c3a376da7cc2aa9267fd3f9bfdc85a4234fdfb28311a299e4b6",
+        "notices/cppcryptfs/aessiv_en.txt": "8c12f4c5ddbe8c6581a0e30d615457baf178387896e9c8b3d0acb266290ec58b",
+        "notices/cppcryptfs/cppcryptfs_en.txt": "5dcbe067c790437ac8500d9f8486bb9785efa12afbf6ff73ea3652ff6ec3e580",
+        "notices/cppcryptfs/dokany_lib_en.txt": "d2eee3d9df15248b83c6a9bf84e3f95e2f89254c7f5ffc9aca07196c6d2f03ad",
+        "notices/cppcryptfs/dokany_mir_en.txt": "ed8bfbcc4ec74073aa5b706b164e49886a78e0238269540028bce079cf04e1e2",
+        "notices/cppcryptfs/getopt_en.txt": "45300e9e15a91769913d7b69278525f46a2392b4536fe198b2e6b5ad8b27e614",
+        "notices/cppcryptfs/openssl_en.txt": "8970b2646d2793e1100e013b98e90c01be3ade261cde0db570d748a434328a05",
+        "notices/cppcryptfs/rapidjson_en.txt": "0fc0427dbe4e582b889025bded74d6acc4e5b686173079ec6fa318522a01fe75",
+        "notices/cppcryptfs/secure_edit_en.txt": "05a109d2b627824cbe9f0c74c081a207b8d779b8c152f46ef4002baf92b7f81a",
+        installer: DOKAN_HASHES[arch],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)

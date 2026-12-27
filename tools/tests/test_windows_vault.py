@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import shutil
 import tarfile
 import tempfile
@@ -17,6 +18,42 @@ DOKAN_ARCHIVE = ARCHIVE.with_name("dokany-v2.3.1.1000.zip")
 
 
 class WindowsVaultTests(unittest.TestCase):
+    def test_distribution_requires_matching_notices_and_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            storage = root / "PrivateStorage"
+            storage.mkdir()
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                vault.check_distribution(root, "arm64")
+            files = {}
+            pins = vault.distribution_pins("arm64")
+            for name in (
+                *pins,
+                "AvenVaultProvider.exe",
+                "AvenVaultControl.exe",
+                "dokan2.dll",
+            ):
+                path = storage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+                files[name] = vault.digest(path)
+            manifest = storage / "manifest.json"
+            data = dict(
+                schema=1, architecture="arm64", cppcryptfs=vault.VERSION, dokan=vault.DOKAN_VERSION, files=files
+            )
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "outdated"):
+                vault.check_distribution(root, "arm64")
+            with patch.object(vault, "distribution_pins", return_value={k: files[k] for k in pins}):
+                vault.check_distribution(root, "arm64")
+                (storage / "notices/Dokany-LGPL.txt").write_text("changed")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    vault.check_distribution(root, "arm64")
+                del files["notices/Dokany-LGPL.txt"]
+                manifest.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "outdated"):
+                    vault.check_distribution(root, "arm64")
+
     def test_unpack_openssl_preserves_build_script_and_nested_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary)

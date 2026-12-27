@@ -246,6 +246,8 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     for source in (DESKTOP / "icons").glob("*.h"):
         copy_if_changed(source, overlay / source.name)
     (chromium / output).mkdir(parents=True, exist_ok=True)
+    for name in ("LICENSE", "NOTICE"):
+        copy_if_changed(PLATFORMS.parent / name, chromium / output / f"Aven-{name}.txt")
     copy_if_changed(PLATFORMS.parent / "assets/icons/LICENSE", chromium / output / "AvenIcons-LICENSE.txt")
     copy_if_changed(
         PLATFORMS.parent / "assets/licenses/Arc-Import-LICENSE.txt", chromium / output / "Arc-Import-LICENSE.txt"

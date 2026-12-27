@@ -25,6 +25,9 @@ class PlatformMediaTests(unittest.TestCase):
         ]:
             self.assertIn(assignment, args)
         changes = (engine.ROOT / engine.FFMPEG_ADTS).read_text()
+        for change in changes.split("diff --git ")[1:]:
+            with self.subTest(file=change.splitlines()[0]):
+                self.assertRegex(change, r"(?m)^\+.*Aven.*[0-9]+ December 2026")
         self.assertIn("+#define CONFIG_AAC_DEMUXER 1", changes)
         for source in ("aacdec", "apetag", "img2"):
             self.assertIn(f'+      "libavformat/{source}.c",', changes)
@@ -153,6 +156,20 @@ static_assert(!AacAccessUnitOffset(multi));
                 for _ in range(2):
                     platform_codecs.stage_windows_ffmpeg(repo, changes_path)
                     self.assertEqual(target.read_text(), "framing\n")
+                target.write_text("prior framing\n")
+                prior = git("diff", "--full-index")
+                with patch.object(platform_codecs, "previous_adts_patch", return_value=prior):
+                    changes_path.write_bytes(changes.replace(b"-source", b"-missing"))
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        platform_codecs.stage_windows_ffmpeg(repo, changes_path)
+                    self.assertEqual(target.read_text(), "prior framing\n")
+                    changes_path.write_bytes(changes)
+                    platform_codecs.stage_windows_ffmpeg(repo, changes_path)
+                    self.assertEqual(target.read_text(), "framing\n")
+                    target.write_text("prior framing with local changes\n")
+                    with self.assertRaisesRegex(ValueError, "Unexpected FFmpeg edit"):
+                        platform_codecs.stage_windows_ffmpeg(repo, changes_path)
+                    self.assertEqual(target.read_text(), "prior framing with local changes\n")
                 target.write_text("unrecognized edit\n")
                 with self.assertRaisesRegex(ValueError, "Unexpected FFmpeg edit"):
                     platform_codecs.stage_windows_ffmpeg(repo, changes_path)

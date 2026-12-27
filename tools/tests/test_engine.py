@@ -1011,6 +1011,8 @@ class DesktopStagingTests(unittest.TestCase):
                 "platforms/desktop/prototype/application_quit_core_bridge.h": "quit ABI",
                 "platforms/desktop/prototype/settings_shortcut_icon_core_bridge.h": "settings ABI",
                 "platforms/desktop/chromium/aven_essential_preview_script.inc": "shared service reader",
+                "LICENSE": "Aven license",
+                "NOTICE": "Aven notice",
                 "assets/icons/LICENSE": "MIT icon notice",
                 "assets/licenses/Arc-Import-LICENSE.txt": "import notice",
                 "platforms/desktop/icons/aven_icons.h": "shared icon paths",
@@ -1092,6 +1094,8 @@ class DesktopStagingTests(unittest.TestCase):
                     result = stage("--stage-only", *options)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(Path(result.stdout.strip()), args.parent.resolve())
+                    self.assertEqual((args.parent / "Aven-LICENSE.txt").read_text(), "Aven license")
+                    self.assertEqual((args.parent / "Aven-NOTICE.txt").read_text(), "Aven notice")
                     self.assertEqual((args.parent / "AvenIcons-LICENSE.txt").read_text(), "MIT icon notice")
                     self.assertEqual(args.read_bytes(), expected)
                     if options:

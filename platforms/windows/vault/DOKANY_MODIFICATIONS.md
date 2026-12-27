@@ -41,3 +41,24 @@ The DLL is dynamically linked beside `AvenVaultProvider.exe` and
 The installed signed Dokany driver and architecture-specific official installer
 are unchanged. This source/build record does not claim that runtime checks or
 the separate dependency-publication review have passed.
+
+## Using a modified user-mode library
+
+You may modify the library and reverse engineer the combined work to debug
+those modifications. Preserve the signed driver. Use an independent copy of
+the application with a disposable profile and no personal data.
+
+The supplied build recipe verifies Aven's exact changes. To build a different
+version, apply the supplied patch to the matching sources, make your edits
+and build the user-mode project using the MSBuild settings in the recipe.
+Keep the same architecture, DLL name, ABI and compatible driver interface.
+The release verifier only qualifies the distributed version.
+
+In the separate local copy, replace `PrivateStorage/dokan2.dll` with the
+compatible build. Update only its entry in `PrivateStorage/manifest.json`
+to the lowercase SHA-256 digest of the replacement. Save as UTF-8 without
+a byte-order mark. Aven reads this manifest at startup and checks the
+library before loading it. Keep the other file identities unchanged.
+The modified copy is independent of the signed update distribution.
+Verify loading, mounting, unmounting and reopening with synthetic data
+before relying on the build.

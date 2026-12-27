@@ -119,7 +119,7 @@ private struct AcknowledgmentsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     acknowledgment(
                         "Aven",
-                        text: "Aven’s source code is available under the Mozilla Public License 2.0."
+                        text: "Aven-owned source code is available under the Apache License 2.0."
                     ) {
                         if let release = LibraryAcknowledgments.release(in: Bundle.main.resourceURL) {
                             Link("Source code and relinking kit for this release", destination: release)
@@ -127,7 +127,8 @@ private struct AcknowledgmentsView: View {
                             Link("Aven source code", destination: URL(string: "https://github.com/quiddance/aven")!)
                         }
                         Link("How to rebuild and relink", destination: LibraryAcknowledgments.guide)
-                        noticeLink("Mozilla Public License 2.0", path: "Libraries/MPL-2.0.txt")
+                        noticeLink("Apache License 2.0", path: "Libraries/Aven-LICENSE.txt")
+                        noticeLink("Aven notices", path: "Libraries/Aven-NOTICE.txt")
                     }
                     acknowledgment(
                         "OpenConnect",

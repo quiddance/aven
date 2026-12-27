@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tools import package_update, windows_custos
 
@@ -44,6 +45,17 @@ class WindowsReleaseTests(unittest.TestCase):
             *package_update.WINDOWS_NOTICES,
         ):
             (root / name).write_bytes(b"fixture")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copyfile(package_update.ROOT / name, root / f"Aven-{name}.txt")
+        shutil.copyfile(
+            package_update.ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", root / "ContentBlockingNotices.txt"
+        )
+        sdk = {name: hashlib.sha256(b"vendor").hexdigest() for name in package_update.WINDOWS_SDK_NOTICES}
+        for name in sdk:
+            (root / name).write_bytes(b"vendor")
+        replacement = patch.object(package_update, "WINDOWS_SDK_NOTICES", sdk)
+        replacement.start()
+        self.addCleanup(replacement.stop)
         (root / "AvenUpdaterNotices.txt").write_text(package_update.windows_updater_notices(), encoding="utf-8")
         settings = package_update.update_settings(
             "1.0.0", "https://example.test/feed", base64.b64encode(bytes(32)).decode("ascii")
@@ -121,6 +133,10 @@ class WindowsReleaseTests(unittest.TestCase):
             "AvenIcons.ttf",
             "FoundationXML.dll",
             "ContentBlockingNotices.txt",
+            "Aven-LICENSE.txt",
+            "Aven-NOTICE.txt",
+            "WindowsAppSDK-LICENSE.txt",
+            "WindowsAppSDK-NOTICE.txt",
         ):
             with self.subTest(name=name):
                 path = args.root / name
@@ -133,6 +149,19 @@ class WindowsReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LICENSE-MIT"):
             package_update.pack(args)
         self.assertFalse(args.output.exists())
+
+    def test_rejects_stale_terms_and_orphaned_dokan(self):
+        args = self.candidate()
+        for name in ("WindowsAppSDK-NOTICE.txt", "Aven-LICENSE.txt", "ContentBlockingNotices.txt"):
+            document = args.root / name
+            saved = document.read_bytes()
+            document.write_text("outdated")
+            with self.assertRaisesRegex(ValueError, name):
+                package_update.pack(args)
+            document.write_bytes(saved)
+        (args.root / "dokan2.dll").write_bytes(b"fixture")
+        with self.assertRaisesRegex(ValueError, "vault location"):
+            package_update.pack(args)
 
     def test_rejects_nested_widevine_files_and_directories(self):
         args = self.candidate()
@@ -196,6 +225,8 @@ class WindowsUpdaterNoticeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "Aven"
             root.mkdir()
+            for name in ("LICENSE", "NOTICE"):
+                shutil.copyfile(package_update.ROOT / name, root / f"Aven-{name}.txt")
             for path in package_update.paths(root, "windows"):
                 path.write_bytes(b"fixture")
             args = SimpleNamespace(

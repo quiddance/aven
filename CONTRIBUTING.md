@@ -47,4 +47,4 @@ This applies to root Markdown files, Markdown in `docs/`, `plans/` and `advisor-
 
 Target `main`. Explain the problem and the change, link any related issue and list the checks you ran. Call out platforms or cases you couldn’t verify. Include sanitized screenshots when they help explain a visible change.
 
-Aven-owned source is covered by the [Mozilla Public License 2.0](LICENSE). See [license and source materials](README.md#license-and-source-materials) for third-party code, names and artwork.
+Submit contributions to Aven-owned source under the [Apache License, Version 2.0](LICENSE). Only submit material you have authority to license. Keep upstream terms and attribution intact. See [license and source materials](README.md#license-and-source-materials) for third-party code, names and artwork.

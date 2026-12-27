@@ -182,8 +182,8 @@ Shared interface icons, 24 November 2026: the user explicitly requested shared l
 | Content | Source and attribution |
 |---|---|
 | Chromium and dependencies | [Upstream license](https://chromium.googlesource.com/chromium/src/+/main/LICENSE) and [third-party notices and sources](https://chromium.googlesource.com/chromium/src/+/main/third_party/). Aven's current development build links upstream acknowledgments. |
-| Windows App SDK | The Windows development build stages app-local runtime files from Microsoft's [Windows App SDK 2.6.4 package](https://www.nuget.org/packages/Microsoft.WindowsAppSDK/2.6.4). Verify the SDK redistribution terms and notices before shipping. |
-| Ad and tracker filtering | Brave's unmodified adblock-rust 0.13.10 under MPL-2.0, pinned in [Cargo.lock](../chromium/adblock/Cargo.lock). Checked the updated crate licenses against the bundled notices on 27 December 2026. EasyList and EasyPrivacy snapshot `202611081056`, upstream commit `d166e4a165963d4b49e9efaee2b4e7b2c852451f`, under CC BY-SA 3.0. Reviewed 8 November 2026. The [bundled notices](../chromium/adblock/THIRD_PARTY_NOTICES.txt) include transitive licenses. SeaHash's notice comes from upstream and its exact historical completeness remains open. [Brave adblock-rust](https://github.com/brave/adblock-rust) · [EasyList licensing](https://easylist.to/pages/licence.html) |
+| Windows App SDK | The Windows development build stages app-local runtime files from Microsoft's [Windows App SDK 2.6.5 package](https://www.nuget.org/packages/Microsoft.WindowsAppSDK/2.6.5). Verify the actual staged file list and distribution terms before shipping. |
+| Ad and tracker filtering | Brave's unmodified adblock-rust 0.13.10 under MPL-2.0, pinned in [Cargo.lock](../chromium/adblock/Cargo.lock). Checked the updated crate licenses against the bundled notices on 27 December 2026. EasyList and EasyPrivacy snapshot `202611081056`, upstream commit `d166e4a165963d4b49e9efaee2b4e7b2c852451f`, under CC BY-SA 3.0. Reviewed 8 November 2026. The [bundled notices](../chromium/adblock/THIRD_PARTY_NOTICES.txt) include transitive licenses. The SeaHash entry credits the crate authors and includes the upstream MIT correction documented below. [Brave adblock-rust](https://github.com/brave/adblock-rust) · [EasyList licensing](https://easylist.to/pages/licence.html) |
 | YouTube player filtering | Aven's document-start filter and network tests are documented below. The earlier generated dependency is historical. |
 | Website styles | Bundled transparency and cleanup CSS comes from the MIT-licensed `my-internet` `styles.json` artifact fetched 8 November 2026 (SHA-256 `5e7dc2bae702f4842f667412670fa4d568e8dd00c2032ff670`). The retained copyright and [MIT notice](../platforms/macos/Sources/AvenKit/Resources/Zen-Internet-LICENSE.txt) ship with the catalog. [Catalog source](https://github.com/sameerasw/my-internet) |
 | Clear Key media and artwork | The Clear Key fixture files and their Chromium license are documented in the [fixture guide](../tools/fixtures/README.md). The Fold icon assets and the README screenshot are Aven artwork. The screenshot's capture and asset source are identified in [the README](../README.md). |
@@ -598,3 +598,44 @@ Verification inputs. The existing Clear Key samples remain unchanged. The native
 ### 22 December 2026 — Private Spaces on Macs without Secure Enclave (QUI-183)
 
 The product owner requested an explicit encrypted password fallback for new enrollments without hardware support. Implementation sources were Aven 1a31c3b9 (Private Spaces, workspace and macOS forms) and [Custos c946dd3](https://github.com/quiddance/custos/tree/c946dd3dc9951d0e860266bf92857a5a72a4718b) (credential policy, journal, recovery and APFS). Aven records the enrollment method and requires opt-in in both forms. Existing device-bound vaults keep their original mode. See `SpaceProtectionTests`, `PrivateSpacesTests` and `PrivateSpaceViewTests` for the automated verification scope. No third-party application research or extracted material was used. Physical non-T2 Mac behavior remains unverified.
+
+## Apache 2.0 and distribution notices, 27 December 2026
+
+The maintainer chose the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+for Aven-owned source in this revision. The root LICENSE matches the
+[official text](https://www.apache.org/licenses/LICENSE-2.0.txt) byte for byte
+(SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`).
+README and NOTICE identify the scope. This preserves separate third-party
+terms, artwork and marks and leaves earlier releases and their source
+materials intact. The grant applies only to rights the licensor can grant.
+The earlier pre-import provenance limitations remain open.
+
+At 8d3772ae the macOS About sheet used the former Aven license for its label
+and local file. AboutWindow.swift now links the Aven license and notice.
+The desktop staging script and iOS project copy the root files. The update
+packager compares staged copies to the repository before archiving.
+The GPL and nonfree FFmpeg configuration remains disabled for Mac releases.
+The shared ADTS patch now identifies and dates changes in each modified
+file, including generated lists. Its input is Chromium's FFmpeg commit
+`69fcec9338cdd9f1c48ee80851c2edbb337328b7`. The notices do not change codec
+selection. See [LGPL 2.1](https://spdx.org/licenses/LGPL-2.1-only.html)
+and [relinking](RELINKING.md).
+
+The [adblock 0.13.10 archive](https://static.crates.io/crates/adblock/adblock-0.13.10.crate)
+matches Cargo.lock. The SeaHash 4.1.0 crate at `94b632ae` declares MIT and names
+ticki and Tom Almeida. It omits a license file. The bundled text matches the
+[upstream correction](https://gitlab.redox-os.org/redox-os/seahash/-/commit/3088c5c912b70b586d27bf553fbe964e025a2c89).
+The notice now credits the declared authors and identifies the exact source.
+No earlier copyright wording is inferred.
+
+Windows packaging uses the [Microsoft.WindowsAppSDK 2.6.5 package](https://www.nuget.org/packages/Microsoft.WindowsAppSDK/2.6.5).
+Section 3 of its license covers app-local files placed by NuGet. The WinUI project
+stages its original license and NOTICE. The update checks use SHA-256 values
+from those two files in the official package. The Windows vault notice digests come
+from the pinned Dokany, cppcryptfs, RapidJSON and OpenSSL archives listed
+in tools/windows_vault.py. The Windows FFmpeg upgrade verifies the prior
+patch from 8d3772ae and its postimages before replacing it. A fixture
+using the eight pinned FFmpeg inputs verified migration and reversal.
+See [Windows release qualification](../platforms/windows/README.md#release-qualification)
+and [LGPL 3 section 4](https://spdx.org/licenses/LGPL-3.0-only.html).
+These checks do not establish contractual acceptance or qualify a signed package.
