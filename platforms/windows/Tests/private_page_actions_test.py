@@ -11,7 +11,14 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def main():
     native = (ROOT / "platforms/windows/chromium/pinned_private_page.h").read_text()
-    actual = method(native, "base::WeakPtr<content::WebContents> PageActionsPage() const")
+    actual = "\n".join(
+        method(native, signature)
+        for signature in (
+            "bool PageActionsOwnerAvailable() const",
+            "bool EmptyExtensionWindow() const",
+            "base::WeakPtr<content::WebContents> PageActionsPage() const",
+        )
+    )
     window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
     focus = "\n".join(
         method(window, signature)
@@ -42,7 +49,13 @@ struct Profile { bool otr=true; bool IsOffTheRecord() const { return otr; } };
 struct Window { bool visible=true, enabled=true; };
 bool IsWindowVisible(Window* w) { return w->visible; }
 bool IsWindowEnabled(Window* w) { return w->enabled; }
-struct Tabs { bool working=false; bool busy() const { return working; } };
+struct Tabs {
+  bool working=false,id=false;
+  std::vector<int> data;
+  bool busy() const {return working;}
+  bool selected_id() const {return id;}
+  auto rows() const {return data;}
+};
 namespace content {
 enum class Visibility { VISIBLE, OCCLUDED, HIDDEN };
 struct WebContents {
@@ -153,7 +166,15 @@ int main() {
   owner.selected=&owner.second; assert(owner.PageActionsPage()==&owner.second);
   owner.second.visibility=content::Visibility::OCCLUDED;
   assert(owner.PageActionsPage()==&owner.second);
-  auto refuse=[](auto change) { Owner o; change(o); assert(!o.PageActionsPage()); };
+  assert(!owner.EmptyExtensionWindow());
+  owner.selected=nullptr;
+  assert(owner.EmptyExtensionWindow());
+  owner.tabs.data={1}; assert(!owner.EmptyExtensionWindow());
+  owner.tabs.data.clear(); owner.tabs.id=true; assert(!owner.EmptyExtensionWindow());
+  auto refuse=[](auto change) {
+    Owner o; change(o); assert(!o.PageActionsPage());
+    if (!o.PageActionsOwnerAvailable()) { o.selected=nullptr; assert(!o.EmptyExtensionWindow()); }
+  };
   refuse([](Owner& o){o.owned=false;});
   refuse([](Owner& o){o.tabs_=nullptr;});
   refuse([](Owner& o){o.tabs.working=true;});

@@ -381,14 +381,23 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
            !website_fullscreen_.active();
   }
 
+  bool PageActionsOwnerAvailable() const {
+    return IsOwnedWindow() && tabs_ && !tabs_->busy() &&
+           !tabs_presentation_failed_ && !tabs_close_dispatched_ &&
+           !close_requested_ && !close_pending_ && !dialog_ && !command_open_ &&
+           !recent_presented_ && profile_->IsOffTheRecord() &&
+           IsWindowVisible(key_.window) && IsWindowEnabled(key_.window);
+  }
+
+  bool EmptyExtensionWindow() const {
+    // A missing renderer is not proof of an empty private window.
+    return PageActionsOwnerAvailable() && tabs_->rows().empty() &&
+           !tabs_->selected_id() && !CurrentPage();
+  }
+
   base::WeakPtr<content::WebContents> PageActionsPage() const {
     auto* page = CurrentPage();
-    if (!IsOwnedWindow() || !tabs_ || tabs_->busy() ||
-        tabs_presentation_failed_ || tabs_close_dispatched_ ||
-        close_requested_ || close_pending_ || dialog_ || command_open_ ||
-        recent_presented_ || !profile_->IsOffTheRecord() ||
-        !IsWindowVisible(key_.window) || !IsWindowEnabled(key_.window) ||
-        !page || page->GetDelegate() != this ||
+    if (!PageActionsOwnerAvailable() || !page || page->GetDelegate() != this ||
         page->GetBrowserContext() != &*profile_ || page->IsBeingDestroyed() ||
         page->IsCrashed() || page->IsLoading() ||
         page->GetVisibility() == content::Visibility::HIDDEN)

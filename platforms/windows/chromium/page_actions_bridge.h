@@ -73,7 +73,10 @@ enum class PageTool {
   kHideElement,
   kRestoreElement,
   // Optional read. Only the display status is meaningful. No engine action.
-  kReadStreaming
+  kReadStreaming,
+  // Toolbar only. sink is the center of the source in client DIPs, or
+  // null if the source no longer fits. Returns whether the popup remains.
+  kExtensionAnchor
 };
 struct PageToolChoice {
   const wchar_t* key;

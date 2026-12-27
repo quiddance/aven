@@ -582,7 +582,7 @@ int main(){
         binding = source[
             source.index("  void SetTools(") : source.index("  const std::array<Button, 3>& ExtensionPins")
         ]
-        refresh = tools[tools.index("void RefreshPins()") : tools.index("void SetupPins()")]
+        refresh = tools[tools.index("void RefreshPins()") : tools.index('#include "ExtensionToolbar.h"')]
         label = tools[tools.index("static std::wstring PinLabel") : tools.index("void RenderPins(")]
         fixture = r"""
 #include <cassert>
@@ -621,7 +621,7 @@ struct Panel {
     assert(command == PageTool::kReadPins);
     auto panel = static_cast<Panel*>(owner);
     // Profile and Space changes both replace the binding generation.
-    visit(output, token == 2 ? L"Work / A" : token == 7 ? L"Work / B" : L"Personal", token == 3);
+    visit(output, token == 2 ? L"Work / A" : token == 7 ? L"Work / B" : token == 3 ? L"Private" : L"Personal", token == 3);
     if(token == 5) {
       PageToolBinding work{owner, 2, Read};
       panel->SetTools(&work);
@@ -648,7 +648,7 @@ int main() {
   bind(1, false);
   assert(panel.visible == L"Work / A");
   bind(3);
-  assert(panel.visible.empty());
+  assert(panel.visible == L"Private");
   bind(2);
   bind(4);
   assert(panel.visible.empty());

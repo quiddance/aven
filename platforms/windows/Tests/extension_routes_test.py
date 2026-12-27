@@ -320,6 +320,7 @@ struct TabHelper {
   }
 };
 }
+void CreateSubresourceFilterWebContentsHelper(content::WebContents* page){assert(page->stage==3);}
 struct Players { static void CreateForWebContents(content::WebContents*){} };
 ATTACH
 PREPARE

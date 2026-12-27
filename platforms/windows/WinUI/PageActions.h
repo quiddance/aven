@@ -14,6 +14,7 @@
 
 #include "../chromium/page_actions_bridge.h"
 #include "CommandScrim.h"
+#include "ExtensionToolbarLayout.h"
 #include "PopoverMotion.h"
 #include "PopoverPolicy.h"
 #include "ReaderView.h"
@@ -196,6 +197,10 @@ class PageActions {
   }
 
   ~PageActions() {
+    tool_life_.reset();
+    if (popup_timer_)
+      popup_timer_.Stop();
+    extension_menu_.Hide();
     origin_.SizeChanged(origin_size_);
     Close();
   }
@@ -216,6 +221,13 @@ class PageActions {
   }
 
   const std::array<Button, 3>& ExtensionPins() const { return extension_pins_; }
+  StackPanel ExtensionStrip() const { return extension_strip_; }
+  void FitExtensions(double width) {
+    extension_capacity_ =
+        ExtensionToolbarLayout::PinCapacity(width, launcher_.Width());
+    FitPins();
+  }
+  std::function<bool()> can_use_extensions;
   Button Anchor() const { return anchor_; }
   Button CopyAnchor() const { return copy_; }
   Button ReaderAnchor() const { return reader_anchor_; }

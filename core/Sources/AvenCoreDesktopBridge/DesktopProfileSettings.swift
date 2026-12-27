@@ -326,8 +326,13 @@ extension DesktopWorkspace {
                 }
                 space = expectedSpace
             } else if page == .extensions {
-                guard let expectedTab, workspace.profile(forTab: expectedTab) == profile else {
-                    throw WorkspaceStatus.invalid
+                let source = workspace.spaces[current]
+                guard spaceIsAccessible(expectedSpace) else { throw WorkspaceStatus.invalid }
+                if let expectedTab {
+                    guard workspace.profile(forTab: expectedTab) == profile else { throw WorkspaceStatus.invalid }
+                } else {
+                    // A launcher without an opener can use only this empty Space’s default profile.
+                    guard source.tabs.isEmpty, source.profileID == profile else { throw WorkspaceStatus.invalid }
                 }
                 space = expectedSpace
             } else if let existing = workspace.spaces.first(where: { $0.profileID == profile }) {
@@ -468,6 +473,27 @@ public func archiveDesktopSettingsCandidate(
 }
 
 public typealias DesktopPinVisitor = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
+
+// The private window owns the entire pin list. Never read or mutate a workspace.
+@c(aven_core_session_extension_pins)
+public func desktopSessionExtensionPins(
+    _ current: UnsafePointer<CChar>?, _ available: UnsafePointer<CChar>?, _ toggle: UnsafePointer<CChar>?,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DesktopPinVisitor?
+) -> Int32 {
+    guard let saved = settingsString(current), let list = settingsString(available, limit: 131_072),
+        let item = settingsString(toggle, limit: 32), let visitor
+    else { return 0 }
+    let pins = saved.split(separator: ",").map(String.init)
+    let actions = Set(list.split(separator: ",").map(String.init))
+    guard pins.count <= ProfilePreferences.extensionPinLimit, Set(pins).count == pins.count,
+        pins.allSatisfy(ProfilePreferences.isExtensionID), actions.allSatisfy(ProfilePreferences.isExtensionID),
+        let changed = ProfilePreferences.togglingExtensionPin(item, in: pins, availableIDs: actions)
+    else { return 0 }
+    for pin in changed {
+        pin.withCString { visitor(context, $0) }
+    }
+    return 1
+}
 
 // Only enabled extension actions from this profile may be pinned to its Space.
 @c(aven_core_space_extension_pins)

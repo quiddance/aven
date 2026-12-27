@@ -93,17 +93,24 @@ public struct ProfilePreferences: Codable, Equatable, Sendable {
     }
 
     public mutating func toggleExtensionPin(_ id: String, in space: UUID, availableIDs: Set<String>) {
-        guard Self.isExtensionID(id), availableIDs.contains(id) else { return }
-        var pins = extensionPins(in: space)
+        guard let pins = Self.togglingExtensionPin(id, in: extensionPins(in: space), availableIDs: availableIDs)
+        else { return }
+        if extensionPinsBySpace == nil { extensionPinsBySpace = [:] }
+        extensionPinsBySpace?[space.uuidString] = pins.isEmpty ? nil : pins
+    }
+
+    package static func togglingExtensionPin(_ id: String, in current: [String], availableIDs: Set<String>) -> [String]?
+    {
+        guard isExtensionID(id), availableIDs.contains(id) else { return nil }
+        var pins = current
         if let index = pins.firstIndex(of: id) {
             pins.remove(at: index)
         } else {
             pins.removeAll { !availableIDs.contains($0) }
-            guard pins.count < Self.extensionPinLimit else { return }
+            guard pins.count < extensionPinLimit else { return nil }
             pins.append(id)
         }
-        if extensionPinsBySpace == nil { extensionPinsBySpace = [:] }
-        extensionPinsBySpace?[space.uuidString] = pins.isEmpty ? nil : pins
+        return pins
     }
 }
 

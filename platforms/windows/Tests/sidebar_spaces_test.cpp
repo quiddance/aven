@@ -9195,7 +9195,7 @@ struct SidebarSpacesTest {
           "Pin control does not identify the Space and effective profile");
     panel.RunTool(PageTool::kPin, L"ext");
     Check(panel.ExtensionPins()[0].Visibility() == Visibility::Visible &&
-              Properties::GetName(panel.ExtensionPins()[0]) == L"Example",
+              Properties::GetName(panel.ExtensionPins()[0]) == L"Example, 2",
           "Pinned action did not appear beside the address");
     const PageToolBinding different_profile{&site, 8, binding.perform, true};
     panel.SetTools(&different_profile);
@@ -9320,17 +9320,39 @@ struct SidebarSpacesTest {
         button = style.MakeButton(L"Title action", true);
       title.SetControls(navigation, address);
       PageActions actions(style, nullptr);
-      if (private_window) {
-        title.AttachCopy(actions.CopyAnchor());
-        title.AttachAction(actions.Anchor());
-      } else {
-        title.AttachPageActions(actions.CopyAnchor(), actions.ExtensionPins(),
-                                actions.ReaderAnchor(), actions.Anchor());
-        for (const auto& pin : actions.ExtensionPins())
-          pin.Visibility(Visibility::Visible);
-        actions.ReaderAnchor().Visibility(Visibility::Visible);
-      }
-      actions.SetCopy(true);
+      auto copy_button =
+          private_window ? style.MakeCopyLinkButton() : actions.CopyAnchor();
+      title.AttachPageActions(
+          copy_button, actions.ExtensionStrip(), actions.ReaderAnchor(),
+          actions.Anchor(),
+          [&](double width) { actions.FitExtensions(width); });
+      actions.toolbar_tools_.generation = 1;
+      PageActions::ToolModel snapshot;
+      snapshot.priv = private_window;
+      if (!private_window)
+        snapshot.profile = L"Default";
+      snapshot.status = L"Open a tab to see extension actions.";
+      actions.RenderPins(snapshot);
+      actions.RefreshLauncher();
+      const auto management =
+          private_window ? Visibility::Collapsed : Visibility::Visible;
+      Check(actions.ExtensionStrip().Visibility() == Visibility::Visible &&
+                actions.launcher_.IsHitTestVisible() &&
+                actions.extension_hint_.Text() ==
+                    L"Open a tab to see extension actions." &&
+                actions.manage_extensions_.Visibility() == management &&
+                actions.add_extension_.Visibility() == management,
+            "Empty launcher lost its hint or exposed the wrong management "
+            "controls");
+      actions.toolbar_tools_.generation = 2;
+      snapshot.status.clear();
+      snapshot.extensions = {{L"one", L"First", L"123456", true, true, {}},
+                             {L"two", L"Second", L"", true, true, {}},
+                             {L"three", L"Third", L"", true, true, {}}};
+      actions.RenderPins(snapshot);
+      actions.ReaderAnchor().Visibility(Visibility::Visible);
+      if (!private_window)
+        actions.SetCopy(true);
       address.Update(L"https://example.invalid/long/address/that/must/truncate",
                      false);
       Grid host;
@@ -9349,7 +9371,7 @@ struct SidebarSpacesTest {
             title.Layout(width, left, right, height, 320, width);
             host.UpdateLayout();
             const auto regions = title.ControlRegions(host, 1);
-            Check(regions.size() == (private_window ? 8 : 12),
+            Check(regions.size() == 10 + actions.extension_capacity_,
                   "Compact title lost an interactive control region");
             const auto controls = title.Controls();
             const auto bounds = [&](const FrameworkElement& control) {
@@ -9359,6 +9381,8 @@ struct SidebarSpacesTest {
             };
             const double rounding = 1 / scale;
             for (const auto& control : controls) {
+              if (control.Visibility() != Visibility::Visible)
+                continue;
               const auto rect = bounds(control);
               Check(rect.Width > 0 && std::abs(rect.Height - 28) <= rounding &&
                         rect.X >= left - rounding && rect.Y >= -rounding &&
@@ -9374,7 +9398,7 @@ struct SidebarSpacesTest {
                       std::abs(line.Y + line.Height / 2 - area.Y -
                                area.Height / 2) <= rounding,
                   "Address line lost vertical centering");
-            const auto icon = actions.CopyAnchor().Content().as<FontIcon>();
+            const auto icon = copy_button.Content().as<FontIcon>();
             Check(icon.Glyph() == icons::FontGlyph(L"link") &&
                       icon.FontSize() == 16,
                   "Copy Link must use the regular shared link icon");
@@ -9382,29 +9406,44 @@ struct SidebarSpacesTest {
             const auto reload = bounds(controls[4]);
             const auto field = bounds(controls[5]);
             Check(field.X >= reload.X + reload.Width + 12 - rounding &&
-                      field.Width >= (private_window ? 160 : 40) - rounding &&
+                      field.Width >= 40 - rounding &&
                       field.Width <= 240 + rounding,
                   "Compact address or navigation separation was lost");
-            const auto copy = bounds(actions.CopyAnchor());
+            const auto copy = bounds(copy_button);
             double edge = field.X + field.Width;
-            if (!private_window) {
-              for (const auto& pin : actions.ExtensionPins()) {
-                const auto rect = bounds(pin);
-                Check(std::abs(rect.X - edge) <= rounding &&
-                          pin.TabIndex() < actions.ReaderAnchor().TabIndex(),
-                      "Extension should precede Reader");
-                edge = rect.X + rect.Width;
-              }
-              const auto reader = bounds(actions.ReaderAnchor());
-              Check(std::abs(reader.X - edge) <= rounding,
-                    "Reader lost its slot before Copy Link");
-              edge = reader.X + reader.Width;
+            for (const auto& pin : actions.ExtensionPins()) {
+              if (pin.Visibility() != Visibility::Visible)
+                continue;
+              const auto rect = bounds(pin);
+              Check(std::abs(rect.X - edge) <= rounding &&
+                        pin.TabIndex() < actions.ReaderAnchor().TabIndex(),
+                    "Extension should precede Reader");
+              edge = rect.X + rect.Width;
             }
+            const auto launcher = bounds(actions.launcher_);
+            Check(std::abs(launcher.X - edge) <= rounding &&
+                      actions.launcher_.TabIndex() <
+                          actions.ReaderAnchor().TabIndex(),
+                  "Launcher lost its slot");
+            actions.hovered_extensions_ = true;
+            actions.RevealLauncher();
+            host.UpdateLayout();
+            Check(actions.launcher_.IsHitTestVisible() &&
+                      bounds(actions.launcher_).X == launcher.X &&
+                      bounds(controls[2]).X == back.X,
+                  "Hover moved navigation or launcher");
+            actions.hovered_extensions_ = false;
+            actions.RevealLauncher();
+            edge = launcher.X + launcher.Width;
+            const auto reader = bounds(actions.ReaderAnchor());
+            Check(std::abs(reader.X - edge) <= rounding,
+                  "Reader lost its slot before Copy Link");
+            edge = reader.X + reader.Width;
             const auto anchor = bounds(actions.Anchor());
             Check(
                 std::abs(copy.X - edge - 4) <= rounding &&
                     std::abs(anchor.X - copy.X - copy.Width - 4) <= rounding &&
-                    controls[controls.size() - 2] == actions.CopyAnchor(),
+                    controls[controls.size() - 2] == copy_button,
                 "Address/Copy Link/Page Actions order changed");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,

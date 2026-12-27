@@ -51,6 +51,12 @@ int32_t aven_core_space_extension_pins(void* workspace,
                                        const char* toggle_id,
                                        void*,
                                        AvenCoreExtensionPinVisitor);
+// Private pins are caller-owned and never touch the workspace.
+int32_t aven_core_session_extension_pins(const char* current_ids_csv,
+                                         const char* available_ids_csv,
+                                         const char* toggle_id,
+                                         void*,
+                                         AvenCoreExtensionPinVisitor);
 int32_t aven_core_profile_settings_visit(void* workspace,
                                          const char* profile,
                                          void*,

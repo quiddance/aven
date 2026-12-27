@@ -276,8 +276,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     return true;
   }
 
-  bool CanUsePageActions(bool allow_find = false) const {
-    if (!page_actions_ || !page_action_ || !mounted_ || !ready_ ||
+  bool CanUsePageActions(bool allow_find = false,
+                         bool allow_empty_launcher = false) const {
+    if (!page_actions_ || !page_action_ ||
+        (!mounted_ && !allow_empty_launcher) || !ready_ ||
         application_quit_key_ || !CanUseTitleMenu() || GetCapture() ||
         quick_view_ || (recent_ && recent_->open()) ||
         (library_ && library_->blocks_page()) ||
@@ -1777,9 +1779,15 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       });
       page_actions_ = std::make_unique<PageActions>(style_, key_.window);
       page_actions_->Anchor().Visibility(Visibility::Collapsed);
-      title_bar_->AttachAddressAction(page_actions_->ReaderAnchor());
-      title_bar_->AttachCopy(copy_);
-      title_bar_->AttachAction(page_actions_->Anchor());
+      title_bar_->AttachPageActions(
+          copy_, page_actions_->ExtensionStrip(), page_actions_->ReaderAnchor(),
+          page_actions_->Anchor(),
+          [this](double width) { page_actions_->FitExtensions(width); });
+      page_actions_->can_use_extensions = [weak = weak_from_this()] {
+        auto self = weak.lock();
+        return self &&
+               self->CanUsePageActions(false, /*allow_empty_launcher=*/true);
+      };
       title_bar_->menu_opening = [weak = weak_from_this()] {
         if (auto self = weak.lock())
           self->RetirePageActions();

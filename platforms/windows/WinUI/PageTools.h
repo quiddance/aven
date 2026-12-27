@@ -304,38 +304,21 @@ void RefreshPins() {
                       L"", false, &snapshot, ToolModel::Read);
   if (life.expired() || toolbar_tools_.generation != binding.generation)
     return;
-  if (valid && !snapshot.priv)
+  if (valid)
     RenderPins(snapshot);
   else
     RenderPins(ToolModel{});
 }
-void SetupPins() {
-  for (size_t i = 0; i < extension_pins_.size(); ++i) {
-    auto button =
-        style_.MakeAddressButton(L"Extension", L"puzzlepiece.extension");
-    button.Padding({2, 0, 2, 0});
-    Visible(button, false);
-    button.Click([this, i, life = std::weak_ptr<int>(tool_life_)](auto&&,
-                                                                  auto&&) {
-      if (life.expired() || open_ || read_only_ || permission_token_ ||
-          password_token_ || pin_keys_[i].empty() || !toolbar_tools_.perform)
-        return;
-      auto binding = toolbar_tools_;
-      auto key = pin_keys_[i];
-      binding.perform(binding.owner, binding.generation,
-                      PageTool::kToolbarExtension, key.c_str(), false, nullptr,
-                      nullptr);
-    });
-    extension_pins_[i] = button;
-  }
-}
+#include "ExtensionToolbar.h"
+
 Grid ActionIcon(const ToolChoice& item, bool compact) {
   Grid face;
   face.Width(compact ? 24 : 34);
   face.Height(compact ? 24 : 30);
   face.Children().Append(Artwork(item.icon, L"puzzlepiece.extension"));
   if (!item.detail.empty()) {
-    auto badge = Caption(hstring(item.detail.substr(0, 4)), 9, true);
+    auto badge = Caption(hstring(item.detail), 9, true);
+    badge.MaxWidth(compact ? 24 : 34);
     Border badge_card;
     badge_card.Background(style_.address());
     badge_card.CornerRadius(Radius(3));
@@ -356,28 +339,41 @@ static std::wstring PinLabel(const ToolChoice& item,
   return label;
 }
 void RenderPins(const ToolModel& snapshot) {
+  const auto token = snapshot.priv || !snapshot.profile.empty()
+                         ? toolbar_tools_.generation
+                         : 0;
+  if (extension_owner_ != token) {
+    extension_owner_ = token;
+    menu_owner_ = 0;
+    pending_extension_ = {};
+    extension_menu_.Hide();
+    hovered_extensions_ = false;
+    ForgetPopup();
+    launcher_rows_.clear();
+    extension_list_.Children().Clear();
+  }
+  Visible(extension_strip_, token != 0);
+  extension_snapshot_ = snapshot;
   size_t i = 0;
-  for (auto& item : snapshot.extensions) {
+  for (const auto& item : snapshot.extensions) {
     if (!item.selected || i == extension_pins_.size())
       continue;
     auto button = extension_pins_[i];
     pin_keys_[i++] = item.key;
-    Name(button, hstring(item.title));
-    ToolTipService::SetToolTip(button, box_value(hstring(item.title)));
+    ActionLabel(button, item);
     button.Content(ActionIcon(item, true));
     button.IsEnabled(item.enabled);
-    Visible(button, true);
   }
   for (; i < extension_pins_.size(); ++i) {
-    if (pin_keys_[i].empty())
-      continue;
     pin_keys_[i].clear();
     auto button = extension_pins_[i];
-    Visible(button, false);
     button.Content(nullptr);
     Name(button, L"Extension");
     ToolTipService::SetToolTip(button, nullptr);
   }
+  FitPins();
+  if (extension_owner_ && menu_owner_ == extension_owner_)
+    RefreshLauncher();
 }
 void BuildPlayback() {
   playback_.Visibility(Visibility::Collapsed);
@@ -806,6 +802,7 @@ void BuildExtensions() {
       ++pins;
   for (auto& item : model_.extensions) {
     auto action = Link(item.title.c_str());
+    ActionLabel(action, item);
     action.IsEnabled(item.enabled);
     action.Width(52);
     action.Height(36);
