@@ -3,6 +3,7 @@
 
 #include "download_file.h"
 #include "vault_files.h"
+#include "space_protection_routes.h"
 
 #include "custos_windows_client.h"
 #include "custos_windows_hardware.h"
@@ -357,20 +358,26 @@ inline std::u16string WindowsVault::FailureMessage(uint32_t result,
                    ? u"Windows Hello could not verify you. Try again."
                    : u"The password or passcode is incorrect."
          : result == CUSTOS_BUSY      ? u"Private storage is busy. Try again."
-         : result == CUSTOS_CANCELLED ? u"Opening the Space was cancelled."
+         : result == CUSTOS_CANCELLED ? u"Authentication was cancelled."
          : result == CUSTOS_RATE_LIMITED
              ? u"Wait before trying authentication again."
          : result == CUSTOS_FALLBACK_REQUIRED
              ? u"Use this Space's Aven password or passcode to continue."
          : result == CUSTOS_HARDWARE_LOCKOUT
-             ? u"Windows Hello is locked. Unlock it in Windows, or use this "
-               u"Space's password if one is configured."
+             ? credential == 2
+                   ? u"Windows Hello is locked. Unlock it in Windows, or use "
+                     u"this Space's password if one is configured."
+                   : u"The TPM is locked. Wait before trying again."
          : result == CUSTOS_RETRY_STATE_UNAVAILABLE
              ? u"Authentication retry information is unavailable. The Space "
                u"remains protected; its recovery key is required."
          : result == CUSTOS_UNAVAILABLE
-             ? u"Windows authentication or device protection is unavailable. "
-               u"The Space remains protected."
+             ? credential == 2
+                   ? u"Windows Hello is unavailable. Check Windows sign-in "
+                     u"options and restart Aven."
+                   : u"Device protection is unavailable. Check Windows "
+                     u"Security "
+                     u"and restart Aven. Existing Spaces stay protected."
          : result == CUSTOS_UNSUPPORTED_VERSION
              ? u"This private storage format is not supported."
          : result == CUSTOS_IDENTITY_ERROR
@@ -506,6 +513,15 @@ inline bool WindowsVault::Start(base::FilePath root,
   if (!package ||
       package->availability.state != WindowsVaultAvailability::State::kReady ||
       custos::windows::Client::Available() != CUSTOS_OK) {
+    result = CUSTOS_UNAVAILABLE;
+    CustosError(result, authentication.credential);
+    return false;
+  }
+  // The form's capability snapshot may be stale by the time this worker
+  // runs. Refuse enrollment before creating any storage or journal.
+  if (create &&
+      !WindowsSpaceEnrollment(custos::windows::HardwareKeys::Capabilities(),
+                              authentication.credential, authentication.mode)) {
     result = CUSTOS_UNAVAILABLE;
     CustosError(result, authentication.credential);
     return false;
