@@ -3,24 +3,15 @@
 import argparse
 import json
 import re
-import urllib.request
 
+from chromium_metadata import GITILES, release_commit
 from release_flow import summary, update_branch
 from release_plan import MAC, git, lock_at, numeric
-
-GITILES = "https://chromium.googlesource.com/chromium/src/+/"
 
 
 def resolve(version):
     numeric(version, 4)
-    with urllib.request.urlopen(f"{GITILES}refs/tags/{version}?format=JSON", timeout=30) as response:
-        raw = response.read().decode()
-    if not raw.startswith(")]}'\n"):
-        raise ValueError("Missing Gitiles JSON prefix")
-    commit = json.loads(raw[5:])["commit"]
-    if not re.fullmatch("[0-9a-f]{40}", commit):
-        raise ValueError("Invalid Chromium tag")
-    return commit
+    return release_commit(version, timeout=30)
 
 
 def proposal(lock, version, commit):

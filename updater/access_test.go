@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,17 +16,19 @@ import (
 func TestUpdateContentSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "archive")
-	headers := []tar.Header{{Name: "locales/en-US.pak", Size: 1}, {Name: "Aven.exe", Size: 1}}
-	if err := os.WriteFile(archive, tarball(t, headers), 0o600); err != nil {
+	headers := []tar.Header{{Name: "locales/en-US.pak", Size: 1}, {Name: "empty.pak"}, {Name: "Aven.exe", Size: 1}}
+	data := tarball(t, headers)
+	if err := os.WriteFile(archive, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	item := &artifact{Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
 	files := make(archiveContents)
-	if err := unpackFiles(t.Context(), archive, filepath.Join(dir, "candidate"), files, nil); err != nil {
+	if err := unpackFiles(t.Context(), archive, filepath.Join(dir, "candidate"), files, item); err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range headers {
-		if files[filepath.FromSlash(item.Name)] != sha256.Sum256([]byte("x")) {
-			t.Fatalf("missing archive digest for %q", item.Name)
+	for name, contents := range map[string]string{"locales/en-US.pak": "x", "empty.pak": "", "Aven.exe": "x"} {
+		if files[filepath.FromSlash(name)] != sha256.Sum256([]byte(contents)) {
+			t.Fatalf("missing archive digest for %q", name)
 		}
 	}
 }

@@ -7,9 +7,8 @@ import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import urlopen
 
-from pinned_smoke import browser_driver, check_session, fixture_id, origin_for
+from pinned_smoke import browser_driver, check_session, fixture_id, fixture_request, origin_for
 
 ESSENTIALS = ("Alder", "Cedar", "Fern", "Pine", "Sage", "Repair")
 LEGACY_ESSENTIALS = tuple(f"Legacy {index:02d}" for index in range(1, 34))
@@ -111,8 +110,7 @@ def self_test():
         assert sum(tab.get("essential", False) for tab in legacy["tabs"]) == len(LEGACY_ESSENTIALS)
         assert tabs["Repair"]["url"] == tabs["Repair"]["pinnedURL"] == "chrome://aven-unsupported-settings/"
         for path, title in PAGES.items():
-            with urlopen(f"{origin_for(server)}/{path}", timeout=4) as response:
-                assert f"<title>{title}</title>".encode() in response.read()
+            assert f"<title>{title}</title>".encode() in fixture_request(f"{origin_for(server)}/{path}", timeout=4)
         assert len(server.requests) == len(PAGES)
     print("Pinned Essentials fixture seed and loopback pages passed. Chromium was not launched.")
 

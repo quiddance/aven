@@ -427,7 +427,11 @@ and Swift libraries on a local drive. Keep the development build's `chrome.dll`
 beside `chrome.exe`. The default is ARM64. Pass
 `-Architecture x64` on a native x64 system with the x64 runtime. It uses
 Python 3.11 or later for the loopback fixture. The pinned Chromium toolchain's
-Python works.
+Python works. The optional `Security` case also needs [OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man1/openssl-req/)
+on `PATH` or an absolute path to its executable in `AVEN_TEST_OPENSSL`.
+The fixture creates an expired loopback certificate and a disposable key for
+each run. It loads them into the test server and removes both temporary files.
+It does not install certificates or change trust settings.
 
 ```powershell
 $python = 'C:\path\to\local\python.exe'

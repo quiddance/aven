@@ -121,7 +121,8 @@ os._exit(0)
             devices = [item.get("dev-entry", "") for item in mounted.get("system-entities", [])]
             device = next(value for value in devices if value.startswith("/dev/disk") and value[9:].isdigit())
             subprocess.run(["/usr/bin/hdiutil", "detach", "-force", device], check=True, timeout=30)
-        os.chmod(mount, 0o700)
+        # The sealed mount point is empty. Remove it via its parent without reopening access.
+        mount.rmdir()
     print(json.dumps(receipt, indent=2))
     shutil.rmtree(root)
 

@@ -25,7 +25,7 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>aven-vpn-pending</title>
     await new Promise((resolve,reject)=>{
       const frame=document.createElement('iframe');frame.onload=resolve;frame.onerror=reject;frame.src='/child';document.body.append(frame);
     });
-    const socket=new WebSocket('ws://'+location.host+'/socket');
+    const socket=new WebSocket('/socket');
     socket.onopen=()=>socket.send('aven-vpn-echo');
     socket.onmessage=e=>{if(e.data==='aven-vpn-echo')document.title='aven-vpn-route-ok'};
     socket.onclose=()=>document.title='aven-vpn-route-retired';
@@ -58,9 +58,9 @@ class Handler(BaseHTTPRequestHandler):
             self.counts[self.path] += 1
         if self.path == "/socket":
             key = self.headers.get("Sec-WebSocket-Key", "")
-            accept = base64.b64encode(
-                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-            ).decode()
+            # RFC 6455 section 4.2.2 requires this exact public handshake checksum.
+            challenge = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+            accept = base64.b64encode(hashlib.sha1(challenge, usedforsecurity=False).digest()).decode("ascii")
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")

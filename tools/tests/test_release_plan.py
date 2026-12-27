@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import chromium_metadata
 import chromium_roll
 import release_flow as flow
 import release_plan as rp
@@ -53,6 +54,29 @@ class ReleaseInputs(unittest.TestCase):
         for text in ("mac fix\nHello", "macos unknown\nHello", "all fix\n", "macos feature\n<script>"):
             with self.assertRaises(ValueError):
                 rp.fragment("changes/note.md", text)
+
+    def test_chromium_version_and_tag_metadata(self):
+        version = "158.0.8127.107"
+        commit = "b" * 40
+        with patch.object(chromium_metadata.subprocess, "check_output") as download:
+            download.side_effect = [
+                json.dumps({"versions": [{"version": version}]}).encode() + b"\n200",
+                b")]}'\n" + json.dumps({"commit": commit}).encode() + b"\n200",
+                b"\n302",
+            ]
+            self.assertEqual(chromium_metadata.latest_mac_version(), version)
+            self.assertEqual(
+                download.call_args.args[0][-1],
+                "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1",
+            )
+            self.assertEqual(chromium_roll.resolve(version), commit)
+            command = download.call_args.args[0]
+            self.assertEqual(
+                command[-1], f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{version}?format=JSON"
+            )
+            self.assertEqual(command[command.index("--max-time") + 1], "30")
+            with self.assertRaisesRegex(ValueError, "Expected HTTP 200"):
+                chromium_metadata.latest_mac_version()
 
     def test_chromium_tags_and_branch(self):
         lock = dict(LOCK, version="158.0.8127.18", commit="a" * 40)

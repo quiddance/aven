@@ -5,9 +5,9 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -58,7 +58,25 @@ def stage(output: Path, arch: str, cache: Path, sdk: Path) -> None:
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as temporary:
             pending = Path(temporary.name)
         try:
-            urllib.request.urlretrieve(entry["url"], pending)
+            subprocess.run(
+                [
+                    "curl",
+                    "--disable",
+                    "--fail",
+                    "--location",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--max-time",
+                    "180",
+                    "--output",
+                    str(pending),
+                    "--",
+                    entry["url"],
+                ],
+                check=True,
+            )
             provider(pending, entry)
             os.replace(pending, archive)
         finally:

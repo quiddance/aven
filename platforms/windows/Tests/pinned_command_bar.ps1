@@ -641,7 +641,7 @@ try{
  $data=Join-Path $temp 'browser';$null=New-Item -ItemType Directory -Path $data;$workspace=Join-Path $data 'Default\Workspace.json'
  $caseServer=Join-Path $repo 'platforms\windows\Tests\pinned_library_fixture.py'
  $childFixture=Join-Path $repo 'platforms\windows\Tests\pinned_child_fixture.py'
- foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'AB1D19F97A8A38080DBFEEF4FA2A0080487AF82DB4B50DFDC5C0345EAC30E1AB'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
+ foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'E8F924811886DCFECA15BD45E0154AE50BDDD00B3F9F20384B9342A7E06AB495'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
  $seedCode=@'
 import importlib.util,json,sys
 from pathlib import Path

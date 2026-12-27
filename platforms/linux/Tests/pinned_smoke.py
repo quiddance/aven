@@ -11,11 +11,11 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
-from urllib.request import urlopen
+from urllib.parse import unquote, urlsplit
 
 PAGES = {
     "personal": ("Personal Draft", "Personal"),
@@ -145,6 +145,19 @@ def origin_for(server):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+def fixture_request(url, *, post=False, timeout=3):
+    """Read the local page directly, without a proxy or redirect handler."""
+    page = urlsplit(url)
+    if not page.port or page.netloc != f"127.0.0.1:{page.port}" or page.scheme != "http" or page.query or page.fragment:
+        raise ValueError("Expected a pinned fixture page")
+    with closing(HTTPConnection("127.0.0.1", page.port, timeout=timeout)) as connection:
+        connection.request("POST" if post else "GET", page.path, body=b"" if post else None)
+        with connection.getresponse() as response:
+            if response.status != (204 if post else 200):
+                raise RuntimeError(f"Unexpected pinned fixture status {response.status}")
+            return response.read()
+
+
 @contextmanager
 def page_fixtures(distinct_origins):
     with ExitStack() as stack:
@@ -176,8 +189,7 @@ def self_test(output, distinct_origins=False):
             assert personal_origin != origin
             assert spaces["personal"]["tabs"][0]["url"] == f"{personal_origin}/personal"
         for key, space in spaces.items():
-            with urlopen(space["tabs"][0]["url"], timeout=3) as response:
-                assert PAGES[key][0].encode() in response.read()
+            assert PAGES[key][0].encode() in fixture_request(space["tabs"][0]["url"])
         assert all(len(loads) == 1 for loads in server.loads.values())
         if output:
             with output.open("xb") as stream:
