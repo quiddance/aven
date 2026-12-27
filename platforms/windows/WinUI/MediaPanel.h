@@ -331,7 +331,8 @@ class MediaPanel {
 
   bool ShowPreview(uint64_t token,
                    const wchar_t* title,
-                   const FrameworkElement& content) {
+                   const FrameworkElement& content,
+                   bool available) {
     const auto row = entries_.find(token);
     const auto xaml = root_.XamlRoot();
     if (row == entries_.end() || !xaml || !scrim_)
@@ -339,8 +340,8 @@ class MediaPanel {
     preview_retired_token_ = 0;
     preview_token_ = token;
     preview_title_.Text(title);
-    open_.Visibility(row->second.file ? Visibility::Visible
-                                      : Visibility::Collapsed);
+    open_.Visibility(available && row->second.file ? Visibility::Visible
+                                                   : Visibility::Collapsed);
     if (preview_content_ != content) {
       if (preview_content_) {
         uint32_t index = 0;
@@ -850,7 +851,8 @@ class MediaPanel {
             Send(MediaPanelAction::kInsertText, token);
           }
         });
-    entry.button.KeyDown(
+    // Consume Return before Button can also translate the key into Click.
+    entry.button.PreviewKeyDown(
         [this, life, token](auto&&, const Input::KeyRoutedEventArgs& args) {
           if (life.expired() || !entries_.contains(token))
             return;
@@ -871,6 +873,8 @@ class MediaPanel {
           if (args.Key() == Windows::System::VirtualKey::Enter) {
             const auto& row = entries_.at(token);
             args.Handled(true);
+            if (args.KeyStatus().WasKeyDown)
+              return;
             origin_.reset();
             Send(row.kind == L"text" ? MediaPanelAction::kInsertText
                                      : MediaPanelAction::kPreview,
