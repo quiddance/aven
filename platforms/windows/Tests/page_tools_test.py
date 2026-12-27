@@ -136,7 +136,7 @@ int main() {
         ]
         shared = (ROOT.parent / "desktop/chromium/sidebar_playback.h").read_text()
         selection = shared[shared.index("  enum class VideoScope") : shared.index("  bool CanToggle(")]
-        reachable = shared[shared.index("  static bool Reachable(") : shared.index("  void Remember(")]
+        eligibility = shared[shared.index("  static bool ContentFrame(") : shared.index("  Kind Classify(")]
         fixture = r"""
 #include <cassert>
 #include <compare>
@@ -149,6 +149,7 @@ struct MediaPlayerId { int frame_routing_id; auto operator<=>(const MediaPlayerI
 struct RenderFrameHost {
   int id;
   bool IsActive() { return id > 0; }
+  bool IsAdFrame() { return id == 5; }
   static RenderFrameHost* FromID(int id) {
     static RenderFrameHost frame{};
     frame.id = id;
@@ -156,6 +157,8 @@ struct RenderFrameHost {
   }
 };
 struct WebContents {
+  auto& GetLastCommittedURL() { return *this; }
+  bool DomainIs(const char*) { return false; }
   bool IsMediaPlayerRemoteAvailable(MediaPlayerId id) { return id.frame_routing_id != 4; }
   bool HasActiveEffectivelyFullscreenVideo() {return false;}
   std::optional<MediaPlayerId> GetFullscreenVideoMediaPlayerId() {return std::nullopt;}
@@ -163,12 +166,12 @@ struct WebContents {
 }
 struct SidebarPlayers {
   using Id = content::MediaPlayerId;
-  struct Info {bool has_video;};
+  struct Info {bool has_video; bool has_audio = false;};
   std::vector<std::pair<Id,Info>> known_;
-  std::set<Id> playing_, videos_;
+  std::set<Id> playing_, deliberate_, unmuted_;
   static auto* Observer(content::WebContents* page){return page;}
-  REACHABLE
   SELECTION
+  ELIGIBILITY
 };
 struct Observer {
   content::WebContents contents;
@@ -181,21 +184,28 @@ int main() {
   auto& state = page.playback;
   assert(!page.Video());
   state.known_ = {{{1},{false}},{{-1},{true}},{{0},{true}},{{4},{true}}};
-  state.playing_ = {{1},{-1},{0},{4}};
+  state.playing_ = {{1},{-1},{0},{4},{5}};
+  state.known_.push_back({{5},{true,true}});
+  state.unmuted_ = state.playing_;
   assert(!page.Video());
   state.known_.push_back({{2},{true}});
   assert(!page.Video());
   state.playing_.insert({2});
+  assert(!page.Video()); // Even explicit selection excludes muted players and ads.
+  state.unmuted_.insert({2});
   assert(page.Video()->frame_routing_id == 2);
   assert(!state.Video(&page.contents)); // Silent autoplay needs an explicit Page Action.
   state.known_.push_back({{3},{true}});
   state.playing_.insert({3});
+  state.unmuted_.insert({3});
   assert(!page.Video());
   state.known_.pop_back();
   assert(page.Video()->frame_routing_id == 2);
 }
 """
-        program = fixture.replace("SELECTOR", selector).replace("SELECTION", selection).replace("REACHABLE", reachable)
+        program = (
+            fixture.replace("SELECTOR", selector).replace("SELECTION", selection).replace("ELIGIBILITY", eligibility)
+        )
         links_settings_test.LinksSettingsTests.compile_run(self, program)
 
     def test_streaming_read_requires_a_recognized_core_result(self):

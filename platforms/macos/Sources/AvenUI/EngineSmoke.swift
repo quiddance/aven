@@ -3540,12 +3540,21 @@ final class EngineSmoke {
         store.toggleMute(id)
         checks.append("tab-audio-controls")
         guard await clickWebPage(page, x: 113, y: 28),
+            await waitFor({ page.title == "video-muted" && page.mediaKind == .none && store.mediaTabs.isEmpty })
+        else { return fail("A click on a muted video exposed playback controls") }
+        guard await clickWebPage(page, x: 113, y: 28),
             await waitFor({ page.title == "video-playing" && page.mediaKind == .video })
         else {
             return fail(
                 "Video controls were unavailable: title=\(page.title), kind=\(page.mediaKind.rawValue), "
                     + "viewport=\(page.screenshotViewport), window=\(window.frame)")
         }
+        guard await clickWebPage(page, x: 113, y: 28),
+            await waitFor({ page.title == "video-muted" && page.mediaKind == .none && store.mediaTabs.isEmpty })
+        else { return fail("Muting the player left stale playback controls") }
+        guard await clickWebPage(page, x: 113, y: 28),
+            await waitFor({ page.title == "video-playing" && page.mediaKind == .video })
+        else { return fail("Unmuting the player did not restore playback controls") }
         checks.append("tab-video-controls")
         guard await clickWebPage(page, x: 183, y: 28),
             await waitFor({ page.title == "media-removed" && page.mediaKind == .none })
@@ -3720,13 +3729,14 @@ final class EngineSmoke {
         checks.append("automatic-app-video-pip")
         page.audioMuted = true
         store.addSpace(name: "Muted Video Away", profileID: store.space.profileID)
-        guard await waitFor({ page.pictureInPicture }) else { return fail("Muted video did not enter automatic PiP") }
+        guard await waitFor({ page.nativeView.isHiddenOrHasHiddenAncestor }),
+            !(await waitFor({ page.pictureInPicture }, iterations: 15)), page.mediaKind == .video
+        else { return fail("Tab mute must prevent automatic PiP and retain the Unmute control") }
         store.pageRequestedActivation(page.identifier)
-        guard await waitFor({ !page.pictureInPicture && page.nativeView.window === self.window }) else {
-            return fail("Muted video did not return to its tab")
-        }
+        guard await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
+        else { return fail("Muted video did not return to its tab") }
         page.audioMuted = false
-        checks.append("muted-video-pip")
+        checks.append("muted-video-pip-excluded")
         click(170, 30)
         guard await waitFor({ page.pictureInPicture && page.title == "document-open" }) else {
             return fail("Document PiP did not open")

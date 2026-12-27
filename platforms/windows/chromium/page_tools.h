@@ -24,6 +24,7 @@
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/picture_in_picture/scoped_disallow_picture_in_picture.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/subresource_filter/chrome_content_subresource_filter_web_contents_helper_factory.h"
 #include "chrome/browser/ui/views/extensions/extension_view_views.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/browser/media/media_web_contents_observer.h"
@@ -744,6 +745,8 @@ inline void Players::Reset() {
 }
 inline void PreparePage(content::WebContents* page) {
   InitializeExtensionTab(page);
+  // Supply Chromium's ad-frame classification before playback starts.
+  CreateSubresourceFilterWebContentsHelper(page);
   Players::CreateForWebContents(page);
 }
 // A click must still mean the same action on the same player or session

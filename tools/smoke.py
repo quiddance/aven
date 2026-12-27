@@ -953,7 +953,7 @@ def main(
                     "video-pip-size-toggle",
                     "automatic-video-pip",
                     "automatic-app-video-pip",
-                    "muted-video-pip",
+                    "muted-video-pip-excluded",
                     "document-pip",
                     "meeting-pip",
                     "meeting-pip-chat",

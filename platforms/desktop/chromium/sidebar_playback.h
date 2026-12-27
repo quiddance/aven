@@ -10,8 +10,10 @@
 #include "content/browser/media/media_web_contents_observer.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/media_session.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "media/base/media_content_type.h"
+#include "url/gurl.h"
 
 namespace aven {
 
@@ -57,33 +59,32 @@ class SidebarPlayers {
   enum class Kind { kNone, kAudio, kVideo };
 
   void Start(const Info& info, const Id& id) {
-    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
     // A resumed autoplay video can coincide with an unrelated click.
-    if (!known_.contains(id) && info.has_video && frame &&
-        frame->HasTransientUserActivation())
-      videos_.insert(id);
+    if (!known_.contains(id) && info.has_video && unmuted_.contains(id) &&
+        Activated(id))
+      deliberate_.insert(id);
     playing_.insert(id);
     known_.insert_or_assign(id, info);
-    Remember(id);
   }
   void Stop(const Id& id, Reason reason) {
     playing_.erase(id);
     if (reason == Reason::kReachedEndOfStream) {
       known_.erase(id);
-      videos_.erase(id);
+      deliberate_.erase(id);
     }
   }
   void Metadata(const Info& info, const Id& id) {
     if (known_.contains(id))
       known_.insert_or_assign(id, info);
-    Remember(id);
   }
   void Mute(const Id& id, bool muted) {
-    if (muted)
+    if (muted) {
       unmuted_.erase(id);
-    else {
-      unmuted_.insert(id);
-      Remember(id);
+      deliberate_.erase(id);
+    } else if (unmuted_.insert(id).second && playing_.contains(id) &&
+               Activated(id)) {
+      // Unmuting an already playing feed video is also a user choice.
+      deliberate_.insert(id);
     }
   }
   void Destroy(const Id& id) {
@@ -98,7 +99,7 @@ class SidebarPlayers {
                   [&](const auto& item) { return matches(item.first); });
     std::erase_if(playing_, matches);
     std::erase_if(unmuted_, matches);
-    std::erase_if(videos_, matches);
+    std::erase_if(deliberate_, matches);
   }
   bool empty() const { return known_.empty(); }
   bool playing() const { return !playing_.empty(); }
@@ -106,8 +107,6 @@ class SidebarPlayers {
   Kind MediaKind(content::WebContents* page, bool meeting) const {
     if (page->IsCrashed() || meeting)
       return Kind::kNone;
-    if (Presented(page))
-      return Kind::kVideo;
     bool audio = false;
     for (const auto& [id, info] : known_) {
       const auto kind = Classify(page, id, info);
@@ -118,8 +117,6 @@ class SidebarPlayers {
     return audio ? Kind::kAudio : Kind::kNone;
   }
   std::optional<bool> Playing(content::WebContents* page) const {
-    if (Presented(page))
-      return playing();
     std::optional<bool> result;
     for (const auto& [id, info] : known_) {
       if (Classify(page, id, info) == Kind::kNone)
@@ -132,20 +129,15 @@ class SidebarPlayers {
   }
 
   // Windows Page Actions also supports an explicit request for a single
-  // silent video. The sidebar and automatic entry always require intent.
+  // video without an audio track. Player mute still takes precedence.
   enum class VideoScope { kPlayback, kExplicitPageAction };
   std::optional<Id> Video(content::WebContents* page,
                           VideoScope scope = VideoScope::kPlayback) const {
-    auto* media = Observer(page);
     std::optional<Id> result;
     for (const auto& [id, info] : known_) {
-      if (!info.has_video || !playing_.contains(id))
-        continue;
-      if (scope == VideoScope::kPlayback && !videos_.contains(id) &&
-          !(page->HasActiveEffectivelyFullscreenVideo() &&
-            media->GetFullscreenVideoMediaPlayerId() == id))
-        continue;
-      if (!Reachable(page, id))
+      if (!info.has_video || !playing_.contains(id) ||
+          !EligibleVideo(page, id, info, scope) ||
+          !Observer(page)->IsMediaPlayerRemoteAvailable(id))
         continue;
       if (result)
         return std::nullopt;
@@ -190,41 +182,54 @@ class SidebarPlayers {
   }
 
  private:
-  static bool Presented(content::WebContents* page) {
-    return page->HasPictureInPictureVideo() ||
-           page->HasActiveEffectivelyFullscreenVideo();
-  }
-  static bool Reachable(content::WebContents* page, const Id& id) {
+  static bool Activated(const Id& id) {
     auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-    return frame && frame->IsActive() &&
-           Observer(page)->IsMediaPlayerRemoteAvailable(id);
+    return frame && frame->HasTransientUserActivation();
   }
-  void Remember(const Id& id) {
-    const auto it = known_.find(id);
-    if (it != known_.end() && it->second.has_video && it->second.has_audio &&
-        playing_.contains(id) && unmuted_.contains(id))
-      videos_.insert(id);
+  static bool ContentFrame(const Id& id) {
+    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+    return frame && frame->IsActive() && !frame->IsAdFrame();
+  }
+  bool EligibleVideo(content::WebContents* page,
+                     const Id& id,
+                     const Info& info,
+                     VideoScope scope) const {
+    // A click can start unrelated players. Neither intent nor presentation
+    // overrides a missing or muted volume report from this player.
+    if (!unmuted_.contains(id) || !ContentFrame(id))
+      return false;
+    if (scope == VideoScope::kExplicitPageAction ||
+        (page->HasActiveEffectivelyFullscreenVideo() &&
+         Observer(page)->GetFullscreenVideoMediaPlayerId() == id))
+      return true;
+    // Inline promotions on X can share the main frame with normal posts.
+    // Don't promote feed autoplay just because the site remembers volume.
+    return info.has_audio && (deliberate_.contains(id) ||
+                              !page->GetLastCommittedURL().DomainIs("x.com"));
   }
   Kind Classify(content::WebContents* page,
                 const Id& id,
                 const Info& info) const {
     if (info.has_video)
-      return videos_.contains(id) ? Kind::kVideo : Kind::kNone;
-    return info.has_audio && Observer(page)->GetMediaPlayerContentType(id) ==
-                                 media::MediaContentType::kPersistent
+      return EligibleVideo(page, id, info, VideoScope::kPlayback) ? Kind::kVideo
+                                                                  : Kind::kNone;
+    return info.has_audio && ContentFrame(id) &&
+                   Observer(page)->GetMediaPlayerContentType(id) ==
+                       media::MediaContentType::kPersistent
                ? Kind::kAudio
                : Kind::kNone;
   }
   std::vector<Id> AudioPlayers(content::WebContents* page) const {
     std::vector<Id> result;
     for (const auto& [id, info] : known_) {
-      if (Classify(page, id, info) == Kind::kAudio && Reachable(page, id))
+      if (Classify(page, id, info) == Kind::kAudio &&
+          Observer(page)->IsMediaPlayerRemoteAvailable(id))
         result.push_back(id);
     }
     return result;
   }
   std::map<Id, Info> known_;
-  std::set<Id> playing_, unmuted_, videos_;
+  std::set<Id> playing_, unmuted_, deliberate_;
 };
 
 inline SidebarPlayers::SidebarPlayers() = default;

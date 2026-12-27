@@ -67,6 +67,11 @@ inline bool AutomaticPictureAllowed(content::WebContents* page) {
                          CONTENT_SETTING_BLOCK;
 }
 
+// Tab mute leaves the strip available for Unmute and explicit actions.
+inline bool AutomaticVideoAllowed(content::WebContents* page) {
+  return !page->IsAudioMuted() && AutomaticPictureAllowed(page);
+}
+
 inline content::MediaSessionImpl* MeetingPictureHandler(
     content::WebContents* page,
     bool automatic) {

@@ -37,6 +37,7 @@ class SidebarMediaTests(unittest.TestCase):
 #include <map>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <vector>
 namespace media { enum class MediaContentType { kPersistent, kTransient, kOneShot, kAmbient }; }
 namespace media_session::mojom { enum class MediaSessionAction { kEnterPictureInPicture, kPause, kPlay }; }
@@ -48,11 +49,13 @@ struct WebContentsObserver {
 };
 struct MediaPlayerId {
   int frame_routing_id;
-  MediaPlayerId(int id) : frame_routing_id(id) {}
+  int player_id;
+  MediaPlayerId(int id, int player = 1) : frame_routing_id(id), player_id(player) {}
   auto operator<=>(const MediaPlayerId&) const = default;
 };
 struct RenderFrameHost {
-  bool active = true, gesture = false;
+  bool active = true, gesture = false, ad = false;
+  bool IsAdFrame() const { return ad; }
   bool HasTransientUserActivation() const { return gesture; }
   bool IsActive() { return active; }
   static RenderFrameHost* FromID(int id) {
@@ -102,6 +105,9 @@ struct MediaObserver {
 };
 struct WebContentsImpl {
   bool crashed = false, audible = false, presented = false;
+  std::string_view host = "example.test";
+  auto& GetLastCommittedURL() { return *this; }
+  bool DomainIs(std::string_view domain) const { return host == domain; }
   bool HasPictureInPictureVideo() { return presented; }
   MediaObserver observer;
   MediaSessionImpl session;
@@ -160,6 +166,13 @@ int main() {
   assert(page.playback_.CanToggle(source, false));
   assert(page.playback_.Toggle(source, false));
   assert(source->observer.remotes[1].plays == 1 && source->observer.remotes[2].plays == 0);
+  auto* adFrame = content::RenderFrameHost::FromID(2);
+  adFrame->ad = true;
+  page.contents.observer.types[2] = Type::kPersistent;
+  assert(page.SidebarMediaPlaying() == false);
+  assert(!page.playback_.Toggle(source, true) && !source->observer.remotes[2].pauses);
+  page.contents.observer.types[2] = Type::kTransient;
+  adFrame->ad = false;
   assert(page.SidebarMediaPlaying() == false); // A sound cannot resume paused music controls.
   page.MediaStoppedPlaying({false,true},1,MediaStoppedReason::kReachedEndOfStream);
   assert(page.MediaKind() == AVMediaKindNone); // Only the incidental sound remains.
@@ -190,12 +203,34 @@ int main() {
   observer.remotes[3];
   assert(!page.EnterPlayingVideoPictureInPicture()); // Decorative autoplay.
   observer.fullscreen = 3;
+  assert(!page.EnterPlayingVideoPictureInPicture()); // No volume report yet.
+  page.playback_.Mute(3, true);
+  assert(page.MediaKind() == AVMediaKindNone && !page.EnterPlayingVideoPictureInPicture());
+  page.playback_.Metadata({true,false},3);
+  page.playback_.Mute(3, false);
   assert(page.EnterPlayingVideoPictureInPicture() && session.requests == 1);
   observer.fullscreen.reset();
+  assert(page.MediaKind() == AVMediaKindNone); // Silent autoplay left fullscreen.
+  page.playback_.Metadata({true,true},3);
+  assert(page.MediaKind() == AVMediaKindVideo);
+  page.playback_.Mute(3, true);
+  page.playback_.Metadata({true,true},3);
+  source->presented = true;
+  assert(page.MediaKind() == AVMediaKindNone && !page.SidebarMediaPlaying());
+  assert(!page.EnterPlayingVideoPictureInPicture());
+  source->presented = false;
   session.registered = false;
   assert(!page.EnterPlayingVideoPictureInPicture()); // No direct fallback either.
   content::RenderFrameHost::FromID(4)->gesture = true;
-  page.playback_.Start({true,false},4); // Deliberately played muted video.
+  page.playback_.Mute(4, true);
+  page.playback_.Start({true,false},4); // A click cannot override mute.
+  assert(page.MediaKind() == AVMediaKindNone);
+  observer.remotes[4];
+  assert(!page.EnterPlayingVideoPictureInPicture());
+  observer.remotes.erase(4);
+  page.playback_.Mute(4, false);
+  assert(page.MediaKind() == AVMediaKindNone); // A click alone cannot qualify silent video.
+  page.playback_.Metadata({true,true},4);
   assert(!page.EnterPlayingVideoPictureInPicture()); // No remote yet.
   observer.remotes[4];
   auto* frame = content::RenderFrameHost::FromID(4);
@@ -209,6 +244,20 @@ int main() {
   assert(page.EnterPlayingVideoPictureInPicture() && session.requests == 2);
   page.playback_.Mute(3, false);
   assert(!page.EnterPlayingVideoPictureInPicture()); // Ambiguous players.
+  session.routed->ad = true;
+  assert(page.playback_.Video(source) == 3); // Ignore the ad alongside real media.
+  session.routed->ad = false;
+  auto* other = content::RenderFrameHost::FromID(3);
+  other->ad = true;
+  observer.fullscreen = 3;
+  assert(page.playback_.Video(source) == 4);
+  page.playback_.Mute(4, true);
+  assert(page.MediaKind() == AVMediaKindNone && !page.SidebarMediaPlaying());
+  assert(!page.EnterPlayingVideoPictureInPicture());
+  page.playback_.Mute(4, false);
+  assert(page.MediaKind() == AVMediaKindVideo);
+  observer.fullscreen.reset();
+  other->ad = false;
   page.playback_.Destroy(3);
   assert(!page.playback_.CanToggle(source, true));
   session.actions = {aven::MediaAction::kPause};
@@ -223,6 +272,36 @@ int main() {
   assert(!observer.remotes[3].requests && observer.remotes[4].requests == 2 && session.requests == 2);
   page.playback_.FrameDeleted(4);
   assert(page.MediaKind() == AVMediaKindNone);
+  page.playback_.Start({true,true},4);
+  assert(page.MediaKind() == AVMediaKindNone); // Frame reuse has no unmute report.
+  page.playback_.Destroy(4);
+  source->host = "x.com";
+  frame->gesture = false;
+  page.playback_.Mute(4, false);
+  page.playback_.Start({true,true},4); // Unprompted inline autoplay with remembered volume.
+  assert(page.MediaKind() == AVMediaKindNone && !page.playback_.Video(source));
+  page.playback_.Mute(4, true);
+  frame->gesture = true;
+  page.playback_.Mute(4, false);
+  assert(page.MediaKind() == AVMediaKindVideo && page.playback_.Video(source) == 4);
+  frame->gesture = false;
+  page.playback_.Mute(4, true);
+  page.playback_.Mute(4, false);
+  assert(page.MediaKind() == AVMediaKindNone && !page.playback_.Video(source));
+  page.playback_.Destroy(4);
+  frame->gesture = true;
+  page.playback_.Mute(4, false);
+  page.playback_.Start({true,true},4);
+  assert(page.MediaKind() == AVMediaKindVideo && page.playback_.Video(source) == 4);
+  const content::MediaPlayerId adjacent(4, 2);
+  observer.remotes[adjacent];
+  page.playback_.Mute(adjacent, true);
+  page.playback_.Start({true,true},adjacent); // Muted autoplay coincides with the click.
+  frame->gesture = false;
+  page.playback_.Mute(adjacent, false); // No interaction with this player.
+  assert(page.playback_.Video(source) == 4);
+  frame->ad = true;
+  assert(page.MediaKind() == AVMediaKindNone && !page.playback_.Video(source));
   using aven::PictureChange;
   using Action = aven::PictureTransition;
   assert(PictureChange(false, true, false, false, false) == Action::kEnter);
