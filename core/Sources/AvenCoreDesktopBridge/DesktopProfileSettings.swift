@@ -331,8 +331,8 @@ extension DesktopWorkspace {
                 if let expectedTab {
                     guard workspace.profile(forTab: expectedTab) == profile else { throw WorkspaceStatus.invalid }
                 } else {
-                    // A launcher without an opener can use only this empty Space’s default profile.
-                    guard source.tabs.isEmpty, source.profileID == profile else { throw WorkspaceStatus.invalid }
+                    // Restore Session can leave saved tabs without a selection. None is the opener.
+                    guard source.profileID == profile else { throw WorkspaceStatus.invalid }
                 }
                 space = expectedSpace
             } else if let existing = workspace.spaces.first(where: { $0.profileID == profile }) {

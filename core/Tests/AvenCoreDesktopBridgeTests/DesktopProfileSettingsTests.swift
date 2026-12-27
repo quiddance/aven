@@ -117,6 +117,41 @@ final class DesktopProfileSettingsTests: XCTestCase {
         }
     }
 
+    func testManageExtensionsAfterColdLaunchWithRestoreSessionOff() throws {
+        var seed = Workspace()
+        let mapped = try XCTUnwrap(seed.addProfile(name: "Mapped", icon: nil, isPrivate: false))
+        var saved = AvenTab(url: try XCTUnwrap(URL(string: "https://saved.test/")))
+        saved.profileID = mapped.id
+        seed.spaces[0].tabs = [saved]
+        seed.spaces[0].selectedTabID = saved.id
+        var preferences = BrowserPreferences()
+        preferences.restoreSession = false
+        seed.preferences = preferences
+        let source = seed.spaces[0]
+        try withWorkspace(seed) { owner, path in
+            XCTAssertNil(owner.snapshot?.spaces[0].selectedTabID)
+            XCTAssertEqual(owner.snapshot?.spaces[0].tabs, [saved])
+            func manage(_ profile: UUID) -> UUID? {
+                let result = openDesktopProfileSettingsPage(
+                    handle(owner), nil, source.id.uuidString, nil, profile.uuidString,
+                    DesktopProfileSettingsPage.extensions.rawValue, nil, nil)
+                defer { disposeString(result) }
+                return result.flatMap { UUID(uuidString: String(cString: $0)) }
+            }
+            let before = try Data(contentsOf: path)
+            XCTAssertNil(manage(mapped.id))
+            XCTAssertEqual(try Data(contentsOf: path), before)
+            let created = try XCTUnwrap(manage(source.profileID))
+            let state = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(state.selectedSpaceID, source.id)
+            XCTAssertEqual(state.spaces[0].selectedTabID, created)
+            XCTAssertEqual(state.profile(forTab: created), source.profileID)
+            XCTAssertEqual(state.spaces[0].tabs.last?.url.absoluteString, "chrome://extensions/")
+            XCTAssertEqual(state.spaces[0].tabs.first, saved)
+            XCTAssertNil(manage(source.profileID))
+        }
+    }
+
     func testManageExtensionsStaysInSourceSpaceWithEffectiveProfile() throws {
         var seed = Workspace()
         let mapped = try XCTUnwrap(seed.addProfile(name: "Mapped", icon: nil, isPrivate: false))
