@@ -103,7 +103,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     inputs_.Children().Append(existing_);
     history_.Content(box_value(L"Include browsing history for new profiles"));
     Name(history_, L"Include browsing history for new profiles");
+    Automation::AutomationProperties::SetHelpText(history_, kHistoryLimit);
     inputs_.Children().Append(history_);
+    inputs_.Children().Append(history_hint_);
     inputs_.Children().Append(spaces_);
     body.Children().Append(inputs_);
     disclosure_.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -682,6 +684,16 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     if (!history && history_.IsChecked() && history_.IsChecked().Value())
       history_.IsChecked(false);
     history_.Visibility(history ? Visibility::Visible : Visibility::Collapsed);
+    const bool no_database =
+        !Existing() && callbacks_.history() && !history &&
+        std::any_of(selected.begin(), selected.end(),
+                    [](const auto& row) { return !row.directory.empty(); });
+    history_hint_.Text(no_database
+                           ? L"History needs a local Chromium History file or "
+                             L"Zen places.sqlite in the selected profile."
+                           : kHistoryLimit);
+    history_hint_.Visibility(history || no_database ? Visibility::Visible
+                                                    : Visibility::Collapsed);
     action_.IsEnabled(Ready(selected));
   }
 
@@ -1249,6 +1261,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   TranslateTransform offset_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard motion_{nullptr};
   TextBlock file_ = SettingsText(L"", 13, false, true);
+  static constexpr auto kHistoryLimit =
+      L"Up to 100,000 visits or 64 MiB in total. Aven checks profiles in "
+      L"display order, newest visits first within each profile.";
+  TextBlock history_hint_ = SettingsText(kHistoryLimit, 13, false, true);
   TextBlock message_ = SettingsText(L"");
 };
 

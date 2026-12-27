@@ -77,8 +77,9 @@ final class DesktopHistoryImportTests: XCTestCase {
         XCTAssertTrue(chrome.contains("u.hidden = 0"))
         XCTAssertTrue(zen.contains("v.visit_type IN (1, 2, 3, 5, 6, 9)"))
         for sql in [chrome, zen] {
-            XCTAssertTrue(sql.hasSuffix("LIMIT 100001"))
-            XCTAssertFalse(sql.contains("ORDER BY"))
+            XCTAssertTrue(sql.contains("LIMIT 100001"))
+            XCTAssertTrue(sql.contains("row_number() OVER (ORDER BY"))
+            XCTAssertTrue(sql.contains("stamp DESC, visit DESC, page DESC"))
         }
         XCTAssertTrue(BrowserHistoryImport.databaseQuery(gecko: true, newestFirst: true).contains("v.visit_date DESC"))
         XCTAssertTrue(BrowserHistoryImport.databaseQuery(gecko: false, newestFirst: true).contains("v.visit_time DESC"))
