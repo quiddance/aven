@@ -790,6 +790,18 @@ def verify_signatures(app, identity):
 BROWSER_PASSKEYS = "com.apple.developer.web-browser.public-key-credential"
 
 
+def signing_certificate_sha256(identity):
+    """Resolve the codesign selector to one certificate fingerprint, without exporting keys."""
+    inventory = subprocess.check_output(["/usr/bin/security", "find-certificate", "-a", "-Z"])
+    # macOS prints both fingerprints together for each public certificate.
+    pairs = re.findall(rb"^SHA-256 hash: ([0-9A-Fa-f]{64})\nSHA-1 hash: ([0-9A-Fa-f]{40})$", inventory, re.MULTILINE)
+    selected = identity.upper().encode("ascii")
+    matches = {digest.upper() for digest, selector in pairs if selector.upper() == selected}
+    if len(matches) != 1:
+        raise ValueError("The signing identity must select exactly one certificate")
+    return bytes.fromhex(matches.pop().decode("ascii"))
+
+
 def security_entitlements(app, identity):
     """Allow only Aven's Keychain group and explicitly provisioned browser capabilities."""
     configuration = LOCAL / "signing.json"
@@ -818,8 +830,8 @@ def security_entitlements(app, identity):
         or not any(matches(group) for group in allowed.get("keychain-access-groups", []))
         or not isinstance(expires, datetime.datetime)
         or expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc)
-        or identity.upper()
-        not in {hashlib.sha1(cert).hexdigest().upper() for cert in decoded.get("DeveloperCertificates", [])}
+        or signing_certificate_sha256(identity)
+        not in {hashlib.sha256(cert).digest() for cert in decoded.get("DeveloperCertificates", [])}
     ):
         raise ValueError("Mac profile must authorize this app, signing certificate and Keychain group")
     entitlements = {

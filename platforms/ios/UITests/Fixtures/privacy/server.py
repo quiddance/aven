@@ -37,7 +37,7 @@ class PrivacyFixture(BaseHTTPRequestHandler):
         elif path == "/frames":
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            payload = FRAMES
+            payload = FRAMES.replace(b"__PORT__", str(self.server.server_port).encode("ascii"))
         elif path == "/received":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

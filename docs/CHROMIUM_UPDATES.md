@@ -24,6 +24,8 @@ Run `security find-identity -v -p codesigning` and select your Apple Development
 
 The private key stays in Keychain. The build stages a copy of the runtime and signs nested code and external component libraries before signing the app. It checks the signature and designated requirement. Switching signing identities can require approving Keychain access again. Use separate development data for tests. [Apple code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)
 
+When a provisioning profile is configured, the [signing helper](../tools/engine.py) uses the existing fingerprint as the local identity selector. It resolves that selector to one SHA-256 certificate fingerprint and requires a matching certificate in the profile. The two fingerprint fields were checked against macOS `security find-certificate -a -Z` output for the public system roots on 27 December 2026. No change to the signing configuration is needed.
+
 ### Provisioning Apple browser passkeys
 
 The organization's Account Holder uses the [macOS Browsers Passkeys form](https://developer.apple.com/contact/request/macos-browsers-passkeys/) to request Apple's [browser public key credential entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential). After approval, enable the [managed capability](https://developer.apple.com/help/account/reference/provisioning-with-managed-capabilities/) for the explicit Mac App ID `dev.aven.browser` and regenerate the appropriate profile with the signing certificate and Aven Keychain access. For local builds point the existing configuration at that profile.

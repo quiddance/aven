@@ -70,6 +70,27 @@ class CanvasDiscoveryTests(unittest.TestCase):
 
 
 class UpdateVerificationTests(unittest.TestCase):
+    @staticmethod
+    def profile_output(decoded, identity, certificate):
+        def output(command):
+            if command == ["/usr/bin/security", "find-certificate", "-a", "-Z"]:
+                digest = hashlib.sha256(certificate).hexdigest()
+                return f"SHA-256 hash: {digest}\nSHA-1 hash: {identity}\n".encode()
+            if command[:3] == ["security", "cms", "-D"]:
+                return plistlib.dumps(decoded)
+            raise AssertionError(command)
+
+        return output
+
+    def test_signing_selector_matches_one_distinct_certificate_across_keychains(self):
+        identity = "B" * 40
+        first = self.profile_output({}, identity, b"fixture")
+        other = self.profile_output({}, "A" * 40, b"other")
+        command = ["/usr/bin/security", "find-certificate", "-a", "-Z"]
+        inventory = other(command) + first(command) + first(command)
+        with patch.object(engine.subprocess, "check_output", return_value=inventory):
+            self.assertEqual(engine.signing_certificate_sha256(identity), hashlib.sha256(b"fixture").digest())
+
     def testSecurityProfileMustAuthorizeExactAppCertificateAndKeychainGroup(self):
         with tempfile.TemporaryDirectory() as temporary:
             local = Path(temporary)
@@ -80,7 +101,7 @@ class UpdateVerificationTests(unittest.TestCase):
             profile.write_bytes(b"dummy public profile")
             (local / "signing.json").write_text(json.dumps({"provisioning_profile": str(profile)}))
             cert = b"dummy public certificate"
-            identity = hashlib.sha1(cert).hexdigest().upper()
+            identity = "B" * 40
             decoded = {
                 "Platform": ["OSX"],
                 "DeveloperCertificates": [cert],
@@ -93,7 +114,9 @@ class UpdateVerificationTests(unittest.TestCase):
             }
             with (
                 patch.object(engine, "LOCAL", local),
-                patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
+                patch.object(
+                    engine.subprocess, "check_output", side_effect=self.profile_output(decoded, identity, cert)
+                ),
             ):
                 result = engine.security_entitlements(app, identity)
                 self.assertEqual(
@@ -101,11 +124,11 @@ class UpdateVerificationTests(unittest.TestCase):
                 )
                 with self.assertRaises(ValueError):
                     engine.security_entitlements(app, "A" * 40)
+                decoded["DeveloperCertificates"] = [b"other public certificate"]
+                with self.assertRaisesRegex(ValueError, "Mac profile"):
+                    engine.security_entitlements(app, identity)
+                decoded["DeveloperCertificates"] = [cert]
                 decoded["Entitlements"]["com.apple.application-identifier"] = "123456789A.foreign"
-            with (
-                patch.object(engine, "LOCAL", local),
-                patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
-            ):
                 with self.assertRaises(ValueError):
                     engine.security_entitlements(app, identity)
 
@@ -120,7 +143,7 @@ class UpdateVerificationTests(unittest.TestCase):
             profile = local / "fixture.provisionprofile"
             profile.write_bytes(b"fixture")
             cert = b"fixture certificate"
-            identity = hashlib.sha1(cert).hexdigest().upper()
+            identity = "C" * 40
             (local / "signing.json").write_text(json.dumps({"provisioning_profile": str(profile)}))
             allowed = {
                 "com.apple.developer.team-identifier": "123456789A",
@@ -147,7 +170,9 @@ class UpdateVerificationTests(unittest.TestCase):
                 )
                 with (
                     patch.object(engine, "LOCAL", local),
-                    patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
+                    patch.object(
+                        engine.subprocess, "check_output", side_effect=self.profile_output(decoded, identity, cert)
+                    ),
                 ):
                     return plistlib.loads(engine.security_entitlements(app, identity).read_bytes())
 

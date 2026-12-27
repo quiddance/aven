@@ -1,9 +1,11 @@
 import importlib.util
 import shutil
+import tarfile
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "windows_vault.py"
@@ -15,6 +17,25 @@ DOKAN_ARCHIVE = ARCHIVE.with_name("dokany-v2.3.1.1000.zip")
 
 
 class WindowsVaultTests(unittest.TestCase):
+    def test_unpack_openssl_preserves_build_script_and_nested_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            archive = cache / "downloads/openssl-3.5.9.tar.gz"
+            archive.parent.mkdir()
+            source = cache / "fixture"
+            (source / "include").mkdir(parents=True)
+            (source / "Configure").write_text("fixture")
+            (source / "Configure").chmod(0o755)
+            (source / "include/version.h").write_text("version")
+            with tarfile.open(archive, "w:gz") as writer:
+                writer.add(source, arcname="openssl-3.5.9")
+            with patch.dict(vault.OPENSSL, sha256=vault.digest(archive)):
+                vault.unpack_openssl(cache)
+            result = cache / "source/openssl-3.5.9"
+            self.assertEqual((result / "include/version.h").read_text(), "version")
+            self.assertEqual((result / "Configure").read_text(), "fixture")
+            self.assertTrue((result / "Configure").stat().st_mode & 0o100)
+
     def test_replacement_refuses_drift(self):
         with self.assertRaises(ValueError):
             vault.replace("not the pinned source", "old", "new")
