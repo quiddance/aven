@@ -530,7 +530,7 @@ class Fixture(BaseHTTPRequestHandler):
             body = (
                 f"<title>shortcut-page-{self.server.shortcut_requests}</title><p>needle</p><p>needle</p><p>needle</p>"
             )
-        elif self.path == "/" and self.server.extension_frames:
+        elif self.path == "/extension-frames":
             body = (
                 "<title>Aven framed login fixture</title><h1>Extension frame access</h1>"
                 '<iframe title="Same-site login" src="/extension-login"></iframe>'
@@ -619,6 +619,31 @@ def media_test_switches(*, headless, history_only):
     return switches
 
 
+MEETING_PIP_CHECKS = {
+    "meeting-pip",
+    "meeting-pip-chat",
+    "meeting-pip-size-toggle",
+    "meeting-pip-participant-navigation",
+    "meeting-pip-links",
+    "meeting-pip-resize",
+    "meeting-pip-unsupported",
+    "meeting-pip-lock",
+    "pip-dismissal",
+}
+PIP_CHECKS = {
+    *MEETING_PIP_CHECKS,
+    "video-pip",
+    "video-pip-close-pauses",
+    "video-pip-size-toggle",
+    "automatic-video-pip",
+    "automatic-app-video-pip",
+    "muted-video-pip-excluded",
+    "document-pip",
+    "pip-return-to-space",
+    "pip-interaction-keeps-focus",
+}
+
+
 def main(
     app,
     expected_version,
@@ -649,6 +674,7 @@ def main(
     extension_actions_only=False,
     error_page_only=False,
     headless=False,
+    virtual_media=False,
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
@@ -676,7 +702,6 @@ def main(
     server.website_profile_requests = 0
     server.fullscreen_events = []
     server.extension_popup_pending_requests = 0
-    server.extension_frames = extension_actions_only
     server.error_retry_ready = False
     server.extension_popup_release = threading.Event()
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -765,6 +790,10 @@ def main(
             ]
             if headless:
                 args.append("--aven-smoke-headless")
+            if virtual_media:
+                # A disposable Tart guest may have neither a working multicast resolver nor an audio sink.
+                # Keep real permission prompts, codec negotiation and playback checks.
+                args.extend(["--disable-features=WebRtcHideLocalIpsWithMdns", "--disable-audio-output"])
             if pip_only:
                 args.append("--aven-smoke-pip-only")
             if meeting_pip_only:
@@ -948,22 +977,7 @@ def main(
                     "tab-audio-controls",
                     "tab-video-controls",
                     "tab-media-lifecycle",
-                    "video-pip",
-                    "video-pip-close-pauses",
-                    "video-pip-size-toggle",
-                    "automatic-video-pip",
-                    "automatic-app-video-pip",
-                    "muted-video-pip-excluded",
-                    "document-pip",
-                    "meeting-pip",
-                    "meeting-pip-chat",
-                    "meeting-pip-links",
-                    "meeting-pip-resize",
-                    "meeting-pip-unsupported",
-                    "meeting-pip-lock",
-                    "pip-return-to-space",
-                    "pip-interaction-keeps-focus",
-                    "pip-dismissal",
+                    *PIP_CHECKS,
                     "media-device-permission",
                     "media-device-denial",
                     "site-permission-bubble",
@@ -977,12 +991,9 @@ def main(
                         "native-password-suggestion-setting",
                     }
                 if pip_only:
-                    expected = {check for check in expected if "pip" in check} | {"bridge-version"}
+                    expected = {"bridge-version", *PIP_CHECKS}
                 if meeting_pip_only:
-                    expected = {check for check in expected if check.startswith("meeting-pip")} | {
-                        "bridge-version",
-                        "pip-dismissal",
-                    }
+                    expected = {"bridge-version", *MEETING_PIP_CHECKS}
                 if roadmap_only:
                     expected = {
                         "bridge-version",
@@ -1253,9 +1264,25 @@ def run_in_vm(vm, app, smoke_args):
         with tempfile.TemporaryDirectory(prefix="run-", dir=share) as directory:
             staging = Path(directory)
             staging.chmod(0o755)
-            subprocess.run(["/bin/cp", "-cRP", app, *runtime, staging], check=True)
-            shutil.copy2(runner, staging)
-            shutil.copytree(runner.parent / "fixtures", staging / "fixtures")
+            # Copy framework links as archive entries. Following them across VirtioFS can break the bundle.
+            archive = staging / "runtime.tar"
+            subprocess.run(
+                [
+                    "/usr/bin/tar",
+                    "-cf",
+                    archive,
+                    "-C",
+                    app.parent,
+                    f"./{app.name}",
+                    *(f"./{path.name}" for path in runtime),
+                    "-C",
+                    runner.parent,
+                    runner.name,
+                    "fixtures",
+                ],
+                check=True,
+            )
+            archive.chmod(0o644)
             guest_source = f"/Volumes/My Shared Files/aven-smoke/{staging.name}"
             # Run on the guest disk so Chromium's helpers and fixtures see a normal filesystem.
             guest_script = """
@@ -1266,15 +1293,16 @@ if [ "$(/bin/launchctl managername)" != Aqua ]; then
 fi
 source_dir="$1"
 shift
-if [ ! -r "$source_dir/smoke.py" ]; then
+if [ ! -r "$source_dir/runtime.tar" ]; then
     echo "Restart the test VM with the checkout's read-only aven-smoke directory share." >&2
     exit 1
 fi
 work=$(/usr/bin/mktemp -d)
 trap '/bin/rm -rf "$work"' EXIT
-/usr/bin/ditto "$source_dir" "$work"
+/usr/bin/tar -xf "$source_dir/runtime.tar" -C "$work"
 cd "$work"
-/usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" {mode}
+/usr/bin/codesign --verify --deep --strict "$1"
+PATH="/opt/homebrew/bin:$PATH" /usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" {mode}
 """.format(mode=guest_mode(smoke_args))
             return subprocess.run(
                 [tart, "exec", vm, "/bin/sh", "-c", guest_script, "aven-smoke", guest_source, app.name, *smoke_args],
@@ -1286,6 +1314,8 @@ HIDDEN_ONLY = {"--module-settings-only", "--folio-only", "--full-page-only"}
 
 
 def guest_mode(args):
+    if len(args) == 1 and os.environ.get("AVEN_SMOKE_VM_MEDIA") == "1":
+        return "--headed --virtual-media"
     return "--headless" if HIDDEN_ONLY.intersection(args) else "--headed"
 
 
@@ -1317,6 +1347,9 @@ def run_cli(args):
         raise ValueError("Usage: smoke.py APP VERSION [SUITE] [--headless | --headed]")
     headed = "--headed" in args[2:]
     requested_headless = "--headless" in args[2:]
+    virtual_media = "--virtual-media" in args[2:]
+    if virtual_media and args[2:] != ["--headed", "--virtual-media"]:
+        raise ValueError("Virtual media is only available for the full desktop suite in a disposable guest")
     if headed and requested_headless:
         raise ValueError("Choose --headless or --headed, not both")
     args = [arg for arg in args if arg not in {"--headed", "--headless"}]
@@ -1334,6 +1367,7 @@ def run_cli(args):
     main(
         args[0],
         args[1],
+        virtual_media=virtual_media,
         pip_only="--pip-only" in args[2:],
         meeting_pip_only="--meeting-pip-only" in args[2:],
         roadmap_only="--roadmap-only" in args[2:],

@@ -155,7 +155,11 @@ tart run aven-test --no-graphics --dir "aven-smoke:$(pwd -P)/.local/smoke-share:
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pip-only
 ```
 
-The runner stages the signed runtime and fixtures through a read-only share, runs from a temporary guest directory and returns the guest exit status. Missing tooling or guest setup stops the run without opening host UI. Use `--headed` on the host only after explaining why both hidden options are unsuitable. It bypasses guest routing and conflicts with `--headless`.
+The runner archives the signed runtime and fixtures together so framework symlinks survive the read-only VirtioFS share. It unpacks them in a temporary guest directory, checks the app signature and returns the guest exit status. Use a test signature valid in the guest. A development profile limited to the host may prevent guest launch. The runner does not re-sign the app. Missing tooling or guest setup stops the run without opening host UI. Use `--headed` on the host only after explaining why neither hidden mode can reproduce the behavior.
+
+For a disposable guest without multicast name resolution or an audio output device, use `AVEN_SMOKE_VM_MEDIA=1 python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION"`. Use the standard virtual network with a default route. This option affects the full guest suite only. Its local WebRTC peers use numeric guest addresses and Chromium clocks playback without a hardware sink. The fixture still tests real permission prompts, negotiation, decoding and playback. It does not verify mDNS privacy or audible sound.
+
+The full macOS suite and `--extension-actions-only` load the same three-frame page. Run `--meeting-pip-only` to isolate meeting controls, focus transfer and reopening after a lock. Check the full suite with both normal and reduced motion. The 28 December 2026 fixture updates follow [EngineSmoke](../platforms/macos/Sources/AvenUI/EngineSmoke.swift), [Glance title checks](../platforms/macos/Tests/AvenUITests/GlanceWindowListTests.swift), [pane clipping tests](../platforms/macos/Tests/AvenUITests/BrowserPaneTests.swift) and the [Aven prompt](../platforms/macos/Sources/AvenUI/AvenPrompt.swift).
 
 Run core and reviewed offscreen tests locally. The full `swift test`, `engine.py dev` and `engine.py verify` commands include visible AppKit tests. Run them in an isolated desktop session on the Mac host so compilation stays on the host. A filtered run leaves real focus behavior unverified.
 

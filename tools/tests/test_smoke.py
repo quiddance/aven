@@ -1,7 +1,11 @@
 import os
 import subprocess
+import tarfile
 import tempfile
+import threading
 import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,11 +25,12 @@ class SmokeVMTests(unittest.TestCase):
             app.mkdir(parents=True)
             library = app.parent / "component.dylib"
             library.touch()
+            (app / "link").symlink_to("../component.dylib")
             args = ["158.0.8127.18", "--pip-only"]
             run = subprocess.run
 
             def run_command(command, **kwargs):
-                if command[0] == "/bin/cp":
+                if command[0] == "/usr/bin/tar":
                     return run(command, **kwargs)
                 (staging,) = (root / ".local/smoke-share").glob("run-*")
                 self.assertIn(f'python3 smoke.py "$@" {mode}', command[5])
@@ -33,10 +38,14 @@ class SmokeVMTests(unittest.TestCase):
                 self.assertEqual(
                     command[6:], ["aven-smoke", f"/Volumes/My Shared Files/aven-smoke/{staging.name}", app.name, *args]
                 )
-                self.assertTrue((staging / app.name).is_dir())
-                self.assertTrue((staging / library.name).is_file())
-                self.assertEqual((staging / runner.name).read_text(), "fixture runner")
-                self.assertEqual((staging / "fixtures/page.html").read_text(), "fixture page")
+                self.assertIn('codesign --verify --deep --strict "$1"', command[5])
+                with tarfile.open(staging / "runtime.tar") as archive:
+                    entries = {entry.name.removeprefix("./"): entry for entry in archive}
+                    self.assertTrue(entries[app.name].isdir())
+                    self.assertEqual(entries[app.name + "/link"].linkname, "../component.dylib")
+                    self.assertTrue(entries[library.name].isfile())
+                    self.assertEqual(archive.extractfile(entries[runner.name]).read(), b"fixture runner")
+                    self.assertEqual(archive.extractfile(entries["fixtures/page.html"]).read(), b"fixture page")
                 return subprocess.CompletedProcess(command, 7)
 
             with (
@@ -123,6 +132,18 @@ class LocalHeadlessTests(unittest.TestCase):
             self.assertEqual(smoke.guest_mode(["version", "--pip-only"]), "--headed")
             launch.assert_not_called()
 
+    def test_virtual_media_is_opt_in_for_the_full_guest_suite_only(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(smoke, "main") as local:
+            self.assertEqual(smoke.guest_mode(["version"]), "--headed")
+            os.environ["AVEN_SMOKE_VM_MEDIA"] = "1"
+            self.assertEqual(smoke.guest_mode(["version"]), "--headed --virtual-media")
+            self.assertEqual(smoke.guest_mode(["version", "--history-only"]), "--headed")
+            self.assertEqual(smoke.guest_mode(["version", "--full-page-only"]), "--headless")
+            smoke.run_cli(["Aven.app", "version", "--headed"])
+            self.assertFalse(local.call_args.kwargs["virtual_media"])
+            with self.assertRaises(ValueError):
+                smoke.run_cli(["Aven.app", "version", "--history-only", "--virtual-media"])
+
     def test_only_hidden_history_enables_fake_media_permission_and_loopback(self):
         device = "--use-fake-device-for-media-stream"
         self.assertEqual(
@@ -185,3 +206,30 @@ class LocalHeadlessTests(unittest.TestCase):
             for marker in (b"aven-local-headless-folio-v1", b"folio-rich-text"):
                 library.write_bytes(b"aven-local-headless-v1 " + marker)
                 smoke.require_headless_app(app, folio_only=True)
+
+
+class RendererFixtureTests(unittest.TestCase):
+    def test_extension_frames_are_available_without_changing_the_default_page(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), smoke.Fixture) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for path in ["/", "/extension-frames", "/"]:
+                    client = HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        client.request("GET", path)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        html = response.read().decode()
+                    finally:
+                        client.close()
+                    if path == "/":
+                        self.assertNotIn("<iframe", html)
+                        self.assertIn("next-empty", html)
+                    else:
+                        self.assertEqual(html.count("<iframe"), 2)
+                        self.assertIn('src="/extension-login"', html)
+                        self.assertIn(f'src="http://localhost:{server.server_port}/extension-login"', html)
+            finally:
+                server.shutdown()
+                worker.join()
