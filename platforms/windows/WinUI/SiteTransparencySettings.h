@@ -91,6 +91,15 @@ class SiteTransparencySettings {
       root_.Children().Append(label);
     }
     const auto life = std::weak_ptr<int>(lifetime_);
+    // ContentDialog is a separate popup. Keep its theme in sync with
+    // Settings without replacing the editor or its focused field.
+    root_.ActualThemeChanged([this, life](auto&&, auto&&) {
+      if (life.expired() || !dialog_)
+        return;
+      dialog_.RequestedTheme(root_.ActualTheme());
+      if (reset_confirm_ && dialog_.IsLoaded())
+        AvenPrompt::Decorate(dialog_, PromptKind::kDestructive);
+    });
     launcher_.Click([this, life](auto&&, auto&&) {
       if (life.expired() || !CanAct())
         return;
@@ -386,6 +395,7 @@ class SiteTransparencySettings {
       host_.MaxLength(16384);
       enabled_ = ToggleSwitch();
       enabled_.Header(box_value(L"Use transparency for this site"));
+      Name(enabled_, L"Use transparency for this site");
       enabled_.IsOn(values.enabled);
       css_ = TextBox();
       css_.Header(box_value(L"Custom CSS"));

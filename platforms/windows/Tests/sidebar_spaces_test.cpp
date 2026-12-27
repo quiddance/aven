@@ -174,6 +174,7 @@ struct SidebarSpacesTest {
 
   struct Fixtures {
     bool protection_only = false;
+    bool site_appearance_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
@@ -7211,17 +7212,105 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !root.IsLoaded(); });
   }
 
+  static void CheckSiteAppearance(SiteTransparencySettings& styles,
+                                  const Grid& host) {
+    using namespace Automation::Peers;
+    const auto peer = [](const Control& control, const wchar_t* name) {
+      const auto item =
+          FrameworkElementAutomationPeer::CreatePeerForElement(control);
+      Check(item && item.GetName() == name && control.IsTabStop() &&
+                control.IsEnabled() && control.IsLoaded() &&
+                control.Visibility() == Visibility::Visible &&
+                control.HighContrastAdjustment() !=
+                    ElementHighContrastAdjustment::None,
+            "Site editor lost accessible naming, keyboard or contrast support");
+      return item;
+    };
+    PumpUntil(
+        [&] {
+          return styles.css_.IsLoaded() && styles.hidden_.IsLoaded() &&
+                 styles.preview_.IsLoaded();
+        },
+        "Site Appearance controls did not mount");
+    Check(styles.hidden_.Children().Size() == 2,
+          "Site Appearance omitted the hidden element");
+    const auto restore = styles.hidden_.Children().GetAt(1).as<Button>();
+    const auto contrast =
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+    const auto css = styles.css_;
+    const auto dialog = styles.dialog_;
+    Check(css.Focus(FocusState::Keyboard), "CSS input refused keyboard focus");
+    css.Select(1, 4);
+    for (auto theme : {ElementTheme::Light, ElementTheme::Dark}) {
+      host.RequestedTheme(theme);
+      PumpUntil(
+          [&] {
+            return host.ActualTheme() == theme &&
+                   dialog.ActualTheme() == theme &&
+                   css.ActualTheme() == theme && restore.ActualTheme() == theme;
+          },
+          "Site editor did not follow the active Settings theme");
+      Check(styles.dialog_ == dialog && styles.css_ == css &&
+                css.Text() == L"main { color: blue; }" &&
+                css.SelectionStart() == 1 && css.SelectionLength() == 4 &&
+                Input::FocusManager::GetFocusedElement(css.XamlRoot()) == css,
+            "Site theme change replaced the draft or moved its selection");
+      peer(styles.host_, L"Website host for this style");
+      peer(styles.enabled_, L"Use transparency for this site");
+      peer(styles.custom_, L"Use custom CSS");
+      peer(css, L"Custom CSS, up to 100 kilobytes");
+      peer(styles.preview_, L"Preview");
+      peer(restore, L"Restore 1 · aside");
+      Check(!dialog.PrimaryButtonStyle() && !dialog.CloseButtonStyle() &&
+                !dialog.SecondaryButtonStyle(),
+            "Site editor replaced the system action styles");
+    }
+    styles.host_.Text(L"invalid");
+    PumpUntil([&] { return !dialog.IsPrimaryButtonEnabled(); },
+              "Invalid host left Save available");
+    const auto error = FrameworkElementAutomationPeer::CreatePeerForElement(
+        styles.editor_error_);
+    Check(error && !styles.editor_error_.Text().empty() &&
+              error.GetName() == styles.editor_error_.Text() &&
+              error.GetLiveSetting() == AutomationLiveSetting::Polite &&
+              !styles.preview_.IsEnabled(),
+          "Invalid host was not exposed as a polite validation error");
+    styles.host_.Text(L"example.test");
+    PumpUntil(
+        [&] {
+          return dialog.IsPrimaryButtonEnabled() &&
+                 styles.preview_.IsEnabled() &&
+                 styles.editor_error_.Text().empty();
+        },
+        "A corrected host retained stale validation state");
+    peer(restore, L"Restore 1 · aside")
+        .GetPattern(PatternInterface::Invoke)
+        .as<Automation::Provider::IInvokeProvider>()
+        .Invoke();
+    PumpUntil(
+        [&] {
+          return !styles.hidden_.Children().Size() &&
+                 Input::FocusManager::GetFocusedElement(css.XamlRoot()) ==
+                     styles.custom_;
+        },
+        "Restore did not remove the draft rule and return keyboard focus");
+    std::printf("site_appearance=themes_and_peers_passed high_contrast=%d\n",
+                int(contrast));
+  }
+
   static void SiteTransparencyControls(OwnedWindow& owner,
                                        const Grid& application_host) {
     struct State {
       bool readable = true, allowed = true, transparent = false,
            automatic = false, updating = false, refuse = false, exact = false;
       unsigned writes = 0, updates = 0, saves = 0, closes = 0;
+      bool appearance = false;
       std::string saved_css;
       struct Draft {
         State* state;
         std::string host, css;
-        bool enabled = true;
+        bool enabled = true, hidden = true;
+        int choice = 1;
       };
     } state;
     HWND hwnd = nullptr;
@@ -7301,6 +7390,24 @@ struct SidebarSpacesTest {
           delete draft;
         },
     };
+    callbacks.appearance = [](void* value, int choice, void* sink,
+                              AvenCoreHiddenVisitor visit) {
+      auto& draft = *static_cast<State::Draft*>(value);
+      if (!draft.state->appearance)
+        return -2;
+      if (choice >= 0)
+        draft.choice = choice;
+      if (visit && draft.hidden)
+        visit(sink, "body>aside:nth-child(1):nth-last-child(1)", "aside");
+      return draft.choice;
+    };
+    callbacks.restore = [](void* value, const char* selector) {
+      auto& draft = *static_cast<State::Draft*>(value);
+      return std::string_view(selector) ==
+                 "body>aside:nth-child(1):nth-last-child(1)" &&
+             std::exchange(draft.hidden, false);
+    };
+    callbacks.preview = [](void*, bool) { return true; };
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
@@ -7337,13 +7444,18 @@ struct SidebarSpacesTest {
     styles.css_.Text(L"main { color: blue; }");
     Check(styles.Validate() && state.saves == 0,
           "Draft editing saved before consent");
+    Check(styles.custom_.Visibility() == Visibility::Collapsed &&
+              styles.preview_.Visibility() == Visibility::Collapsed,
+          "Legacy editor exposed unavailable appearance controls");
     styles.Dismiss();
     PumpUntil([&] { return !styles.dialog_; });
     Check(state.saves == 0 && state.saved_css.empty() && state.closes == 1,
           "Cancel did not discard/release the style draft");
+    state.appearance = true;
     styles.OpenEditor("example.test", false);
     PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
     styles.css_.Text(L"main { color: blue; }");
+    CheckSiteAppearance(styles, host);
     state.refuse = true;
     Check(!styles.Save(false) && state.saved_css.empty() && styles.dialog_,
           "Refused Save changed durable fixture state or lost the draft");
@@ -7359,6 +7471,15 @@ struct SidebarSpacesTest {
               styles.dialog_.DefaultButton() == ContentDialogButton::Close &&
               state.saves == 1,
           "Reset confirmation did not default to Keep Editing");
+    const auto theme = host.ActualTheme() == ElementTheme::Light
+                           ? ElementTheme::Dark
+                           : ElementTheme::Light;
+    host.RequestedTheme(theme);
+    PumpUntil([&] { return styles.dialog_.ActualTheme() == theme; },
+              "Reset confirmation stayed on the old Settings theme");
+    Check(styles.reset_confirm_ &&
+              styles.dialog_.DefaultButton() == ContentDialogButton::Close,
+          "Theme change dismissed or weakened reset confirmation");
     styles.ReturnToEditor();
     Check(!styles.reset_confirm_ && state.saves == 1,
           "Reset cancel changed saved CSS");
@@ -11440,7 +11561,8 @@ struct SidebarSpacesTest {
         SidebarStyle style;
         style.Apply({255, 235, 235, 235}, false);
         std::puts("sidebar_component=style_ready");
-        if (static_cast<Fixtures*>(context)->protection_only ||
+        if (static_cast<Fixtures*>(context)->site_appearance_only ||
+            static_cast<Fixtures*>(context)->protection_only ||
             static_cast<Fixtures*>(context)->library_motion_only ||
             static_cast<Fixtures*>(context)->spaces_drag_only) {
           // Match the existing browser's public custom-message-loop filter.
@@ -11453,6 +11575,12 @@ struct SidebarSpacesTest {
           Check(protection_pretranslate_,
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
+        }
+        if (static_cast<Fixtures*>(context)->site_appearance_only) {
+          SiteTransparencyControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          return 0;
         }
         if (static_cast<Fixtures*>(context)->protection_only) {
           SpacesProtectionState(owner, application_host);
@@ -14195,6 +14323,7 @@ struct SidebarSpacesTest {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
+                     std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
@@ -14207,6 +14336,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.site_appearance_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
   fixtures.protection_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
