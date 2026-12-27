@@ -93,13 +93,17 @@ class SidebarSpaces {
 
   // A manager column presents an explicitly addressed Space. It never changes
   // the browser's selected Space to render or edit an inactive column.
-  void SetManagerScope(std::string space, ManagerMenu menu,
-                       std::function<bool(std::string_view)> blocked = {},
-                       std::function<bool(const std::string&, uint64_t,
-                                          const wchar_t*)> rename = {},
-                       std::function<void(PinnedSidebarAction, std::string_view,
-                                          uint64_t)> action = {}) {
+  void SetManagerScope(
+      std::string space,
+      const ScrollViewer& clip,
+      ManagerMenu menu,
+      std::function<bool(std::string_view)> blocked = {},
+      std::function<bool(const std::string&, uint64_t, const wchar_t*)> rename =
+          {},
+      std::function<void(PinnedSidebarAction, std::string_view, uint64_t)>
+          action = {}) {
     manager_space_ = std::move(space);
+    manager_clip_ = make_weak(clip);
     manager_menu_ = std::move(menu);
     manager_blocked_ = std::move(blocked);
     manager_rename_ = std::move(rename);
@@ -742,7 +746,8 @@ class SidebarSpaces {
     return drag_ && !drag_->canceled && folder_preview_->DwellPresented();
   }
   bool EscapeMemberDrag() {
-    return !private_mode_ && folder_preview_->EscapeMemberDrag();
+    return !private_mode_ &&
+           (CancelBranchPress() || folder_preview_->EscapeMemberDrag());
   }
   bool FolderOwnsPopup(const UIElement& child) const {
     return folder_preview_->OwnsPopup(child);
@@ -1091,6 +1096,8 @@ class SidebarSpaces {
   }
 
   bool CancelDrag() {
+    if (CancelBranchPress())
+      return true;
     if (committed_preview_)
       HideGhost();
     if (!drag_ || drag_->canceled)
@@ -3701,6 +3708,10 @@ class SidebarSpaces {
       control.body_hover_brush.Color(color);
     if (control.body_pressed_brush)
       control.body_pressed_brush.Color(color);
+    if (branch_press_ && branch_drag_ && branch_drag_->target == row.id) {
+      control.button.Background(style_.drop_fill());
+      return;
+    }
     control.button.Background(
         folder_preview_ && folder_preview_->Showing(row.id) ? Brush(color)
                                                             : style_.clear());
@@ -9508,11 +9519,17 @@ class SidebarSpaces {
     if (!branch_drag_)
       return;
     const auto drag = std::exchange(branch_drag_, std::nullopt);
+    const auto press = std::exchange(branch_press_, std::nullopt);
     branch_completion_.revoke();
     if (const auto source = drag->source.get())
       source.Opacity(drag->opacity);
     HighlightBranch({}, false);
     RefreshFolderBrushes();
+    if (press) {
+      if (const auto source = press->button.get();
+          source && HasDragPointerCapture(source, press->pointer.PointerId()))
+        source.ReleasePointerCapture(press->pointer);
+    }
   }
 
   void FinishBranchDrag(uint64_t serial, BranchOperation result) {
@@ -9589,10 +9606,244 @@ class SidebarSpaces {
     });
   }
 
+  // WinUI islands can route the full mouse gesture without ever raising
+  // DragStarting. Keep local moves on the captured button, just like pins.
+  struct BranchPress {
+    Input::Pointer pointer;
+    Windows::Foundation::Point origin;
+    weak_ref<Button> button;
+    std::string id, space;
+    uint64_t ticket, serial;
+    bool started = false;
+  };
+  std::optional<BranchPress> branch_press_;
+
+  std::optional<std::string> BranchAt(Windows::Foundation::Point point) const {
+    const auto inside = [this, point](const FrameworkElement& element) {
+      if (!element || !element.IsLoaded() || !element.IsHitTestVisible() ||
+          element.Visibility() != Visibility::Visible)
+        return false;
+      const auto bounds = RowBounds(element);
+      return point.X >= bounds.X && point.X < bounds.X + bounds.Width &&
+             point.Y >= bounds.Y && point.Y < bounds.Y + bounds.Height;
+    };
+    if (!inside(scroll_) ||
+        (!manager_space_.empty() && !inside(manager_clip_.get())))
+      return {};
+    for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
+      const auto& row = last_[i];
+      const auto& control = controls_[i];
+      if (row.kind == SidebarRowKind::kFolder && control.button &&
+          control.button.IsEnabled() && inside(control.button) &&
+          folder_preview_->CanMoveBranch(row.id))
+        return row.id;
+      if (row.kind == SidebarRowKind::kDivider && inside(control.root) &&
+          folder_preview_->CanMoveBranch({}))
+        return std::string{};
+    }
+    return {};
+  }
+
+  bool CancelBranchPress() {
+    if (!branch_press_)
+      return false;
+    if (!branch_press_->started) {
+      branch_press_.reset();
+      return false;
+    }
+    FinishBranchDrag(branch_press_->serial, BranchOperation::None);
+    return true;
+  }
+
+  // A final move or capture loss can precede the routed release. Give
+  // that release one turn to settle the gesture, never commit from loss.
+  void QueueBranchCancellation() {
+    if (!viewport_.DispatcherQueue().TryEnqueue(
+            [this, life = std::weak_ptr<int>(lifetime_),
+             serial = branch_press_->serial] {
+              if (!life.expired() && branch_press_ &&
+                  branch_press_->serial == serial)
+                CancelBranchPress();
+            }))
+      CancelBranchPress();
+  }
+
+  void TrackBranchPress(const Input::PointerRoutedEventArgs& args,
+                        bool release) {
+    if (!branch_press_ ||
+        args.Pointer().PointerId() != branch_press_->pointer.PointerId())
+      return;
+    const auto current = args.GetCurrentPoint(viewport_);
+    if (release == current.Properties().IsLeftButtonPressed()) {
+      if (!release)
+        QueueBranchCancellation();
+      return;
+    }
+    const auto press = *branch_press_;
+    const auto source = FolderSource(press.id);
+    if (!source || source->button != press.button.get() ||
+        source->ticket != press.ticket || SelectedSpaceID() != press.space ||
+        (!release &&
+         !HasDragPointerCapture(source->button, press.pointer.PointerId()))) {
+      CancelBranchPress();
+      return;
+    }
+    const auto point = current.Position();
+    if (!press.started) {
+      if (release) {
+        branch_press_.reset();
+        return;
+      }
+      const auto dx = point.X - press.origin.X;
+      const auto dy = point.Y - press.origin.Y;
+      if (dx * dx + dy * dy < 25)
+        return;
+      const auto life = std::weak_ptr<int>(lifetime_);
+      if (drag_ || inline_rename_ || !folder_rows_.empty() ||
+          !folder_preview_->BeginBranch(*source) || life.expired()) {
+        if (!life.expired() && branch_serial_ == press.serial)
+          branch_press_.reset();
+        return;
+      }
+      if (branch_serial_ != press.serial || branch_drag_)
+        return;
+      if (!branch_press_ ||
+          !HasDragPointerCapture(source->button, press.pointer.PointerId())) {
+        branch_press_.reset();
+        folder_preview_->Dismiss();
+        return;
+      }
+      branch_press_->started = true;
+      branch_drag_ = BranchDrag{press.id,
+                                press.space,
+                                press.ticket,
+                                folder_preview_->BranchSession(),
+                                press.button,
+                                source->button.Opacity(),
+                                {}};
+      source->button.Opacity(0.45);
+      if (life.expired())
+        return;
+    }
+    if (!branch_press_ || branch_serial_ != press.serial)
+      return;
+    if (!BranchCurrent()) {
+      CancelBranchPress();
+      return;
+    }
+    args.Handled(true);
+    UpdateBranchTarget(press.serial, BranchAt(point), release);
+  }
+
+  void UpdateBranchTarget(uint64_t serial,
+                          const std::optional<std::string>& target,
+                          bool release) {
+    if (!branch_drag_ || serial != branch_serial_)
+      return;
+    if (release) {
+      const bool accept = target && target == branch_drag_->target;
+      suppressed_click_ = branch_press_->id;
+      if (!viewport_.DispatcherQueue().TryEnqueue(
+              [this, life = std::weak_ptr<int>(lifetime_)] {
+                if (!life.expired())
+                  suppressed_click_.clear();
+              }))
+        suppressed_click_.clear();
+      branch_press_.reset();
+      FinishBranchDrag(serial,
+                       accept ? BranchOperation::Move : BranchOperation::None);
+      return;
+    }
+    if (target == branch_drag_->target)
+      return;
+    if (const auto previous = std::exchange(branch_drag_->target, target))
+      HighlightBranch(*previous, false);
+    if (target)
+      HighlightBranch(*target, true);
+  }
+
+  void BindBranchPointer(const Button& button, const std::string& id) {
+    using namespace Input;
+    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto origin = make_weak(button);
+    button.AddHandler(
+        UIElement::PointerPressedEvent(),
+        box_value(PointerEventHandler([this, life, id, origin](
+                                          auto&&,
+                                          const PointerRoutedEventArgs& args) {
+          const auto pointer = args.Pointer();
+          if (life.expired() || branch_press_ || branch_drag_ || drag_ ||
+              inline_rename_ || folder_preview_->editing() ||
+              !folder_rows_.empty() ||
+              pointer.PointerDeviceType() !=
+                  Microsoft::UI::Input::PointerDeviceType::Mouse ||
+              args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None)
+            return;
+          const auto point = args.GetCurrentPoint(viewport_);
+          const auto source = FolderSource(id);
+          if (!point.Properties().IsLeftButtonPressed() || !source ||
+              source->button != origin.get() ||
+              (!HasDragPointerCapture(source->button, pointer.PointerId()) &&
+               !source->button.CapturePointer(pointer)))
+            return;
+          branch_press_ = BranchPress{
+              pointer,           point.Position(), origin,          id,
+              SelectedSpaceID(), source->ticket,   ++branch_serial_};
+        })),
+        true);
+    button.AddHandler(
+        UIElement::PointerMovedEvent(),
+        box_value(PointerEventHandler(
+            [this, life, origin](auto&&, const PointerRoutedEventArgs& args) {
+              if (!life.expired() && branch_press_ &&
+                  branch_press_->button.get() == origin.get())
+                TrackBranchPress(args, false);
+            })),
+        true);
+    button.AddHandler(
+        UIElement::PointerReleasedEvent(),
+        box_value(PointerEventHandler(
+            [this, life, origin](auto&&, const PointerRoutedEventArgs& args) {
+              if (!life.expired() && branch_press_ &&
+                  branch_press_->button.get() == origin.get())
+                TrackBranchPress(args, true);
+            })),
+        true);
+    button.AddHandler(
+        UIElement::PointerCanceledEvent(),
+        box_value(PointerEventHandler(
+            [this, life, origin](auto&&, const PointerRoutedEventArgs& args) {
+              if (!life.expired() && branch_press_ &&
+                  branch_press_->button.get() == origin.get() &&
+                  branch_press_->pointer.PointerId() ==
+                      args.Pointer().PointerId())
+                CancelBranchPress();
+            })),
+        true);
+    button.AddHandler(
+        UIElement::PointerCaptureLostEvent(),
+        box_value(PointerEventHandler(
+            [this, life, origin](auto&&, const PointerRoutedEventArgs& args) {
+              if (life.expired() || !branch_press_ ||
+                  branch_press_->button.get() != origin.get() ||
+                  branch_press_->pointer.PointerId() !=
+                      args.Pointer().PointerId())
+                return;
+              if (args.GetCurrentPoint(viewport_)
+                      .Properties()
+                      .IsLeftButtonPressed())
+                CancelBranchPress();
+              else
+                QueueBranchCancellation();
+            })),
+        true);
+  }
+
   void BindBranchDrag(const Button& button, const std::string& id) {
     if (!pinned() || private_mode_ || tabs_only_)
       return;
     BindBranchTarget(button, id);
+    BindBranchPointer(button, id);
     button.CanDrag(true);
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto origin = make_weak(button);
@@ -9609,6 +9860,7 @@ class SidebarSpaces {
             args.Cancel(true);
             return;
           }
+          branch_press_.reset();
           // The data package contains no folder, Space, pin or profile data.
           args.AllowedOperations(BranchOperation::Move);
           args.Data().SetData(L"Aven.LocalFolder", box_value(L"local"));
@@ -9761,7 +10013,8 @@ class SidebarSpaces {
         const auto source = FolderSource(id);
         if ((pinned_row &&
              (!source || source->button != sender.template as<Button>())) ||
-            branch_drag_ || folder_preview_->editing())
+            branch_drag_ || suppressed_click_ == id ||
+            folder_preview_->editing())
           return;
         folder_preview_->Dismiss();
         if (life.expired())
@@ -11406,6 +11659,7 @@ class SidebarSpaces {
   std::shared_ptr<SpaceSettingsScope> space_settings_scope_;
   std::function<bool(const std::string&)> can_edit_pinned_space_;
   std::string manager_space_;
+  weak_ref<ScrollViewer> manager_clip_;
   ManagerMenu manager_menu_;
   weak_ref<MenuFlyout> open_tab_menu_;
   TabActionsMenu tab_actions_menu_;

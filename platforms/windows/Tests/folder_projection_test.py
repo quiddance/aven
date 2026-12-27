@@ -48,10 +48,17 @@ enum class BranchOperation { Move, None };
 enum class PinnedFolderEdit { kMove };
 struct Button {
   double* opacity;
+  bool* captured = nullptr;
+  void ReleasePointerCapture(int) const { *captured = false; }
   explicit operator bool() const { return opacity; }
   void Opacity(double value) const { *opacity = value; }
 };
 struct Source { Button button; Button get() const { return button; } };
+struct Pointer {
+  uint32_t PointerId() const { return 5; }
+  operator int() const { return 5; }
+};
+struct Press { Source button; Pointer pointer; bool started = true; uint64_t serial = 1; std::string id = "source"; };
 struct Drag {
   uint64_t session;
   Source source;
@@ -64,7 +71,13 @@ struct Sidebar {
   struct View {
     std::function<void()> pending;
     View& DispatcherQueue() { return *this; }
-    bool TryEnqueue(std::function<void()> f) { pending = std::move(f); return true; }
+    bool TryEnqueue(std::function<void()> f) {
+      pending = [previous = std::move(pending), next = std::move(f)] {
+        if (previous) previous();
+        next();
+      };
+      return true;
+    }
   } viewport_;
   struct Preview {
     int moves = 0, dismissals = 0;
@@ -77,20 +90,30 @@ struct Sidebar {
   } preview, *folder_preview_ = &preview;
   uint64_t branch_serial_ = 1;
   std::optional<Drag> branch_drag_;
-  int resets = 0;
+  std::optional<Press> branch_press_;
+  std::string suppressed_click_;
+  bool HasDragPointerCapture(Button source, uint32_t id) {
+    return id == 5 && source.captured && *source.captured;
+  }
+  int resets = 0, highlights = 0;
   bool BranchCurrent() const { return true; }
-  void HighlightBranch(std::string, bool on) { assert(!on); ++resets; }
+  void HighlightBranch(std::string, bool on) { if (on) ++highlights; else ++resets; }
   void RefreshFolderBrushes() {}
   CLEAR
   FINISH
+  CANCEL
+  UPDATE
 };
 int main() {
   Sidebar s;
   double opacity = .45;
   const Drag drag{7, {{&opacity}}, .85, "folder"};
+  bool captured = true;
+  s.branch_press_ = Press{{{&opacity, &captured}}, {}};
   s.branch_drag_ = drag;
   s.ClearBranchDrag();
   s.ClearBranchDrag();
+  assert(!s.branch_press_ && !captured);
   assert(opacity == .85 && !s.branch_drag_ && s.resets == 1 && s.branch_completion_.count == 1);
   s.branch_drag_ = drag;
   s.branch_serial_ = 2;
@@ -104,10 +127,41 @@ int main() {
   assert(s.preview.moves == 0 && s.branch_drag_);
   s.FinishBranchDrag(3, BranchOperation::None);
   assert(!s.branch_drag_ && s.preview.dismissals == 1 && s.preview.moves == 0);
+
+  Sidebar mouse;
+  auto start = [&] {
+    mouse.branch_press_ = Press{{{&opacity, &captured}}, {}, true, ++mouse.branch_serial_};
+    mouse.branch_drag_ = drag;
+    mouse.branch_drag_->target.reset();
+    mouse.UpdateBranchTarget(mouse.branch_serial_, "folder", false);
+    assert(mouse.branch_drag_->target == "folder");
+  };
+  start();
+  assert(mouse.CancelBranchPress());
+  assert(!mouse.branch_drag_ && !mouse.branch_press_ && !mouse.viewport_.pending);
+  start();
+  mouse.UpdateBranchTarget(mouse.branch_serial_, std::nullopt, true);
+  assert(!mouse.branch_drag_ && mouse.suppressed_click_ == "source");
+  std::exchange(mouse.viewport_.pending, {})();
+  assert(mouse.suppressed_click_.empty() && mouse.preview.moves == 0);
+  start();
+  mouse.UpdateBranchTarget(mouse.branch_serial_, "other", true);
+  assert(!mouse.branch_drag_ && mouse.suppressed_click_ == "source");
+  std::exchange(mouse.viewport_.pending, {})();
+  assert(mouse.suppressed_click_.empty() && mouse.preview.moves == 0);
+  start();
+  mouse.UpdateBranchTarget(mouse.branch_serial_ - 1, "folder", true);
+  assert(mouse.branch_drag_ && !mouse.viewport_.pending);
+  mouse.UpdateBranchTarget(mouse.branch_serial_, "folder", true);
+  assert(!mouse.branch_drag_ && !mouse.branch_press_ && mouse.viewport_.pending);
+  mouse.viewport_.pending();
+  assert(mouse.preview.moves == 1 && mouse.highlights == 4 && mouse.suppressed_click_.empty());
 }
 """
         source = source.replace("CLEAR", PEER.method(sidebar, "void ClearBranchDrag("))
         source = source.replace("FINISH", PEER.method(sidebar, "void FinishBranchDrag("))
+        source = source.replace("CANCEL", PEER.method(sidebar, "bool CancelBranchPress("))
+        source = source.replace("UPDATE", PEER.method(sidebar, "void UpdateBranchTarget("))
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
     def test_counts_edit_trim_and_motion_only_for_changed_children(self):
@@ -903,6 +957,8 @@ struct View {
   Drag* drag_=&drag;
   Preview preview;
   Preview* folder_preview_=&preview;
+  bool branch=false;
+  bool CancelBranchPress(){bool active=branch;branch=false;return active;}
   HELD
   ESCAPE
  } command_bar_,recent_tabs_,library_,page_actions_,spaces_,toast_,split_board_,split_resize_,website,store_,background_,find_bar_;
@@ -953,6 +1009,8 @@ int main(){
  escape.hwnd=14;
  assert(!window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && p.press_);
  escape.hwnd=9;
+ v.spaces_.branch=true;
+ assert(window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && !v.spaces_.branch && p.press_);
  assert(window.PreTranslatePinnedMessage(nullptr,7,8,&escape) && !p.press_);
  assert(!v.EscapeMemberDrag(7,escape));
  p.pending_drop_=true;
