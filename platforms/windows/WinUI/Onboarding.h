@@ -186,6 +186,17 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
   void FocusPrimary() {
     auto button = primary_button_;
     const auto generation = generation_;
+    primary_loaded_.revoke();
+    if (!button.IsLoaded()) {
+      // The first dispatch can run before the new footer joins the tree.
+      primary_loaded_ = button.Loaded(
+          auto_revoke, [weak = weak_from_this(), generation](auto&&, auto&&) {
+            if (auto self = weak.lock(); self && self->life_ &&
+                                         self->generation_ == generation)
+              self->FocusPrimary();
+          });
+      return;
+    }
     button.DispatcherQueue().TryEnqueue(
         [weak = weak_from_this(), generation, button] {
           if (auto self = weak.lock(); self && self->life_ &&
@@ -588,6 +599,7 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
   Window window_{nullptr};
   Grid root_{nullptr};
   StackPanel body_{nullptr};
+  FrameworkElement::Loaded_revoker primary_loaded_;
   Button primary_button_{nullptr}, leave_{nullptr};
   TextBlock error_{nullptr}, default_status_{nullptr};
   const wchar_t* title_ = nullptr;
