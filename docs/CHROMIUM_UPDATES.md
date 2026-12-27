@@ -163,7 +163,7 @@ Implementation and tests: [Smoke runner](../tools/smoke.py), [native smoke](../p
 
 ## Create a candidate
 
-Resolve the official macOS arm64 stable version with `candidate --latest`, or pass an explicit `--version`. The default output is `.local/candidate.lock.json`. Review the lock, then use that file consistently:
+Resolve the official macOS arm64 stable version with `candidate --latest`, or pass an explicit `--version`. The candidate and patch proposal tools use `curl` for HTTPS metadata requests to Chrome Version History and Chromium Gitiles. They honor curl's proxy environment and require a direct 200 response. The default output is `.local/candidate.lock.json`. Review the lock, then use that file consistently:
 
 ```sh
 python3 tools/engine.py candidate --latest

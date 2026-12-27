@@ -5,6 +5,7 @@
 package vpntest
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -20,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -216,6 +216,8 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 
 var originPage = template.Must(template.New("origin").Parse(
 	"<!doctype html><title>{{.}}-ready</title><h1>{{.}} fixture</h1>"))
+var originStatus = template.Must(template.New("status").Parse("{{.}}"))
+var largePayload = make([]byte, 128*1024)
 
 func (s *Server) origin(name string, w http.ResponseWriter, r *http.Request) {
 	s.count(name + ":" + r.URL.Path)
@@ -223,14 +225,14 @@ func (s *Server) origin(name string, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/wait" {
 		w.Header().Set("Content-Type", "text/plain")
-		io.WriteString(w, "pending")
+		_ = originStatus.Execute(w, "pending")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		return
 	}
 	if r.URL.Path == "/large" {
 		w.Header().Set("Content-Type", "application/octet-stream")
-		io.WriteString(w, strings.Repeat("\x00", 128*1024))
+		http.ServeContent(w, r, "large.bin", time.Time{}, bytes.NewReader(largePayload))
 		return
 	}
 	if r.URL.Path == "/page" {
@@ -238,7 +240,7 @@ func (s *Server) origin(name string, w http.ResponseWriter, r *http.Request) {
 		_ = originPage.Execute(w, name)
 	} else {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		io.WriteString(w, name+"-ok")
+		_ = originStatus.Execute(w, name+"-ok")
 	}
 }
 func (s *Server) tunnel(ctx context.Context, w http.ResponseWriter, r *http.Request) {

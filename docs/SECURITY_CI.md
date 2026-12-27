@@ -34,7 +34,7 @@ Findings are advisory. Tool failures, missing or invalid reports and failed uplo
 
 ## Maintaining dependencies
 
-The four ecosystems explicitly use GitHub's [three-day version update cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown).
+All four ecosystems use a seven-day [Dependabot version update cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown).
 This leaves security update PRs eligible immediately. Reviewed 27 December 2026.
 
 [Dependabot](../.github/dependabot.yml) checks weekly for version updates to Actions, both Go modules, the standalone adblock and sync provider crates, and WinUI NuGet references. Verify native MSBuild support in the first WinUI update log. The modules workspace and Folio toolbar rely on sibling repositories that a standalone Cargo update cannot resolve. Review their lockfiles with those projects. Swift package dependencies are local paths.

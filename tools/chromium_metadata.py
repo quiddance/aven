@@ -2,25 +2,39 @@
 
 import json
 import re
-from contextlib import closing
-from http.client import HTTPSConnection
+import subprocess
 
 GITILES = "https://chromium.googlesource.com/chromium/src/+/"
 
 
-def _read(host, path, timeout):
-    with closing(HTTPSConnection(host, timeout=timeout)) as connection:
-        connection.request("GET", path)
-        with connection.getresponse() as response:
-            if response.status != 200:
-                raise RuntimeError(f"{host} returned HTTP {response.status}")
-            return response.read().decode()
+def _read(url, timeout):
+    output = subprocess.check_output(
+        [
+            "curl",
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--proto",
+            "=https",
+            "--max-time",
+            str(timeout),
+            "--write-out",
+            "\\n%{http_code}",
+            "--",
+            url,
+        ]
+    )
+    body, _, status = output.rpartition(b"\n")
+    if status != b"200":
+        raise ValueError("Expected HTTP 200 for Chromium metadata")
+    return body.decode()
 
 
 def release_commit(version, *, timeout=60):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Expected a four-component Chromium release version")
-    raw = _read("chromium.googlesource.com", f"/chromium/src/+/refs/tags/{version}?format=JSON", timeout)
+    raw = _read(f"{GITILES}refs/tags/{version}?format=JSON", timeout)
     if not raw.startswith(")]}'\n"):
         raise ValueError("Missing Gitiles JSON prefix")
     commit = json.loads(raw[5:])["commit"]
@@ -31,6 +45,6 @@ def release_commit(version, *, timeout=60):
 
 def latest_mac_version():
     raw = _read(
-        "versionhistory.googleapis.com", "/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1", 60
+        "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1", 60
     )
     return json.loads(raw)["versions"][0]["version"]

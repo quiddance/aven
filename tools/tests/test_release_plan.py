@@ -58,18 +58,25 @@ class ReleaseInputs(unittest.TestCase):
     def test_chromium_version_and_tag_metadata(self):
         version = "158.0.8127.107"
         commit = "b" * 40
-        with patch.object(chromium_metadata, "HTTPSConnection") as connect:
-            response = connect.return_value.getresponse.return_value.__enter__.return_value
-            response.status = 200
-            response.read.side_effect = [
-                json.dumps({"versions": [{"version": version}]}).encode(),
-                b")]}'\n" + json.dumps({"commit": commit}).encode(),
+        with patch.object(chromium_metadata.subprocess, "check_output") as download:
+            download.side_effect = [
+                json.dumps({"versions": [{"version": version}]}).encode() + b"\n200",
+                b")]}'\n" + json.dumps({"commit": commit}).encode() + b"\n200",
+                b"\n302",
             ]
             self.assertEqual(chromium_metadata.latest_mac_version(), version)
-            connect.assert_called_with("versionhistory.googleapis.com", timeout=60)
+            self.assertEqual(
+                download.call_args.args[0][-1],
+                "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1",
+            )
             self.assertEqual(chromium_roll.resolve(version), commit)
-            connect.assert_called_with("chromium.googlesource.com", timeout=30)
-            connect.return_value.request.assert_called_with("GET", f"/chromium/src/+/refs/tags/{version}?format=JSON")
+            command = download.call_args.args[0]
+            self.assertEqual(
+                command[-1], f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{version}?format=JSON"
+            )
+            self.assertEqual(command[command.index("--max-time") + 1], "30")
+            with self.assertRaisesRegex(ValueError, "Expected HTTP 200"):
+                chromium_metadata.latest_mac_version()
 
     def test_chromium_tags_and_branch(self):
         lock = dict(LOCK, version="158.0.8127.18", commit="a" * 40)
