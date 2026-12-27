@@ -510,6 +510,7 @@ struct Preview {
   HOVER
   int session_ = 42, root_ = 1;
   UIElement popup_, panel_, menu_, dialog_{5}, icon_input_{2};
+  struct Backdrop { UIElement get() const { return {12}; } } icon_backdrop_;
   std::shared_ptr<Picker> icon_picker_ = std::make_shared<Picker>();
   static bool Within(UIElement item, UIElement child) { return item == child; }
   OWNS
@@ -560,6 +561,12 @@ int main() {
   assert(!preview.OwnsPopup(presenter));
   preview.phase_ = Preview::Phase::kIcon;
   assert(preview.OwnsPopup(preview.dialog_));
+  assert(preview.OwnsPopup({12}));
+  assert(!preview.OwnsPopup({13}));
+  assert(!preview.OwnsPopup({12, 0, 2}));
+  preview.dialog_.loaded = false;
+  assert(!preview.OwnsPopup({12}));
+  preview.dialog_.loaded = true;
   assert(preview.OwnsPopup(presenter));
   assert(!preview.OwnsPopup({}));
   assert(!preview.OwnsPopup({7, 4, 1, true, true, false}));

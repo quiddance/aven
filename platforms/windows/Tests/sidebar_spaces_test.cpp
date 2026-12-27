@@ -173,10 +173,12 @@ struct SidebarSpacesTest {
   };
 
   struct Fixtures {
+    bool sidebar_only = false;
     bool protection_only = false;
     bool site_appearance_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
+    bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
 
@@ -985,8 +987,8 @@ struct SidebarSpacesTest {
     for (const auto& sample :
          {Sample{&fixtures.png, 16, 16}, Sample{&fixtures.png64, 64, 64},
           Sample{&fixtures.png192, 192, 192},
-          Sample{&fixtures.png_wide, 256, 128},
-          Sample{&fixtures.png_tall, 128, 256}}) {
+          Sample{&fixtures.png_wide, 384, 192},
+          Sample{&fixtures.png_tall, 192, 384}}) {
       const SidebarFaviconDisplay payload{
           "tab-a", 0, 27, L"", sample.bytes->data(), sample.bytes->size(),
           nullptr, 0};
@@ -996,7 +998,16 @@ struct SidebarSpacesTest {
       PumpUntil(
           [&] { return entry->bitmap && entry->bitmap.PixelWidth() > 0; });
       const auto bitmap = entry->bitmap;
-      Check(bitmap.PixelWidth() == sample.width &&
+      // BitmapImage reports the source dimensions even when WinUI
+      // decodes just the longer edge at a bounded physical resolution.
+      const bool wide = sample.width >= sample.height;
+      Check(bitmap.DecodePixelType() == Microsoft::UI::Xaml::Media::Imaging::
+                                            DecodePixelType::Physical &&
+                bitmap.DecodePixelWidth() ==
+                    (wide ? std::min(256, sample.width) : 0) &&
+                bitmap.DecodePixelHeight() ==
+                    (wide ? 0 : std::min(256, sample.height)) &&
+                bitmap.PixelWidth() == sample.width &&
                 bitmap.PixelHeight() == sample.height && !bitmap.AutoPlay() &&
                 entry->live == *sample.bytes,
             "Favicon lost natural resolution, aspect ratio or original bytes");
@@ -1161,15 +1172,39 @@ struct SidebarSpacesTest {
           },
           "A live favicon did not deliver its native image event");
     };
-    const auto reset = [&](const Image& target, const ImageSource& source,
-                           unsigned kind) {
-      const auto previous = events->count[kind];
-      if (!kind)
-        target.Source(nullptr);
+    // A cached BitmapImage need not raise another ImageOpened when
+    // attached. Decode the same fixture after mounting and subscribing.
+    const auto open = [&](const Image& target, unsigned index) {
+      using namespace Windows::Storage::Streams;
+      InMemoryRandomAccessStream stream;
+      DataWriter writer(stream);
+      writer.WriteBytes(fixtures.png);
+      const auto write = writer.StoreAsync();
+      PumpUntil([&] {
+        return write.Status() != Windows::Foundation::AsyncStatus::Started;
+      });
+      Check(write.GetResults() == fixtures.png.size(),
+            "Incomplete favicon fixture");
+      writer.DetachStream();
+      stream.Seek(0);
+      const auto previous = events->count[index * 2];
+      BitmapImage source;
       target.Source(source);
-      await(0, kind, previous);
-      Check(target.Source() == source,
+      const auto decode = source.SetSourceAsync(stream);
+      await(index, 0, previous);
+      PumpUntil([&] {
+        return decode.Status() != Windows::Foundation::AsyncStatus::Started;
+      });
+      decode.GetResults();
+      Check(target.Source() == source && source.PixelWidth() == 16,
             "A live favicon event changed the requested source");
+    };
+    const auto fail = [&](const Image& target, const ImageSource& source) {
+      const auto previous = events->count[1];
+      target.Source(source);
+      await(0, 1, previous);
+      Check(target.Source() == source,
+            "A failed favicon event changed the requested source");
     };
     Grid host, retired_host;
     host.Children().Append(icon);
@@ -1187,6 +1222,8 @@ struct SidebarSpacesTest {
           },
           "Live favicon event fixture did not unload");
     };
+    Check(image.Source() == entry->bitmap, "Live favicon lost cached pixels");
+    image.Source(nullptr);
     watch(image, 0);
     try {
       owner.value.Content(host);
@@ -1194,9 +1231,9 @@ struct SidebarSpacesTest {
         return host.IsLoaded() && image.IsLoaded() && image.XamlRoot() &&
                image.XamlRoot() == host.XamlRoot();
       });
-      await(0, 0, 0);
+      open(image, 0);
       fallback.Visibility(Visibility::Visible);
-      reset(image, entry->bitmap, 0);
+      open(image, 0);
       Check(SidebarIcons::FallbackForImage(icon, image) == fallback &&
                 fallback.Visibility() == Visibility::Collapsed,
             "A live ImageOpened did not collapse its exact current globe");
@@ -1205,15 +1242,17 @@ struct SidebarSpacesTest {
           nullptr, executable.data(), static_cast<DWORD>(executable.size()));
       const auto missing = L"aven-sidebar-live-event-missing-" +
                            std::to_wstring(GetCurrentProcessId()) + L".png";
-      Check(length && length < executable.size() &&
-                !std::filesystem::exists(
-                    std::filesystem::path(executable.data()).parent_path() /
-                    missing),
-            "The owned live-event missing-resource precondition failed");
-      BitmapImage unavailable{
-          Windows::Foundation::Uri(L"ms-appx:///" + missing)};
+      Check(length && length < executable.size(),
+            "Could not resolve the owned favicon fixture path");
+      const auto unavailable = [&](const std::wstring& name) {
+        Check(
+            !std::filesystem::exists(
+                std::filesystem::path(executable.data()).parent_path() / name),
+            "Expected a missing favicon resource");
+        return BitmapImage{Windows::Foundation::Uri(L"ms-appx:///" + name)};
+      };
       fallback.Visibility(Visibility::Collapsed);
-      reset(image, unavailable, 1);
+      fail(image, unavailable(missing));
       Check(SidebarIcons::FallbackForImage(icon, image) == fallback &&
                 fallback.Visibility() == Visibility::Visible,
             "A live ImageFailed did not restore its exact current globe");
@@ -1222,6 +1261,9 @@ struct SidebarSpacesTest {
       icons.Make("live-event", 0, 1, L"", 16, nullptr, icon);
       const auto replacement = icon.Children().GetAt(1).as<Image>();
       const auto globe = icon.Children().GetAt(0).as<FontIcon>();
+      Check(replacement.Source() == entry->bitmap,
+            "Replacement favicon lost cached pixels");
+      replacement.Source(nullptr);
       watch(replacement, 1);
       retired_host.Children().Append(image);
       host.Children().Append(icon);
@@ -1230,9 +1272,9 @@ struct SidebarSpacesTest {
                replacement.XamlRoot() == host.XamlRoot() &&
                image.XamlRoot() == host.XamlRoot();
       });
-      await(1, 0, 0);
+      open(replacement, 1);
       globe.Visibility(Visibility::Visible);
-      reset(image, entry->bitmap, 0);
+      open(image, 0);
       Check(replacement != image && globe != fallback &&
                 SidebarIcons::FallbackForImage(icon, replacement) == globe &&
                 !SidebarIcons::FallbackForImage(icon, image) &&
@@ -1240,7 +1282,8 @@ struct SidebarSpacesTest {
                 globe.Visibility() == Visibility::Visible,
             "A retired ImageOpened altered the replacement decoration");
       globe.Visibility(Visibility::Collapsed);
-      reset(image, unavailable, 1);
+      // Reusing an already failed source need not raise ImageFailed again.
+      fail(image, unavailable(L"retired-" + missing));
       Check(SidebarIcons::FallbackForImage(icon, replacement) == globe &&
                 globe.Visibility() == Visibility::Collapsed,
             "A retired ImageFailed altered the replacement decoration");
@@ -1613,7 +1656,12 @@ struct SidebarSpacesTest {
           "Retired sidebar retained its Clear command");
   }
 
-  static void ClearSnapshot() {
+  // WinUI can round a scalar to float when storing a visual property.
+  static bool SameVisualValue(double actual, double expected) {
+    return std::abs(actual - expected) < 1e-6;
+  }
+
+  static void ClearSnapshot(OwnedWindow& owner, const Grid& application_host) {
     SidebarStyle style;
     unsigned actions = 0;
     SidebarSpaces sidebar(
@@ -1628,10 +1676,18 @@ struct SidebarSpacesTest {
     const auto key = PinnedSidebarClearID("space-a");
     const PinnedSidebarTarget targets[] = {{"space-a", 1}, {key.c_str(), 71}};
     sidebar.Update(rows, targets, [&](auto, auto) { ++actions; });
+    Grid mounted;
+    const auto root = sidebar.Root();
+    root.Width(240);
+    root.Height(600);
+    mounted.Children().Append(root);
+    owner.value.Content(mounted);
+    PumpUntil([&] { return root.IsLoaded() && root.ActualWidth() > 0; },
+              "Clear sidebar did not mount");
+    root.UpdateLayout();
+    PumpUntil([&] { return sidebar.controls_[1].root.ActualHeight() > 0; },
+              "Clear divider did not acquire mounted geometry");
     sidebar.SetControlsHovered(true);
-    sidebar.Root().Measure({240, 600});
-    sidebar.Root().Arrange({0, 0, 240, 600});
-    sidebar.Root().UpdateLayout();
     sidebar.RefreshClear(false);
     const auto source = sidebar.controls_[1].root;
     const auto copy = sidebar.SnapshotClearDivider(sidebar.controls_[1]);
@@ -1656,6 +1712,9 @@ struct SidebarSpacesTest {
         hidden.Children().GetAt(1).as<Button>().Opacity() == 0 && actions == 0,
         "Hidden Clear became visible/actionable in outgoing snapshot");
     Inert(hidden);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !root.IsLoaded(); },
+              "Clear divider did not detach from its test host");
   }
 
   static void PrivateSplitControls() {
@@ -2115,12 +2174,19 @@ struct SidebarSpacesTest {
         "checked");
   }
 
-  static void SplitDropControls() {
+  static void SplitDropControls(OwnedWindow& owner,
+                                const Grid& application_host) {
     Check(!GetCapture(), "Split component fixture requires idle owned input");
     SidebarStyle style;
-    SplitBoard board(style);
-    unsigned canceled = 0;
+    unsigned canceled = 0, delegated_cancel = 0;
     uint64_t canceled_serial = 0;
+    SplitBoard board(style);
+    // Query and release capture on a loaded XAML element.
+    Grid mounted;
+    mounted.Children().Append(board.strip_);
+    owner.value.Content(mounted);
+    PumpUntil([&] { return board.grip_.IsLoaded() && board.grip_.XamlRoot(); },
+              "Split grip did not mount");
     board.BindDrop({{}, {}, [&](uint64_t serial) {
                       ++canceled;
                       canceled_serial = serial;
@@ -2153,7 +2219,6 @@ struct SidebarSpacesTest {
     Check(!board.GestureActive() && canceled == 2 &&
               canceled_serial == gesture + 1,
           "A Split rebind retained the old gesture or cancellation callback");
-    unsigned delegated_cancel = 0;
     SplitGripActions grip;
     grip.cancel = [&] { ++delegated_cancel; };
     board.BindGrip(std::move(grip));
@@ -2176,6 +2241,9 @@ struct SidebarSpacesTest {
                   L"Split layout and pane actions" &&
               board.grip_.IsTabStop(),
           "Grip drag removed the existing accessible keyboard/menu action");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !board.grip_.IsLoaded(); },
+              "Split grip did not detach");
     std::puts("sidebar_component=split_drop_capture_lifecycle_checked");
   }
 
@@ -2493,7 +2561,8 @@ struct SidebarSpacesTest {
   }
 
   static void SplitResizeControlsFixture(OwnedWindow& owner,
-                                         const Grid& application_host) {
+                                         const Grid& application_host,
+                                         bool pointer = false) {
     Check(!GetCapture(), "Resize component requires idle owned input");
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
@@ -2503,22 +2572,46 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return mounted.IsLoaded(); },
               "Resize fixture did not mount");
     SidebarStyle style;
-    SplitResizeControls controls(style);
     struct Observed {
       bool available = true, accept = true;
       unsigned adjustments = 0, cancels = 0;
+      SplitResizeControls* controls = nullptr;
+      uint64_t serial = 0;
+      unsigned starts = 0, moves = 0, commits = 0;
       SplitResizeAdjustment action{};
       double value = 0;
       std::function<void(double)> publish;
     } observed;
+    // Destruction can cancel a pending contact on assertion failure.
+    SplitResizeControls controls(style);
     SplitResizeCallbacks callbacks{};
     callbacks.context = &observed;
-    callbacks.begin = [](void*, HWND, uint64_t, SplitResizeKind, uint64_t,
-                         POINT, HWND) { return uint64_t{90}; };
-    callbacks.move = [](void*, HWND, uint64_t, uint64_t, POINT, HWND) {
+    observed.controls = &controls;
+    callbacks.begin = [](void* context, HWND, uint64_t, SplitResizeKind,
+                         uint64_t serial, POINT, HWND capture) {
+      auto& state = *static_cast<Observed*>(context);
+      if (!state.controls->Captured(serial, capture, false))
+        return uint64_t{0};
+      ++state.starts;
+      state.serial = serial;
+      return uint64_t{90};
+    };
+    callbacks.move = [](void* context, HWND, uint64_t ticket, uint64_t serial,
+                        POINT, HWND capture) {
+      auto& state = *static_cast<Observed*>(context);
+      if (ticket != 90 || state.serial != serial ||
+          !state.controls->Captured(serial, capture, false))
+        return SplitResizeResult{false, false};
+      ++state.moves;
       return SplitResizeResult{true, false};
     };
-    callbacks.end = [](void*, HWND, uint64_t, uint64_t, POINT, HWND) {
+    callbacks.end = [](void* context, HWND, uint64_t ticket, uint64_t serial,
+                       POINT, HWND capture) {
+      auto& state = *static_cast<Observed*>(context);
+      if (ticket != 90 || !state.controls->Captured(serial, capture, true) ||
+          state.serial != serial)
+        return false;
+      ++state.commits;
       return true;
     };
     callbacks.cancel = [](void* context, HWND, uint64_t, uint64_t) {
@@ -2620,11 +2713,28 @@ struct SidebarSpacesTest {
     observed.available = true;
     Check(publish() && controls.handles_.front() == handle,
           "Resize did not retain its authorized gap after suppression");
+    if (pointer) {
+      // The isolated input driver waits for this window before dragging the
+      // named slider. Never manufacture a Pointer or bypass capture checks.
+      PumpUntil([&] { return slider.IsLoaded() && slider.ActualWidth() > 0; },
+                "Resize input did not remount");
+      owner.value.Title(L"Aven resize contact ready");
+      PumpUntil([&] { return observed.commits || observed.cancels; },
+                "Resize requires a captured drag on the mounted slider");
+      Check(observed.starts == 1 && observed.moves && observed.commits == 1 &&
+                !observed.cancels && !controls.Active() && !GetCapture(),
+            "Resize contact did not commit exactly once and release capture");
+      std::puts("sidebar_component=resize_contact_checked");
+    }
     controls.serial_ = 40;
     controls.gesture_ =
         SplitResizeControls::Gesture{handle, 40, 90, 7};
     controls.gesture_->released = controls.gesture_->committing = true;
-    Check(!controls.Captured(40, nullptr, true) && !controls.Invalidate(39),
+    const auto commits = observed.commits;
+    observed.serial = 40;
+    Check(!controls.Captured(40, nullptr, true) &&
+              !callbacks.end(&observed, hwnd, 90, 40, POINT{}, nullptr) &&
+              observed.commits == commits && !controls.Invalidate(39),
           "A synthetic release without pointer provenance was authorized");
     auto grouped = display;
     grouped.kind = SplitResizeKind::kTop;
@@ -2667,6 +2777,10 @@ struct SidebarSpacesTest {
       ~RestoreMotion() { sidebar_join_motion_override = saved; }
     } restore;
     sidebar_join_motion_override = true;
+    struct Observed {
+      TabWindowDragMode mode = TabWindowDragMode::kOutside;
+      unsigned canceled = 0;
+    } observed;
     SidebarStyle style;
     SidebarJoinMotionFixture sidebar(
         style, [](auto, auto, auto) {}, [] {}, [] { return true; }, [](bool) {},
@@ -2692,10 +2806,6 @@ struct SidebarSpacesTest {
     const auto source_root = sidebar.controls_[1].root;
     const auto source_ax =
         Automation::AutomationProperties::GetAccessibilityView(source);
-    struct Observed {
-      TabWindowDragMode mode = TabWindowDragMode::kOutside;
-      unsigned canceled = 0;
-    } observed;
     TabWindowDragCallbacks callbacks{};
     callbacks.context = &observed;
     callbacks.preview = [](void* context, HWND, const char*, uint64_t ticket,
@@ -2746,8 +2856,14 @@ struct SidebarSpacesTest {
     Check(sidebar.PreviewWindowDrag(false), "Outside preview was not handled");
     check_entry_clock();
     const auto visual = sidebar.window_preview_->root;
+    // Layout can round the animated height to 224 before the clock ends.
     PumpUntil(
-        [&] { return visual.IsLoaded() && visual.ActualHeight() == 224; });
+        [&] {
+          return visual.IsLoaded() && visual.ActualHeight() == 224 &&
+                 sidebar.preview_.Width() == 320 &&
+                 sidebar.preview_.Height() == 224;
+        },
+        "Outside preview did not reach its final size");
     Check(sidebar.preview_.Width() == 320 && sidebar.preview_.Height() == 224 &&
               sidebar.ghost_size_motion_ && sidebar.TabWindowDragOutside() &&
               sidebar.window_preview_->title.Text() == L"Disposable page" &&
@@ -2954,6 +3070,13 @@ struct SidebarSpacesTest {
     using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    struct Native {
+      HWND owner = nullptr;
+      uint64_t next = 100, active = 0, last_cancel = 0;
+      unsigned queries = 0, actions = 0, canceled = 0;
+      bool available = true, accepted = false, refuse = false;
+    } native;
+    native.owner = hwnd;
     SidebarStyle style;
     SidebarSpaces sidebar(
         style, [](auto, auto, auto) {}, [] {}, [] { return true; }, [](bool) {},
@@ -2972,13 +3095,6 @@ struct SidebarSpacesTest {
     sidebar.BindPinnedDuplicateTab(
         [](const auto&, uint64_t, auto) { return true; });
     sidebar.Update(rows, targets, [](auto, auto) {}, hwnd);
-    struct Native {
-      HWND owner = nullptr;
-      uint64_t next = 100, active = 0, last_cancel = 0;
-      unsigned queries = 0, actions = 0, canceled = 0;
-      bool available = true, accepted = false, refuse = false;
-    } native;
-    native.owner = hwnd;
     TabWindowDragCallbacks callbacks{};
     callbacks.context = &native;
     callbacks.query_detach = [](void* context, HWND owner, const char* tab,
@@ -3037,9 +3153,17 @@ struct SidebarSpacesTest {
     Check(!sidebar.TabWindowMenuIdle(),
           "Menu factory admits an unstarted gesture");
     sidebar.drag_.reset();
+    // A flyout can report !IsOpen before its presenter finishes closing.
+    bool opened = false, closed = false;
+    auto on_open =
+        menu.Opened(auto_revoke, [&](auto&&, auto&&) { opened = true; });
+    auto on_close =
+        menu.Closed(auto_revoke, [&](auto&&, auto&&) { closed = true; });
     const auto open = [&] {
+      opened = closed = false;
       menu.ShowAt(button);
-      PumpUntil([&] { return menu.IsOpen() && item.IsLoaded(); });
+      PumpUntil([&] { return opened && menu.IsOpen() && item.IsLoaded(); },
+                "Tab window menu did not finish opening");
     };
     const auto invoke = [&] {
       const auto peer =
@@ -3051,7 +3175,7 @@ struct SidebarSpacesTest {
     Check(item.IsEnabled() && native.queries == 1 && native.active,
           "Ordinary detached action did not query when the real popup opened");
     invoke();
-    PumpUntil([&] { return !menu.IsOpen() && native.actions == 1; });
+    PumpUntil([&] { return closed && !menu.IsOpen() && native.actions == 1; });
     Check(sidebar.controls_[1].button == button &&
               find_item(menu, L"Duplicate") == duplicate,
           "Detached invocation replaced the source or other menu actions");
@@ -3059,16 +3183,18 @@ struct SidebarSpacesTest {
     open();
     const auto canceled_ticket = native.active;
     menu.Hide();
-    PumpUntil(
-        [&] { return !menu.IsOpen() && native.canceled == canceled + 1; });
+    PumpUntil([&] {
+      return closed && !menu.IsOpen() && native.canceled == canceled + 1;
+    });
     Check(native.last_cancel == canceled_ticket && native.actions == 1,
           "Menu dismissal did not cancel only its queried lease");
     open();
     const auto stale_ticket = native.active;
     sidebar.last_[1].ticket = 22;
     invoke();
-    PumpUntil(
-        [&] { return !menu.IsOpen() && native.last_cancel == stale_ticket; });
+    PumpUntil([&] {
+      return closed && !menu.IsOpen() && native.last_cancel == stale_ticket;
+    });
     Check(native.actions == 1, "Stale real menu invoked a changed row");
     sidebar.last_[1].ticket = 11;
     native.available = false;
@@ -3076,20 +3202,22 @@ struct SidebarSpacesTest {
     Check(!item.IsEnabled(),
           "Native unavailable lease left the action enabled");
     menu.Hide();
-    PumpUntil([&] { return !menu.IsOpen(); });
+    PumpUntil([&] { return closed && !menu.IsOpen(); });
     native.available = true;
     native.refuse = true;
     open();
     const auto refused = native.active;
     invoke();
-    PumpUntil([&] { return !menu.IsOpen() && native.last_cancel == refused; });
+    PumpUntil([&] {
+      return closed && !menu.IsOpen() && native.last_cancel == refused;
+    });
     Check(native.actions == 2 && !native.active,
           "Refused detached invocation retained its queried lease");
     open();
     const auto rebound = native.active;
     sidebar.BindTabWindowDrag(hwnd, {}, {});
     menu.Hide();
-    PumpUntil([&] { return !menu.IsOpen(); });
+    PumpUntil([&] { return closed && !menu.IsOpen(); });
     const auto replacement = button.ContextFlyout().as<MenuFlyout>();
     Check(native.last_cancel == rebound &&
               !find_item(replacement, L"Show in New Window") &&
@@ -3188,6 +3316,18 @@ struct SidebarSpacesTest {
           return true;
         },
         [] { return true; });
+    Grid tile_host;
+    tile_host.Width(240);
+    tile_host.Height(600);
+    tile_host.Children().Append(sidebar.Root());
+    owner.value.Content(tile_host);
+    PumpUntil(
+        [&] {
+          return sidebar.Root().IsLoaded() &&
+                 sidebar.essentials_.ActualWidth() > 8 &&
+                 sidebar.essentials_.ActualHeight() >= 52;
+        },
+        "Essential placement requires a measured grid");
     sidebar.drag_ =
         SidebarSpaces::Drag{"ordinary-a", 1, {10, 10}, {0, 0, 200, 37}, 71, 8};
     SidebarSpaces::DropIntent drop{"essential-a",
@@ -3223,8 +3363,6 @@ struct SidebarSpacesTest {
     Check(sidebar.EssentialPreviewIDs(std::nullopt) ==
               std::vector<std::string>{"essential-b"},
           "Lifted Essential still occupies its original grid slot");
-    sidebar.Root().Measure({240, 600});
-    sidebar.Root().Arrange({0, 0, 240, 600});
     sidebar.Root().UpdateLayout();
     const auto grid = sidebar.RowBounds(sidebar.essentials_);
     sidebar.drag_->areas.push_back({PinnedTabPlacement::kEssentials, grid});
@@ -3263,6 +3401,10 @@ struct SidebarSpacesTest {
                   std::vector<std::string>{"essential-a", "essential-b"} &&
               !sidebar.DragCueChangesPlacement(*unchanged_tail),
           "The already-last Essential gained a no-op tail cue");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !sidebar.Root().IsLoaded(); },
+              "Essential placement grid did not unload");
+    tile_host.Children().Clear();
     sidebar.drag_->areas.clear();
     sidebar.drag_->placements.clear();
     sidebar.drag_->id = "essential-b";
@@ -3576,7 +3718,7 @@ struct SidebarSpacesTest {
       sidebar.ApplyRowMotion();
       check_row_motion(true);
       sidebar.StartDragRow(5);
-      Check(sidebar.controls_[5].root.Opacity() == 0.35 &&
+      Check(SameVisualValue(sidebar.controls_[5].root.Opacity(), 0.35) &&
                 sidebar.drag_->shifted.empty() &&
                 sidebar.RowBounds(sidebar.controls_[5].root) == ordinary,
             "The muted source lost its reserved slot or moved other rows");
@@ -3591,7 +3733,7 @@ struct SidebarSpacesTest {
         Check(sidebar.drag_ && sidebar.drag_->serial == drag_serial &&
                   sidebar.controls_[5].root == retained_source &&
                   sidebar.last_[5].title == title &&
-                  retained_source.Opacity() == 0.35,
+                  SameVisualValue(retained_source.Opacity(), 0.35),
               "An in-drag publication replaced or compounded the muted source");
       }
       check_row_motion(false);
@@ -3616,7 +3758,21 @@ struct SidebarSpacesTest {
             "The actual root-Pins append element has no measured bounds");
       const auto point = Windows::Foundation::Point{end.X + end.Width / 2,
                                                     end.Y + end.Height / 2};
+      // The last visible child extends the root edge over the end marker.
+      // Verify the anchored placement and the bare marker independently.
+      const auto anchored = sidebar.ResolveDrop(point);
+      const auto child_frame = sidebar.drag_->targets[2];
+      Check(anchored &&
+                anchored->operation == PinnedTabPlacement::kAfterFolder &&
+                anchored->anchor == "folder-a" && anchored->after &&
+                anchored->anchor_ticket == sidebar.last_[1].ticket &&
+                anchored->priority == 2 && !anchored->area &&
+                anchored->bounds.Height == 2 &&
+                anchored->bounds.Y == child_frame.Y + child_frame.Height + 1.5f,
+            "A visible last child lost the root edge after its parent folder");
+      sidebar.drag_->targets[2] = {};
       const auto root_pin = sidebar.ResolveDrop(point);
+      sidebar.drag_->targets[2] = child_frame;
       Check(root_pin && !root_pin->area && root_pin->anchor.empty() &&
                 root_pin->priority == 1 &&
                 root_pin->operation == PinnedTabPlacement::kPins &&
@@ -3801,13 +3957,17 @@ struct SidebarSpacesTest {
       Check(!sidebar.drag_ && prepared == prepared_before_self &&
                 committed == 0 && sidebar.controls_[5].root.Opacity() == 1,
             "Releasing on the retained source prepared or committed a move");
-      sidebar.Update(rows, targets, [](auto, auto) {});
+      // Keep the real divider and New Tab mounted between projections.
+      const SidebarRowDisplay with_tiles[] = {
+          rows[0], rows[1],        rows[6],        rows[2], rows[3],
+          rows[4], folder_only[3], folder_only[4], rows[5]};
+      sidebar.Update(with_tiles, targets, [](auto, auto) {});
       PumpUntil([&] {
         return sidebar.controls_[1].root.IsLoaded() &&
-               sidebar.controls_[6].root.ActualWidth() > 0;
+               sidebar.controls_[2].root.ActualWidth() > 0;
       });
       const auto source_tile = sidebar.RowBounds(sidebar.controls_[1].root);
-      const auto peer_tile = sidebar.RowBounds(sidebar.controls_[6].root);
+      const auto peer_tile = sidebar.RowBounds(sidebar.controls_[2].root);
       const auto grid_height = sidebar.essentials_group_.ActualHeight();
       sidebar.drag_ =
           SidebarSpaces::Drag{"essential-a", 1,  {source_tile.X, source_tile.Y},
@@ -3821,9 +3981,9 @@ struct SidebarSpacesTest {
       tile_destination->anchor = "essential-b";
       tile_destination->operation = PinnedTabPlacement::kAfter;
       sidebar.PreviewEssentials(tile_destination);
-      Check(sidebar.controls_[1].root.Opacity() == 0.35 &&
+      Check(SameVisualValue(sidebar.controls_[1].root.Opacity(), 0.35) &&
                 sidebar.RowBounds(sidebar.controls_[1].root) == source_tile &&
-                sidebar.RowBounds(sidebar.controls_[6].root) == peer_tile &&
+                sidebar.RowBounds(sidebar.controls_[2].root) == peer_tile &&
                 sidebar.essentials_group_.ActualHeight() == grid_height &&
                 sidebar.drag_->shifted.empty(),
             "The Essential source reservation moved its cell or peer");
@@ -4093,8 +4253,12 @@ struct SidebarSpacesTest {
               "Reduced-motion Downloads hover retained decorative motion");
       }
       PumpUntil(
-          [&] { return peek.IsOpen() && peek.hover_root_.Opacity() == 1; },
-          "Mounted Downloads hover did not open inline");
+          [&] {
+            return peek.IsOpen() && peek.hover_root_.Opacity() == 1 &&
+                   peek.hover_offset_.Y() == 0 &&
+                   peek.hover_backdrop_.ActualHeight() > 0;
+          },
+          "Mounted Downloads hover did not finish opening inline");
       Check(peek.header_.Visibility() == Visibility::Collapsed &&
                 peek.library_.Visibility() == Visibility::Collapsed &&
                 peek.rows_.Children().Size() == 1 &&
@@ -4188,7 +4352,11 @@ struct SidebarSpacesTest {
       peek.ApplyTheme({255, 26, 30, 38}, Color(appearance::kPrivateBackground));
       peek.ShowHover();
       PumpUntil(
-          [&] { return peek.IsOpen() && peek.hover_root_.Opacity() == 1; },
+          [&] {
+            return peek.IsOpen() && peek.hover_root_.Opacity() == 1 &&
+                   peek.hover_offset_.Y() == 0 &&
+                   peek.hover_backdrop_.ActualHeight() > 0;
+          },
           "Private-margin Downloads hover did not open");
       Check(
           peek.header_.Visibility() == Visibility::Collapsed &&
@@ -4240,12 +4408,22 @@ struct SidebarSpacesTest {
                     L"Open recent.txt",
             "Eligible completion did not expose Open");
       peek_host.UpdateLayout();
-      Check(recent_button.Focus(FocusState::Keyboard) &&
-                peek.DismissFocusedHover() && !peek.IsOpen() &&
-                Input::FocusManager::GetFocusedElement(peek_host.XamlRoot()) ==
-                    peek.Control() &&
-                !peek.DismissFocusedHover(),
-            "Downloads Escape did not return focus to its footer button");
+      PumpUntil(
+          [&] {
+            return recent_button.IsLoaded() && recent_button.ActualWidth() > 0;
+          },
+          "Recent download did not mount");
+      Check(recent_button.Focus(FocusState::Keyboard),
+            "Recent download did not accept keyboard focus");
+      Check(peek.DismissFocusedHover() && !peek.IsOpen(),
+            "Downloads Escape did not dismiss the focused hover");
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(
+                       peek_host.XamlRoot()) == peek.Control();
+          },
+          "Downloads Escape did not return focus to its footer button");
+      Check(!peek.DismissFocusedHover(), "Closed hover consumed Escape twice");
       peek.ShowHover();
       reply.event = RecentDownloads::Event::kTicket;
       reply.identity = nullptr;
@@ -4363,16 +4541,18 @@ struct SidebarSpacesTest {
     Check(Automation::AutomationProperties::GetItemStatus(button) ==
               L"Expanded, 0 pins",
           "An open empty folder must expose its child count");
-    Check(retained() && visual->expanded && !visual->motion &&
-              close_value(visual->figure.StartPoint().X, 7.0f) &&
+    Check(retained() && visual->expanded && !visual->motion,
+          "Expanded folder did not retain its settled control");
+    Check(close_value(visual->figure.StartPoint().X, 7.0f) &&
               close_value(visual->figure.StartPoint().Y, 10.32f) &&
               close_value(visual->top_right.Point2().X, 23.54f) &&
               close_value(visual->top_right.Point2().Y, 11.82f) &&
               visual->back_stroke.Opacity() == 0.75 &&
               visual->back_projection.Matrix().M21 > 0 &&
               visual->mark_projection.Matrix().M21 < 0 &&
-              visual->front_projection.Matrix().M11 == 0.94 && actions == 0,
-          "Expanded folder lost its immediate endpoint or changed identity");
+              SameVisualValue(visual->front_projection.Matrix().M11, 0.94) &&
+              actions == 0,
+          "Expanded folder lost its immediate endpoint");
     const std::pair<const wchar_t*, const wchar_t*> symbols[] = {
         {L"💻", L"chevron.left.forwardslash.chevron.right"},
         {L"👨‍💻", L"chevron.left.forwardslash.chevron.right"},
@@ -4427,7 +4607,11 @@ struct SidebarSpacesTest {
                                  .Children()
                                  .GetAt(0)
                                  .as<StackPanel>();
-    const auto copy = copied_rows.Children().GetAt(1).as<Button>();
+    // This Space has exactly one folder and no divider. The end slot
+    // belongs before a divider, never ahead of the first pin.
+    Check(copied_rows.Children().Size() == 1,
+          "Folder snapshot did not preserve the single pinned row");
+    const auto copy = copied_rows.Children().GetAt(0).as<Button>();
     const auto icon = copy.Content().as<Grid>().Children().GetAt(0).as<Grid>();
     const auto front =
         icon.Children().GetAt(1).as<Microsoft::UI::Xaml::Shapes::Path>();
@@ -4940,7 +5124,8 @@ struct SidebarSpacesTest {
         });
         const auto source_root = sidebar.controls_[1].root;
         const double source_opacity = sidebar.drag_->source_opacity;
-        Check(source_opacity == 1 && source_root.Opacity() == 0.35 &&
+        Check(source_opacity == 1 &&
+                  SameVisualValue(source_root.Opacity(), 0.35) &&
                   sidebar.drag_->preview_tile == false &&
                   sidebar.list_content_.Children().IndexOf(sidebar.rows_,
                                                            rows_index),
@@ -5272,7 +5457,7 @@ struct SidebarSpacesTest {
         "An already-closed Popup synthesized Closed and committed a selection");
   }
 
-  static void FolderComposition() {
+  static void FolderComposition(const Grid& host) {
     SidebarStyle style;
     FolderPreview editor(
         style, [](auto) { return std::optional<FolderPreview::Source>{}; },
@@ -5317,6 +5502,54 @@ struct SidebarSpacesTest {
     editor.Reset();
     Check(!second_dialog.get() && !current.get(),
           "Repeated icon cancellation retains the previous dialog graph");
+
+    // WinUI mounts the dialog and its dimmer in separate popups. The
+    // current editor may own both, but never an unrelated popup.
+    begin();
+    editor.session_ = 7;
+    editor.root_ = host.XamlRoot();
+    editor.dialog_.XamlRoot(editor.root_);
+    winui::AvenPrompt::Decorate(editor.dialog_, PromptKind::kNormal, true);
+    editor.dialog_.PrimaryButtonText(L"Save");
+    editor.dialog_.CloseButtonText(L"Cancel");
+    bool opened = false, closed = false;
+    editor.WatchIconDialog(editor.dialog_);
+    auto on_open = editor.dialog_.Opened(
+        auto_revoke, [&](auto&&, auto&&) { opened = true; });
+    auto on_close = editor.dialog_.Closed(
+        auto_revoke, [&](auto&&, auto&&) { closed = true; });
+    auto showing = editor.dialog_.ShowAsync();
+    PumpUntil(
+        [&] {
+          return opened && editor.dialog_.IsLoaded() &&
+                 editor.icon_picker_->view.IsLoaded();
+        },
+        "Mounted icon dialog did not open");
+    const auto backdrop = editor.icon_backdrop_.get();
+    Check(backdrop && editor.OwnsPopup(backdrop) &&
+              editor.OwnsPopup(editor.dialog_),
+          "The current icon dialog blocked its own Save action");
+    Microsoft::UI::Xaml::Shapes::Rectangle other;
+    other.Name(L"SmokeLayerBackground");
+    Controls::Primitives::Popup competing;
+    competing.XamlRoot(editor.root_);
+    competing.Child(other);
+    competing.IsOpen(true);
+    PumpUntil([&] { return other.IsLoaded(); },
+              "Competing popup failed to mount");
+    Check(!editor.OwnsPopup(other),
+          "An unrelated rectangle was admitted by the folder editor");
+    editor.BindIconBackdrop();
+    Check(!editor.OwnsPopup(other) && !editor.OwnsPopup(backdrop),
+          "Ambiguous dimmers granted popup ownership");
+    competing.IsOpen(false);
+    PumpUntil([&] { return !other.IsLoaded(); },
+              "Competing popup failed to close");
+    editor.dialog_.Hide();
+    PumpUntil([&] { return closed; }, "Mounted icon dialog did not close");
+    editor.Reset();
+    Check(!editor.OwnsPopup(backdrop) && !editor.icon_backdrop_.get(),
+          "A retired folder editor kept popup ownership");
   }
 
   static void SpacePickerState() {
@@ -7937,6 +8170,8 @@ struct SidebarSpacesTest {
     Check(!shortcuts.RefreshFromPeer() && shortcuts.recording_ == "reload",
           "Peer change replaced an active recording");
     shortcuts.search_.Text(L"Ctrl+K");
+    PumpUntil([&] { return state.query == "Ctrl+K"; },
+              "Shortcut search did not reach the Core callback");
     Check(state.query == "Ctrl+K" && state.cancels == 1 &&
               shortcuts.recording_.empty(),
           "Shortcut search did not cancel recording and use Core search");
@@ -8753,23 +8988,30 @@ struct SidebarSpacesTest {
                                    const Grid& application_host) {
     using Properties = Automation::AutomationProperties;
     SidebarStyle style;
-    PageActions panel(style, nullptr);
     std::vector<PageAction> actions;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    PageActions panel(style, hwnd);
     panel.Bind(&actions, [](void* context, PageAction action) {
       static_cast<std::vector<PageAction>*>(context)->push_back(action);
     });
     Grid host;
     host.Width(304);
-    host.Children().Append(panel.panel_);
-    owner.value.Content(host);
-    PumpUntil([&] { return panel.panel_.IsLoaded(); });
     const wchar_t* origin =
         L"https://subdomain-with-a-very-long-name.example.test:8443";
     PageActionDisplay display{origin, L"Connection is secure", 100, false, true,
                               true};
     PageConnectionDisplay connection{L"connection.secure", L"Encrypted", false,
                                      true, false};
+    // Page Actions receives the page before the popover attaches.
     panel.Update(&display, &connection);
+    host.Children().Append(panel.panel_);
+    owner.value.Content(host);
+    PumpUntil(
+        [&] {
+          return panel.panel_.IsLoaded() && panel.origin_.ActualWidth() > 0;
+        },
+        "Page Actions header did not mount");
     host.UpdateLayout();
     const auto width = panel.origin_.ActualWidth();
     Check(panel.connection_.ActualWidth() == 28 &&
@@ -8868,13 +9110,21 @@ struct SidebarSpacesTest {
     panel.SetTools(&binding);
     binding.toolbar = false;
     panel.SetTools(&binding);
-    panel.PresentTools();
-    panel.panel_.MaxHeight(155);
-    panel.panel_.IsHitTestVisible(true);
-    panel.panel_.Opacity(1);
-    panel.offset_.Y(0);
-    panel.open_ = std::make_shared<int>(0);
-    host.UpdateLayout();
+    // Section transitions re-place a real popup relative to its anchor.
+    host.Children().Clear();
+    panel.Anchor().VerticalAlignment(VerticalAlignment::Top);
+    host.Children().Append(panel.Anchor());
+    panel.scroll_.MaxHeight(155);
+    PumpUntil(
+        [&] { return panel.Anchor().IsLoaded() && !panel.panel_.IsLoaded(); },
+        "Page Actions anchor did not mount");
+    Check(panel.Open(), "Page Actions could not open from the mounted anchor");
+    PumpUntil(
+        [&] {
+          return panel.panel_.IsLoaded() &&
+                 panel.scroll_.ScrollableHeight() > 0;
+        },
+        "Short Page Actions popup did not finish layout");
     Check(
         panel.scroll_.ScrollableHeight() > 0 &&
             panel.icon_.Visibility() == Visibility::Visible &&
@@ -11086,8 +11336,15 @@ struct SidebarSpacesTest {
     const auto verify = [&](std::optional<bool> assigned,
                             bool accepts = false) {
       const auto menu = button.ContextFlyout().as<MenuFlyout>();
+      // IsOpen can flip before the presenter is ready to accept Hide.
+      bool opened = false, closed = false;
+      auto on_open =
+          menu.Opened(auto_revoke, [&](auto&&, auto&&) { opened = true; });
+      auto on_close =
+          menu.Closed(auto_revoke, [&](auto&&, auto&&) { closed = true; });
       menu.ShowAt(button);
-      PumpUntil([&] { return menu.IsOpen(); });
+      PumpUntil([&] { return opened && menu.IsOpen(); },
+                "Website Profile menu did not open");
       const auto submenu = [&](const wchar_t* title) {
         for (const auto& entry : menu.Items()) {
           const auto item = entry.try_as<MenuFlyoutSubItem>();
@@ -11129,7 +11386,8 @@ struct SidebarSpacesTest {
               "The profile menu reused an assignment from another tab");
       }
       menu.Hide();
-      PumpUntil([&] { return !menu.IsOpen(); });
+      PumpUntil([&] { return closed && !menu.IsOpen(); },
+                "Website Profile menu did not close");
     };
     attach(std::nullopt);
     verify(false, true);
@@ -11459,8 +11717,10 @@ struct SidebarSpacesTest {
     point.Y = child.Y + child.Height - 1;
     manager.drop_ = manager.ResolveDrop(point);
     Check(manager.drop_ &&
-              manager.drop_->placement == SpacesManagerPlacement::kPins &&
-              manager.drop_->anchor == "next",
+              manager.drop_->placement ==
+                  SpacesManagerPlacement::kAfterPinnedSibling &&
+              manager.drop_->folder.empty() &&
+              manager.drop_->anchor == "folder",
           "The lower edge of a populated folder swallowed the next root pin");
     ++columns[1].ticket;
     publish();
@@ -11561,10 +11821,9 @@ struct SidebarSpacesTest {
         SidebarStyle style;
         style.Apply({255, 235, 235, 235}, false);
         std::puts("sidebar_component=style_ready");
-        if (static_cast<Fixtures*>(context)->site_appearance_only ||
-            static_cast<Fixtures*>(context)->protection_only ||
-            static_cast<Fixtures*>(context)->library_motion_only ||
-            static_cast<Fixtures*>(context)->spaces_drag_only) {
+        {
+          // The complete run mounts the same controls as the focused modes.
+          // Pump the dispatcher there too, including layout after flyouts.
           // Match the existing browser's public custom-message-loop filter.
           const auto module =
               GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
@@ -11596,6 +11855,12 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->resize_pointer_only) {
+          SplitResizeControlsFixture(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->spaces_drag_only) {
           SpacesManagerDrag(owner, application_host);
           owner.Close();
@@ -11605,11 +11870,14 @@ struct SidebarSpacesTest {
         SpacesManagerDrag(owner, application_host);
         PinnedReturnInput();
         ClearControl();
-        ClearSnapshot();
+        ClearSnapshot(owner, application_host);
         TabBodyBrushes();
+        std::puts("sidebar_component=folder_icons");
         FolderIcons();
+        std::puts("sidebar_component=folder_snapshots");
         FolderSnapshots();
-        FolderComposition();
+        std::puts("sidebar_component=folder_composition");
+        FolderComposition(application_host);
         std::puts("sidebar_component=drag_faces_before");
         DragFaces(owner, application_host);
         std::puts("sidebar_component=drag_faces_after");
@@ -11620,7 +11888,7 @@ struct SidebarSpacesTest {
         QuickViewMotion(owner);
         RegularPinContinuity(owner, application_host);
         LongListLiftTiming(owner, application_host);
-        SplitDropControls();
+        SplitDropControls(owner, application_host);
         SidebarSplitJoinControls(owner, application_host);
         SplitResizeControlsFixture(owner, application_host);
         TabWindowDragControls(owner, application_host);
@@ -11628,22 +11896,26 @@ struct SidebarSpacesTest {
         SplitVisualControls(owner, application_host);
         PrivateSplitControls();
         DragPlacement(owner, application_host);
-        MediaPresentationControls(owner, application_host, {});
-        LibrarySearchHandoff(owner, application_host);
-        LibraryMotion(owner, application_host);
-        LibraryViewportBounds(owner, application_host);
-        TitleBarLayout(owner, application_host);
-        PageConnectionHeader(owner, application_host);
-        ApplicationIconControls(owner, application_host);
-        ShortcutHints();
-        ShortcutSettingsControls(owner, application_host);
-        GeneralSettingsControls(owner, application_host);
-        GettingStartedControls(owner);
-        ProfilesSettingsControls(owner, application_host);
-        LinksSettingsControls(owner, application_host);
-        GlanceQuickViewControls(owner);
-        SiteTransparencyControls(owner, application_host);
-        SharedChromeSurface(owner, application_host);
+        // The default run also mounts other browser surfaces. Allow the
+        // full sidebar sequence to run independently of those windows.
+        if (!static_cast<Fixtures*>(context)->sidebar_only) {
+          MediaPresentationControls(owner, application_host, {});
+          LibrarySearchHandoff(owner, application_host);
+          LibraryMotion(owner, application_host);
+          LibraryViewportBounds(owner, application_host);
+          TitleBarLayout(owner, application_host);
+          PageConnectionHeader(owner, application_host);
+          ApplicationIconControls(owner, application_host);
+          ShortcutHints();
+          ShortcutSettingsControls(owner, application_host);
+          GeneralSettingsControls(owner, application_host);
+          GettingStartedControls(owner);
+          ProfilesSettingsControls(owner, application_host);
+          LinksSettingsControls(owner, application_host);
+          GlanceQuickViewControls(owner);
+          SiteTransparencyControls(owner, application_host);
+          SharedChromeSurface(owner, application_host);
+        }
         std::puts("sidebar_component=continuity_before");
         Continuity(owner, application_host);
         std::puts("sidebar_component=space_picker_state_before");
@@ -13548,13 +13820,27 @@ struct SidebarSpacesTest {
     publish();
     Check(manager.lock_error_.Text() == retained_reason,
           "Sealing cleanup cleared a different current recovery reason");
+    const auto before_denied = provider.submissions;
     manager.UnlockSelected();
+    PumpUntil(
+        [&] {
+          return manager.lock_secret_.IsEnabled() &&
+                 manager.lock_secret_.ActualHeight() > 0;
+        },
+        "Password entry did not become ready after sealing");
     manager.lock_secret_.Password(L"owned-passcode");
+    PumpUntil([&] { return manager.lock_unlock_.IsEnabled(); },
+              "Password change did not enable the unlock action");
     manager.UnlockSelected();
+    Check(provider.submissions == before_denied + 1 && manager.lock_request_ &&
+              manager.lock_request_ == provider.request,
+          "Wrong password result has no current request");
     constexpr auto wrong_proof = L"Wrong password. Try again.";
     result = {provider.request, false, false, wrong_proof};
     publish();
     status_peer(manager.lock_error_);
+    Check(manager.lock_error_.Text() == wrong_proof,
+          "Wrong password result was not displayed");
     received(wrong_proof);
     Check(manager.lock_secret_.IsEnabled() && manager.lock_cancel_.IsEnabled() &&
               manager.lock_cancel_.Visibility() == Visibility::Visible,
@@ -14171,7 +14457,7 @@ struct SidebarSpacesTest {
                               !!last_motion->motion));
     std::fflush(stdout);
     Check(last_motion == sidebar.drag_->shifted.end() &&
-              sidebar.controls_[4].root.Opacity() == 0.35,
+              SameVisualValue(sidebar.controls_[4].root.Opacity(), 0.35),
           "The retained source slot still starts a gap-closing lift spring");
     std::puts(last_motion != sidebar.drag_->shifted.end() && last_motion->motion
                   ? "sidebar_component=mounted_spring_animation"
@@ -14324,7 +14610,9 @@ int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
+                     std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
         "Pass the absolute AvenWinUI.dll path and owned fixtures directory");
@@ -14338,10 +14626,14 @@ int wmain(int argc, wchar_t** argv) {
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
   fixtures.site_appearance_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
+  fixtures.sidebar_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--sidebar";
   fixtures.protection_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
+  fixtures.resize_pointer_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
   fixtures.spaces_drag_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-drag";
   const std::filesystem::path root(argv[2]);
@@ -14366,6 +14658,14 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::puts("sidebar_component=load_begin");
+  // Load the same app-local layout policy used by the Windows host.
+  const auto core = library.parent_path() / L"AvenCoreDesktopBridge.dll";
+  if (!LoadLibraryExW(core.c_str(), nullptr,
+                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                          LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) {
+    std::printf("sidebar_component=core_load_error code=%lu\n", GetLastError());
+    return 2;
+  }
   const HMODULE module = LoadLibraryExW(
       library.c_str(), nullptr,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

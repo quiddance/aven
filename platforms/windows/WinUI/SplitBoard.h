@@ -624,7 +624,11 @@ class SplitBoard {
   bool HasGripCapture() const {
     if (!grip_drag_)
       return false;
-    for (const auto& pointer : grip_.PointerCaptures()) {
+    // WinUI can return a null list when no pointer is captured.
+    const auto captures = grip_.PointerCaptures();
+    if (!captures)
+      return false;
+    for (const auto& pointer : captures) {
       if (pointer.PointerId() == grip_drag_->pointer)
         return true;
     }

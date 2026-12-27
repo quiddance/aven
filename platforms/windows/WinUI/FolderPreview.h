@@ -21,6 +21,7 @@
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Windows.System.h>
 
 #include "AvenPrompt.h"
@@ -257,6 +258,53 @@ class FolderPreview {
            !press_ && !pending_drop_ && !dwell_ && !composing_ && !in_panel_ &&
            input_ && input_.Text().empty();
   }
+  // Opened can precede Loaded. Until both have fired the dialog and its
+  // dimmer can be listed as open popups without their final children.
+  void WatchIconDialog(const ContentDialog& dialog) {
+    const auto ready = [this, weak = Weak(), binding = Binding(),
+                        serial = serial_](auto&&, auto&&) {
+      if (weak.expired() || binding.expired() || serial != serial_)
+        return;
+      BindIconBackdrop();
+      if (Ready()) {
+        icon_input_.Focus(FocusState::Programmatic);
+        icon_input_.SelectAll();
+      }
+    };
+    dialog.Opened([ready](const ContentDialog& sender, const auto& args) {
+      if (sender.IsLoaded())
+        ready(sender, args);
+      else
+        sender.Loaded(ready);
+    });
+  }
+
+  void BindIconBackdrop() {
+    icon_backdrop_ = {};
+    if (!dialog_ || !root_ || !dialog_.IsLoaded() ||
+        dialog_.XamlRoot() != root_)
+      return;
+    UIElement backdrop{nullptr};
+    bool found_dialog = false;
+    for (const auto& popup :
+         VisualTreeHelper::GetOpenPopupsForXamlRoot(root_)) {
+      const auto child = popup.Child();
+      if (child == dialog_)
+        found_dialog = true;
+      if (!child)
+        continue;
+      const auto dimmer =
+          child.try_as<Microsoft::UI::Xaml::Shapes::Rectangle>();
+      if (!dimmer || dimmer.Name() != L"SmokeLayerBackground")
+        continue;
+      if (backdrop)
+        return;
+      backdrop = dimmer;
+    }
+    if (found_dialog && backdrop)
+      icon_backdrop_ = make_weak(backdrop);
+  }
+
   bool OwnsPopup(const UIElement& child) const {
     if (popup_ && popup_.IsOpen() && child == panel_)
       return true;
@@ -273,7 +321,9 @@ class FolderPreview {
     if (dialog_ && phase_ == Phase::kIcon) {
       if (session_ && icon_picker_ && icon_input_ == icon_picker_->emoji &&
           icon_picker_->view.XamlRoot() == root_ &&
-          icon_picker_->OwnsEmojiPopup(child))
+          (icon_picker_->OwnsEmojiPopup(child) ||
+           (child && child == icon_backdrop_.get() && dialog_.IsLoaded() &&
+            child.XamlRoot() == root_)))
         return true;
       DependencyObject current = dialog_;
       while (current) {
@@ -1735,7 +1785,18 @@ class FolderPreview {
   }
   // An accepted edit may synchronously republish rows and retire this
   // session. Resolve the header again after the editor has unmounted.
-  void RestoreHeader(const std::string& id) {
+  void RestoreHeader(const std::string& id,
+                     const ContentDialog& closing = nullptr) {
+    if (closing && closing.IsLoaded()) {
+      // Hide can start a transition. The modal popup still owns focus until
+      // it unloads, even though the edit has already been published.
+      closing.Unloaded([this, weak = Weak(), binding = Binding(),
+                        generation = serial_, id](auto&&, auto&&) {
+        if (!weak.expired() && !binding.expired() && generation == serial_)
+          RestoreHeader(id);
+      });
+      return;
+    }
     panel_.DispatcherQueue().TryEnqueue(
         [this, weak = Weak(), binding = Binding(), generation = serial_, id] {
           if (weak.expired() || binding.expired() || generation != serial_ ||
@@ -1857,13 +1918,7 @@ class FolderPreview {
               !composing_)
             Save(PinnedFolderEdit::kIcon, icon_picker_->Value());
         });
-    dialog.Opened([this, weak, binding, serial](auto&&, auto&&) {
-      if (!weak.expired() && !binding.expired() && serial == serial_ &&
-          Ready()) {
-        icon_input_.Focus(FocusState::Programmatic);
-        icon_input_.SelectAll();
-      }
-    });
+    WatchIconDialog(dialog);
     try {
       co_await dialog.ShowAsync();
     } catch (const hresult_error&) {
@@ -1899,6 +1954,7 @@ class FolderPreview {
     const auto serial = serial_;
     const auto api = api_;
     const auto id = folder_;
+    const auto closing = dialog_;
     const bool creating = edit == PinnedFolderEdit::kNewSubfolder;
     const auto previous =
         creating && first_child ? first_child(id) : std::string();
@@ -1924,7 +1980,7 @@ class FolderPreview {
             }
           }
           if (edit != PinnedFolderEdit::kRemoveKeepPins)
-            RestoreHeader(id);
+            RestoreHeader(id, closing);
         }
         return;
       case PinnedFolderEditResult::kRetry:
@@ -2124,6 +2180,7 @@ class FolderPreview {
       const auto dialog = std::exchange(dialog_, nullptr);
       dialog.Hide();
     }
+    icon_backdrop_ = {};
     icon_input_ = nullptr;
     icon_picker_.reset();
     icon_error_ = nullptr;
@@ -2190,6 +2247,7 @@ class FolderPreview {
   TextBlock icon_error_{nullptr};
   weak_ref<Grid> rename_host_;
   weak_ref<TextBlock> rename_title_;
+  weak_ref<UIElement> icon_backdrop_;
   ContentDialog dialog_{nullptr};
   PopoverMotion motion_;
   Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
