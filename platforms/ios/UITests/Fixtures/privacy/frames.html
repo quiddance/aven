@@ -3,6 +3,15 @@
 <head><meta charset="utf-8"><title>Frame conditions pending</title></head>
 <body>
 <script>
+// Keep both documents on this loopback server and preserve the transport
+// chosen by the test runner when switching between the two fixture hosts.
+const mainFrame = window === top;
+const expectedHost = mainFrame ? "localhost" : "127.0.0.1";
+if (!window.isSecureContext || location.hostname !== expectedHost || location.port !== "__PORT__") {
+  throw new Error("Frame tests require the local privacy fixture");
+}
+const peer = new URL("/frames", location.origin);
+peer.hostname = mainFrame ? "127.0.0.1" : "localhost";
 const checkScript = path => new Promise(resolve => {
   const script = document.createElement("script");
   script.src = path;
@@ -15,17 +24,16 @@ const results = Promise.all([
   checkScript("/negative-signal.js"),
   checkScript("/qualified-signal.js"),
 ]);
-if (window === top) {
+if (mainFrame) {
   const child = document.createElement("iframe");
-  const childOrigin = "http://127.0.0.1:__PORT__";
   window.addEventListener("message", async event => {
-    if (event.source !== child.contentWindow || event.origin !== childOrigin) return;
+    if (event.source !== child.contentWindow || event.origin !== peer.origin) return;
     document.title = `${(await results).join(" ")} | ${event.data.join(" ")}`;
   });
-  child.src = childOrigin + "/frames";
+  child.src = peer.href;
   document.body.appendChild(child);
 } else {
-  results.then(state => window.parent.postMessage(state, "http://localhost:__PORT__"));
+  results.then(state => window.parent.postMessage(state, peer.origin));
 }
 </script>
 </body>
