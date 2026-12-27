@@ -53,6 +53,8 @@ MAC = Target(
         "platforms/desktop/chromium/web_file_input.h",
         "platforms/desktop/chromium/web_prompt_text.h",
         "platforms/desktop/chromium/ffmpeg-adts.patch",
+        "platforms/desktop/chromium/pdf_viewer.patch",
+        "platforms/desktop/chromium/pdf_commands.h",
         "platforms/desktop/chromium/platform_codecs.patch",
         "tools/engine.py",
         "tools/platform_codecs.py",

@@ -2,7 +2,9 @@
 #define AVEN_WINDOWS_CHROMIUM_SHORTCUT_PAGE_ACTIONS_H_
 
 #include <string_view>
+#include "aven_desktop/aven_pdf.h"
 #include "aven_desktop/pinned_save_page.h"
+#include "chrome/browser/printing/print_view_manager_common.h"
 #include "private_devtools.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
 #include "chrome/browser/devtools/devtools_window.h"
@@ -52,7 +54,7 @@ inline bool CanExportPage(content::WebContents& page, bool print) {
     return prefs_service->GetBoolean(prefs::kPrintingEnabled) &&
            printing::PrintPreviewDialogController::GetInstance();
   auto* local = g_browser_process ? g_browser_process->local_state() : nullptr;
-  return page.IsSavable() && local &&
+  return (page.IsSavable() || ActivePdf(&page)) && local &&
          ChromeSelectFilePolicy(&page).CanOpenSelectFileDialog() &&
          (!profile->IsOffTheRecord() || IsPinnedPrivateDownloads(profile)) &&
          prefs_service->GetInteger(
@@ -105,6 +107,8 @@ inline bool PerformShortcutPageAction(content::WebContents& page,
       return false;
     page.GetPrimaryMainFrame()->ViewSource();
   } else if (command == "savePage") {
+    if (auto* viewer = ActivePdf(&page))
+      return CanExportPage(page, false) && viewer->Send("download");
     return PinnedSavePage::Start(page, [](content::WebContents& current) {
       return CanExportPage(current, false);
     });
@@ -113,10 +117,22 @@ inline bool PerformShortcutPageAction(content::WebContents& page,
       return false;
     if (!printing::PrintViewManager::FromWebContents(&page))
       printing::InitializePrintingForWebContents(&page);
+    if (ActivePdf(&page)) {
+      // Let Chromium select the PDF plugin frame, not its embedding page.
+      printing::StartBasicPrint(&page);
+      return true;
+    }
     auto* const manager = printing::PrintViewManager::FromWebContents(&page);
     return manager && manager->BasicPrint(page.GetPrimaryMainFrame());
   } else if (command == "zoomIn" || command == "zoomOut" ||
              command == "resetZoom") {
+    if (auto* viewer = ActivePdf(&page)) {
+      if (!IsCurrentOutputDocument(page))
+        return false;
+      if (command == "resetZoom")
+        return viewer->Send("zoom", 100);
+      return viewer->Send(command == "zoomIn" ? "in" : "out");
+    }
     auto* controller = zoom::ZoomController::FromWebContents(&page);
     if (!controller) {
       controller = zoom::ZoomController::CreateForWebContents(&page);

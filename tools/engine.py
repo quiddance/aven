@@ -27,6 +27,7 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/import_history.h"),
     Path("platforms/desktop/chromium/local_form_policy.h"),
     Path("platforms/desktop/chromium/page_screenshot.h"),
+    Path("platforms/desktop/chromium/pdf_commands.h"),
     Path("platforms/desktop/chromium/picture_in_picture.h"),
     Path("platforms/desktop/chromium/reader_article.h"),
     Path("platforms/desktop/chromium/site_script.h"),
@@ -34,6 +35,7 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/web_file_input.h"),
     Path("platforms/desktop/chromium/web_prompt_text.h"),
 )
+PDF_VIEWER = Path("platforms/desktop/chromium/pdf_viewer.patch")
 PLATFORM_CODECS = Path("platforms/desktop/chromium/platform_codecs.patch")
 FFMPEG_ADTS = Path("platforms/desktop/chromium/ffmpeg-adts.patch")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
@@ -309,7 +311,7 @@ def inputs(lock):
         "tools/fixtures",
     ):
         files += sorted(p for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    files.extend(ROOT / path for path in (*SHARED_EMBEDDER_FILES, PLATFORM_CODECS, FFMPEG_ADTS))
+    files.extend(ROOT / path for path in (*SHARED_EMBEDDER_FILES, PDF_VIEWER, PLATFORM_CODECS, FFMPEG_ADTS))
     files += [ROOT / MAC_CHROMIUM / "args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"]
     files += sorted((ROOT / "assets/aven-icon/fold").glob("*.png"))
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
@@ -330,7 +332,7 @@ def inputs(lock):
 
 
 def native_inputs(lock):
-    files = [ROOT / path for path in (*SHARED_EMBEDDER_FILES, PLATFORM_CODECS, FFMPEG_ADTS)]
+    files = [ROOT / path for path in (*SHARED_EMBEDDER_FILES, PDF_VIEWER, PLATFORM_CODECS, FFMPEG_ADTS)]
     files.append(ROOT / MAC_CHROMIUM / "args.gn")
     for directory in (MAC_CHROMIUM / "bridge", MAC_CHROMIUM / "embedder", "chromium/adblock", MAC_CHROMIUM / "patches"):
         files += sorted(path for path in (ROOT / directory).rglob("*") if path.is_file())
@@ -487,7 +489,7 @@ def prepare(lock):
     difference_hash = hashlib.sha256(difference.encode()).hexdigest()
     if difference and (state is None or difference_hash != state["diff"]):
         raise ValueError("Chromium has unrecognized source edits; preserve them before preparing this checkout")
-    patches = [ROOT / MAC_CHROMIUM / "patches/native-ui.patch", ROOT / PLATFORM_CODECS]
+    patches = [ROOT / MAC_CHROMIUM / "patches/native-ui.patch", ROOT / PDF_VIEWER, ROOT / PLATFORM_CODECS]
     patch = b"".join(path.read_bytes() for path in patches)
     saved_patch = work / "applied.patch"
     if state is None or state["patch"] != hashlib.sha256(patch).hexdigest():

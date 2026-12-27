@@ -210,6 +210,8 @@ class ReleaseHistory(unittest.TestCase):
         self.assertFalse(before["native_changed"])
         for name in (
             "platforms/desktop/chromium/ffmpeg-adts.patch",
+            "platforms/desktop/chromium/pdf_viewer.patch",
+            "platforms/desktop/chromium/pdf_commands.h",
             "platforms/desktop/chromium/platform_codecs.patch",
             "tools/platform_codecs.py",
         ):
