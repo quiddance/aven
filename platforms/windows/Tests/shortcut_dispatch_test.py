@@ -580,9 +580,20 @@ class WindowsWindow {
   bool ShortcutPageHasFocus(Route key,Page& target)const{
     return focused && key==route && &target==&page;
   }
-  bool RunBrowserShortcut(Route,const std::string& command,uint64_t token,const MSG* input){
+  int library=-1, flags=0;
+  bool editor_popup=false, preview=true;
+  std::vector<std::string> previews;
+  bool perform_ui(Route key,const char* command){
+    assert(key==route);
+    if(preview)previews.push_back(command);
+    return preview;
+  }
+  bool RunBrowserShortcut(Route key,const std::string& command,uint64_t token,const MSG* input){
     assert(token==0);native=input!=nullptr;
-    if(!admitted)return false;effects.push_back(command);return true;
+    if(!admitted)return false;
+    auto* ui=this;
+    DOWNLOADS_ROUTE
+    effects.push_back(command);return true;
   }
 ACTUAL_METHOD
 };
@@ -590,6 +601,26 @@ MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
   for(int scope:{0,1}){
+    WindowsWindow downloads;
+    downloads.route->scope=scope;
+    downloads.library=0;
+    downloads.defaults={{"printPage","p",aven::windows::kShortcutControl}};
+    for(const auto* name:{"zoomIn","zoomOut","resetZoom","printPage","savePage"}){
+      downloads.effective={{name,"k",aven::windows::kShortcutControl}};
+      auto count=downloads.previews.size();
+      assert(downloads.PreTranslateBrowserShortcut(key('P')) && downloads.previews.size()==count);
+      assert(downloads.PreTranslateBrowserShortcut(key('K')));
+      assert(downloads.previews.size()==count+1 && downloads.previews.back()==name);
+      downloads.preview=false;
+      assert(downloads.PreTranslateBrowserShortcut(key('K')));
+      downloads.preview=true;
+      downloads.flags=1;
+      assert(downloads.PreTranslateBrowserShortcut(key('K')));
+      downloads.flags=0;
+      assert(downloads.previews.size()==count+1 && downloads.effects.empty());
+    }
+    downloads.library=-1;
+    assert(downloads.PreTranslateBrowserShortcut(key('K')) && downloads.effects.back()=="savePage");
     WindowsWindow site;
     site.route->scope=scope;
     site.route->generation=scope;
@@ -750,6 +781,8 @@ int main(){
   assert(!retired.PreTranslateBrowserShortcut(key('K'))&&retired.effects.empty());
 }
 """.replace("ACTUAL_KEYS", str(ROOT / "platforms/windows/chromium/shortcut_keys.h")).replace("ACTUAL_METHOD", method)
+        route = source[source.index("if (library == 0 &&") :]
+        harness = harness.replace("DOWNLOADS_ROUTE", route[: route.index("\n  }") + 4])
         self.compile_run(harness, peer)
 
     def test_regular_and_private_split_shortcut_mapping(self):

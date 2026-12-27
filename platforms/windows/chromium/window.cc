@@ -18860,6 +18860,12 @@ class WindowsWindow final : public Desktop,
       ResetPinnedMediaResults();
       return;
     }
+    // The modal chooser disables the owner. Defer background refresh
+    // only after the source, lock and profile checks above have passed.
+    if (pinned_library_->section == LibrarySection::kDownloads &&
+        pinned_library_->selected && !pinned_library_->downloads_dirty &&
+        IsDownloadPrintDialog(host_, GetForegroundWindow()))
+      return;
     if (!OwnsPinnedLibraryForeground()) {
       if (pinned_library_->section != LibrarySection::kArchive) {
         if (KeepBackgroundDownloads())
@@ -19983,6 +19989,16 @@ class WindowsWindow final : public Desktop,
     if (found == state.media_rows.end())
       return false;
     const auto row = found->row;
+    if (action == MediaLibraryAction::kCanPrintPreview) {
+      auto* profile = PinnedLibraryProfile(row.profile);
+      auto* preferences = profile ? profile->GetPrefs() : nullptr;
+      return state.section == LibrarySection::kDownloads &&
+             state.selected == token &&
+             state.filter.IncludesProfile(row.profile) &&
+             IsWorkspaceProfileAccessible(row.profile) && row.state == 1 &&
+             !(row.flags & 4) && preferences &&
+             preferences->GetBoolean(prefs::kPrintingEnabled);
+    }
     if (action == MediaLibraryAction::kSelect) {
       ++state.action_revision;
       if (state.selected != token)
@@ -24284,6 +24300,16 @@ class WindowsWindow final : public Desktop,
     auto* item = PrivateMediaItem(row);
     if (!item)
       return false;
+    if (action == MediaLibraryAction::kCanPrintPreview) {
+      auto* preferences = private_session_->profile->GetPrefs();
+      return state.section == LibrarySection::kDownloads &&
+             state.selected == token && state.identities.contains(token) &&
+             !state.unavailable.contains(token) && row.state == 1 &&
+             !row.blocked &&
+             item->GetState() == download::DownloadItem::COMPLETE &&
+             !item->IsDangerous() && !item->IsInsecure() && preferences &&
+             preferences->GetBoolean(prefs::kPrintingEnabled);
+    }
     if (action == MediaLibraryAction::kSelect) {
       if (state.selected != token)
         ++state.shell;

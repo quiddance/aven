@@ -943,6 +943,10 @@ class AvenView {
       Perform(Action::kLocation);
       return true;
     }
+    if (!command_bar_.presented() && !developer_capture_ &&
+        !quick_view_.presented() && !ShortcutMenuOpen(root_) &&
+        library_.DownloadPdfShortcut(command))
+      return true;
     if (command == "closeWindow") {
       Perform(Action::kCloseWindow);
       return true;

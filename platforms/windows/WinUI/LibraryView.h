@@ -34,6 +34,7 @@
 #include "../chromium/pinned_library_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "DownloadDrag.h"
+#include "DownloadPdfPreview.h"
 #include "MediaPanel.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
@@ -1079,6 +1080,16 @@ class LibraryView {
       search_.Focus(FocusState::Programmatic);
   }
 
+  std::function<void()> print_focus_lost;
+
+  bool DownloadPdfShortcut(std::string_view command) {
+    return download_pdf_ && downloads_open() &&
+           section_ == LibrarySection::kDownloads &&
+           selected_token_ == preview_token_ &&
+           CurrentMediaToken(preview_token_) &&
+           download_pdf_->Shortcut(command);
+  }
+
   void BindMedia(void* context, MediaLibraryCallback action, HWND owner) {
     media_owner_ = owner;
     media_context_ = context;
@@ -1123,11 +1134,16 @@ class LibraryView {
     };
     media_tokens_.clear();
     selected_actions_ = 0;
+    selected_token_ = 0;
     for (size_t index = 0; index < count; ++index) {
       media_tokens_.push_back(rows[index].token);
-      if (rows[index].selected)
+      if (rows[index].selected) {
+        selected_token_ = rows[index].token;
         selected_actions_ = rows[index].actions;
+      }
     }
+    if (download_pdf_ && selected_token_ != preview_token_)
+      ClearPreview();
     const bool media = section == LibrarySection::kMedia;
     std::vector<double> starts;
     for (size_t index = 0; index < count; ++index)
@@ -1411,6 +1427,12 @@ class LibraryView {
                     bool thumbnail) {
     if (!downloads_open() || (token && !CurrentMediaToken(token)))
       return;
+    const bool download_pdf = !thumbnail &&
+                              section_ == LibrarySection::kDownloads &&
+                              state == MediaPreviewState::kFile &&
+                              std::wstring_view(mime) == L"application/pdf";
+    if (download_pdf && (!token || token != selected_token_))
+      return;
     if (!thumbnail) {
       ClearPreview();
       preview_token_ = token;
@@ -1448,6 +1470,40 @@ class LibraryView {
           stream, BSOS_DEFAULT,
           guid_of<Windows::Storage::Streams::IRandomAccessStream>(),
           put_abi(random)));
+      if (download_pdf) {
+        const auto current = [this, token, life = std::weak_ptr<int>(lifetime_),
+                              generation = content_generation_,
+                              revision = preview_revision_] {
+          return !life.expired() && generation == content_generation_ &&
+                 section_ == LibrarySection::kDownloads &&
+                 CurrentMediaToken(token) &&
+                 DownloadPdfCurrent(token, selected_token_, preview_token_,
+                                    revision, preview_revision_);
+        };
+        download_pdf_ = std::make_shared<DownloadPdfPreview>(
+            media_owner_, token,
+            [this, current, token] {
+              return current() && media_action_ &&
+                     media_action_(media_context_,
+                                   MediaLibraryAction::kCanPrintPreview, token,
+                                   L"");
+            },
+            [this, current, token] {
+              if (current() && (selected_actions_ & 2))
+                SendMedia(MediaLibraryAction::kReveal, token);
+            });
+        download_pdf_->print_focus_lost = print_focus_lost;
+        preview_header_.Visibility(Visibility::Collapsed);
+        preview_scroll_.VerticalScrollBarVisibility(
+            ScrollBarVisibility::Disabled);
+        preview_scroll_.VerticalScrollMode(ScrollMode::Disabled);
+        preview_scroll_.HorizontalContentAlignment(
+            HorizontalAlignment::Stretch);
+        preview_scroll_.VerticalContentAlignment(VerticalAlignment::Stretch);
+        preview_scroll_.Content(
+            download_pdf_->Build(random, name, selected_actions_ & 2));
+        return;
+      }
       DecodePreview(lifetime_, this, content_generation_, preview_revision_,
                     token, hstring(mime), random, thumbnail);
     } catch (const hresult_error&) {
@@ -1870,6 +1926,10 @@ class LibraryView {
   void ClearPreview(bool keep_visual = false) {
     ++preview_revision_;
     preview_token_ = 0;
+    if (download_pdf_) {
+      download_pdf_.reset();
+      keep_visual = false;
+    }
     if (!keep_visual) {
       preview_title_.Text(L"");
       preview_header_.Visibility(Visibility::Collapsed);
@@ -3232,6 +3292,8 @@ class LibraryView {
   Grid preview_, preview_header_;
   Button preview_reveal_{nullptr};
   uint64_t preview_token_ = 0;
+  uint64_t selected_token_ = 0;
+  std::shared_ptr<DownloadPdfPreview> download_pdf_;
   uint32_t selected_actions_ = 0;
   TextBlock preview_title_;
   ScrollViewer preview_scroll_;

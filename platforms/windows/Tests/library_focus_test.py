@@ -721,7 +721,10 @@ int main(){
 using HWND=void*;
 int windows[5];
 HWND host=&windows[0],popup=&windows[1],foreign=&windows[2],dialog=&windows[3],foreground=host;
-HWND nested=&windows[4];
+HWND nested=&windows[4], print_dialog=nullptr;
+bool IsDownloadPrintDialog(HWND owner,HWND next){
+  return owner==host && next && next==print_dialog;
+}
 HWND GetForegroundWindow(){return foreground;}
 constexpr int GA_ROOTOWNER=1,GWL_STYLE=2,WS_POPUP=4,WS_CAPTION=8,WS_THICKFRAME=16;
 HWND GetAncestor(HWND h,int){return h==popup||h==nested||h==dialog ? host : h;}
@@ -745,7 +748,7 @@ using Proc=LRESULT(*)(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 struct Watch { HWND window; Proc proc; UINT_PTR id; DWORD_PTR context; } watch;
 bool canWatch=true;
 bool SetWindowSubclass(HWND window,Proc proc,UINT_PTR id,DWORD_PTR context){
-  assert(!watch.window && (window==popup||window==nested));
+  assert(!watch.window && (window==popup||window==nested||window==print_dialog));
   if(canWatch)watch={window,proc,id,context};
   return canWatch;
 }
@@ -954,6 +957,30 @@ int main(){
     ui.Activate(1,foreign);
     drain();
     assert(owner.archive_updates==1 && owner.feedback.starts_with(L"Restore cancelled"));
+  }
+  // The chooser alone keeps a captioned dialog in the Downloads owner
+  // chain. Returning to the window retains selection. Leaving revokes it.
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kDownloads);
+    print_dialog=dialog;
+    assert(!ui.PrimaryOwnsActivation(dialog));
+    ui.Activate(WA_INACTIVE,dialog);
+    foreground=dialog;
+    drain();
+    assert(watch.window==dialog && owner.state.selected==4);
+    YieldPopup(host);
+    ui.Activate(1,dialog);
+    drain();
+    assert(!watch.window && owner.state.selected==4 && !owner.state.downloads_dirty);
+    ui.Activate(WA_INACTIVE,dialog);
+    foreground=dialog;
+    YieldPopup(foreign);
+    assert(!watch.window && !owner.state.selected && owner.state.downloads_dirty);
+    drain();
+    foreground=host;
+    print_dialog=nullptr;
   }
   // Basic Downloads, enhanced Downloads and the fallback Media grid.
   for(const auto& [section,catalog]:{std::pair{Section::kDownloads,false},

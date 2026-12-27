@@ -9,6 +9,17 @@
 
 namespace aven {
 
+// Only the modal HWND identified by our PrintDlgW initialization hook
+// can temporarily hold Downloads activation. This never grants file access.
+inline constexpr wchar_t kDownloadPrintDialog[] = L"Aven.Downloads.PrintDialog";
+
+inline bool IsDownloadPrintDialog(HWND owner, HWND candidate) {
+  return owner && candidate &&
+         GetPropW(owner, kDownloadPrintDialog) == candidate &&
+         GetWindow(candidate, GW_OWNER) == owner &&
+         GetWindowThreadProcessId(candidate, nullptr) == GetCurrentThreadId();
+}
+
 // Optional keyed successor. The context must match this regular owner's
 // UiCallbacks. Borrowed rows never outlive a call; callbacks retire with it.
 using PinnedLibraryActivation = void (*)(void*, bool active);
@@ -81,6 +92,7 @@ enum class MediaLibraryAction {
   kThumbnail,
   kCopyFile,
   kDrag,
+  kCanPrintPreview,
 };
 using MediaLibraryCallback = bool (*)(void*,
                                       MediaLibraryAction,
