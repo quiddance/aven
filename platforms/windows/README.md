@@ -51,6 +51,12 @@ of the record.
 | Windows 11 x64 | Standalone Swift and WinUI checks under ARM emulation | Integrated package on native AMD64 hardware |
 | Windows 11 ARM64 | Development builds in the ARM64 VM | Signed package in a clean guest and on ARM64 hardware with physical GPU and capture devices |
 
+When updating a checkout that already has the previous ADTS patch,
+use a full Aven history. The host verifies the exact former patch and
+each changed file before replacing the overlay. If the previous blob
+is unavailable, fetch the history or stage a fresh pinned checkout.
+Preserve unrecognized edits and all staged files.
+
 **Host preflight.** Follow [update packaging](../../docs/APP_UPDATES.md)
 for configuration and signing. Keep the exact qualified `custos.dll` with
 `Custos/receipt.json` and its entire `licenses/` tree. Any change to that

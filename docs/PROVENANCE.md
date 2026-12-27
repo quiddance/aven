@@ -631,8 +631,11 @@ No earlier copyright wording is inferred.
 Windows packaging uses the [Microsoft.WindowsAppSDK 2.6.5 package](https://www.nuget.org/packages/Microsoft.WindowsAppSDK/2.6.5).
 Section 3 of its license covers app-local files placed by NuGet. The WinUI project
 stages its original license and NOTICE. The update checks use SHA-256 values
-from those two files in the official package. The Dokany source and license
-checks use the pinned unmodified archive in tools/windows_vault.py.
+from those two files in the official package. The Windows vault notice digests come
+from the pinned Dokany, cppcryptfs, RapidJSON and OpenSSL archives listed
+in tools/windows_vault.py. The Windows FFmpeg upgrade verifies the prior
+patch from 8d3772ae and its postimages before replacing it. A fixture
+using the eight pinned FFmpeg inputs verified migration and reversal.
 See [Windows release qualification](../platforms/windows/README.md#release-qualification)
 and [LGPL 3 section 4](https://spdx.org/licenses/LGPL-3.0-only.html).
 These checks do not establish contractual acceptance or qualify a signed package.

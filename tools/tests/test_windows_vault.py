@@ -32,9 +32,6 @@ class WindowsVaultTests(unittest.TestCase):
                 "AvenVaultProvider.exe",
                 "AvenVaultControl.exe",
                 "dokan2.dll",
-                "notices/cppcryptfs-LICENSE.txt",
-                "notices/OpenSSL-LICENSE.txt",
-                "notices/RapidJSON-LICENSE.txt",
             ):
                 path = storage / name
                 path.parent.mkdir(parents=True, exist_ok=True)

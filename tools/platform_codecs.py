@@ -1,5 +1,6 @@
 """Validation for Aven's platform-only H.264 and AAC paths."""
 
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -10,6 +11,10 @@ FFMPEG_REVISION = "69fcec9338cdd9f1c48ee80851c2edbb337328b7"
 def verify_ffmpeg_edits(repo: Path, patch: Path) -> None:
     """Only accept the exact file set, modes and blobs in the applied patch."""
 
+    verify_ffmpeg_contents(repo, patch.read_text())
+
+
+def verify_ffmpeg_contents(repo: Path, changes: str) -> None:
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=repo, text=True)
 
@@ -18,7 +23,7 @@ def verify_ffmpeg_edits(repo: Path, patch: Path) -> None:
         name: blob
         for blob, name in re.findall(
             r"^index [0-9a-f]{40}\.\.([0-9a-f]{40}) 100644\n--- a/[^\n]+\n\+\+\+ b/([^\n]+)$",
-            patch.read_text(),
+            changes,
             re.MULTILINE,
         )
     }
@@ -34,6 +39,20 @@ def verify_ffmpeg_edits(repo: Path, patch: Path) -> None:
             raise ValueError(f"Unexpected FFmpeg edit at {name}")
 
 
+def previous_adts_patch(patch: Path) -> bytes:
+    # The last undated overlay, from Aven 8d3772ae. Never reverse arbitrary working changes.
+    result = subprocess.run(
+        ["git", "cat-file", "blob", "ee5283dcc866110f880ef41cffb66feac6cfc98e"],
+        cwd=patch.parent,
+        capture_output=True,
+    )
+    if result.returncode or hashlib.sha256(result.stdout).hexdigest() != (
+        "118d2dcd67c0e0108ffcf861af61c8f89488a4f6f5ffcfdbaf61289af06f9407"
+    ):
+        raise ValueError("Unexpected FFmpeg edit. Use complete Aven history to verify the prior ADTS patch")
+    return result.stdout
+
+
 def stage_windows_ffmpeg(repo: Path, patch: Path) -> None:
     if repo.is_symlink() or not (repo / ".git").exists():
         raise ValueError("Expected a separate pinned FFmpeg checkout")
@@ -42,9 +61,22 @@ def stage_windows_ffmpeg(repo: Path, patch: Path) -> None:
         raise ValueError(f"Expected FFmpeg {FFMPEG_REVISION}, found {revision}")
     if subprocess.check_output(["git", "diff", "--cached", "--name-only", "HEAD"], cwd=repo):
         raise ValueError("Preserve staged FFmpeg changes before preparing the Windows checkout")
-    if not subprocess.check_output(["git", "diff", "--name-only", "HEAD"], cwd=repo):
+    prior = None
+    if subprocess.check_output(["git", "diff", "--name-only", "HEAD"], cwd=repo):
+        try:
+            verify_ffmpeg_edits(repo, patch)
+            return
+        except ValueError:
+            prior = previous_adts_patch(patch)
+        verify_ffmpeg_contents(repo, prior.decode())
+        subprocess.run(["git", "apply", "--reverse", "-"], cwd=repo, input=prior, check=True)
+    try:
         subprocess.run(["git", "apply", "--check", patch], cwd=repo, check=True)
         subprocess.run(["git", "apply", patch], cwd=repo, check=True)
+    except subprocess.CalledProcessError:
+        if prior is not None:
+            subprocess.run(["git", "apply", "-"], cwd=repo, input=prior, check=True)
+        raise
     verify_ffmpeg_edits(repo, patch)
 
 
