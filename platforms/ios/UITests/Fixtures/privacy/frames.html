@@ -7,7 +7,8 @@
 // chosen by the test runner when switching between the two fixture hosts.
 const mainFrame = window === top;
 const expectedHost = mainFrame ? "localhost" : "127.0.0.1";
-if (!window.isSecureContext || location.hostname !== expectedHost || location.port !== "__PORT__") {
+const port = location.port || (location.protocol === "https:" ? "443" : "80");
+if (!window.isSecureContext || location.hostname !== expectedHost || port !== "__PORT__") {
   throw new Error("Frame tests require the local privacy fixture");
 }
 const peer = new URL("/frames", location.origin);
