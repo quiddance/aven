@@ -182,13 +182,13 @@ function Invoke-PinnedChildFooterWitness {
             $focusClock = [Diagnostics.Stopwatch]::StartNew()
             $hiddenEscapeSchedule = [Collections.Generic.Queue[int]]::new()
             foreach ($at in @(150,500,1500,4000,9000)) { $hiddenEscapeSchedule.Enqueue($at) }
-            Record-Child2HiddenEscape $hiddenEscapeField 'before_wait' $null
+            Record-Child2HiddenEscape -ExpectedHiddenField $hiddenEscapeField -ObservationPoint 'before_wait' -ObservedHiddenFocus $null
             try {
                 $focus = Wait-For 'same child input before showing sidebar' {
                     $observedHiddenFocus = Read-TabFocus $child -ObserveTransition
                     if ($hiddenEscapeSchedule.Count -and $focusClock.ElapsedMilliseconds -ge $hiddenEscapeSchedule.Peek()) {
                         $null = $hiddenEscapeSchedule.Dequeue()
-                        Record-Child2HiddenEscape $hiddenEscapeField 'sample' $observedHiddenFocus
+                        Record-Child2HiddenEscape -ExpectedHiddenField $hiddenEscapeField -ObservationPoint 'sample' -ObservedHiddenFocus $observedHiddenFocus
                     }
                     if ($observedHiddenFocus -and $observedHiddenFocus.surface -ceq 'page' -and
                         $observedHiddenFocus.focus_class -ceq 'Chrome_RenderWidgetHostHWND' -and
@@ -196,7 +196,7 @@ function Invoke-PinnedChildFooterWitness {
                         $observedHiddenFocus.native_child_hwnd -eq $hiddenEscapeField.viewport) { $observedHiddenFocus }
                 }
             } finally {
-                Record-Child2HiddenEscape $hiddenEscapeField 'finished_wait' $null
+                Record-Child2HiddenEscape -ExpectedHiddenField $hiddenEscapeField -ObservationPoint 'finished_wait' -ObservedHiddenFocus $null
             }
             $proof.mounted.hidden_command_return_exact = $true
             $proof.mounted.hidden_command_focus = $focus
@@ -1167,7 +1167,7 @@ function Invoke-PinnedChildFooterWitness {
             $current.id -cne $item.id -or !$current.bounds.Equals($b) -or
             ![AvenPinnedInput]::ProbeInputIdle($child, $browserPid) -or
             [AvenPinnedInput]::IslandHit($child, $browserPid, $x, $y) -ne $site) {
-            $proof.footer_hit_refusal = Read-ChildFooterHitRefusal $Name $item $current $site $x $y
+            $proof.footer_hit_refusal = Read-ChildFooterHitRefusal -RefusedFooterLabel $Name -CapturedFooter $item -FreshFooter $current -RefusedSite $site -RefusedX $x -RefusedY $y
             throw 'The exact child WinUI footer hit changed before input.'
         }
         [AvenPinnedInput]::ClickIsland($child, $browserPid, $site, $x, $y)

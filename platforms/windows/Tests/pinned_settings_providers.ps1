@@ -53,7 +53,7 @@ function Invoke-PinnedSettingsProvidersWitness {
         $item=[Windows.Automation.AutomationElement]::FocusedElement
         if(!$item -or !$item.Current.HasKeyboardFocus -or $item.Current.ProcessId -ne $featurePid -or
             $item.Current.IsOffscreen -or $item.Current.BoundingRectangle.IsEmpty){return}
-        $same=SP-PopupControl $Owner $Handle $item.Current.Name $item.Current.ControlType
+        $same=SP-PopupControl -Owner $Owner -Handle $Handle -Name $item.Current.Name -Type $item.Current.ControlType
         if($same -and ($same.GetRuntimeId()-join ',') -ceq ($item.GetRuntimeId()-join ',') -and
             [AvenPinnedInput]::GetForegroundWindow() -eq $front -and [AvenPinnedInput]::FocusedWindow($front) -eq $native) {
             [pscustomobject]@{front=$front;native=$native;item=$item;id=($item.GetRuntimeId()-join ',')}
@@ -176,8 +176,8 @@ function Invoke-PinnedSettingsProvidersWitness {
     }
     function SP-Add([string]$Key,[string]$Profile,[string]$Name,[string]$URL,[string]$CanonicalName,[string]$CanonicalURL) {
         $before=@(SP-Saved $Profile)
-        SP-Type $Key 'Provider name' $Name
-        SP-Type $Key 'Provider query URL' $URL
+        SP-Type -Key $Key -Label 'Provider name' -Text $Name
+        SP-Type -Key $Key -Label 'Provider query URL' -Text $URL
         $handle=$sg.windows[$Key]
         $add=Wait-For 'only a valid unique live draft enables Add Provider' {
             $button=SG-Control $handle 'Add Provider' $featureButton
@@ -186,7 +186,7 @@ function Invoke-PinnedSettingsProvidersWitness {
         SG-Click $sg[$Key] $handle $add
         SP-Scroll $Key 100
         $row=Wait-For 'the actual committed canonical provider row and cleared fields' {
-            $saved=SP-Row $Profile $CanonicalName $CanonicalURL
+            $saved=SP-Row -Profile $Profile -Name $CanonicalName -URL $CanonicalURL
             if($saved -and (Field-Value (SG-Control $handle 'Provider name' $featureEdit)) -ceq '' -and
                 (Field-Value (SG-Control $handle 'Provider query URL' $featureEdit)) -ceq ''){$saved}
         }
@@ -208,10 +208,10 @@ function Invoke-PinnedSettingsProvidersWitness {
     function SP-Dialog([string]$Key,[string]$Name) {
         $owner=$sg[$Key];$handle=$sg.windows[$Key]
         $title='Remove '+[char]0x201C+$Name+[char]0x201D+'?'
-        $cancel=SP-PopupControl $owner $handle 'Cancel' $featureButton
-        $remove=SP-PopupControl $owner $handle 'Remove Provider' $featureButton
-        $heading=SP-PopupControl $owner $handle $title $sgText
-        if(!$heading){$heading=SP-PopupControl $owner $handle $title ([Windows.Automation.ControlType]::Window)}
+        $cancel=SP-PopupControl -Owner $owner -Handle $handle -Name 'Cancel' -Type $featureButton
+        $remove=SP-PopupControl -Owner $owner -Handle $handle -Name 'Remove Provider' -Type $featureButton
+        $heading=SP-PopupControl -Owner $owner -Handle $handle -Name $title -Type $sgText
+        if(!$heading){$heading=SP-PopupControl -Owner $owner -Handle $handle -Name $title -Type ([Windows.Automation.ControlType]::Window)}
         if($cancel -and $remove -and $heading -and $cancel.Current.IsEnabled -and $remove.Current.IsEnabled) {
             [pscustomobject]@{cancel=$cancel.GetRuntimeId()-join ',';remove=$remove.GetRuntimeId()-join ','}
         }
@@ -280,18 +280,18 @@ function Invoke-PinnedSettingsProvidersWitness {
     $sp.phase='primary_validation'
     SP-Open primary Personal
     Feature-Require (@(SP-Saved $personal).Count -eq 0 -and @(SP-Saved $work).Count -eq 0) 'The disposable provider profiles were not empty.'
-    SP-Type primary 'Provider name' '   '
-    SP-Type primary 'Provider query URL' $templates.primary
+    SP-Type -Key primary -Label 'Provider name' -Text '   '
+    SP-Type -Key primary -Label 'Provider query URL' -Text $templates.primary
     Feature-Require (!(SG-Control $sg.windows.primary 'Add Provider' $featureButton).Current.IsEnabled) 'Whitespace enabled Add Provider.'
-    SP-Type primary 'Provider name' 'Invalid provider'
-    SP-Type primary 'Provider query URL' 'javascript:search(%s)'
+    SP-Type -Key primary -Label 'Provider name' -Text 'Invalid provider'
+    SP-Type -Key primary -Label 'Provider query URL' -Text 'javascript:search(%s)'
     Wait-For 'the live invalid draft disables Add and shows guidance' {
         !(SG-Control $sg.windows.primary 'Add Provider' $featureButton).Current.IsEnabled -and
             [bool](SG-Control $sg.windows.primary $guidance $sgText)
     } | Out-Null
-    $sp.personal=SP-Add primary $personal ('  '+$providerName+'  ') (' '+$templates.primary.Replace('{query}','%s')+' ') $providerName $templates.primary
-    SP-Type primary 'Provider name' $duplicateName
-    SP-Type primary 'Provider query URL' 'invalid address without placeholder'
+    $sp.personal=SP-Add -Key primary -Profile $personal -Name ('  '+$providerName+'  ') -URL (' '+$templates.primary.Replace('{query}','%s')+' ') -CanonicalName $providerName -CanonicalURL $templates.primary
+    SP-Type -Key primary -Label 'Provider name' -Text $duplicateName
+    SP-Type -Key primary -Label 'Provider query URL' -Text 'invalid address without placeholder'
     Wait-For 'Unicode duplicate precedence disables Add despite an invalid URL' {
         !(SG-Control $sg.windows.primary 'Add Provider' $featureButton).Current.IsEnabled -and
             [bool](SG-Control $sg.windows.primary $duplicateError $sgText) -and
@@ -300,7 +300,7 @@ function Invoke-PinnedSettingsProvidersWitness {
     SG-CaptureSettings primary providers-duplicate
     $sp.phase='save_refusal'
     $retryName='Retry Provider';$retryURL=$script:seed.origin+'/feature-page?provider=retry&q={query}'
-    SP-Type primary 'Provider name' $retryName;SP-Type primary 'Provider query URL' $retryURL
+    SP-Type -Key primary -Label 'Provider name' -Text $retryName;SP-Type -Key primary -Label 'Provider query URL' -Text $retryURL
     $digest=Saved-Workspace -Digest
     $hold=[IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
     try {
@@ -317,39 +317,39 @@ function Invoke-PinnedSettingsProvidersWitness {
     # Retry the same still-visible draft with one Add; do not retype it.
     SG-Click $sg.primary $sg.windows.primary (SG-Control $sg.windows.primary 'Add Provider' $featureButton)
     SP-Scroll primary 100
-    $sp.retry=Wait-For 'the same draft commits once after the write denial retires' {SP-Row $personal $retryName $retryURL}
+    $sp.retry=Wait-For 'the same draft commits once after the write denial retires' {SP-Row -Profile $personal -Name $retryName -URL $retryURL}
     Wait-For 'committed retry clears both fields' {
         (Field-Value (SG-Control $sg.windows.primary 'Provider name' $featureEdit)) -ceq '' -and
             (Field-Value (SG-Control $sg.windows.primary 'Provider query URL' $featureEdit)) -ceq '' -and
             !(SG-Control $sg.windows.primary 'Could not read or save the workspace.' $sgText)
     } | Out-Null
     Feature-Require (@(SP-Saved $personal).Count -eq 2 -and
-        (SP-Row $personal $providerName $templates.primary).id -ceq $sp.personal.id -and
+        (SP-Row -Profile $personal -Name $providerName -URL $templates.primary).id -ceq $sp.personal.id -and
         $sp.retry.id -cne $sp.personal.id) 'Retry changed a prior provider or committed extra rows.'
     $sp.phase='confirmed_remove'
-    SP-Type primary 'Provider name' 'retained draft';SP-Type primary 'Provider query URL' 'invalid retained URL'
+    SP-Type -Key primary -Label 'Provider name' -Text 'retained draft';SP-Type -Key primary -Label 'Provider query URL' -Text 'invalid retained URL'
     foreach($exit in @('Cancel','Escape','ControlW')) {
-        SP-Remove primary $personal $retryName $exit
+        SP-Remove -Key primary -Profile $personal -Name $retryName -Action $exit
         SP-Scroll primary 100
         Feature-Require ((Field-Value (SG-Control $sg.windows.primary 'Provider name' $featureEdit)) -ceq 'retained draft' -and
             (Field-Value (SG-Control $sg.windows.primary 'Provider query URL' $featureEdit)) -ceq 'invalid retained URL') 'Cancelled confirmation lost the provider draft.'
     }
-    SP-Remove primary $personal $retryName Confirm
-    Feature-Require ([bool](SP-Row $personal $providerName $templates.primary)) 'Remove consumed a different saved provider.'
+    SP-Remove -Key primary -Profile $personal -Name $retryName -Action Confirm
+    Feature-Require ([bool](SP-Row -Profile $personal -Name $providerName -URL $templates.primary)) 'Remove consumed a different saved provider.'
     $sp.phase='explicit_profile'
     SP-ChooseWork primary
     Feature-Require (!(SP-AnyRowText $sg.windows.primary ('Remove '+$providerName))) 'The selected Work profile retained a Personal row.'
     SG-Close primary Escape
     $sp.phase='child_profile'
     SP-Open primary Personal
-    SP-Type primary 'Provider name' 'background draft'
-    SP-Type primary 'Provider query URL' 'invalid background URL'
+    SP-Type -Key primary -Label 'Provider name' -Text 'background draft'
+    SP-Type -Key primary -Label 'Provider query URL' -Text 'invalid background URL'
     $keptSettings=$sg.windows.primary
     $keptName=(SG-Control $keptSettings 'Provider name' $featureEdit).GetRuntimeId()-join ','
     $keptURL=(SG-Control $keptSettings 'Provider query URL' $featureEdit).GetRuntimeId()-join ','
     SP-Open child Work
     Feature-Require (!(SP-AnyRowText $sg.windows.child ('Remove '+$providerName))) 'The child default Work profile leaked a Personal provider.'
-    $sp.work=SP-Add child $work $providerName $templates.child $providerName $templates.child
+    $sp.work=SP-Add -Key child -Profile $work -Name $providerName -URL $templates.child -CanonicalName $providerName -CanonicalURL $templates.child
     SG-CaptureSettings child providers-saved
     Feature-Require ((SG-Window $sg.primary) -eq $keptSettings -and
         [AvenPinnedInput]::GetForegroundWindow() -eq $sg.windows.child -and
@@ -368,8 +368,8 @@ function Invoke-PinnedSettingsProvidersWitness {
     $sp.phase='real_provider_queries'
     SP-Search primary personal
     SP-Search child work
-    Feature-Require ((SP-Row $personal $providerName $templates.primary).id -ceq $sp.personal.id -and
-        (SP-Row $work $providerName $templates.child).id -ceq $sp.work.id) 'Cross-profile search changed saved provider identities.'
+    Feature-Require ((SP-Row -Profile $personal -Name $providerName -URL $templates.primary).id -ceq $sp.personal.id -and
+        (SP-Row -Profile $work -Name $providerName -URL $templates.child).id -ceq $sp.work.id) 'Cross-profile search changed saved provider identities.'
     SG-Activate $sg.child
     Feature-Require ([AvenPinnedInput]::PostMessage($sg.child,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) 'Could not close the exact provider-test child.'
     Wait-For 'only the owned child retired before durable relaunch' {![AvenPinnedInput]::IsWindow($sg.child)} | Out-Null
@@ -378,8 +378,8 @@ function Invoke-PinnedSettingsProvidersWitness {
     $again=Feature-Relaunch;$featurePid=$again.pid;$featureOwner=$again.owner;$featurePrimary=$featureOwner
     $sg.primary=$featureOwner;$sg.child=[IntPtr]::Zero;$sg.windows=@{}
     $null=Wait-For 'the real restored primary after provider save and exit' {Feature-Page}
-    Feature-Require ((SP-Row $personal $providerName $templates.primary).id -ceq $sp.personal.id -and
-        (SP-Row $work $providerName $templates.child).id -ceq $sp.work.id -and
+    Feature-Require ((SP-Row -Profile $personal -Name $providerName -URL $templates.primary).id -ceq $sp.personal.id -and
+        (SP-Row -Profile $work -Name $providerName -URL $templates.child).id -ceq $sp.work.id -and
         @(SP-Saved $personal).Count -eq 1 -and @(SP-Saved $work).Count -eq 1) 'A new process lost canonical providers or restored a removed row.'
     SP-Open primary Personal
     SP-Scroll primary 0

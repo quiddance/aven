@@ -276,7 +276,7 @@ function Invoke-PinnedSplitResizeWitness {
             if($f){$preparation.before_focus=@{id=$f.id;native=$f.native.ToInt64();native_class=[AvenPinnedInput]::ClassName($f.native)}}
             $resize.preparation=$preparation
         }
-        SR-Click $pages[$key].field $pages[$key].viewport $preparation
+        SR-Click -Item $pages[$key].field -ExpectedViewport $pages[$key].viewport -Observation $preparation
         if($preparation){$preparation.click_returned=$true}
         try {
             Wait-For 'the one natural preparation click focuses the exact retained selected Edit' {
@@ -443,10 +443,10 @@ function Invoke-PinnedSplitResizeWitness {
     try {
         $resize.status='running'
         $null=SR-Topology @('Resize pages horizontally')
-        $null=SR-Drag 'two-full-gap-live-release' 'Resize pages horizontally' @(32) -Capture
-        $null=SR-Drag 'two-escape-rollback-ignore-until-release' 'Resize pages horizontally' @(-26) -Escape
+        $null=SR-Drag -Label 'two-full-gap-live-release' -Name 'Resize pages horizontally' -Offsets @(32) -Capture
+        $null=SR-Drag -Label 'two-escape-rollback-ignore-until-release' -Name 'Resize pages horizontally' -Offsets @(-26) -Escape
         SR-Value 'Resize pages horizontally' 50
-        $snap=SR-Drag 'midpoint-8-12-hysteresis' 'Resize pages horizontally' @(14,9,7,10,14)
+        $snap=SR-Drag -Label 'midpoint-8-12-hysteresis' -Name 'Resize pages horizontally' -Offsets @(14,9,7,10,14)
         Feature-Require ($snap.steps.Count -eq 5 -and [Math]::Abs($snap.steps[0].value-50) -gt .2 -and
             [Math]::Abs($snap.steps[1].value-50) -gt .2 -and [Math]::Abs($snap.steps[2].value-50) -lt .05 -and
             [Math]::Abs($snap.steps[3].value-50) -lt .05 -and [Math]::Abs($snap.steps[4].value-50) -gt .2) 'Visual/RangeValue endpoints do not show the 8-DIP capture and 12-DIP release bands.'
@@ -470,7 +470,7 @@ function Invoke-PinnedSplitResizeWitness {
         Wait-For 'original normal primary frame restored' {[AvenPinnedInput]::PrimaryFrame($featureOwner,$featurePid).Equals($oldFrame)}|Out-Null
         SR-Menu 'Stacked' 'stacked'
         $null=SR-Topology @('Resize pages vertically')
-        $null=SR-Drag 'two-stacked-full-gap-live-release' 'Resize pages vertically' @(24)
+        $null=SR-Drag -Label 'two-stacked-full-gap-live-release' -Name 'Resize pages vertically' -Offsets @(24)
         SR-Value 'Resize pages vertically' 50
         $h=SR-Handle 'Resize pages vertically';$value=$h.range.Current.Value
         $length=(@(SR-Frames|ForEach-Object{$_.box.Height})|Measure-Object -Sum).Sum/$scale
@@ -497,13 +497,13 @@ function Invoke-PinnedSplitResizeWitness {
             if($layout[1] -ceq 'columns'){
                 $h=@(SR-Handles);Feature-Require ($h.Count -eq 2 -and @($h|Where-Object{$_.horizontal}).Count -eq 2 -and $h[0].id -cne $h[1].id) 'Three columns require two distinct full-height controls.'
                 $null=SR-Topology $names
-                $null=SR-Drag 'three-columns-first-boundary' 'Resize pages horizontally' @(22) -Index 0
-                $null=SR-Drag 'three-columns-second-boundary' 'Resize pages horizontally' @(-22) -Index 1
+                $null=SR-Drag -Label 'three-columns-first-boundary' -Name 'Resize pages horizontally' -Offsets @(22) -Index 0
+                $null=SR-Drag -Label 'three-columns-second-boundary' -Name 'Resize pages horizontally' -Offsets @(-22) -Index 1
             }else{
                 $null=SR-Topology $names
-                $null=SR-Drag ('three-'+$layout[1]+'-group') $layout[2] @(22)
+                $null=SR-Drag -Label ('three-'+$layout[1]+'-group') -Name $layout[2] -Offsets @(22)
                 $pair=if($layout[2] -ceq 'Resize pages horizontally'){'Resize pages vertically'}else{'Resize pages horizontally'}
-                $null=SR-Drag ('three-'+$layout[1]+'-pair') $pair @(-22)
+                $null=SR-Drag -Label ('three-'+$layout[1]+'-pair') -Name $pair -Offsets @(-22)
             }
         }
         Feature-Capture 'resize-three-rotated-pair-group'
@@ -511,20 +511,20 @@ function Invoke-PinnedSplitResizeWitness {
         $null=RJ-AssertGroup @('a','b','c','d') 'd'
         $four=@('Resize top pages','Resize bottom pages','Resize left pages','Resize right pages')
         $null=SR-Topology $four
-        $null=SR-Drag 'grid-top-pair-forms-row-group' 'Resize top pages' @(28)
+        $null=SR-Drag -Label 'grid-top-pair-forms-row-group' -Name 'Resize top pages' -Offsets @(28)
         $null=SR-Topology @('Resize top pages','Resize bottom pages','Resize pages vertically')
-        $null=SR-Drag 'grid-shared-row-divider' 'Resize pages vertically' @(24)
+        $null=SR-Drag -Label 'grid-shared-row-divider' -Name 'Resize pages vertically' -Offsets @(24)
         SR-Value 'Resize top pages' 50
         SR-Value 'Resize bottom pages' 50
-        $null=SR-Drag 'grid-row-shared-snap-release-restores-four' 'Resize pages vertically' @(-24) -Normalizes
+        $null=SR-Drag -Label 'grid-row-shared-snap-release-restores-four' -Name 'Resize pages vertically' -Offsets @(-24) -Normalizes
         $null=SR-Topology $four
-        $null=SR-Drag 'grid-left-pair-forms-column-group' 'Resize left pages' @(24)
+        $null=SR-Drag -Label 'grid-left-pair-forms-column-group' -Name 'Resize left pages' -Offsets @(24)
         $null=SR-Topology @('Resize left pages','Resize right pages','Resize pages horizontally')
-        $null=SR-Drag 'grid-shared-column-divider' 'Resize pages horizontally' @(-24)
+        $null=SR-Drag -Label 'grid-shared-column-divider' -Name 'Resize pages horizontally' -Offsets @(-24)
         Feature-Capture 'resize-four-shared-column'
         SR-Value 'Resize left pages' 50
         SR-Value 'Resize right pages' 50
-        $null=SR-Drag 'grid-column-shared-snap-release-restores-four' 'Resize pages horizontally' @(24) -Normalizes
+        $null=SR-Drag -Label 'grid-column-shared-snap-release-restores-four' -Name 'Resize pages horizontally' -Offsets @(24) -Normalizes
         $null=SR-Topology $four
         Feature-Require (!(SR-Group).sizing) 'All-default four-pane sizing was not normalized out of the saved group.'
         Feature-Require ((SR-Continuity) -and @((RJ-State).sources).Count -eq 4) 'The matrix must retain exactly four original loaded documents.'

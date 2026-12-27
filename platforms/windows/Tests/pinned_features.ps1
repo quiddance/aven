@@ -108,7 +108,7 @@ function Invoke-PinnedFeatureWitness {
                     type=$global.Current.ControlType.ProgrammaticName;pid=$global.Current.ProcessId;focused=$global.Current.HasKeyboardFocus;offscreen=$global.Current.IsOffscreen}}
             } catch {$sample.focus_observation_error=$_.Exception.GetBaseException().GetType().Name}
             try {
-                $image=Feature-OwnedFailureCapture $keyOwner $keyPid 'key-focus-failure'
+                $image=Feature-OwnedFailureCapture -Owner $keyOwner -ExpectedPid $keyPid -Label 'key-focus-failure'
                 if($image){$sample.failure_capture=$image}
             } catch {$sample.capture_error=$_.Exception.GetBaseException().GetType().Name}
             throw $keyFailure
@@ -510,7 +510,7 @@ function Invoke-PinnedFeatureWitness {
                 }
             } catch {$sample.controls_observation_error=$_.Exception.GetBaseException().GetType().Name}
             try {
-                $image=Feature-OwnedFailureCapture $spaceOwner $spacePid 'space-selection-failure'
+                $image=Feature-OwnedFailureCapture -Owner $spaceOwner -ExpectedPid $spacePid -Label 'space-selection-failure'
                 if($image){$sample.failure_capture=$image}
             } catch {$sample.capture_error=$_.Exception.GetBaseException().GetType().Name}
             throw $spaceFailure
@@ -874,7 +874,7 @@ function Invoke-PinnedFeatureWitness {
                     if ($space.Count -eq 1 -and $matches.Count -eq 1 -and $matches[0].id -and
                         $state.selectedSpaceID -ceq $space[0].id) { $matches[0] }
                 }
-                Feature-CreationDelta $beforeFolder (Saved-Workspace) Folder 'Feature Folder'
+                Feature-CreationDelta -BeforeState $beforeFolder -AfterState (Saved-Workspace) -CreatedKind Folder -CreatedName 'Feature Folder'
                 $null = Feature-Retained $original
                 $feature.phase = 'space'
                 $beforeSpace=Saved-Workspace
@@ -885,7 +885,7 @@ function Invoke-PinnedFeatureWitness {
                     if ($space.Count -eq 1 -and $space[0].profileID -ceq $script:seed.spaces.work.profileID -and
                         $state.selectedSpaceID -ceq $space[0].id) { $space[0] }
                 }
-                Feature-CreationDelta $beforeSpace (Saved-Workspace) Space 'Feature Space'
+                Feature-CreationDelta -BeforeState $beforeSpace -AfterState (Saved-Workspace) -CreatedKind Space -CreatedName 'Feature Space'
                 # Open the real empty-Space search before Escape and the physical Create handoff.
                 $feature.phase = 'empty_space_close_to_create'
                 Feature-Button 'Search or enter a URL (Ctrl+T)'
@@ -904,7 +904,7 @@ function Invoke-PinnedFeatureWitness {
                     if ($profile.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $profile[0].id -and
                         $state.selectedSpaceID -ceq $space[0].id) { [pscustomobject]@{ profile=$profile[0]; space=$space[0] } }
                 }
-                Feature-CreationDelta $beforeProfile (Saved-Workspace) Profile 'Feature Profile'
+                Feature-CreationDelta -BeforeState $beforeProfile -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Feature Profile'
                 if ($feature.icon_field_available) {
                     Feature-Require ($created.profile.icon -ceq [char]::ConvertFromUtf32(0x1F33F)) 'The optional profile icon was not persisted.'
                     $feature.created_profile_icon=$created.profile.icon
@@ -974,7 +974,7 @@ function Invoke-PinnedFeatureWitness {
                             [pscustomobject]@{profile=$profile[0];space=$space[0]}
                         }
                     }
-                    Feature-CreationDelta $beforeFault (Saved-Workspace) Profile 'Recoverable Child Profile'
+                    Feature-CreationDelta -BeforeState $beforeFault -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Recoverable Child Profile'
                     $returnFocus=Wait-For 'failed creation returns to the same owned child invoker' {
                         $invoker=Feature-One 'Create New' $featureButton
                         $focus=Feature-Focus
@@ -1000,7 +1000,7 @@ function Invoke-PinnedFeatureWitness {
                     $space=@((Saved-Workspace).spaces | Where-Object { $_.id -ceq $script:seed.spaces.personal.id })
                     @($space.folders | Where-Object { $_ -and $_.name -ceq 'Child Feature Folder' }).Count -eq 1
                 } | Out-Null
-                Feature-CreationDelta $beforeChildFolder (Saved-Workspace) Folder 'Child Feature Folder'
+                Feature-CreationDelta -BeforeState $beforeChildFolder -AfterState (Saved-Workspace) -CreatedKind Folder -CreatedName 'Child Feature Folder'
                 $null=Feature-Retained $childOriginal
                 $beforeChildSpace=Saved-Workspace
                 Feature-NameForm Space 'Child Feature Space'
@@ -1010,7 +1010,7 @@ function Invoke-PinnedFeatureWitness {
                     if($space.Count -eq 1 -and $space[0].profileID -ceq $script:seed.spaces.work.profileID -and
                         $button -and $button.Current.ItemStatus -ceq 'Selected'){$space[0]}
                 }
-                Feature-CreationDelta $beforeChildSpace (Saved-Workspace) Space 'Child Feature Space'
+                Feature-CreationDelta -BeforeState $beforeChildSpace -AfterState (Saved-Workspace) -CreatedKind Space -CreatedName 'Child Feature Space'
                 $beforeChildProfile=Saved-Workspace
                 Feature-NameForm Profile 'Child Feature Profile'
                 $childProfile=Wait-For 'atomic child Profile and Space after real profile loading' {
@@ -1021,7 +1021,7 @@ function Invoke-PinnedFeatureWitness {
                     if($profile.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $profile[0].id -and
                         $selected -and $selected.Current.ItemStatus -ceq 'Selected'){$profile[0]}
                 }
-                Feature-CreationDelta $beforeChildProfile (Saved-Workspace) Profile 'Child Feature Profile'
+                Feature-CreationDelta -BeforeState $beforeChildProfile -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Child Feature Profile'
             }
             Feature-Space 'Personal Draft'
             $null=Feature-Retained $childOriginal
@@ -1281,7 +1281,7 @@ function Invoke-PinnedFeatureWitness {
                 try {$null=Feature-Retained $unmodified} catch {
                     try {$feature.close_refusal.retention_failure=Feature-CloseRefusalState $unmodified $warning} catch {$feature.close_refusal.retention_error=$_.Exception.GetBaseException().GetType().Name}
                     try {
-                        $image=Feature-OwnedFailureCapture $refusalOwner $refusalPid 'close-refusal-retention-failure'
+                        $image=Feature-OwnedFailureCapture -Owner $refusalOwner -ExpectedPid $refusalPid -Label 'close-refusal-retention-failure'
                         if($image){$feature.close_refusal.failure_capture=$image}
                     } catch {$feature.close_refusal.capture_error=$_.Exception.GetBaseException().GetType().Name}
                     throw

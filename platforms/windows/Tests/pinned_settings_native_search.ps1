@@ -139,8 +139,8 @@ function NS-ChooseWork([string]$Key) {
         if($current -and $current.item.Current.ControlType -in @([Windows.Automation.ControlType]::ComboBox,[Windows.Automation.ControlType]::ListItem) -and
             $current.item.Current.Name -cin @('Settings profile','Personal','Work')){$current}
     }
-    NS-Key $Key Down @('Settings profile','Personal','Work')
-    NS-Key $Key Enter @('Settings profile','Personal','Work')
+    NS-Key -Key $Key -InputKey Down -Names @('Settings profile','Personal','Work')
+    NS-Key -Key $Key -InputKey Enter -Names @('Settings profile','Personal','Work')
     Wait-For 'one Down and Enter selected Work' {
         (NS-Selected (SG-Control $handle 'Settings profile' ([Windows.Automation.ControlType]::ComboBox))) -ceq 'Work'
     } | Out-Null
@@ -208,16 +208,16 @@ function NS-StepEngine([string]$Key) {
     }
     $names=@($ordered | ForEach-Object {$_.Current.Name})
     if(!$target) {
-        NS-Key $Key Escape (@($nsEngine)+$names)
+        NS-Key -Key $Key -InputKey Escape -Names (@($nsEngine)+$names)
         $ns.choices.Add(@{owner=$Key;before=$before.name;visible_choices=$names;action='none'})
         NS-Pending ('no next visible selectable engine qualified in '+$Key)
         return
     }
     $name=$target.Current.Name
     Feature-Require (@($names | Where-Object {$_ -ceq $name}).Count -eq 1) 'The actual next engine name is ambiguous.'
-    NS-Key $Key Down (@($nsEngine)+$names)
+    NS-Key -Key $Key -InputKey Down -Names (@($nsEngine)+$names)
     Wait-For 'one native Down selected the actual next engine' {(NS-Read $Key).name -ceq $name} | Out-Null
-    NS-Key $Key Enter (@($nsEngine)+$names)
+    NS-Key -Key $Key -InputKey Enter -Names (@($nsEngine)+$names)
     $after=NS-Ready $Key
     if(!$after){return}
     Feature-Require ($after.name -ceq $name -and !$after.error) 'The native engine change did not survive effective readback.'
@@ -325,8 +325,8 @@ function NS-SavedTabs {
 function NS-ObserveManagement([string]$Key,[string]$Profile) {
     $owner=$sg[$Key];$handle=$sg.windows[$Key]
     $name='retained native '+$Key+' draft';$url='invalid native '+$Key+' URL'
-    $nameID=NS-TypeDraft $Key 'Provider name' $name
-    $urlID=NS-TypeDraft $Key 'Provider query URL' $url
+    $nameID=NS-TypeDraft -Key $Key -Name 'Provider name' -Text $name
+    $urlID=NS-TypeDraft -Key $Key -Name 'Provider query URL' -Text $url
     NS-Scroll $Key 0
     $before=@(NS-SavedTabs | ForEach-Object {$_.id})
     SG-Click $owner $handle (NS-Read $Key).manage
@@ -429,7 +429,7 @@ function Invoke-PinnedSettingsNativeSearchWitness {
     foreach($key in @('primary','child')) {
         $other=if($key -ceq 'primary'){'child'}else{'primary'}
         $sg.windows[$key]=SG-Open $sg[$key]
-        NS-MirrorRefusal $key $profiles[$key] $other $profiles[$other]
+        NS-MirrorRefusal -Key $key -Profile $profiles[$key] -OtherKey $other -OtherProfile $profiles[$other]
         $current=NS-Read $key
         $ns.owners[$key].expected=@{engine=$current.name;suggestions=$current.on}
         SG-AssertRetained

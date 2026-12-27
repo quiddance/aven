@@ -78,7 +78,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         for($x=$frame.Left+4;$x -lt $frame.Right-4;$x+=8) {
             if(!$workArea.Contains($x,$y)){continue}
             $gap=[Drawing.Rectangle]::new($x-1,$y-1,3,3)
-            $guard=[Func[bool]]{SE-EmptyGap $Owner $frame $gap $x $y}
+            $guard=[Func[bool]]{SE-EmptyGap -Owner $Owner -Frame $frame -Gap $gap -X $x -Y $y}
             if($guard.Invoke()) {
                 $hit=[AvenPinnedInput]::OwnedBrowserCaptionHit($Owner,$featurePid,$front,$frontOwner,$frame,$gap,$x,$y,$guard)
                 if($hit -ne [IntPtr]::Zero){$admitted=[pscustomobject]@{x=$x;y=$y;gap=$gap;guard=$guard;hit=$hit};break}
@@ -224,10 +224,10 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $focus=Feature-Focus
         Feature-Require ($focus -and (!$ExpectedId -or $focus.id -ceq $ExpectedId)) 'The Space key lost its exact input control.'
         $front=$focus.front;$native=$focus.native;$id=$focus.id
-        Feature-Require (SE-ShortcutNative $owner $front $native) 'The frozen shortcut endpoint changed before reading its control type.'
+        Feature-Require (SE-ShortcutNative -Owner $owner -Front $front -Native $native) 'The frozen shortcut endpoint changed before reading its control type.'
         $type=$focus.item.Current.ControlType.ProgrammaticName;$nativeClass=[AvenPinnedInput]::ClassName($native)
         $scene=[Func[bool]]{
-            if(!(SE-ShortcutNative $owner $front $native)){return $false}
+            if(!(SE-ShortcutNative -Owner $owner -Front $front -Native $native)){return $false}
             $current=Feature-Focus
             if($featureOwner -ne $owner -or !(SE-Owner $owner) -or !$current -or
                 $current.front -ne $front -or $current.native -ne $native -or $current.id -cne $id -or
@@ -463,7 +463,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
             $tabIds[$role]=$tab.id
             $record=Wait-For 'one native-produced saved child record with the exact selection' {
                 $records=@((Saved-Workspace).regularWindowStates|Where-Object {$_.id -cnotin $beforeIds})
-                if($records.Count -eq 1 -and (SE-Selection (Saved-Workspace) $records[0].id $targetSpace.id $tab.id)){$records[0]}
+                if($records.Count -eq 1 -and (SE-Selection -State (Saved-Workspace) -SavedId $records[0].id -SpaceId $targetSpace.id -TabId $tab.id)){$records[0]}
             }
             $savedOwners[$role]=$record.id
         }
@@ -624,9 +624,9 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         Feature-Require ([bool]$heading) 'The exact Work heading is unavailable for explicit keyboard setup.'
         $headingId=$heading.GetRuntimeId()-join ','
         Feature-Click $heading
-        SE-SpaceShortcut $true $workSpace.id $spareSpace.id $headingId
+        SE-SpaceShortcut -Forward $true -SourceSpace $workSpace.id -TargetSpace $spareSpace.id -ExpectedId $headingId
         if(!(SE-KeyboardSelected $workSpace.id $spareSpace.id)){return}
-        SE-SpaceShortcut $false $spareSpace.id $workSpace.id
+        SE-SpaceShortcut -Forward $false -SourceSpace $spareSpace.id -TargetSpace $workSpace.id
         if(!(SE-KeyboardSelected $spareSpace.id $workSpace.id)){return}
         $null=SE-Here 'child';SE-Isolation
         $se.keyboard_delivery_before_fault=$true
@@ -643,28 +643,28 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $lease=[IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
         $se.fault=@{path=$workspace;method='existing SaveRecovery FileShare.ReadWrite excludes Delete';before_sha256=$digest;released=$false}
         SE-Type $edit.field $draft
-        SE-Refused $edit $draft $digest
+        SE-Refused -Edit $edit -Draft $draft -Digest $digest
         SE-Capture ('save-refused-'+$Dock) $featureOwner
         if($edit.popup -ne [IntPtr]::Zero){SE-Capture ('save-refused-popup-'+$Dock) $edit.popup}
         SE-Done 'write_refusal'
 
         SE-Phase 'failed_flush_requests'
         Feature-Require $se.keyboard_delivery_before_fault 'An unavailable optional Core shortcut cannot count as save refusal.'
-        SE-SpaceShortcut $true $workSpace.id $spareSpace.id $edit.id $draft -Editor
-        SE-Refused $edit $draft $digest
+        SE-SpaceShortcut -Forward $true -SourceSpace $workSpace.id -TargetSpace $spareSpace.id -ExpectedId $edit.id -ExpectedDraft $draft -Editor
+        SE-Refused -Edit $edit -Draft $draft -Digest $digest
         $se.editor_shortcut_refused_pending_positive=$true
         SE-Key Escape $edit.id
-        SE-Refused $edit $draft $digest
+        SE-Refused -Edit $edit -Draft $draft -Digest $digest
         $footer=Feature-One ('Space '+$spareSpace.name) $featureButton
         Feature-Require ([bool]$footer) 'The exact Spare footer is missing.'
         $bounds=$footer.Current.BoundingRectangle;$x=[int][Math]::Floor($bounds.Left+$bounds.Width/2);$y=[int][Math]::Floor($bounds.Top+$bounds.Height/2)
         $barrier=[AvenPinnedInput]::BrowserScrimHit($featureOwner,$featurePid,$x,$y)
         if($barrier -eq [IntPtr]::Zero){SE-Unreached 'No exact covered footer scrim point was admitted; no switch-refusal assertion was made.';return}
         [AvenPinnedInput]::ClickBrowserScrim($featureOwner,$featurePid,$barrier,$x,$y)
-        SE-Refused $edit $draft $digest
+        SE-Refused -Edit $edit -Draft $draft -Digest $digest
         $se.covered_footer_press=@{point=@($x,$y);scrim=$barrier.ToInt64();meaning='outside-barrier dismissal attempted; not a delivered Core Space switch'}
         if(!(SE-PhysicalClose $edit.id)){return}
-        SE-Refused $edit $draft $digest
+        SE-Refused -Edit $edit -Draft $draft -Digest $digest
         $se.failed_flush_requests_observed_pending_positive=$true
 
         SE-Phase 'retry'
@@ -683,10 +683,10 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         SE-Phase 'keyboard_recovery'
         # Reopen the same owner/Space into automatic Name/Edit focus; no focus setter or key retry.
         $edit=SE-Open $workSpace.id
-        SE-SpaceShortcut $true $workSpace.id $spareSpace.id $edit.id $draft -Editor
+        SE-SpaceShortcut -Forward $true -SourceSpace $workSpace.id -TargetSpace $spareSpace.id -ExpectedId $edit.id -ExpectedDraft $draft -Editor
         if(!(SE-KeyboardSelected $workSpace.id $spareSpace.id)){return}
         SE-Closed $edit.anchor
-        SE-SpaceShortcut $false $spareSpace.id $workSpace.id
+        SE-SpaceShortcut -Forward $false -SourceSpace $spareSpace.id -TargetSpace $workSpace.id
         if(!(SE-KeyboardSelected $spareSpace.id $workSpace.id)){return}
         $null=SE-Here 'child';SE-Isolation
         $blocked=@($se.keyboard_requests|Where-Object {$_.phase -ceq 'failed_flush_requests' -and $_.focus_role -ceq 'editor Name Edit'})
@@ -711,7 +711,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $afterChild=Saved-Workspace
         Feature-Require ($afterChild.selectedSpaceID -ceq $personalSpace.id -and
             (SE-Space $personalSpace.id).selectedTabID -ceq $personalSpace.selectedTabID -and
-            (SE-Selection $afterChild $savedOwners.sibling $personalSpace.id $tabIds.sibling)) 'Closing the edited child changed primary or sibling selection.'
+            (SE-Selection -State $afterChild -SavedId $savedOwners.sibling -SpaceId $personalSpace.id -TabId $tabIds.sibling)) 'Closing the edited child changed primary or sibling selection.'
         Feature-Require $se.keyboard_flush_paired 'The editor shortcut refusal has no matching successful delivery control.'
         SE-Done 'failed_flush_requests'
         if(!(SE-Activate $se.owners.sibling)){SE-Unreached 'Sibling cleanup activation was not admitted.';return}

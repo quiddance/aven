@@ -75,7 +75,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         for($x=$frame.Left+4;$x -lt $frame.Right-4;$x+=8) {
             if(!$workArea.Contains($x,$y)){continue}
             $gap=[Drawing.Rectangle]::new($x-1,$y-1,3,3)
-            $guard=[Func[bool]]{MW-EmptyGap $Owner $frame $gap $x $y}
+            $guard=[Func[bool]]{MW-EmptyGap -Owner $Owner -Frame $frame -Gap $gap -X $x -Y $y}
             if($guard.Invoke()) {
                 $hit=[AvenPinnedInput]::OwnedBrowserCaptionHit($Owner,$featurePid,$front,$frontOwner,$frame,$gap,$x,$y,$guard)
                 if($hit -ne [IntPtr]::Zero){$admitted=[pscustomobject]@{x=$x;y=$y;gap=$gap;guard=$guard;hit=$hit};break}
@@ -226,7 +226,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $root=@($state.spaces|Where-Object {$_.id -ceq $personalSpace.id})
             if($root.Count -ne 1 -or $root[0].selectedTabID -cne $script:seed.spaces.personal.selectedTabID){return}
             foreach($role in $savedIds.Keys) {
-                if(!(MW-Selection $state $savedIds[$role] $work.id $tabIds[$role])){return}
+                if(!(MW-Selection -State $state -SavedId $savedIds[$role] -Space $work.id -Tab $tabIds[$role])){return}
             }
             $state
         }
@@ -297,7 +297,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $tabIds[$role]=$row.id
         $record=Wait-For 'one actual new saved-owner identity and its current Work selection' {
             $state=Saved-Workspace;$extra=@($state.regularWindowStates|Where-Object {$_.id -cnotin $beforeIds})
-            if($extra.Count -eq 1 -and (MW-Selection $state $extra[0].id $work.id $tabIds[$role])){$extra[0]}
+            if($extra.Count -eq 1 -and (MW-Selection -State $state -SavedId $extra[0].id -Space $work.id -Tab $tabIds[$role])){$extra[0]}
         }
         $savedIds[$role]=$record.id
         $mw[$role+'_layout']=MW-LayoutControls $role
@@ -308,15 +308,15 @@ function Invoke-PinnedMultiWindowWitness($Original) {
 
     $mw.phase='live_page_handoff';$feature.phase='multiwindow-live-handoff'
     Feature-Button ('Multiwindow middle '+[char]0x00B7+' In another window')
-    $moved=MW-Page middle middle $pages.middle.token
+    $moved=MW-Page -Role middle -Value middle -Token $pages.middle.token
     Feature-Require (@((MW-State).sources|Where-Object {$_.role -ceq 'middle'}).Count -eq 1) 'The existing middle tab made a second document request.'
     $mw.transfers.Add(@{token=$moved.token;from=$mw.owners.middle.ToInt64();to=$featureOwner.ToInt64();
         old_viewport=$pages.middle.viewport.ToInt64();new_viewport=$moved.viewport.ToInt64();old_id=$pages.middle.id;new_id=$moved.id})
     Feature-Capture 'multiwindow-live-handoff'
     Feature-Button 'Multiwindow last'
-    $pages.last=MW-Page last last $pages.last.token
+    $pages.last=MW-Page -Role last -Value last -Token $pages.last.token
     if(!(MW-Activate $mw.owners.middle)){return};$featureOwner=$mw.owners.middle
-    $pages.middle=MW-Page middle middle $pages.middle.token
+    $pages.middle=MW-Page -Role middle -Value middle -Token $pages.middle.token
     $null=MW-Profile $pages.middle middle -Refresh
     Feature-Click $pages.middle.field $pages.middle.viewport
     $layout=MW-Saved 2
@@ -361,13 +361,13 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         [AvenPinnedInput]::IsWindow($mw.owners.last) -and [AvenPinnedInput]::IsWindow($featurePrimary)) 'Closing the middle retired another owner.'
     $null=MW-Saved 1
     if(!(MW-Activate $mw.owners.last)){return};$featureOwner=$mw.owners.last
-    $pages.last=MW-Page last last $pages.last.token;$null=MW-Profile $pages.last last -Refresh
+    $pages.last=MW-Page -Role last -Value last -Token $pages.last.token;$null=MW-Profile $pages.last last -Refresh
     Feature-Click $pages.last.field $pages.last.viewport
     Feature-Key ControlL;$null=Feature-Command;Feature-Key Escape
-    $pages.last=MW-Page last last $pages.last.token
+    $pages.last=MW-Page -Role last -Value last -Token $pages.last.token
     Feature-Capture 'multiwindow-last-after-opener-retired'
     if(!(MW-Activate $mw.owners.primary)){return};$featureOwner=$mw.owners.primary
-    $pages.primary=MW-Page primary featuredraft $pages.primary.token;$null=MW-Profile $pages.primary primary -Refresh
+    $pages.primary=MW-Page -Role primary -Value featuredraft -Token $pages.primary.token;$null=MW-Profile $pages.primary primary -Refresh
     Feature-Click $pages.primary.field $pages.primary.viewport
     $mw.checks.Add('middle-window-Stay-exact-return-trusted-pulse-Leave-retained-root-and-last-after-opener-retirement')
 
@@ -416,7 +416,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $null=MW-Profile $page $role -Refresh;$mw['restored_'+$role]=MW-LayoutControls ('restored-'+$role)
     }
     $savedIds=@{};foreach($record in $restoreState.regularWindowStates) {
-        foreach($role in @('middle','last')){if(MW-Selection $restoreState $record.id $work.id $tabIds[$role]){$savedIds[$role]=$record.id}}
+        foreach($role in @('middle','last')){if(MW-Selection -State $restoreState -SavedId $record.id -Space $work.id -Tab $tabIds[$role]){$savedIds[$role]=$record.id}}
     }
     Feature-Require ($savedIds.Count -eq 2) 'Native-produced saved identities must map uniquely to both Work tabs.'
     $restored=MW-Saved 2
@@ -428,7 +428,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
     $mw.duplicates=[Collections.Generic.List[object]]::new()
     foreach($role in @('primary','last')) {
         if(!(MW-Activate $mw.owners[$role])){return};$featureOwner=$mw.owners[$role]
-        $original=MW-Page $role '' $pages[$role].token
+        $original=MW-Page -Role $role -Value '' -Token $pages[$role].token
         Feature-Button 'Aven Menu'
         $available=Feature-One 'Duplicate Tab' $featureMenuItem
         if(!$available) {
@@ -440,7 +440,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Feature-Key Escape
         Feature-Click $original.field $original.viewport
         $draft='duplicate-'+$role;Feature-Type $original.field $draft
-        $original=MW-Page $role $draft $original.token
+        $original=MW-Page -Role $role -Value $draft -Token $original.token
         $before=Saved-Workspace;$sourceSpace=if($role -ceq 'primary'){$personalSpace.id}else{$work.id}
         $beforeSpace=@($before.spaces|Where-Object {$_.id -ceq $sourceSpace})[0]
         $sourceId=if($role -ceq 'primary'){$beforeSpace.selectedTabID}else{$tabIds[$role]}
@@ -471,7 +471,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         if($role -ceq 'primary') {
             Feature-Require ($afterSpace.selectedTabID -ceq $new.id -and (Feature-JsonEqual $before.regularWindowStates $after.regularWindowStates)) 'Primary duplication changed a child selection.'
         } else {
-            Feature-Require ((MW-Selection $after $savedIds[$role] $sourceSpace $new.id) -and
+            Feature-Require ((MW-Selection -State $after -SavedId $savedIds[$role] -Space $sourceSpace -Tab $new.id) -and
                 (Feature-JsonEqual @($before.regularWindowStates|Where-Object {$_.id -cne $savedIds[$role]}) @($after.regularWindowStates|Where-Object {$_.id -cne $savedIds[$role]})) -and
                 $afterSpace.selectedTabID -ceq $beforeSpace.selectedTabID) 'Child duplication changed another owner selection.'
         }
@@ -486,10 +486,10 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $row=Feature-One ($title+', selected') $featureButton
         if(!$row){$row=Wait-For 'the retained original row' {Feature-One $title $featureButton}}
         Feature-Click $row
-        $retained=MW-Page $role $draft $original.token
+        $retained=MW-Page -Role $role -Value $draft -Token $original.token
         Feature-Require ($retained.viewport -eq $original.viewport -and $retained.id -ceq $original.id) 'Returning to the original replaced its live document.'
         Feature-Click $retained.field $retained.viewport;Feature-Key ControlA;Feature-Key Backspace $retained.id
-        $pages[$role]=MW-Page $role '' $original.token
+        $pages[$role]=MW-Page -Role $role -Value '' -Token $original.token
         $mw.checks.Add('optional-'+$role+'-duplicate-used-fresh-ID-page-and-owned-focus-while-original-draft-and-other-selections-survived')
     }
     $mw.phase='cross_owner_pin_capability';$feature.phase='multiwindow-cross-owner-pin-capability'
@@ -581,7 +581,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $button=Wait-For 'the exact seeded pin or unrelated requester row' {MW-PinRow $Row.tab}
             Feature-Click $button
             $known=if($ReopenAfter){$null}else{$cross.loaded[$Role]}
-            $page=MW-Page $Role $(if($known){$Draft}else{''}) $(if($known){$known.page.token}else{''})
+            $page=MW-Page -Role $Role -Value $(if($known){$Draft}else{''}) -Token $(if($known){$known.page.token}else{''})
             $fresh=(MW-ReadOnly $page 'Multiwindow document state')|ConvertFrom-Json
             if($ReopenAfter) {
                 Feature-Require ($page.token -cne $ReopenAfter.page.token -and $fresh.draft -ceq '' -and
@@ -590,7 +590,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             }
             if(!$known) {
                 Feature-Click $page.field $page.viewport;Feature-Type $page.field $Draft
-                $page=MW-Page $Role $Draft $page.token
+                $page=MW-Page -Role $Role -Value $Draft -Token $page.token
                 Wait-For 'trusted draft in the exact prepared document' {(Feature-DomWitness $page).trusted_input -ceq $Draft}|Out-Null
                 $historyBefore=(MW-ReadOnly $page 'Multiwindow document state')|ConvertFrom-Json
                 $history=Find-Named ([Windows.Automation.AutomationElement]::FromHandle($page.viewport)) 'Advance multiwindow history' $featureButton
@@ -619,7 +619,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                 $requestSelected=if($Requester.owner -ceq 'primary') {
                     $state.selectedSpaceID -ceq $Requester.row.space -and
                         @($state.spaces|Where-Object {$_.id -ceq $Requester.row.space})[0].selectedTabID -ceq $Requester.row.tab.id
-                }else{MW-Selection $state $savedIds[$Requester.owner] $Requester.row.space $Requester.row.tab.id}
+                }else{MW-Selection -State $state -SavedId $savedIds[$Requester.owner] -Space $Requester.row.space -Tab $Requester.row.tab.id}
                 $pinSelected=if($Pin.owner -ceq 'primary') {
                     @($state.spaces|Where-Object {$_.id -ceq $Pin.row.space})[0].selectedTabID -ceq $Pin.row.tab.id
                 }else {
@@ -664,7 +664,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $control
         }
         function MW-PinAction($Requester,$Pin,[ValidateSet('Reset Pin','Close Pinned Tab')][string]$Action,$Before=$null) {
-            $control=MW-PinControl $Requester $Pin $Action
+            $control=MW-PinControl -Requester $Requester -Pin $Pin -Action $Action
             $featureOwner=$mw.owners[$Requester.owner]
             $current=Feature-Page
             $id=$control.GetRuntimeId()-join ','
@@ -716,12 +716,12 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         }
 
         function MW-PinResetCommit($Pin,$Requester,$Before,[string]$Label) {
-            MW-PinAction $Requester $Pin 'Reset Pin' $Before;MW-PinDecision $Pin Leave
+            MW-PinAction -Requester $Requester -Pin $Pin -Action 'Reset Pin' -Before $Before;MW-PinDecision $Pin Leave
             $after=Wait-For 'successful save retains the same pin with its pinned address' {
                 $state=Saved-Workspace;$tab=@($state.spaces.tabs|Where-Object {$_.id -ceq $Pin.row.tab.id})
                 if($tab.Count -eq 1 -and $tab[0].pinned -and $tab[0].url -ceq $Pin.row.tab.pinnedURL){$state}
             }
-            MW-PinSelections $Before.state $after $Pin.row.tab.id $Requester.owner
+            MW-PinSelections -Before $Before.state -After $after -PinId $Pin.row.tab.id -Requester $Requester.owner
             $expected=$Before.state|ConvertTo-Json -Depth 64|ConvertFrom-Json
             foreach($space in $expected.spaces) {
                 $tab=@($space.tabs|Where-Object {$_.id -ceq $Pin.row.tab.id})
@@ -741,7 +741,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $Pin.retired=$true
             # The outer renderer HWND belongs to the owner. Observe the public unloaded
             # capability here; a deliberate fresh-document reopen supplies retirement proof.
-            $null=MW-PinControl $Requester $Pin 'Close Pinned Tab'
+            $null=MW-PinControl -Requester $Requester -Pin $Pin -Action 'Close Pinned Tab'
             MW-PinRetained
             $featureOwner=$mw.owners[$Requester.owner]
             Feature-Require (MW-Activate $featureOwner) 'The requester lost its normal owner after reset.'
@@ -765,17 +765,17 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         try {
             foreach($scenario in $scenarios) {
                 $mw.phase='cross_owner_pin_'+$scenario.name;$feature.phase='multiwindow-'+$mw.phase
-                $pin=MW-PinPrepare $scenario.actual $scenario.pin $pinSeed.pins.($scenario.pin) ('protected-'+$scenario.pin)
+                $pin=MW-PinPrepare -OwnerRole $scenario.actual -Role $scenario.pin -Row $pinSeed.pins.($scenario.pin) -Draft ('protected-'+$scenario.pin)
                 if($scenario.other_space) {
-                    $null=MW-PinPrepare last request-home-last $pinSeed.requests.'request-home-last' 'request-last'
+                    $null=MW-PinPrepare -OwnerRole last -Role request-home-last -Row $pinSeed.requests.'request-home-last' -Draft 'request-last'
                 }
                 $draft=if($scenario.requester -ceq 'last'){'request-last'}else{'request-'+$scenario.requester}
-                $requester=MW-PinPrepare $scenario.requester $scenario.request $pinSeed.requests.($scenario.request) $draft
+                $requester=MW-PinPrepare -OwnerRole $scenario.requester -Role $scenario.request -Row $pinSeed.requests.($scenario.request) -Draft $draft
                 $before=MW-PinSnapshot $pin $requester
                 Feature-Require (($before.source_active_space -cne $pin.row.space) -eq $scenario.other_space) 'The actual source owner is not on the intended same/other Space.'
                 Feature-Require ($pin.page.token -cne $requester.page.token -and $pin.page.viewport -ne $requester.page.viewport) 'Requester and actual pin owner need distinct live drafts.'
                 MW-PinRetained
-                MW-PinAction $requester $pin 'Reset Pin' $before;MW-PinDecision $pin Cancel
+                MW-PinAction -Requester $requester -Pin $pin -Action 'Reset Pin' -Before $before;MW-PinDecision $pin Cancel
                 MW-PinUnchanged $before
                 MW-PinRetained
                 MW-PinInspectSource $pin $before
@@ -787,7 +787,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                 if($scenario.deny) {
                     try {
                         $pinLease=[IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
-                        MW-PinAction $requester $pin 'Reset Pin' $before;MW-PinDecision $pin Leave
+                        MW-PinAction -Requester $requester -Pin $pin -Action 'Reset Pin' -Before $before;MW-PinDecision $pin Leave
                         $featureOwner=$mw.owners[$requester.owner]
                         Wait-For 'actual failed-save status on the requesting sidebar' {
                             Feature-One 'Could not read or save the workspace.' ([Windows.Automation.ControlType]::Text)
@@ -797,10 +797,10 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     MW-PinRetained;MW-PinInspectSource $pin $before;$before=MW-PinSnapshot $pin $requester
                 }
                 $oldPin=$pin
-                $null=MW-PinResetCommit $pin $requester $before ('cross-pin-reset-'+$scenario.name)
+                $null=MW-PinResetCommit -Pin $pin -Requester $requester -Before $before -Label ('cross-pin-reset-'+$scenario.name)
                 $record.initial_reset_new_requests=0
                 $reopenSources=@((MW-State).sources)
-                $pin=MW-PinPrepare $scenario.actual $scenario.pin $pinSeed.pins.($scenario.pin) ('verification-'+$scenario.pin) $oldPin
+                $pin=MW-PinPrepare -OwnerRole $scenario.actual -Role $scenario.pin -Row $pinSeed.pins.($scenario.pin) -Draft ('verification-'+$scenario.pin) -ReopenAfter $oldPin
                 $reopened=@((MW-State).sources)
                 Feature-Require ($reopened.Count -eq $reopenSources.Count+1 -and
                     (Feature-JsonEqual @($reopened|Where-Object {$_.token -cne $pin.page.token}) $reopenSources) -and
@@ -808,17 +808,17 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                 $record.deliberate_reopen=@{kind='explicit-user-reselect-not-automatic-return';old_token=$oldPin.page.token;
                     fresh_token=$pin.page.token;fresh_document=$pin.reopen_document;new_requests=1}
                 if($scenario.other_space) {
-                    $null=MW-PinPrepare last request-home-last $pinSeed.requests.'request-home-last' 'request-last'
+                    $null=MW-PinPrepare -OwnerRole last -Role request-home-last -Row $pinSeed.requests.'request-home-last' -Draft 'request-last'
                 }
                 $secondBefore=MW-PinSnapshot $pin $requester
                 Feature-Require (($secondBefore.source_active_space -cne $pin.row.space) -eq $scenario.other_space) 'The verification reset did not restore the actual owner to its intended Space.'
-                $null=MW-PinResetCommit $pin $requester $secondBefore ('cross-pin-verification-reset-'+$scenario.name)
+                $null=MW-PinResetCommit -Pin $pin -Requester $requester -Before $secondBefore -Label ('cross-pin-verification-reset-'+$scenario.name)
                 $record.verification_reset_new_requests=0
                 $record.verification_source_active_space=$secondBefore.source_active_space
                 $removeBefore=Saved-Workspace;$removeDigest=Saved-Workspace -Digest
                 $archives=@($removeBefore.archivedTabs|Where-Object {$_.tab.id -ceq $pin.row.tab.id})
                 Feature-Require ($archives.Count -eq 0) 'Reset archived a saved pin before unloaded Remove.'
-                MW-PinAction $requester $pin 'Close Pinned Tab'
+                MW-PinAction -Requester $requester -Pin $pin -Action 'Close Pinned Tab'
                 $removed=Wait-For 'unloaded foreign Remove persists exactly one archive without another document' {
                     $state=Saved-Workspace
                     if(@($state.spaces.tabs|Where-Object {$_.id -ceq $pin.row.tab.id}).Count -eq 0 -and
@@ -899,7 +899,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Wait-For 'saved selection after the explicit command result' {
             $state=Saved-Workspace
             if($OwnerRole -ceq 'primary'){@($state.spaces|Where-Object {$_.id -ceq $Space.id})[0].selectedTabID -ceq $Tab.id}
-            else{MW-Selection $state $savedIds[$OwnerRole] $Space.id $Tab.id}
+            else{MW-Selection -State $state -SavedId $savedIds[$OwnerRole] -Space $Space.id -Tab $Tab.id}
         }|Out-Null
         Wait-For 'the exact Command Bar closes after switching the existing tab' {!(Feature-One 'Search or Enter URL' $featureEdit)}|Out-Null
         $after=MW-RevealScroll
@@ -992,7 +992,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             Feature-Require ((Feature-Retained $original).token -ceq $before.token -and
                 (Feature-JsonEqual @((MW-State).sources) $before.sources)) 'Resizing reloaded the selected document.'
         }
-        MW-RevealSelect $rows.top $space $role
+        MW-RevealSelect -Tab $rows.top -Space $space -OwnerRole $role
         $top=Wait-For 'the exact selected loose pin document' {Feature-Page}
         $topBefore=MW-RevealSnapshot $top
         MW-RevealActivate up -Keyboard
@@ -1002,7 +1002,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $record.checks.Add('command selection preserves offset; keyboard up reveal focuses the same selected loose pin')
         Feature-Click (Wait-For 'the reveal folder header for collapse' {Feature-One $rows.folder.name $featureButton})
         Wait-For 'the exact long folder collapses' {@((Saved-Workspace).spaces.folders|Where-Object {$_.id -ceq $rows.folder.id})[0].collapsed}|Out-Null
-        MW-RevealSelect $rows.last $space $role
+        MW-RevealSelect -Tab $rows.last -Space $space -OwnerRole $role
         $last=Wait-For 'the selected hidden folder child stays live without expansion' {Feature-Page}
         Feature-Require (!(Feature-One 'Scroll to Selected Tab' $featureButton) -and
             @((Saved-Workspace).spaces.folders|Where-Object {$_.id -ceq $rows.folder.id})[0].collapsed) 'A collapsed child invented a reveal target or expanded its folder.'
@@ -1018,11 +1018,11 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $record.checks.Add('collapsed child has no target; expanded folder-child reveal preserves trusted draft and history')
         Feature-Click $last.field $last.viewport;Feature-Key ControlA $last.id;Feature-Key Backspace $last.id
         Wait-For 'the disposable folder-child draft is cleared before later window close' {(Feature-Page).value -ceq ''}|Out-Null
-        MW-RevealSelect $rows.essential $space $role
+        MW-RevealSelect -Tab $rows.essential -Space $space -OwnerRole $role
         $essential=Wait-For 'the exact Essential document is selected' {Feature-Page}
         Feature-Require (!(Feature-One 'Scroll to Selected Tab' $featureButton)) 'Essentials must not become a selected row reveal target.'
         $record.checks.Add('selected Essential leaves reveal unavailable without changing hierarchy')
-        MW-RevealSelect $rows.split_b $space $role
+        MW-RevealSelect -Tab $rows.split_b -Space $space -OwnerRole $role
         Wait-For 'the selected non-anchor Split has a down reveal route' {Feature-One 'Scroll to Selected Tab' $featureButton}|Out-Null
         $splitLoaded=Wait-For 'both exact Split documents are visibly loaded before the reveal baseline' {
             $expectedRoles=@(('reveal-'+$key+'-split-a'),('reveal-'+$key+'-split-b'))
@@ -1057,7 +1057,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Feature-Click (Wait-For 'the exact original document command result' {Feature-One ($originalTitle+', Switch to Tab') $featureButton})
         $pages[$role]=Feature-Retained $pages[$role]
         if(Feature-One 'Scroll to Selected Tab' $featureButton){MW-RevealActivate down}
-        MW-RevealSelect $rows.top $space $role
+        MW-RevealSelect -Tab $rows.top -Space $space -OwnerRole $role
         if(Feature-One 'Scroll to Selected Tab' $featureButton){MW-RevealActivate up}
         Feature-Click (Wait-For 'the long folder cleanup disclosure' {Feature-One $rows.folder.name $featureButton})
         Feature-Key ControlL;$command=Feature-Command;Feature-Type $command $originalTitle -Replace
@@ -1133,9 +1133,9 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $record=[ordered]@{owner=$featureOwner.ToInt64();role=$role;checks=[Collections.Generic.List[string]]::new()}
             $reload.owners.Add($record)
             try {
-                MW-RevealSelect $rows.split_b $space $ownerRole
+                MW-RevealSelect -Tab $rows.split_b -Space $space -OwnerRole $ownerRole
                 Feature-Navigate ($script:seed.origin+'/feature-page?multi='+$role)
-                $page=MW-ReloadNext $role 1 ''
+                $page=MW-ReloadNext -Role $role -Count 1 -OldToken ''
                 $selections=Saved-Workspace
                 $sibling=(MW-ReadOnly $page 'Multiwindow document state')|ConvertFrom-Json
                 $otherSources=@((MW-State).sources|Where-Object {$_.role -cne $role})
@@ -1152,12 +1152,12 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                 MW-ReloadRelease $role
                 Feature-Click $stopped.field $stopped.viewport;Feature-Key ControlA $stopped.id;Feature-Key Backspace $stopped.id
                 Feature-Click (Wait-For 'Reload after the deliberately cleared disposable draft' {Feature-One 'Reload' $featureButton})
-                $page=MW-ReloadNext $role 2 $stopped.token
+                $page=MW-ReloadNext -Role $role -Count 2 -OldToken $stopped.token
                 Feature-Click $page.field $page.viewport;Feature-Key ControlR $page.id
-                $page=MW-ReloadNext $role 3 $page.token
+                $page=MW-ReloadNext -Role $role -Count 3 -OldToken $page.token
                 $record.checks.Add('renderer Ctrl+R while loading issues exactly one fresh document instead of Stop')
                 MW-ReloadKeyboardButton
-                $page=MW-ReloadNext $role 4 $page.token
+                $page=MW-ReloadNext -Role $role -Count 4 -OldToken $page.token
                 $record.checks.Add('WinUI-focused Ctrl+R while loading issues exactly one fresh document instead of Stop')
                 Feature-Click $page.field $page.viewport;Feature-Type $page.field ('reload-veto-'+$key)
                 $page=MW-ReloadPage $role
@@ -1172,7 +1172,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     (Feature-JsonEqual ((MW-ReadOnly $retained ('Multiwindow document state '+$role))|ConvertFrom-Json) $vetoDocument)) 'Reload veto changed documents, drafts, history, selections or saved bytes.'
                 Feature-Click $retained.field $retained.viewport;Feature-Key ControlR $retained.id
                 Feature-UnloadDecision Leave -Reload
-                $page=MW-ReloadNext $role 5 $retained.token
+                $page=MW-ReloadNext -Role $role -Count 5 -OldToken $retained.token
                 $record.checks.Add('genuine owned reload prompt Cancel retains exact state; explicit retry approval reloads once')
                 $after=Saved-Workspace
                 Feature-Require ($after.selectedSpaceID -ceq $selections.selectedSpaceID -and
@@ -1185,7 +1185,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     (Feature-JsonEqual ((MW-ReadOnly $page 'Multiwindow document state')|ConvertFrom-Json) $sibling)) 'Reload replaced another owner or the unselected Split pane.'
                 if($ownerRole -ceq 'primary') {
                     Feature-Require (@($after.spaces|Where-Object {$_.id -ceq $space.id})[0].selectedTabID -ceq $rows.split_b.id) 'Reload changed the primary selected pane.'
-                } else {Feature-Require (MW-Selection $after $savedIds[$ownerRole] $space.id $rows.split_b.id) 'Reload changed the child selected pane.'}
+                } else {Feature-Require (MW-Selection -State $after -SavedId $savedIds[$ownerRole] -Space $space.id -Tab $rows.split_b.id) 'Reload changed the child selected pane.'}
                 MW-ReloadRelease $role
                 Wait-For 'the explicitly released held response becomes Reload' {Feature-One 'Reload' $featureButton}|Out-Null
                 Feature-Require (MW-Activate $mw.owners.middle) 'Could not explicitly inspect the untouched owner after reload.'
@@ -1329,7 +1329,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             }
             Feature-Key ControlL;$command=Feature-Command;Feature-Type $command $target.title -Replace
             Feature-Click (Wait-For 'the exact background existing-tab command result' {Feature-One ($target.title+', Switch to Tab') $featureButton})
-            $loaded=MW-Page $route.role '' $issued.token
+            $loaded=MW-Page -Role $route.role -Value '' -Token $issued.token
             $null=MW-Profile $loaded $route.role
             Feature-Require (@((MW-State).sources|Where-Object {$_.role -ceq $route.role}).Count -eq $failedAttempts+1) 'Selecting the loaded background row fetched it again.'
             $background.scenarios.Add(@{owner=$route.owner;role=$route.role;input=$(if($route.middle){'middle-click'}else{'Ctrl+click'});
@@ -1377,7 +1377,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $original=Feature-Retained $pages[$role]
             Feature-Click $original.field $original.viewport
             Feature-Type $original.field 'r' -Replace
-            $original=MW-Page $role 'r' $original.token;$pages[$role]=$original
+            $original=MW-Page -Role $role -Value 'r' -Token $original.token;$pages[$role]=$original
             $digest=MW-RevealSettledDigest;$before=Saved-Workspace;$requests=MW-State
             $sourceSelection=if($role -ceq 'primary'){@($before.spaces|Where-Object {$_.id -ceq $before.selectedSpaceID})[0].selectedTabID}else{
                 $record=@($before.regularWindowStates|Where-Object {$_.id -ceq $savedIds[$role]})[0]
@@ -1428,7 +1428,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             Feature-Require (Feature-JsonEqual (MW-State) $requests) 'Recent selection fetched an already loaded document.'
             $recent.owners.Add(@{role=$role;owner=$featureOwner.ToInt64();source_id=$sourceSelection;token=$original.token;cancel_preserved_workspace_bytes=$true;visible_held_order_stable=$true;physical_row_click=$true;existing_document_reused=$true})
             Feature-Key ControlA;Feature-Key Backspace $original.id
-            $pages[$role]=MW-Page $role '' $original.token
+            $pages[$role]=MW-Page -Role $role -Value '' -Token $original.token
         }
         $recent.status='browser_primary_full_child_held_reverse_escape_and_physical_row_reuse_verified'
         $mw.pending.Add('Recent cross-Space/profile, close approval/veto/save retry, IME, remapped chords and accessibility delivery need their remaining native matrix.')
@@ -1445,7 +1445,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
 
     function MW-SplitSelected($State,[string]$Tab) {
         if($splitOwnerRole -ceq 'primary'){@($State.spaces|Where-Object {$_.id -ceq $splitSpace.id})[0].selectedTabID -ceq $Tab}
-        else {MW-Selection $State $savedIds[$splitOwnerRole] $splitSpace.id $Tab}
+        else {MW-Selection -State $State -SavedId $savedIds[$splitOwnerRole] -Space $splitSpace.id -Tab $Tab}
     }
     function MW-SplitGroup([int]$Count) {
         $state=Saved-Workspace;$space=@($state.spaces|Where-Object {$_.id -ceq $splitSpace.id})[0]
@@ -1611,7 +1611,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
     $featureOwner=$mw.owners.middle;Feature-Require (MW-Activate $featureOwner) 'Could not protect the untouched third owner.'
     $splitThirdOriginal=$pages.middle.value
     Feature-Click $pages.middle.field $pages.middle.viewport;Feature-Type $pages.middle.field 'split-other-owner' -Replace
-    $pages.middle=MW-Page middle 'split-other-owner' $pages.middle.token
+    $pages.middle=MW-Page -Role middle -Value 'split-other-owner' -Token $pages.middle.token
     $splitThirdDocument=(MW-ReadOnly $pages.middle 'Multiwindow document state')|ConvertFrom-Json
     foreach($splitOwnerRole in @('primary','last')) {
         $featureOwner=$mw.owners[$splitOwnerRole];Feature-Require (MW-Activate $featureOwner) 'Could not activate the exact Split owner.'
@@ -1621,19 +1621,19 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         $splitSourceId=if($splitOwnerRole -ceq 'primary'){@($before.spaces|Where-Object {$_.id -ceq $splitSpace.id})[0].selectedTabID}else{$tabIds[$splitOwnerRole]}
         Feature-Require (MW-SplitGroup 0) 'The original source already belongs to an unexpected Split.'
         Feature-Click $original.field $original.viewport;Feature-Type $original.field ('protected-source-'+$splitOwnerRole) -Replace
-        $original=MW-Page $splitOwnerRole ('protected-source-'+$splitOwnerRole) $original.token
+        $original=MW-Page -Role $splitOwnerRole -Value ('protected-source-'+$splitOwnerRole) -Token $original.token
         Feature-Require ((Feature-DomWitness $original).trusted_input -ceq $original.value) 'The source draft was not produced by trusted focused input.'
         $source=[pscustomobject]@{role=$splitOwnerRole;tab=$splitSourceId;page=$original;document=$null};$source.document=MW-SplitDocument $source
         $null=MW-RevealSettledDigest;$splitOwnerState=Saved-Workspace
         $record=[ordered]@{role=$splitOwnerRole;owner=$featureOwner.ToInt64();source=$splitSourceId;checks=[Collections.Generic.List[string]]::new()};$split.owners.Add($record)
         $a=MW-SplitAdd a 2;$splitRequests=@((MW-State).sources)
         MW-SplitRetained @($source,$a)
-        MW-SplitLayout $a Stacked stacked 2;MW-SplitRetained @($source,$a)
-        MW-SplitLayout $a 'Side by Side' sideBySide 2;MW-SplitRetained @($source,$a)
+        MW-SplitLayout -Pane $a -Label Stacked -Layout stacked -Count 2;MW-SplitRetained @($source,$a)
+        MW-SplitLayout -Pane $a -Label 'Side by Side' -Layout sideBySide -Count 2;MW-SplitRetained @($source,$a)
         $null=MW-SplitHover $a;Feature-Capture ('native-split-'+$splitOwnerRole+'-two-toolbar')
         $b=MW-SplitAdd b 3;$splitRequests=@((MW-State).sources)
-        MW-SplitLayout $b 'Tall Tile on Left' leadingColumn 3;MW-SplitRetained @($source,$a,$b)
-        MW-SplitLayout $b 'Three Columns' columns 3
+        MW-SplitLayout -Pane $b -Label 'Tall Tile on Left' -Layout leadingColumn -Count 3;MW-SplitRetained @($source,$a,$b)
+        MW-SplitLayout -Pane $b -Label 'Three Columns' -Layout columns -Count 3
         $c=MW-SplitAdd c 4;$splitRequests=@((MW-State).sources)
         Feature-Require ((MW-SplitGroup 4).layout -ceq 'grid') 'Four panes did not use the shared grid layout.'
         $ids=@((MW-SplitGroup 4).tabIDs)
@@ -1690,7 +1690,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Wait-For 'approval removes exactly B globally and retains every other tab record' {
             $after=Saved-Workspace;$g=MW-SplitGroup 3
             $g -and (Feature-JsonEqual @($g.tabIDs) $approvalSurvivors) -and
-                (MW-SplitSelected $after $approvalSurvivors[0]) -and (MW-SplitCloseDelta $approvalBefore $after $b.tab)
+                (MW-SplitSelected $after $approvalSurvivors[0]) -and (MW-SplitCloseDelta -Before $approvalBefore -After $after -Closed $b.tab)
         }|Out-Null
         Feature-Require (!(MW-SplitPage $b.role)) 'The approved closed pane is still exposed as a live document.'
         MW-SplitRetained @($source,$a,$c)
@@ -1708,7 +1708,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Feature-Require ($page.token -ceq $source.page.token -and (Feature-JsonEqual (MW-SplitDocument $source) $source.document)) 'The original live source did not survive the full Split workflow.'
         Feature-Click $page.field $page.viewport;Feature-Key ControlA $page.id;Feature-Key Backspace $page.id
         if($originalValue){Feature-Type $page.field $originalValue}
-        $pages[$splitOwnerRole]=MW-Page $splitOwnerRole $originalValue $source.page.token
+        $pages[$splitOwnerRole]=MW-Page -Role $splitOwnerRole -Value $originalValue -Token $source.page.token
         $record.checks.Add('native command adds 2/3/4; profile-first-request; layouts; floating move; keyboard menu cancel/rotate; detach/live rejoin; real Close Tile veto/retry; dissolve; exact sibling/third-owner token/history/draft retention')
         $record.status='browser_workflow_verified';$record.closed=$b.tab;$record.retained_source_token=$source.page.token
     }
@@ -1717,7 +1717,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
     Feature-Require (Feature-JsonEqual ((MW-ReadOnly $pages.middle 'Multiwindow document state')|ConvertFrom-Json) $splitThirdDocument) 'The complete Split phase changed the third owner.'
     Feature-Click $pages.middle.field $pages.middle.viewport;Feature-Key ControlA $pages.middle.id;Feature-Key Backspace $pages.middle.id
     if($splitThirdOriginal){Feature-Type $pages.middle.field $splitThirdOriginal}
-    $pages.middle=MW-Page middle $splitThirdOriginal $pages.middle.token
+    $pages.middle=MW-Page -Role middle -Value $splitThirdOriginal -Token $pages.middle.token
     $split.status='browser_primary_full_child_native_split_workflow_verified'
     $mw.pending.Add('Split configured/default shortcut delivery, pane/sidebar drag-drop, animated resizing, save/profile faults, IME, mixed DPI, contrast/motion and full AX matrix remain outside this bounded workflow.')
 
@@ -1791,7 +1791,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     if($requests.Count -eq 1){$requests[0]}
                 }
                 Feature-Require ($issued.response -ceq 'document' -and $issued.cookie -ceq $script:seed.multi_window_profiles.($route.role)) 'The first adopted request used the wrong profile.'
-                $loaded=MW-Page $route.role '' $issued.token
+                $loaded=MW-Page -Role $route.role -Value '' -Token $issued.token
                 $null=MW-Profile $loaded $route.role
                 $document=(MW-ReadOnly $loaded 'Multiwindow document state')|ConvertFrom-Json
                 Feature-Require ($document.opener_null -eq $route.noopener -and
@@ -1803,7 +1803,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     (Feature-JsonEqual @((MW-State).sources|Where-Object {$_.role -cne $route.role}) $beforeSources)) 'Renderer adoption did not create one ordinary ID without loading other documents.'
                 $newId=$added[0].id
                 Feature-Click $loaded.field $loaded.viewport;Feature-Type $loaded.field ('adoption '+$route.role)
-                $protected=MW-Page $route.role ('adoption '+$route.role) $issued.token
+                $protected=MW-Page -Role $route.role -Value ('adoption '+$route.role) -Token $issued.token
                 if($ownerRole -ceq 'primary' -and $route.role -ceq 'adopt-primary') {
                     $beforeVeto=@{digest=(MW-RevealSettledDigest);state=(Saved-Workspace);sources=@((MW-State).sources)}
                     $protectedDocument=MW-ReadOnly $protected 'Multiwindow document state'
@@ -1833,7 +1833,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                         if($requests.Count -eq 1){$requests[0]}
                     }
                     Feature-Require ($assigned.cookie -ceq 'work' -and $assigned.response -ceq 'document') 'Assigned replacement leaked its first request to the source context.'
-                    $loaded=MW-Page adopt-assigned-primary '' $assigned.token
+                    $loaded=MW-Page -Role adopt-assigned-primary -Value '' -Token $assigned.token
                     Feature-Require ($loaded.token -cne $protected.token) 'Profile replacement reused the incompatible live document.'
                     $null=MW-Profile $loaded adopt-assigned-primary
                     $replacement=Wait-For 'the fresh assigned renderer ID is saved and acknowledged' {
@@ -1848,7 +1848,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                 if($ownerRole -ceq 'primary' -and $route.role -ceq 'adopt-primary') {
                     Feature-Key ControlW # The assigned-profile replacement is a fresh browser-created page.
                 } else {
-                    Feature-Click (MW-AdoptionLink $protected 'Close renderer-created tab' $featureButton) $protected.viewport
+                    Feature-Click (MW-AdoptionLink -Page $protected -Name 'Close renderer-created tab' -Type $featureButton) $protected.viewport
                 }
                 Wait-For 'only the inspected adopted row closes' {@((Saved-Workspace).spaces.tabs|Where-Object {$_.id -ceq $newId}).Count -eq 0}|Out-Null
                 MW-BackgroundOriginal $ownerRole
@@ -1859,7 +1859,7 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             Feature-Require (MW-Activate $mw.owners[$ownerRole]) 'Live blank adoption lost its exact regular owner.';$featureOwner=$mw.owners[$ownerRole]
             MW-BackgroundOriginal $ownerRole;$original=Feature-Retained $pages[$ownerRole]
             $blankBefore=Saved-Workspace;$blankSources=@((MW-State).sources)
-            Feature-Click (MW-AdoptionLink $original 'Renderer live blank tab' $featureButton) $original.viewport
+            Feature-Click (MW-AdoptionLink -Page $original -Name 'Renderer live blank tab' -Type $featureButton) $original.viewport
             $live=Wait-For 'the actual WindowProxy-written draft appears without a document request' {
                 $page=MW-AdoptionBlank
                 if($page -and $page.value -ceq ('renderer-created draft '+$page.token.Substring(0,8))){$page}

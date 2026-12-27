@@ -305,7 +305,7 @@ public static class PrivateNative {
     $regular = Wait-Result 'regular browser accessibility' { Element $main 'Regular fixture draft' }
     $regular.GetCurrentPattern($vp).SetValue('retained original regular draft')
     Wait-Result 'ordinary page installed beforeunload' { $fixture.Data('/state/regular-protected') -eq 'true' } | Out-Null
-    Capture $main 'regular-before' 0xc62e75
+    Capture -Target $main -Phase 'regular-before' -Marker 0xc62e75
     Wait-Result 'ordinary foreground and Chromium draft' { OwnsForeground $main } | Out-Null
     $private = Open-Private $false
     Wait-Result 'private native heading and explanation' {
@@ -331,7 +331,7 @@ public static class PrivateNative {
             throw 'The original ordinary draft changed when the blank private window closed.'
         }
         $report.visible_owner_restored = WindowState $main
-        Capture $main 'regular-restored' 0xc62e75
+        Capture -Target $main -Phase 'regular-restored' -Marker 0xc62e75
         $report.checks.Add('Aven Menu opened the foreground private window. Closing it returned foreground and keyboard focus to the original visible Chromium draft.')
         RegularClose
         Invoke-Owned $main 'Leave'
@@ -347,7 +347,7 @@ public static class PrivateNative {
     $privateField = Wait-Result 'private Chromium editable draft' { Element $privateChild 'Private fixture draft' }
     $privateField.GetCurrentPattern($vp).SetValue('retained private draft through veto')
     Wait-Result 'private page installed beforeunload' { $fixture.Data('/state/private-protected') -eq 'true' } | Out-Null
-    Capture $private 'private-live' 0x286ba1
+    Capture -Target $private -Phase 'private-live' -Marker 0x286ba1
     Wait-Result 'private page owns keyboard focus' { OwnsForeground $private } | Out-Null
     Send-OwnedKeys $private '^l'
     $edit = Wait-Result 'focused private address input' {
@@ -379,7 +379,7 @@ public static class PrivateNative {
     if (!$report.parked.private.foreground) {
         throw 'The private window lost foreground when its owner parked.'
     }
-    Capture $private 'private-owner-parked' 0x286ba1
+    Capture -Target $private -Phase 'private-owner-parked' -Marker 0x286ba1
     $report.checks.Add('The regular caption close retained its HWND and Chromium child while the private page stayed painted.')
 
     PrivateClose $private
@@ -396,7 +396,7 @@ public static class PrivateNative {
         $candidate -and $candidate.GetCurrentPattern($vp).Current.Value -ceq 'retained private draft through veto'
     } | Out-Null
     if ([PrivateNative]::IsWindowVisible($main)) { throw 'Private Escape resurfaced the ordinary window.' }
-    Capture $private 'private-after-escape' 0x286ba1
+    Capture -Target $private -Phase 'private-after-escape' -Marker 0x286ba1
     PrivateClose $private
     Invoke-Owned $private 'Leave Page'
     Wait-Result 'private session retired and exact ordinary window restored' {
@@ -410,7 +410,7 @@ public static class PrivateNative {
     if ($regular.GetCurrentPattern($vp).Current.Value -cne 'retained original regular draft') {
         throw 'Ordinary draft changed during parking.'
     }
-    Capture $main 'regular-restored' 0xc62e75
+    Capture -Target $main -Phase 'regular-restored' -Marker 0xc62e75
     $report.checks.Add('The visible native private modal focused Stay. Escape retained the live private draft, and Leave restored the original ordinary renderer and focus.')
 
     $fixture.Reset('/state/private')
@@ -438,7 +438,7 @@ public static class PrivateNative {
         $candidate = Element $regularChild 'Regular fixture draft'
         $candidate -and $candidate.GetCurrentPattern($vp).Current.Value -ceq 'retained original regular draft'
     } | Out-Null
-    Capture $main 'regular-veto' 0xc62e75
+    Capture -Target $main -Phase 'regular-veto' -Marker 0xc62e75
     RegularClose
     Invoke-Owned $main 'Leave'
     if (!$process.WaitForExit(12000) -or $process.ExitCode -ne 0) {

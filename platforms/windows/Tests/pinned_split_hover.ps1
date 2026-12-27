@@ -303,7 +303,7 @@ function Invoke-PinnedSplitHoverWitness($Selected, $Unselected) {
         $hover.phase='unselected-pane-reveal'
         $fieldBox=$Unselected.field.Current.BoundingRectangle
         $x=[int]($fieldBox.Left+$fieldBox.Width/3);$y=[int]($fieldBox.Top+$fieldBox.Height/2)
-        $lastPoint=SH-Move $x $y page $null
+        $lastPoint=SH-Move -X $x -Y $y -Surface page -Popup $null
         $popup=Wait-For 'move-only hover reveals the exact three-control Split strip' {SH-Observe 'reveal'}
         Feature-Require (!$popup.frame.IsEmpty -and
             [AvenPinnedInput]::ProbePrimaryPopupFrame($featureOwner,$featurePid,$popup.hwnd).Equals($popup.frame)) 'The visible Split popup lost its authenticated primary frame.'
@@ -323,21 +323,21 @@ function Invoke-PinnedSplitHoverWitness($Selected, $Unselected) {
         $hover.checks.Add('move-only-unselected-pane-three-controls-top-center')
         SH-Capture revealed $popup
         $hover.phase='within-pane'
-        $lastPoint=SH-Move ([int]($fieldBox.Left+2*$fieldBox.Width/3)) $y page $null
+        $lastPoint=SH-Move -X ([int]($fieldBox.Left+2*$fieldBox.Width/3)) -Y $y -Surface page -Popup $null
         SH-Hold within-pane $popup
         $hover.checks.Add('within-pane-stationary-retention')
         $hover.phase='enter-strip'
         $gripBox=$popup.grip.Current.BoundingRectangle
-        $lastPoint=SH-Move ([int]($gripBox.Left+$gripBox.Width/2)) ([int]($gripBox.Top+$gripBox.Height/2)) popup $popup
+        $lastPoint=SH-Move -X ([int]($gripBox.Left+$gripBox.Width/2)) -Y ([int]($gripBox.Top+$gripBox.Height/2)) -Surface popup -Popup $popup
         SH-Hold enter-strip $popup;SH-Capture strip $popup
         $hover.checks.Add('enter-strip-without-focus-or-selection-change')
         $hover.phase='return-to-same-pane'
-        $lastPoint=SH-Move ([int]($fieldBox.Left+2*$fieldBox.Width/3)) $y page $null
+        $lastPoint=SH-Move -X ([int]($fieldBox.Left+2*$fieldBox.Width/3)) -Y $y -Surface page -Popup $null
         SH-Hold return-to-same-pane $popup
         $hover.checks.Add('strip-to-same-pane-retains-controls-after-fade-duration')
         $hover.phase='leave-to-sidebar'
         $menuBox=(Feature-One 'Aven Menu' $featureButton).Current.BoundingRectangle
-        $lastPoint=SH-Move ([int]($menuBox.Left+$menuBox.Width/2)) ([int]($menuBox.Top+$menuBox.Height/2)) sidebar $null
+        $lastPoint=SH-Move -X ([int]($menuBox.Left+$menuBox.Width/2)) -Y ([int]($menuBox.Top+$menuBox.Height/2)) -Surface sidebar -Popup $null
         $null=Wait-For 'the hover strip hides after leaving to the Sidebar' {!(SH-Observe 'leave-to-sidebar')}
         $hover.checks.Add('leave-to-sidebar-hides-controls')
         Feature-Require ((SH-Scene) -and !$hover.history_truncated) 'Final hover state or bounded observation history is incomplete.'

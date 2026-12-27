@@ -359,10 +359,10 @@ function Invoke-PinnedSplitGroupCloseWitness($Original) {
     $close.before_veto = @{digest=$baseline.digest;group=$baseline.group;selected=$unrelated.tab;beforeunload=$counts}
     $close.phase = 'inactive_leave_first_cancel_last'
     GC-CloseInactive $baseline
-    $first = GC-PendingMember $counts @() $baseline
+    $first = GC-PendingMember -Baseline $counts -Seen @() -Before $baseline
     Feature-UnloadDecision Leave
     $close.decisions.Add(@{attempt='late-veto';role=$first.role;token=$first.page.token;decision='Leave';baseline=$counts[$first.role]})
-    $last = GC-PendingMember $counts @($first.role) $baseline
+    $last = GC-PendingMember -Baseline $counts -Seen @($first.role) -Before $baseline
     GC-Unchanged $baseline
     Feature-Require ($last.tab -cne $first.tab) 'The late veto must belong to the other exact group member.'
     $close.first_approved_still_saved = $true
@@ -396,7 +396,7 @@ function Invoke-PinnedSplitGroupCloseWitness($Original) {
     GC-CloseInactive $retry
     $approved = @()
     for ($index=0; $index -lt 2; $index++) {
-        $pending = GC-PendingMember $retryCounts $approved $retry
+        $pending = GC-PendingMember -Baseline $retryCounts -Seen $approved -Before $retry
         GC-Unchanged $retry
         Feature-UnloadDecision Leave
         $close.decisions.Add(@{attempt='all-consent';role=$pending.role;token=$pending.page.token;decision='Leave';baseline=$retryCounts[$pending.role]})

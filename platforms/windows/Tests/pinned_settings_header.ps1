@@ -30,9 +30,9 @@ function Test-PinnedSettingsHeader {
     $back = Get-HeaderControl Button Back
     $label = Get-HeaderControl Text Settings
     $search = Get-HeaderControl Edit 'Find a setting'
-    $minimize = Get-HeaderControl Button '' Minimize
-    $close = Get-HeaderControl Button '' Close
-    $heading = Get-HeaderControl Text '' SettingsSectionTitle
+    $minimize = Get-HeaderControl -role Button -name '' -id Minimize
+    $close = Get-HeaderControl -role Button -name '' -id Close
+    $heading = Get-HeaderControl -role Text -name '' -id SettingsSectionTitle
     $middle = @($all | Where-Object {
         $_.Current.ProcessId -eq $BrowserPid -and !$_.Current.IsOffscreen -and
             $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
@@ -72,7 +72,7 @@ function Test-PinnedSettingsDrag {
         [scriptblock]$Drag
     )
 
-    Test-PinnedSettingsHeader $BrowserPid $Primary $Settings
+    Test-PinnedSettingsHeader -BrowserPid $BrowserPid -Primary $Primary -Settings $Settings
     $window = [Windows.Automation.AutomationElement]::FromHandle($Settings)
     $before = $window.Current.BoundingRectangle
     $motion = & $Drag $Area

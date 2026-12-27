@@ -108,7 +108,7 @@ try {
     $replacementBackup = Join-Path $base 'replacement-backup.dll'
     [IO.File]::WriteAllText($outsideReplacement, 'Owned outside-created replacement; never executed.')
     [IO.File]::Replace($outsideReplacement, $replacement, $replacementBackup)
-    Refuses-Unchanged $valid ((Tree-Paths $valid) + @($replacementBackup, $base)) 'Installation access did not propagate'
+    Refuses-Unchanged -Root $valid -Paths ((Tree-Paths $valid) + @($replacementBackup, $base)) -Expected 'Installation access did not propagate'
 
     # Delivery stages bytes inside the capability-enabled app directory and
     # preserves the prior target DACL before atomically replacing that target.
@@ -148,7 +148,7 @@ try {
             Microsoft.PowerShell.Security\Get-Acl -LiteralPath $LiteralPath
         }
         try {
-            Refuses-Unchanged $installAccessFault.root ((Tree-Paths $installAccessFault.root) + @($base)) ('Owned ' + $mode + ' failure')
+            Refuses-Unchanged -Root $installAccessFault.root -Paths ((Tree-Paths $installAccessFault.root) + @($base)) -Expected ('Owned ' + $mode + ' failure')
             Require ($installAccessFault.sets -eq 2) 'The real root setter and rollback setter were not both reached.'
         } finally {
             Remove-Item Function:\Set-Acl
@@ -160,24 +160,24 @@ try {
     $outside = Join-Path $base 'keeper.dll'
     [IO.File]::WriteAllText($outside, 'Owned immutable keeper witness.')
     $null = New-Item -ItemType HardLink -Path (Join-Path $linked 'locales\shared.dll') -Target $outside
-    Refuses-Unchanged $linked ((Tree-Paths $linked) + @($outside, $base)) 'Hardlinked installation files'
+    Refuses-Unchanged -Root $linked -Paths ((Tree-Paths $linked) + @($outside, $base)) -Expected 'Hardlinked installation files'
 
     $reparse = New-CodeFixture 'reparse'
     $target = Join-Path $base 'outside'
     $null = New-Item -ItemType Directory -Path $target
     $null = New-Item -ItemType Junction -Path (Join-Path $reparse 'redirect') -Target $target
-    Refuses-Unchanged $reparse (@($reparse, $target, $base) + @('chrome.exe','chrome.dll','icudtl.dat','resources.pak','locales','locales\en-US.pak' | ForEach-Object {Join-Path $reparse $_})) 'Reparse installation entry'
+    Refuses-Unchanged -Root $reparse -Paths (@($reparse, $target, $base) + @('chrome.exe','chrome.dll','icudtl.dat','resources.pak','locales','locales\en-US.pak' | ForEach-Object {Join-Path $reparse $_})) -Expected 'Reparse installation entry'
     # Remove only the owned junction itself, never traverse its destination during cleanup.
     [IO.Directory]::Delete((Join-Path $reparse 'redirect'))
 
     $data = New-CodeFixture 'userdata'
     $null = New-Item -ItemType Directory -Path (Join-Path $data 'User Data\Default')
     [IO.File]::WriteAllText((Join-Path $data 'User Data\Default\Preferences'), '{}')
-    Refuses-Unchanged $data ((Tree-Paths $data) + @($base)) 'Browser user data'
+    Refuses-Unchanged -Root $data -Paths ((Tree-Paths $data) + @($base)) -Expected 'Browser user data'
 
     $incomplete = New-CodeFixture 'incomplete'
     Remove-Item -LiteralPath (Join-Path $incomplete 'resources.pak')
-    Refuses-Unchanged $incomplete ((Tree-Paths $incomplete) + @($base)) 'complete Chromium app-code runtime'
+    Refuses-Unchanged -Root $incomplete -Paths ((Tree-Paths $incomplete) + @($base)) -Expected 'complete Chromium app-code runtime'
     [pscustomobject]@{status='passed'; cases=@('exact_rx_preserved_aces_owner_parent','idempotent','outside_replacement_refused','in_app_replacement_idempotent','setter_failure_rollback','verification_failure_rollback','hardlink_no_mutation','reparse_no_mutation','userdata_no_mutation','incomplete_no_mutation')}
 } finally {
     $junction = Join-Path $base 'reparse\redirect'

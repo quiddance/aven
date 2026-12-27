@@ -460,7 +460,7 @@ public static class RegularChildNative {
         $field = Wait-Result 'source draft field' { Element $mainPage 'Transfer fixture draft' }
         if ($TestTransferPointer) {
             $document = Wait-Result 'stable document token' { $fixture.Data('/state/transfer-document') }
-            Click-TransferPage $main 'main-before' $document 1
+            Click-TransferPage -Owner $main -Phase 'main-before' -Document $document -Count 1
             $bounds = $field.Current.BoundingRectangle
             $point = [RegularChildNative+Point]::new()
             $point.x = [int]($bounds.X + $bounds.Width / 2)
@@ -479,7 +479,7 @@ public static class RegularChildNative {
             $fixture.Data('/state/transfer-protected') -ceq 'true' -and (Value $field) -ceq $draft
         } | Out-Null
         $document = Wait-Result 'stable document token' { $fixture.Data('/state/transfer-document') }
-        Capture $main 'before-transfer' 0xc62e75
+        Capture -Target $main -Phase 'before-transfer' -Marker 0xc62e75
         Send-OwnedKeys $main '^w'
         $sourceStay = Wait-Result 'focused Stay for the original tab close' {
             $button = Element $main 'Stay' -Invokable
@@ -491,7 +491,7 @@ public static class RegularChildNative {
             throw 'A pending destructive close exposed the transfer command.'
         }
         $sourceStay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Assert-LiveTransfer $main $draft $document
+        Assert-LiveTransfer -Owner $main -Draft $draft -Document $document
         $report.checks.Add('The native tab-close veto retained the source and blocked transfer while it was pending.')
 
         $before = Get-Content -LiteralPath $snapshotPath -Raw
@@ -503,11 +503,11 @@ public static class RegularChildNative {
                     !(Find-Window ('Aven ' + [char]0x2014 + ' New Window')) -and
                     (Browser-Focus $main $mainPage)
             } | Out-Null
-            Assert-LiveTransfer $main $draft $document
+            Assert-LiveTransfer -Owner $main -Draft $draft -Document $document
             if ((Get-Content -LiteralPath $snapshotPath -Raw) -cne $before) {
                 throw 'An unsuccessful atomic selection changed the saved workspace.'
             }
-            Capture $main 'save-rollback' 0xc62e75
+            Capture -Target $main -Phase 'save-rollback' -Marker 0xc62e75
         } finally {
             $lock.Dispose()
         }
@@ -518,7 +518,7 @@ public static class RegularChildNative {
         Wait-Result 'live renderer moves into child and owns keyboard focus' {
             (Browser-Focus $child $mainPage) -and !(Chromium $main)
         } | Out-Null
-        Assert-LiveTransfer $child $draft $document
+        Assert-LiveTransfer -Owner $child -Draft $draft -Document $document
         if (Element $child 'Search or Enter URL' -TextInput) { throw 'Moving a page opened an empty command field.' }
         $after = Get-Content -LiteralPath $snapshotPath -Raw | ConvertFrom-Json
         $shared = $after.spaces | Where-Object id -eq $space
@@ -526,13 +526,13 @@ public static class RegularChildNative {
             $shared.selectedTabID -ne $tab -or @($shared.tabs).Count -ne 1 -or $shared.tabs[0].id -ne $tab) {
             throw 'Moving the live page changed the durable Work identity or the primary selection.'
         }
-        Capture $child 'live-in-child' 0xc62e75
+        Capture -Target $child -Phase 'live-in-child' -Marker 0xc62e75
         $report.renderer_hwnd = $mainPage.ToInt64()
         $report.child_hwnd = $child.ToInt64()
         $report.main_hwnd = $main.ToInt64()
         $report.checks.Add('The native row command moved one unchanged Work tab and Chromium HWND to the focused child.')
 
-        if ($TestTransferPointer) { Click-TransferPage $child 'child-before-veto' $document 2 }
+        if ($TestTransferPointer) { Click-TransferPage -Owner $child -Phase 'child-before-veto' -Document $document -Count 2 }
         Send-OwnedKeys $child '^l'
         $denied = "http://localhost:$($fixture.Port)/transfer-denied"
         Set-Command (Ensure-CommandFocus $child) $denied
@@ -553,18 +553,18 @@ public static class RegularChildNative {
         }
         Capture $child 'child-veto'
         $stay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Assert-LiveTransfer $child $draft $document
-        if ($TestTransferPointer) { Click-TransferPage $child 'child-after-veto' $document 3 }
+        Assert-LiveTransfer -Owner $child -Draft $draft -Document $document
+        if ($TestTransferPointer) { Click-TransferPage -Owner $child -Phase 'child-after-veto' -Document $document -Count 3 }
         $report.checks.Add('The transferred page rejected a cross-profile request and honored native Stay in the child.')
 
         Close-Owned $child
         Wait-Result 'borrowed page returns to main without a child unload' {
             ![RegularChildNative]::IsWindow($child) -and (Browser-Focus $main $mainPage)
         } | Out-Null
-        Assert-LiveTransfer $main $draft $document
-        Capture $main 'returned-live' 0xc62e75
+        Assert-LiveTransfer -Owner $main -Draft $draft -Document $document
+        Capture -Target $main -Phase 'returned-live' -Marker 0xc62e75
         if ($TestTransferPointer) {
-            Click-TransferPage $main 'main-after-return' $document 4
+            Click-TransferPage -Owner $main -Phase 'main-after-return' -Document $document -Count 4
             $report.checks.Add('The exposed Chromium page received one trusted native pointer click in each owner before and after Stay and return.')
         }
         $report.checks.Add('Closing the child returned the exact live page, draft and keyboard focus without a reload.')
@@ -572,7 +572,7 @@ public static class RegularChildNative {
         Close-Owned $main
         Wait-Result 'main native whole-window prompt after return' { Element $main 'Leave this page?' } | Out-Null
         Invoke-Owned $main 'Stay'
-        Assert-LiveTransfer $main $draft $document
+        Assert-LiveTransfer -Owner $main -Draft $draft -Document $document
         $field = Wait-Result 'original draft after main veto' { Element $mainPage 'Transfer fixture draft' }
         $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
         Invoke-Owned $main 'Back'
@@ -597,7 +597,7 @@ public static class RegularChildNative {
     $valuePattern = [Windows.Automation.ValuePattern]::Pattern
     $mainField.GetCurrentPattern($valuePattern).SetValue('retained main draft')
     Wait-Result 'main regular site data' { $fixture.Data('/state/regular-current') -eq 'regular|regular' } | Out-Null
-    Capture $main 'main-live' 0xc62e75
+    Capture -Target $main -Phase 'main-live' -Marker 0xc62e75
     Wait-Result 'main native foreground' { Owns-Foreground $main } | Out-Null
     Invoke-Owned $main 'Aven Menu'
     Invoke-Owned $main 'New Window'
@@ -646,7 +646,7 @@ public static class RegularChildNative {
     Wait-Result 'trusted activation installed child protection' {
         $fixture.Data('/state/child-protected') -eq 'true' -and (Value $childField) -ceq 'retained child draftx'
     } | Out-Null
-    Capture $child 'child-live' 0x286ba1
+    Capture -Target $child -Phase 'child-live' -Marker 0x286ba1
     if (Element $child 'Close Child fixture' -Invokable) {
         throw 'The CEF child exposed an unavailable tab-close action.'
     }
@@ -663,7 +663,7 @@ public static class RegularChildNative {
         $field = Element $childPage 'Child fixture draft'
         if ($field -and (Value $field) -ceq 'retained child draftx') { $field }
     } | Out-Null
-    Capture $child 'child-after-stay' 0x286ba1
+    Capture -Target $child -Phase 'child-after-stay' -Marker 0x286ba1
     if ((Value $mainField) -cne 'retained main draft') { throw 'The child veto changed the main draft.' }
     Close-Owned $child
     Invoke-Owned $child 'Leave'
@@ -680,7 +680,7 @@ public static class RegularChildNative {
         Element $main 'Child fixture' -Invokable
     } | Out-Null
     Copy-Item -LiteralPath $snapshotPath -Destination (Join-Path $run 'Workspace-after-child.json')
-    Capture $main 'main-after-child' 0xc62e75
+    Capture -Target $main -Phase 'main-after-child' -Marker 0xc62e75
     $report.checks.Add('The native Stay action kept the exact child page and draft. Leave closed the child, retained its tab record and restored the original Chromium focus.')
 
     Send-OwnedKeys $main '^n'
