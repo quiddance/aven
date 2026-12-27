@@ -13,6 +13,7 @@
 
 #include "AvenPrompt.h"
 #include "../chromium/spaces_manager_bridge.h"
+#include "../chromium/space_protection_routes.h"
 #include "IntegrationSettings.h"
 #include "SidebarSpaces.h"
 
@@ -100,15 +101,21 @@ class SpacesManager {
     const auto focused = Input::FocusManager::GetFocusedElement(root);
     return !focused ||
            Within(focused.try_as<DependencyObject>(), lock_secret_) ||
-           Within(focused.try_as<DependencyObject>(), lock_unlock_);
+           Within(focused.try_as<DependencyObject>(), lock_unlock_) ||
+           (lock_cancel_.Visibility() != Visibility::Visible &&
+            Within(focused.try_as<DependencyObject>(), lock_cancel_));
   }
   void FocusLockedSpace() {
     const auto selected = entries_.find(lock_space_);
     if (selected == entries_.end() || !selected->second->authentication.known)
       return;
-    const Control target = lock_secret_.Visibility() == Visibility::Visible
-                               ? lock_secret_.as<Control>()
-                               : lock_unlock_.as<Control>();
+    const Control target =
+        lock_secret_.Visibility() == Visibility::Visible
+            ? lock_secret_.as<Control>()
+        : !lock_unlock_.IsEnabled() &&
+                lock_password_.Visibility() == Visibility::Visible
+            ? lock_password_.as<Control>()
+            : lock_unlock_.as<Control>();
     if (!bound() || dialog_ || (editor_ && editor_->presented()) ||
         lock_space_.empty() || GetForegroundWindow() != owner_ ||
         !IsWindowVisible(owner_) || !IsWindowEnabled(owner_) || GetCapture() ||
@@ -518,6 +525,7 @@ class SpacesManager {
                          (busy_ && pending_space_ == lock_space_);
     if (pending || entering_password_) {
       CancelLockRequest();
+      lock_focus_set_ = false;
       UpdateLockedSurface();
       return true;
     }
@@ -992,6 +1000,16 @@ class SpacesManager {
     create_.IsEnabled(!busy_ && !ordered_.empty());
     RefreshBrushes();
     RefreshStorageFields();
+    // A terminal refusal may have disabled the originating control while
+    // Windows held focus. Reuse the foreground and ticket guards, never
+    // dispatching an automatic retry.
+    const bool refused = !result.busy && !result.succeeded && result.request;
+    if (refused && result.request == lock_request_)
+      lock_focus_set_ = false;
+    const auto retry_field = refused && result.request == active_request_ &&
+                                     form_result_busy_ && !form_secrets_.empty()
+                                 ? form_secrets_.front()
+                                 : PasswordBox{nullptr};
     UpdateLockedSurface(reset_unlock);
     if (lock_request_ && result.request == lock_request_ &&
         !lock_storage_sealing_) {
@@ -1033,6 +1051,8 @@ class SpacesManager {
     RefreshFormInputState();
     if (form_auth_fields_)
       form_auth_fields_();
+    if (retry_field)
+      QueuePasswordFocus(retry_field, retry_field);
     RefreshAuthenticationRetry();
     RefreshStorageFields();
     if (pending_pin_reset_ && pending_pin_reset_->request == result.request) {
@@ -2931,13 +2951,11 @@ class SpacesManager {
     private_space.Content(box_value(L"Private Space"));
     StackPanel protection;
     protection.Spacing(12);
-    ComboBox method;
-    CheckBox fallback;
     PasswordBox secret, confirmation;
     protection.Children().Append(
         Caption(L"A new profile will be created exclusively for this Space, "
                 L"with separate cookies and logins."));
-    ProtectionFields(protection, method, fallback, secret, confirmation);
+    ProtectionFields(protection, secret, confirmation);
     protection.Visibility(Visibility::Collapsed);
     if (action == SpacesManagerAction::kCreateSpace) {
       form.Children().Append(private_space);
@@ -2983,7 +3001,7 @@ class SpacesManager {
       form.Children().Append(protection);
       private_space.Checked(
           [this, life = std::weak_ptr<int>(lifetime_), regular, protection,
-           method, secret, body = make_weak(form)](const auto& sender, auto&&) {
+           secret, body = make_weak(form)](const auto& sender, auto&&) {
             const auto private_space = sender.template as<CheckBox>();
             if (life.expired() || !body.get() || form_body_.get() != body.get())
               return;
@@ -2995,7 +3013,7 @@ class SpacesManager {
             }
             RefreshFormValidity();
             if (!life.expired())
-              QueuePasswordFocus(method, secret, private_space);
+              QueuePasswordFocus(secret, private_space);
           });
       private_space.Unchecked([this, life = std::weak_ptr<int>(lifetime_),
                                regular, protection, secret, confirmation, name,
@@ -3051,9 +3069,8 @@ class SpacesManager {
           Caption(L"This space’s tabs will reopen in the new profile, with "
                   L"separate cookies and logins."));
     }
-    form_picker_open_ = [profile, method, icon, space_icon] {
-      return profile.IsDropDownOpen() || method.IsDropDownOpen() ||
-             (icon && icon->EmojiPopupOpen()) ||
+    form_picker_open_ = [profile, icon, space_icon] {
+      return profile.IsDropDownOpen() || (icon && icon->EmojiPopupOpen()) ||
              (space_icon && space_icon->EmojiPopupOpen());
     };
     const auto title = action == SpacesManagerAction::kCreateSpace
@@ -3061,8 +3078,8 @@ class SpacesManager {
                        : action == SpacesManagerAction::kCreateFolder
                            ? L"New Folder"
                            : L"New Profile";
-    form_valid_ = [this, space, action, name, private_space, method, fallback,
-                   secret, confirmation, profile, profile_name,
+    form_valid_ = [this, space, action, name, private_space, secret,
+                   confirmation, profile, profile_name,
                    inline_index = static_cast<int>(ids.size())] {
       const auto title = name.Text();
       if (!Send(space, SpacesManagerAction::kValidateName, {}, {},
@@ -3083,15 +3100,14 @@ class SpacesManager {
       }
       if (!StorageReady(space))
         return false;
-      if (!CanEnroll(method))
+      if (!supports_hardware_auth_)
         return false;
-      if (ProtectionMode(method, fallback) == 2)
-        return true;
       const auto value = secret.Password();
       const auto confirm = confirmation.Password();
       return Send(space, SpacesManagerAction::kValidateSecret, {}, {},
                   {value.c_str(), value.size()},
-                  {confirm.c_str(), confirm.size()}, SelectedMethod(method));
+                  {confirm.c_str(), confirm.size()},
+                  SpacesManagerProtectionMethod::kPassword);
     };
     name.TextChanged([this, life = std::weak_ptr<int>(lifetime_),
                       body = make_weak(form)](auto&&, auto&&) {
@@ -3100,9 +3116,8 @@ class SpacesManager {
     });
     ShowForm(
         title, form, L"Create",
-        [this, space, row, action, name, profile, ids, private_space, method,
-         fallback, secret, confirmation, icon, space_icon, profile_name,
-         expected_ticket] {
+        [this, space, row, action, name, profile, ids, private_space, secret,
+         confirmation, icon, space_icon, profile_name, expected_ticket] {
           if (!guarded_form_ticket_ || form_space_ != space)
             return false;
           const auto ticket =
@@ -3114,7 +3129,7 @@ class SpacesManager {
           const bool protect = action == SpacesManagerAction::kCreateSpace &&
                                private_space.IsChecked() &&
                                private_space.IsChecked().Value();
-          if (protect && !CanEnroll(method))
+          if (protect && !supports_hardware_auth_)
             return false;
           if (!protect && action == SpacesManagerAction::kCreateSpace) {
             const int selected = profile.SelectedIndex();
@@ -3150,7 +3165,7 @@ class SpacesManager {
                        : icon
                            ? SpaceEditor::IconValue(*icon, first_icon_length_)
                            : hstring{};
-          if (protect && ProtectionMode(method, fallback) != 2) {
+          if (protect) {
             const auto confirm = confirmation.Password();
             if (!Send(space, SpacesManagerAction::kValidateSecret, {}, {},
                       {value.c_str(), value.size()},
@@ -3167,14 +3182,10 @@ class SpacesManager {
                   : "";
           const auto protection_method =
               !protect ? SpacesManagerProtectionMethod::kNone
-                       : SelectedMethod(method);
+                       : SpacesManagerProtectionMethod::kPassword;
           const bool accepted = Send(
               space, action, row, destination, {text.c_str(), text.size()},
-              {value.c_str(), value.size()}, protection_method, ticket,
-              protection_method == SpacesManagerProtectionMethod::kDeviceOwner
-                  ? 2
-                  : 1,
-              protect ? ProtectionMode(method, fallback) : 3);
+              {value.c_str(), value.size()}, protection_method, ticket, 1, 3);
           value.clear();
           return accepted;
         });
@@ -3189,41 +3200,10 @@ class SpacesManager {
     return label;
   }
 
-  static SpacesManagerProtectionMethod SelectedMethod(const ComboBox& method) {
-    const auto item = method.SelectedItem().try_as<ComboBoxItem>();
-    const auto identity =
-        item ? item.Tag().try_as<Windows::Foundation::IReference<uint32_t>>()
-             : nullptr;
-    if (!identity)
-      return SpacesManagerProtectionMethod::kNone;
-    const auto value =
-        static_cast<SpacesManagerProtectionMethod>(identity.Value());
-    return value == SpacesManagerProtectionMethod::kPassword ||
-                   value == SpacesManagerProtectionMethod::kDeviceOwner
-               ? value
-               : SpacesManagerProtectionMethod::kNone;
-  }
-
-  static uint32_t ProtectionMode(const ComboBox& method,
-                                 const CheckBox& fallback) {
-    return SelectedMethod(method) == SpacesManagerProtectionMethod::kPassword
-               ? 3
-           : fallback.IsChecked() && fallback.IsChecked().Value() ? 1
-                                                                  : 2;
-  }
-
-  bool CanEnroll(const ComboBox& method) const {
-    return supports_hardware_auth_ &&
-           (SelectedMethod(method) ==
-                SpacesManagerProtectionMethod::kPassword ||
-            supports_device_auth_);
-  }
-
-  void QueuePasswordFocus(const ComboBox& method,
-                          const PasswordBox& field,
+  void QueuePasswordFocus(const PasswordBox& field,
                           const FrameworkElement& source) {
     if (!dialog_ || !dialog_.IsLoaded() || busy_ || form_result_busy_ ||
-        form_method_.get() != method ||
+        form_secrets_.empty() || form_secrets_.front() != field ||
         field.Visibility() != Visibility::Visible || !field.IsLoaded() ||
         !field.XamlRoot())
       return;
@@ -3232,19 +3212,18 @@ class SpacesManager {
         Input::FocusManager::GetFocusedElement(field.XamlRoot());
     field.DispatcherQueue().TryEnqueue(
         [this, life = std::weak_ptr<int>(lifetime_), generation,
-         method = make_weak(method), field = make_weak(field),
-         source = make_weak(source), dialog = make_weak(dialog_),
+         field = make_weak(field), source = make_weak(source),
+         dialog = make_weak(dialog_),
          previous = focused ? make_weak(focused)
                             : weak_ref<Windows::Foundation::IInspectable>{}] {
           if (life.expired() || generation != form_generation_ ||
               dialog.get() != dialog_ || busy_ || form_result_busy_)
             return;
-          const auto choice = method.get();
           const auto password = field.get();
           const auto origin = source.get();
-          if (!choice || !password || !origin || !origin.IsLoaded() ||
-              form_method_.get() != choice || !password.IsLoaded() ||
-              !password.IsEnabled() ||
+          if (!password || !origin || !origin.IsLoaded() ||
+              form_secrets_.empty() || form_secrets_.front() != password ||
+              !password.IsLoaded() || !password.IsEnabled() ||
               password.Visibility() != Visibility::Visible ||
               !password.XamlRoot())
             return;
@@ -3260,29 +3239,10 @@ class SpacesManager {
   }
 
   void ProtectionFields(const StackPanel& form,
-                        const ComboBox& method,
-                        const CheckBox& fallback,
                         const PasswordBox& secret,
                         const PasswordBox& confirmation) {
     form_secrets_.push_back(secret);
     form_secrets_.push_back(confirmation);
-    form_method_ = make_weak(method);
-    Name(method, L"Protection");
-    method.Header(box_value(L"Protection"));
-    ComboBoxItem hello, password;
-    hello.Content(box_value(L"Windows Hello"));
-    hello.Tag(box_value(
-        static_cast<uint32_t>(SpacesManagerProtectionMethod::kDeviceOwner)));
-    password.Content(box_value(L"Aven password or passcode"));
-    password.Tag(box_value(
-        static_cast<uint32_t>(SpacesManagerProtectionMethod::kPassword)));
-    method.Items().Append(hello);
-    method.Items().Append(password);
-    method.SelectedItem(supports_device_auth_ ? hello : password);
-    Name(fallback, L"Allow password fallback");
-    fallback.Content(box_value(L"Allow password fallback"));
-    fallback.IsChecked(
-        box_value(true).as<Windows::Foundation::IReference<bool>>());
     Name(secret, L"New password or passcode");
     secret.PlaceholderText(L"New password or passcode");
     Name(confirmation, L"Confirm password or passcode");
@@ -3291,60 +3251,36 @@ class SpacesManager {
         Caption(L"Use at least 8 characters, or a passcode of 6 to 12 digits.");
     auto detail = Caption(L"");
     const auto life = std::weak_ptr<int>(lifetime_);
-    form_auth_fields_ = [this, life, method, fallback, secret, confirmation,
-                         hello, password, length, detail] {
-      if (life.expired() || form_method_.get() != method)
+    form_auth_fields_ = [this, life, secret, confirmation, length, detail] {
+      if (life.expired() || form_secrets_.empty() ||
+          form_secrets_.front() != secret)
         return;
-      hello.IsEnabled(supports_hardware_auth_ && supports_device_auth_);
-      password.IsEnabled(supports_hardware_auth_);
-      const bool device =
-          SelectedMethod(method) == SpacesManagerProtectionMethod::kDeviceOwner;
-      const bool needs_secret = ProtectionMode(method, fallback) != 2;
-      fallback.Visibility(device ? Visibility::Visible : Visibility::Collapsed);
+      const auto visibility =
+          supports_hardware_auth_ ? Visibility::Visible : Visibility::Collapsed;
       for (const auto& field : {secret, confirmation}) {
-        field.Visibility(needs_secret ? Visibility::Visible
-                                      : Visibility::Collapsed);
-        if (!needs_secret && !field.Password().empty())
+        field.Visibility(visibility);
+        if (!supports_hardware_auth_ && !field.Password().empty())
           field.Password(L"");
       }
-      length.Visibility(needs_secret ? Visibility::Visible
-                                     : Visibility::Collapsed);
+      length.Visibility(visibility);
       detail.Text(
-          !supports_hardware_auth_
-              ? L"Device-backed protection is unavailable. No weaker "
-                L"protection is used."
-          : device && !supports_device_auth_
-              ? L"Required hardware-backed Windows Hello support is "
-                L"unavailable."
-          : device && needs_secret
-              ? L"Windows Hello or this Aven password can unlock the Space. "
-                L"Both stay bound to this device."
-          : device ? L"Keep your recovery key: there is no password fallback."
-                   : L"This password stays bound to this device's hardware.");
+          supports_hardware_auth_
+              ? L"Use an Aven password or passcode with this PC’s TPM. "
+                L"Windows Hello isn’t available for setup. Your password "
+                L"alone won’t open the Space on another PC."
+              : L"Aven needs a hardware-backed TPM provider. Check "
+                L"Windows Security and restart Aven. A password alone "
+                L"can’t protect this Space.");
       RefreshFormValidity();
     };
-    const auto changed = [this, life, source = make_weak(method),
-                          field = make_weak(secret)](auto&&, auto&&) {
-      const auto method = source.get();
-      const auto secret = field.get();
-      if (life.expired() || !method || !secret || form_method_.get() != method)
-        return;
-      form_auth_fields_();
-      if (!life.expired() && form_method_.get() == method)
-        QueuePasswordFocus(method, secret, method);
-    };
-    method.SelectionChanged(changed);
-    fallback.Checked(changed);
-    fallback.Unchecked(changed);
-    const auto secret_changed = [this, life, source = make_weak(method)](
+    const auto secret_changed = [this, life, source = make_weak(secret)](
                                     auto&&, auto&&) {
-      if (!life.expired() && source.get() && form_method_.get() == source.get())
+      if (!life.expired() && source.get() && !form_secrets_.empty() &&
+          form_secrets_.front() == source.get())
         RefreshFormValidity();
     };
     secret.PasswordChanged(secret_changed);
     confirmation.PasswordChanged(secret_changed);
-    form.Children().Append(method);
-    form.Children().Append(fallback);
     form.Children().Append(detail);
     form.Children().Append(secret);
     form.Children().Append(confirmation);
@@ -3379,23 +3315,57 @@ class SpacesManager {
     action_(context_, request);
   }
 
-  uint32_t AuthenticationCredential(const Column& column, bool password) const {
+  WindowsSpaceRoutes Routes(const Column& column) const {
     const auto& options = column.authentication;
-    return options.presence_enabled && !options.fallback_required &&
-                   supports_device_auth_ && !password
-               ? 2
-               : 1;
+    if (!options.known || options.recovery_required)
+      return {};
+    return WindowsEnrolledRoutes(
+        options.hardware, supports_hardware_auth_, supports_device_auth_,
+        options.password_enabled, options.presence_enabled,
+        options.fallback_required);
+  }
+
+  uint32_t AuthenticationCredential(const Column& column, bool password) const {
+    return Routes(column).Credential(password);
+  }
+
+  const wchar_t* AuthenticationHint(const Column& column,
+                                    uint32_t credential) const {
+    const auto& options = column.authentication;
+    if (!options.known)
+      return options.error && *options.error ? options.error : L"";
+    if (options.recovery_required)
+      return L"Use this Space’s recovery key with its encrypted profile.";
+    const auto routes = Routes(column);
+    if (options.hardware && options.password_enabled && !routes.password) {
+      if (routes.hello)
+        return credential == 2
+                   ? L"Password unavailable. Confirm to use Windows Hello."
+                   : L"Password unavailable. Clear “Use Aven password instead” "
+                     L"to return to Windows Hello.";
+      return L"The original device key is unavailable. Check this PC’s TPM "
+             L"and restart Aven, or use your recovery key and encrypted "
+             L"profile.";
+    }
+    if (!credential)
+      return routes.choose_password
+                 ? L"Windows Hello is unavailable. Select “Use Aven password "
+                   L"instead” to use this Space’s existing fallback."
+                 : L"Windows Hello is unavailable. This Space has no password "
+                   L"fallback. You’ll need its recovery key and encrypted "
+                   L"profile.";
+    return options.fallback_required
+               ? L"Use this Space's Aven password to continue."
+               : L"";
   }
 
   bool CanAuthenticate(const Column& column,
                        uint32_t credential,
                        const PasswordBox& secret) const {
-    const auto& options = column.authentication;
-    return options.known && !AuthenticationRetrySeconds(column, credential) &&
-           (credential == 2
-                ? options.presence_enabled && supports_device_auth_ &&
-                      !options.fallback_required
-                : options.password_enabled && !secret.Password().empty());
+    const auto routes = Routes(column);
+    return !AuthenticationRetrySeconds(column, credential) &&
+           ((credential == 2 && routes.hello) ||
+            (credential == 1 && routes.password && !secret.Password().empty()));
   }
 
   static uint64_t AuthenticationNow() {
@@ -3409,6 +3379,8 @@ class SpacesManager {
 
   static uint64_t AuthenticationRetrySeconds(const Column& column,
                                              uint32_t credential) {
+    if (!credential)
+      return 0;
     const auto until = credential == 2
                            ? column.authentication.presence_retry_until
                            : column.authentication.password_retry_until;
@@ -3484,12 +3456,11 @@ class SpacesManager {
       if (found == entries_.end())
         return;
       const auto& options = found->second->authentication;
-      const auto credential = AuthenticationCredential(
-          *found->second, password.IsChecked() && password.IsChecked().Value());
-      password.Visibility(options.known && options.presence_enabled &&
-                                  options.password_enabled &&
-                                  !options.fallback_required &&
-                                  supports_device_auth_
+      const bool selected =
+          password.IsChecked() && password.IsChecked().Value();
+      const auto routes = Routes(*found->second);
+      const auto credential = routes.Credential(selected);
+      password.Visibility(routes.ShowPasswordChoice(selected)
                               ? Visibility::Visible
                               : Visibility::Collapsed);
       secret.Visibility(options.known && credential == 1 &&
@@ -3500,18 +3471,13 @@ class SpacesManager {
           !secret.Password().empty())
         secret.Password(L"");
       const auto wait = AuthenticationRetrySeconds(*found->second, credential);
+      const auto hint = AuthenticationHint(*found->second, credential);
       detail.Text(wait ? L"Authentication is temporarily delayed. Wait before "
                          L"trying again."
-                  : !options.known ? options.error && *options.error
-                                         ? options.error
-                                         : L"Loading authentication options…"
-                  : options.fallback_required
-                      ? L"Use this Space's Aven password to continue."
+                  : *hint          ? hint
+                  : !options.known ? L"Loading authentication options…"
                   : credential == 2
                       ? L"Windows Hello opens when you confirm this action."
-                  : !options.password_enabled
-                      ? L"Windows Hello is unavailable. This Space has no "
-                        L"password fallback."
                       : L"Enter this Space's Aven password or passcode.");
       RefreshFormValidity();
     };
@@ -3567,11 +3533,10 @@ class SpacesManager {
           Caption(L"Your original profile will keep all of its logins, cookies "
                   L"and data. Nothing is deleted from it."));
     }
-    ComboBox method;
-    CheckBox fallback, password;
+    CheckBox password;
     PasswordBox secret, confirmation;
     if (!column.protected_space)
-      ProtectionFields(form, method, fallback, secret, confirmation);
+      ProtectionFields(form, secret, confirmation);
     else {
       AuthenticationFields(form, space, password, secret);
       StorageFields(form);
@@ -3579,8 +3544,8 @@ class SpacesManager {
     const auto title = unlock   ? L"Unlock Space"
                        : remove ? L"Remove Space Protection"
                                 : L"Make Space Private";
-    form_valid_ = [this, space, unlock, remove, method, fallback, password,
-                   secret, confirmation] {
+    form_valid_ = [this, space, unlock, remove, password, secret,
+                   confirmation] {
       if (!StorageReady(space))
         return false;
       if (unlock || remove) {
@@ -3593,47 +3558,45 @@ class SpacesManager {
                        password.IsChecked() && password.IsChecked().Value()),
                    secret);
       }
-      if (!CanEnroll(method))
+      if (!supports_hardware_auth_)
         return false;
-      if (ProtectionMode(method, fallback) == 2)
-        return true;
       const auto value = secret.Password();
       const auto confirm = confirmation.Password();
       return Send(space, SpacesManagerAction::kValidateSecret, {}, {},
                   {value.c_str(), value.size()},
-                  {confirm.c_str(), confirm.size()}, SelectedMethod(method));
+                  {confirm.c_str(), confirm.size()},
+                  SpacesManagerProtectionMethod::kPassword);
     };
-    ShowForm(title, form,
-             unlock   ? L"Unlock Space"
-             : remove ? L"Remove Protection"
-                      : L"Protect Space",
-             [this, space, action, method, fallback, password, secret,
-              confirmation, remove, unlock] {
-               if (!form_valid_ || !form_valid_())
-                 return false;
-               const auto found = entries_.find(space);
-               if (found == entries_.end())
-                 return false;
-               const auto chosen = unlock || remove ? found->second->method
-                                                    : SelectedMethod(method);
-               const auto credential =
-                   unlock || remove
-                       ? AuthenticationCredential(
-                             *found->second, password.IsChecked() &&
-                                                 password.IsChecked().Value())
-                   : chosen == SpacesManagerProtectionMethod::kDeviceOwner ? 2
-                                                                           : 1;
-               auto value = secret.Password();
-               secret.Password(L"");
-               confirmation.Password(L"");
-               const bool accepted =
-                   Send(space, action, {}, {}, {value.c_str(), value.size()},
-                        {}, chosen, 0, credential,
-                        unlock || remove ? found->second->authentication.mode
-                                         : ProtectionMode(method, fallback));
-               value.clear();
-               return accepted;
-             });
+    ShowForm(
+        title, form,
+        unlock   ? L"Unlock Space"
+        : remove ? L"Remove Protection"
+                 : L"Protect Space",
+        [this, space, action, password, secret, confirmation, remove, unlock] {
+          if (!form_valid_ || !form_valid_())
+            return false;
+          const auto found = entries_.find(space);
+          if (found == entries_.end())
+            return false;
+          const auto chosen = unlock || remove
+                                  ? found->second->method
+                                  : SpacesManagerProtectionMethod::kPassword;
+          const auto credential =
+              unlock || remove
+                  ? AuthenticationCredential(
+                        *found->second,
+                        password.IsChecked() && password.IsChecked().Value())
+                  : 1;
+          auto value = secret.Password();
+          secret.Password(L"");
+          confirmation.Password(L"");
+          const bool accepted =
+              Send(space, action, {}, {}, {value.c_str(), value.size()}, {},
+                   chosen, 0, credential,
+                   unlock || remove ? found->second->authentication.mode : 3);
+          value.clear();
+          return accepted;
+        });
     SetFormWidth(410);
     if (protected_space)
       Send(space, SpacesManagerAction::kReadAuthentication);
@@ -4499,7 +4462,6 @@ class SpacesManager {
     creation_target_.reset();
     form_auth_fields_ = {};
     form_body_ = {};
-    form_method_ = {};
     storage_install_ = {};
     storage_notice_ = {};
     form_result_busy_ = false;
@@ -4780,22 +4742,22 @@ class SpacesManager {
     }
     lock_title_.Text(column.name);
     const auto& options = column.authentication;
-    if (!options.known && options.error && *options.error) {
-      lock_hint_error_ = options.error;
+    const bool fallback =
+        lock_password_.IsChecked() && lock_password_.IsChecked().Value();
+    const auto routes = Routes(column);
+    const auto credential = routes.Credential(fallback);
+    const auto hint = AuthenticationHint(column, credential);
+    if (*hint) {
+      lock_hint_error_ = hint;
       SetStatus(lock_error_, hstring(lock_hint_error_));
-    } else if (options.known && !lock_hint_error_.empty()) {
+    } else if (!lock_hint_error_.empty()) {
       if (lock_error_.Text() == lock_hint_error_)
         SetStatus(lock_error_, L"");
       lock_hint_error_.clear();
     }
-    const auto credential = AuthenticationCredential(
-        column,
-        lock_password_.IsChecked() && lock_password_.IsChecked().Value());
-    lock_password_.Visibility(
-        options.known && options.presence_enabled && options.password_enabled &&
-                !options.fallback_required && supports_device_auth_
-            ? Visibility::Visible
-            : Visibility::Collapsed);
+    lock_password_.Visibility(routes.ShowPasswordChoice(fallback)
+                                  ? Visibility::Visible
+                                  : Visibility::Collapsed);
     if (!options.known || credential != 1 || !options.password_enabled)
       entering_password_ = false;
     lock_secret_.Visibility(entering_password_ ? Visibility::Visible
@@ -4876,7 +4838,6 @@ class SpacesManager {
   weak_ref<MenuFlyoutSubItem> open_live_menu_;
   std::function<bool()> form_valid_, form_picker_open_;
   std::function<void()> form_auth_fields_;
-  weak_ref<ComboBox> form_method_;
   weak_ref<FrameworkElement> form_body_;
   std::vector<std::pair<weak_ref<Control>, bool>> form_control_state_;
   bool form_result_busy_ = false, lock_result_busy_ = false,

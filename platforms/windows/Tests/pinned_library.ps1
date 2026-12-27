@@ -809,14 +809,13 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
 
     }
     function Protection-PasswordMethod {
-        $choice=Feature-One 'Protection' ([Windows.Automation.ControlType]::ComboBox)
-        Feature-Require ([bool]$choice) 'The protection form has no explicit method choice.'
-        $selected=@($choice.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
-        if($selected.Count -ne 1 -or $selected[0].Current.Name -cne 'Aven password or passcode') {
-            Feature-Click $choice
-            Feature-Click (Wait-For 'explicit Aven password method' {Feature-One 'Aven password or passcode' ([Windows.Automation.ControlType]::ListItem)})
+        foreach($label in 'New password or passcode','Confirm password or passcode') {
+            $field=Wait-For 'device-bound password controls' {Feature-One $label $featureEdit}
+            Feature-Require ($field.Current.ProcessId -eq $featurePid -and $field.Current.IsPassword -and $field.Current.IsEnabled) 'The device-bound password field is unavailable.'
         }
-        $null=Wait-For 'password controls visible after explicit method selection' {Feature-One 'New password or passcode' $featureEdit}
+        Feature-Require (!(Feature-One 'Protection' ([Windows.Automation.ControlType]::ComboBox))) 'Setup offered an unsupported protection picker.'
+        $null=Wait-For 'device-local password guidance' {Protection-Text 'Use an Aven password or passcode with this PC'}
+        $null=Wait-For 'unavailable Hello setup guidance' {Protection-Text ('Windows Hello isn'+[char]0x2019+'t available for setup.')}
     }
     function Protection-TypeSecret([string]$Name,[string]$Value,[switch]$Replace) {
         $field=Wait-For ('owned secure input '+$Name) {Feature-One $Name $featureEdit}
@@ -902,7 +901,6 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
     }
     function Protection-NewSecret([string]$Primary) {
         Protection-PasswordMethod
-        $null=Wait-For 'device-local password and forgotten-secret guidance' {Protection-Text 'Password protection stays on this computer'}
         Protection-TypeSecret 'New password or passcode' '123'
         Protection-TypeSecret 'Confirm password or passcode' '123'
         Feature-Require (!(Feature-One $Primary $featureButton).Current.IsEnabled) 'An invalid confirmed secret enabled submission.'

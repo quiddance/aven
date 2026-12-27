@@ -4684,6 +4684,64 @@ The [current populated lifecycle](../.local/windows-crypto/sdk2-full-lifecycle-p
 Earlier startup 0x7E, filename-selector, watcher-publication and copied-history failures remain failed predecessor evidence. Matching FoundationNetworking/FoundationXML runtime staging, process-local standard Win32 UIA proxies, removal of the diagnostic watcher and the receipt-bound index correction address those respective paths; no debugger coverage is claimed by the current watchless run. The [runtime-only delivery](../.local/windows-crypto/actual-sdk2-install.json), BDF607CC, verifies the same E904/Core4BB/WinUIF1 tuple installed and left running in Aven Dev after one normal prior-app close. The installer did not read or write user-profile data; an independent rollback remains. Windows 10, x64 browser execution, clean driver installation, full power-loss/crash recovery and the auxiliary private-window matrix remain unqualified. This is scoped Windows encryption lifecycle evidence, not full feature parity, release clearance or a security audit. [Core receipt](../.local/windows-crypto/core-test-verification.json) · [Pinned DLL receipt](../.local/windows-crypto/auth-rust-verification.json). [Bridge storage](../core/Sources/AvenCoreDesktopBridge/DesktopEncryptedStorage.swift) · [Enrollment transactions](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceTransactions.swift) · [Protection](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceProtection.swift) · [Workspace files](../core/Sources/AvenCoreDesktopBridge/WorkspaceFile.swift) · [Windows UI](../platforms/windows/chromium/spaces_manager_native.h) · [Windows tests](../core/Tests/AvenCoreDesktopBridgeTests/WindowsEncryptedStorageTests.swift).
 
 
+### Windows Private Space authentication eligibility, 27 December 2026 (QUI-74)
+
+This decision supersedes the enrollment choices in the November draft below.
+In **New Space**, select **Private Space**, or choose **Make Space Private**
+for an existing Space. The Windows client offers one setup method, an Aven
+password or passcode plus this PC’s TPM. The two named password fields,
+confirmation and length guidance replace the method picker and fallback option
+in the existing dialog. The form explains the device requirement before
+submission. Keep the recovery key and an independent backup of the encrypted
+profile. A password alone cannot replace the original device key.
+
+When the bundled provider cannot report TPM support, setup explains how to
+check Windows Security and retry after restarting Aven. The secret fields are
+cleared and hidden, and submission is disabled. Restored capability requires
+fresh input. The native host checks the requested method and the vault worker
+checks current capabilities again before creating storage. Aven never enrolls
+a portable vault, Windows Hello or a weaker replacement in this flow.
+
+**Unlock** and **Remove Protection** use the existing Space’s SDK policy.
+A recognized portable vault keeps its password route. Each hardware-bound
+route needs its own original key. Loss of the password provider does not
+disable an independently available enrolled presence key. When Hello becomes unavailable for a Space with
+an enrolled fallback, select **Use Aven password instead** to enable the
+password route. A required password after SDK lockout remains required.
+Missing hardware, a presence-only Space without a usable provider, or missing
+retry state can leave the Space locked. The UI explains the recovery materials
+needed. It does not replace keys or change enrollments. Existing unlock and
+fresh proof still require the SDK to verify the selected credential.
+
+Use Tab and the existing buttons or keyboard actions. Private creation moves
+focus to the first available password field. Cancel or Escape dismisses
+editable input where safe. Windows owns any verification prompt and its
+motion. A refusal returns to the foreground form or locked surface with
+status, without an automatic retry. Password focus restoration checks that
+the field is still current and visible. The locked surface can focus the
+fallback checkbox when Unlock is disabled. Existing status announcements,
+theme, high contrast and reduced-motion handling apply. No animation was added.
+
+**Implementation and evidence.** Reviewed QUI-74, Aven `074412a3` and Custos
+`b0bd3993` (`docs/platforms.md`, `windows/src/custos_windows_hardware.cc`).
+The Windows-specific adapter in `chromium/space_protection_routes.h` drives
+`WinUI/SpacesManager.h`, `chromium/spaces_manager_native.h` and
+`chromium/vault.h` under `platforms/windows`. On 27 December a read-only
+Windows 11 ARM64 build 26300 probe reported
+[consent verification available](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier.checkavailabilityasync).
+[Provider flags](https://learn.microsoft.com/en-us/windows/win32/seccng/key-storage-property-identifiers)
+were 1 for Platform and 3 for Passport. Only Platform met the SDK’s
+hardware-only provider check. PnP reported a TPM. Readiness was unknown.
+No credential or prompt was requested. General availability does not establish
+successful enrollment, Hello support or fresh proof.
+
+`Tests/space_protection_routes_test.py` checks policy, delays and messages
+with synthetic host peers. `Tests/sidebar_spaces_test.cpp` covers mounted
+forms and changes in availability. The current Windows build, live cancellation,
+rejection, restart, actual hardware loss, a supported device, pointer, keyboard,
+Narrator and reduced motion still need verification. The earlier observations
+below apply only to their recorded builds.
+
 ### Windows Hello through the bundled SDK — source draft, 30 November 2026
 
 This source draft extends the Windows private-Space setup and unlock surfaces; it has not replaced the installed E904 ARM64 password build described above. New protection offers Windows Hello or an Aven password/passcode. Hello has an “Allow password fallback” option: enabled requires a confirmed Aven secret, disabled hides and clears both secret fields. Password protection remains bound to device hardware. Setup refuses unavailable required hardware or Hello support without creating weaker protection. The recovery-file chooser still runs before SDK preparation, and every mode requires exclusive save, flush and readback of the recovery kit. Cancelling the chooser creates no SDK vault or private Workspace publication.
