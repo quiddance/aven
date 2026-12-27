@@ -8,7 +8,7 @@ Build a native macOS browser with Spaces, vertical tabs, and local profiles. The
 
 ## Platform development requirements
 
-Use one worktree, branch and pull request per task. When Linear is accessible, find or create a ticket for the requested platform first. Name the branch `<platform>/<TICKET>-<short-description>` and title the PR `<type>(<platform>): <TICKET> <description>` following the [task workflow](docs/PLATFORM_DEVELOPMENT.md#start-a-task). Implement shareable non-UI behavior once and include all affected clients in the same task. Each root agent must obtain independent higher-effort safety reviews, meet the applicable checks and confirmation requirements, then verify the PR has merged into `main` before starting the next task. Mark parity gaps complete only after user confirmation. See [Platform development](docs/PLATFORM_DEVELOPMENT.md).
+Follow [Platform development](docs/PLATFORM_DEVELOPMENT.md) for Linear, naming, parity and review. Use one worktree, branch and PR per task. Implement shared behavior once. Fix every matching client together and update existing parity issues for clients that lack the functionality. Keep parity gaps open until the user confirms them. Each root agent must verify the merge into `main` before starting another task.
 
 ## Required architecture
 

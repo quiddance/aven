@@ -117,7 +117,7 @@ The first sync requires at least 100 GiB of free space. It downloads Chromium, i
 
 #### Run the browser
 
-Set up your [Apple Development signing certificate](docs/CHROMIUM_UPDATES.md#local-signing-setup), then build, verify, and launch:
+Set up your [Apple Development signing certificate](docs/CHROMIUM_UPDATES.md#local-signing-setup). Run `verify` and `dev` in an [isolated host session](docs/CHROMIUM_UPDATES.md#run-smoke-tests-off-your-desktop). Both run Swift tests that open windows. The launch commands use persistent development data.
 
 ```sh
 export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
@@ -130,7 +130,7 @@ Once you've accepted a build, `python3 tools/engine.py dev --run` reuses its Chr
 
 For daily use, open `/Applications/Aven.app`. The managed Mac launcher uses this same path for updates and rollback. For testing and debugging, use a separate candidate with disposable browser data. See [macOS launch paths](docs/CHROMIUM_UPDATES.md#macos-launch-paths) for headless tests, diagnostics and launches with saved profile overrides.
 
-For the current local Mac snapshot:
+Use these targets only when you're ready to open or replace the installed Mac snapshot. For tests, use a [separate candidate](docs/CHROMIUM_UPDATES.md#testing-and-debugging).
 
 ```sh
 make macos-build  # Build the Swift UI/core, sign, and relaunch with the saved profile
@@ -165,7 +165,7 @@ For [local Folios](docs/UI_BEHAVIOR.md#local-folios-on-macos-development-candida
 
 After building the preview, run `swift test --scratch-path .local/swift-build --filter Folio` on a Metal-capable Mac. The preview uses `.local/preview-workspace.json.folios/` for documents. Preserve this directory across preview rebuilds. For the floating [Eidos toolbar](tools/folio-eidos/README.md), place `eidos` beside this checkout before building the preview. Without Eidos, Folios use the SwiftUI fallback. See the [cross-platform design guide](docs/FOLIO_DESIGN.md).
 
-You can also run the Swift and tooling tests before syncing the engine.
+Before syncing the engine, you can run these tests in an isolated host session. On your regular desktop, limit Swift tests to reviewed non-window suites with `--filter`.
 
 ```sh
 mkdir -p .local

@@ -1,15 +1,17 @@
 # Platform development
 
-Each root agent owns one task at a time. Each task has its own worktree, branch and pull request. Different agents can work independently, including on changes that touch the same platforms.
+Each root agent works on one task at a time. Other agents can work on the same platforms in their own worktrees.
 
 ## Start a task
 
-1. Verify the preceding task’s PR has merged into `main` before picking up the next task. Other agents’ unrelated PRs do not block this check.
-2. For each request for changes, identify the primary platform. When you have Linear access, verify any supplied issue or search by feature, symptom and platform before creating a branch. Check the scope of matches, including completed work and follow-ups. A similar ticket for another platform may cover a different change.
-3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Track the task on the primary issue. For a new macOS feature, create or reuse [platform parity issues](#macos-feature-parity). For every fix request, check [bug fix parity](#bug-fix-parity).
-4. Fetch `origin/main` and create a clean task worktree from that commit. Preserve existing worktrees, local changes and published history.
-5. Name the branch `<platform>/<TICKET>-<short-description>`. Use the lowercase primary platform or `shared`, the complete uppercase Linear identifier and a short lowercase description with hyphenated words. Omit the `codex/` prefix. If Linear is unavailable, use an ID supplied with the request. Without a known ID, use `<platform>/<short-description>` and flag the missing link in the handoff. Never guess an ID.
-6. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
+1. For a follow-up on your open PR, resume its worktree and branch. Skip branch creation. For a new task, first verify that your previous PR [merged into `main`](#review-and-merge). Other agents' PRs don't block you.
+2. Fetch `origin/main`. Check the current rules with `git show origin/main:AGENTS.md` and `git show origin/main:docs/PLATFORM_DEVELOPMENT.md`.
+3. Identify the primary platform. Before branching, verify the supplied Linear issue or search by feature, symptom and platform. Check completed work and follow-ups. Reuse a matching issue or create one with the expected behavior and verification steps in that platform's Aven project. Use the Quiddance team for repository-wide work.
+4. Check parity for [new macOS features](#macos-feature-parity) and [bug fixes on any platform](#bug-fix-parity). Use the primary issue for the whole task.
+5. For a new task, create a clean worktree from the fetched commit. Name the branch `<platform>/<TICKET>-<short-description>`. Use the primary platform or `shared` for repository-wide changes. Keep the Linear ID uppercase and everything else lowercase. Separate words with hyphens and omit the `codex/` prefix.
+6. Verify the worktree path, branch, status and base commit before editing. Run builds and tests from that worktree. Preserve other checkouts, local edits and published history.
+
+If you can't access Linear, use the supplied ID. If you don't have one, omit it from both branch and PR title. Continue the cross-platform checks and fixes. Record missing issues, links and updates in the handoff and complete them when access returns.
 
 For example, the macOS capture task starts with these commands.
 
@@ -23,11 +25,11 @@ git rev-parse HEAD origin/main
 
 ## macOS feature parity
 
-For every new macOS feature, the task owner maintains one related Linear issue in each other Aven client project. This applies even when the work starts in shared code or a target lacks a capability.
+Track each new macOS feature in every other Aven client project, even when work starts in shared code or a client lacks a capability.
 
-1. **At feature start**, check the current client projects. Today these include **Aven for Windows — macOS parity** and **Aven for Linux — macOS parity**. Include each mobile or other client project as it opens. Search each project for the same feature, check completed work for gaps and reuse an exact match. Create any missing issues. Link each to the primary feature issue in Linear and record the initial scope, expected behavior and open questions.
-2. **During implementation and review**, update each issue description whenever a decision, design or behavior changes, including user feedback and review fixes. Replace stale instructions and screenshots. Keep target-specific work and verification evidence intact. A reader should be able to implement the feature without reconstructing decisions from comments or the PR.
-3. **Before merge**, check each description against the reviewed build and the [UI behavior guide](UI_BEHAVIOR.md). Resolve superseded proposals, identify remaining unknowns and link the reviewed revision. Use `Refs` for parity work referenced in the macOS PR. After merge, verify the links and issue states. Keep each outstanding issue open until that platform's implementation is verified and the user confirms it.
+1. At the start, check Windows, Linux and any new client projects, including mobile. Check completed work for gaps. Reuse an exact match or open an issue per target. Link each to the primary issue and describe the scope, expected behavior and open questions.
+2. Update the descriptions through implementation and review. Include user feedback and review fixes. Replace outdated decisions and screenshots. Preserve each target's work and test evidence so the next developer can implement the feature from the issue alone.
+3. Before merge, compare each issue with the reviewed build and [UI behavior guide](UI_BEHAVIOR.md). Link the reviewed revision and list remaining unknowns. Use `Refs` for outstanding parity issues. Keep each open until that client passes verification and the user confirms it.
 
 ### What each platform issue must contain
 
@@ -37,16 +39,20 @@ For every new macOS feature, the task owner maintains one related Linear issue i
 - **Implementation.** Link the Aven source, tests and relevant documentation. Identify the shared rules and data flow, persistence, native UI and adapter responsibilities, dependencies, platform constraints, fallbacks and intentional differences. Distinguish confirmed decisions from proposed adaptations.
 - **Verification.** Give reproducible steps, expected outcomes and acceptance criteria for the target. Separate macOS evidence from target results and list outstanding checks.
 
-If Linear access or isolated capture is unavailable, record the missing issue, update or screenshot and the blocker in the handoff. Complete the missing work when access returns.
+If you can't capture the UI in isolation, record the missing screenshot and blocker in the handoff. Add it when capture is available.
 
 ## Bug fix parity
 
-At the start of every fix request, check each other Aven client, regardless of the reporting platform. Inspect the shared code and client integrations to see whether each client implements the specific functionality involved. Check Linear for matching fix and feature parity issues. A partially ported feature counts wherever the affected behavior exists.
+For every fix request, inspect the shared code and each client's integration. Check the affected behavior, including native equivalents and partial ports. Search each project for matching fix and parity issues. Verify support in the client before relying on a ticket's status.
 
-- **Functionality present.** Create a fix issue in that client's project or reuse an exact match. Link it to the primary issue. Apply the fix to all matching clients in one worktree and one PR. Implement shared changes once, update any affected adapters and verify each client. Record the regression check and result per client, including evidence if a client already behaves correctly.
-- **Functionality absent.** If a parity issue exists, update its description with the triggering steps, corrected behavior, edge cases and regression checks. Link it to the primary fix and use `Refs` in the PR so the parity work stays open. If there is no parity issue, record the gap on the primary issue.
+| What the other client supports | What to do |
+| --- | --- |
+| The behavior exists | Create a fix issue in that client's project or reuse an exact match. Link it to the primary issue. Fix all matching clients in one worktree and one PR. |
+| The behavior is missing and a parity issue exists | Update its description with the steps, corrected behavior, edge cases and regression checks. Link it to the primary fix. Use `Refs` and keep the parity work open. |
+| The behavior is missing and no parity issue exists | Record the gap on the primary issue. |
+| Support is unclear | Check the client code and tests. Record any remaining uncertainty. A blocked test doesn't establish that the behavior is missing. |
 
-Before merge, account for every client in the PR. If a matching client still needs the fix, keep the PR open until it is included. Record any blocked verification separately from a confirmed absence of functionality.
+Fix shared behavior once and update affected adapters together. Check the same scenario on every matching client. If a client already behaves correctly, record the passing check on its fix issue. Summarize results and blockers per client in the PR. Keep the PR open until it includes every needed fix.
 
 ## Sharing Aven work across platforms
 
@@ -63,9 +69,12 @@ Routine sharing within these boundaries needs no additional per-platform approva
 
 Title the PR `<type>(<platform>): <TICKET> <description>`. Match the branch’s platform and issue ID. Use `fix` for a bug fix, `feat` for new behavior or `chore` for maintenance, tooling and documentation. Describe the outcome in a short sentence starting with a verb. For example, the branch above uses `feat(macos): QUI-180 Show camera and microphone sessions in the sidebar`. If Linear is inaccessible and no ID is known, omit the ID here too.
 
-The [Linear GitHub integration](https://linear.app/docs/github) recognizes the issue ID in the branch and PR title. In the PR description, put `Fixes QUI-180` on its own line when the PR completes that issue. Substitute the actual ticket ID. For partial work, use `Refs` with the ID to keep the issue open. Keep private ticket details out of public PRs.
+Use one line per issue in the PR description. The [Linear GitHub integration](https://linear.app/docs/github) recognizes the primary ID in the branch and title.
 
-Check that Linear shows the correct PR on the issue. If a link is missing, verify the ID and repository integration and add the PR URL to the issue when you have access. After verifying the merge on `origin/main`, check the resulting issue status. If automation left a completed task open, close it when authorized. Keep open work and unconfirmed parity gaps visible.
+- Use `Fixes QUI-180` for each issue the PR completes. Substitute the actual ID.
+- Use `Refs` with the ID for partial work, pending verification or unconfirmed parity gaps.
+
+Keep private ticket details out of public PRs. Check that each issue links to the PR. If a link is missing, verify the ID and integration, then add the PR URL if needed. After verifying the merge on `origin/main`, check each status and close completed work when authorized.
 
 ## Work across platforms
 
@@ -75,14 +84,14 @@ Implement every shareable non-UI rule once in the shared layer. When a second cl
 
 ## Review and merge
 
-1. Review the diff against the base and run the applicable tests and scoped checks. Include behavior documentation and provenance with the implementation. Record what was verified, any missing target builds and the remaining live checks. Keep generated outputs, private data and unrelated edits out of the PR.
-2. For a product feature, build a fresh target candidate and follow the isolation rules when presenting it for testing. Obtain user confirmation before committing and pushing the feature. Keep its parity gap open until confirmation and record remaining verification limits. Documentation-only changes can proceed directly to the PR.
-3. Commit and push the task branch. Open one PR targeting `main` using the [title and linking rules](#link-the-pull-request). Keep fixes, review follow-ups and conflict resolution on the same PR. If `main` advanced, integrate overlapping changes in the task worktree and rerun affected checks. Never force-push over another agent’s work.
-4. When implementation and local verification are complete, launch independent review agents at higher reasoning effort. Give them the task scope, base, exact PR revision and verification evidence. Ask them to review safety, regressions, cross-platform effects and missing coverage. Resolve findings and obtain safety confirmation for the final revision. If the PR changes, repeat the affected checks and review the new revision.
-5. Once required checks pass, review agents confirm the final change is safe and any required feature confirmation is in, the root agent has standing permission to merge the PR. Verify the PR targets `main` and require the reviewed head SHA in the merge request. If it changes, stop the merge and review the new revision. Respect repository protections. No separate merge approval is needed.
-6. Verify the PR’s merged state, target branch and resulting commit. Fetch `origin/main` and verify it contains that commit. For a squash merge, use the commit recorded by the merged PR. Record the PR and merge commit in the task handoff. Only then may this root agent begin the next task.
+1. Review the diff against the base. Run relevant tests and [scoped checks](CODE_STYLE.md). Record provenance, behavior changes, missing builds and outstanding live checks. Include a [release fragment](RELEASING.md#contributing) unless the change qualifies as [documentation only](../CONTRIBUTING.md#documentation-only-changes). Exclude generated files, private data and unrelated edits.
+2. If the change adds a product feature, build a fresh isolated candidate for testing. Get user confirmation before committing or pushing it, even when the PR also fixes a bug. Documentation-only changes can go straight to review.
+3. Commit and push to the task branch. Open one [linked PR](#link-the-pull-request) against `main`. Keep follow-ups and conflict resolution on that PR. Integrate overlapping changes from `main` in the task worktree and rerun affected checks. Never force-push over another agent's work.
+4. After local checks, give independent review agents the scope, base, exact head commit and test evidence. Ask them to review the diff at higher reasoning effort for safety, regressions, cross-platform effects and missing coverage. Resolve findings and obtain safety confirmations. Repeat affected checks and reviews whenever the head changes.
+5. If the user puts the merge on hold, leave the PR open with auto-merge off until they lift the hold. Otherwise the root agent may merge once required checks, reviews and any feature confirmation are complete. Verify the target is `main` and require the reviewed head SHA in the merge request. Respect branch protections. A changed head requires another review.
+6. Verify the PR merged into `main`. Fetch `origin/main` and confirm it contains the resulting commit. For a squash, use the merge commit GitHub reports. Record the PR and commit in the handoff.
 
-An open draft, a green build, a push or a closed PR without a merge leaves the task pending. Report the blocker and continue work on that task where possible. Do not start a second task to work around the merge requirement.
+Until then, stay on this task and report any blocker. A push, passing checks or a closed but unmerged PR leaves the task open.
 
 ## Build and runtime boundaries
 
@@ -127,7 +136,7 @@ Include one line per volume in the task notes or PR, for example `Ubuntu / · 21
 
 ## Provenance
 
-On 27 December 2026 the maintainer required checking every fix across clients, tracking and fixing all existing implementations together and updating existing parity issues for missing functionality.
+On 27 December 2026 the maintainer required coordinated fixes across clients and a review of agent and skill instructions. The test routing guidance follows `tools/smoke.py` and `tools/tests/test_smoke.py` at `984b78cc`.
 
 On 26 December 2026 the maintainer authorized Aven screenshot uploads to Linear and cross-platform sharing between Aven and its companion repositories.
 
