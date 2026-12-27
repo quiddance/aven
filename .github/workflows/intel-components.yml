@@ -22,13 +22,13 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
       - id: sdk
         run: python3 aven/tools/folio_build.py --custos >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: quiddance/custos
           ref: ${{ steps.sdk.outputs.custos }}
@@ -62,7 +62,7 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
@@ -86,11 +86,11 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
       - name: Test browser fixtures, media configuration and YouTube player
@@ -98,7 +98,7 @@ jobs:
         run: |
           PYTHONPATH=tools python3 -m unittest tools.tests.test_vpn_smoke tools.tests.test_smoke tools.tests.test_platform_media
           node --test tools/tests/youtube_player.test.mjs
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: aven/network/vpn/go.mod
           cache: false

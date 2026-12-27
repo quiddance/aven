@@ -1,6 +1,6 @@
 Aven content blocking — third-party notices
 
-Brave adblock-rust 0.13.5 (MPL-2.0)
+Brave adblock-rust 0.13.10 (MPL-2.0)
 https://github.com/brave/adblock-rust
 
 EasyList and EasyPrivacy, unmodified snapshots version 202611081056
@@ -371,7 +371,7 @@ Creative Commons Notice
     Creative Commons may be contacted at https://creativecommons.org/.
 
 
-=== adblock 0.13.5 — MPL-2.0 ===
+=== adblock 0.13.10 — MPL-2.0 ===
 https://github.com/brave/adblock-rust/
 
 LICENSE
@@ -1246,7 +1246,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-=== base64 0.22.1 — MIT OR Apache-2.0 ===
+=== base64 0.23.1 — MIT OR Apache-2.0 ===
 https://github.com/marshallpierce/rust-base64
 
 LICENSE-APACHE
@@ -1455,7 +1455,7 @@ limitations under the License.
 LICENSE-MIT
 The MIT License (MIT)
 
-Copyright (c) 2015 Alice Maz
+Copyright (c) 2025 Alice Maz, Marshall Pierce
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6075,7 +6075,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-=== serde 1.0.229 — MIT OR Apache-2.0 ===
+=== serde 1.0.230 — MIT OR Apache-2.0 ===
 https://github.com/serde-rs/serde
 
 LICENSE-APACHE
@@ -6282,7 +6282,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-=== serde_core 1.0.229 — MIT OR Apache-2.0 ===
+=== serde_core 1.0.230 — MIT OR Apache-2.0 ===
 https://github.com/serde-rs/serde
 
 LICENSE-APACHE
@@ -6489,7 +6489,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-=== serde_derive 1.0.229 — MIT OR Apache-2.0 ===
+=== serde_derive 1.0.230 — MIT OR Apache-2.0 ===
 https://github.com/serde-rs/serde
 
 LICENSE-APACHE
