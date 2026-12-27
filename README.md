@@ -11,7 +11,7 @@ It’s a spiritual successor to Arc.</p>
   <a href="https://github.com/quiddance/aven/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img alt="Builds and tests on main" src="https://img.shields.io/github/actions/workflow/status/quiddance/aven/ci.yml?branch=main&amp;event=push&amp;label=builds%20%26%20tests"></a>
   <a href="https://github.com/quiddance/aven/actions/workflows/release-check.yml?query=event%3Apull_request"><img alt="Release tests on pull requests" src="https://img.shields.io/github/actions/workflow/status/quiddance/aven/release-check.yml?event=pull_request&amp;label=release%20tests"></a>
   <a href="platforms/macos/chromium/lock.json"><img alt="Pinned Chromium version for macOS" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fquiddance%2Faven%2Fmain%2Fplatforms%2Fmacos%2Fchromium%2Flock.json&amp;query=%24.version&amp;label=Chromium&amp;color=4285F4"></a>
-  <a href="LICENSE"><img alt="Source license, MPL 2.0" src="https://img.shields.io/github/license/quiddance/aven"></a>
+  <a href="LICENSE"><img alt="Source license, Apache 2.0" src="https://img.shields.io/github/license/quiddance/aven"></a>
   <a href="https://aven.space/"><img alt="Aven website" src="https://img.shields.io/badge/website-aven.space-14736c"></a>
 </p>
 
@@ -72,13 +72,18 @@ Visit [aven.space](https://aven.space/) or join us on [Discord](https://aven.spa
 
 ## License and source materials
 
-Aven-owned source code in this repository is subject to the [Mozilla Public License 2.0](LICENSE).
-This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
-If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
-Changes to covered files distributed in executable form must also be made available in source form under the MPL.
-Separate third-party code, including upstream Chromium, keeps its own terms. The MPL grant excludes
-Aven and Quiddance names, marks, logos and artwork. Other artwork and marks remain subject to their
-owners’ terms. See [provenance](docs/PROVENANCE.md).
+Aven-owned source code is licensed under the [Apache License, Version 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution. This grant excludes artwork, including embedded
+images, icons and fonts. Aven and Quiddance names, logos and marks remain reserved.
+Earlier releases retain the terms distributed with them.
+
+Third-party code, data and artwork keep their own licenses. This includes upstream
+Chromium and its dependencies, code in patches governed by an upstream license,
+and files with their own license headers. The Windows private profile GCM and
+LevelDB patches include new files under Chromium's BSD-style terms. Preserve
+the [component notices](docs/PROVENANCE.md#bundled-content-and-licenses) for icons,
+styles, imports and filter lists. [Brave adblock-rust](chromium/adblock/THIRD_PARTY_NOTICES.txt)
+remains under MPL 2.0. Its notice links to the exact crate source.
 
 Aven for macOS uses OpenConnect under GNU LGPL 2.1 and Chromium’s FFmpeg under GNU LGPL 2.1 or later.
 Chromium also includes libusbx under LGPL 2.1, portions of Blink under the WebKit license terms,

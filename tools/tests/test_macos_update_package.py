@@ -12,6 +12,21 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class MacInstallerPackageTests(unittest.TestCase):
+    def test_distribution_licenses_match_the_source_revision(self):
+        for platform in ("darwin", "linux", "windows"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                terms = root / "Contents/Resources/Libraries" if platform == "darwin" else root
+                terms.mkdir(parents=True, exist_ok=True)
+                for name in ("LICENSE", "NOTICE"):
+                    with self.assertRaisesRegex(ValueError, name):
+                        PACKAGE.check_aven_notices(root, platform)
+                    (terms / f"Aven-{name}.txt").write_bytes((PACKAGE.ROOT / name).read_bytes())
+                PACKAGE.check_aven_notices(root, platform)
+                (terms / "Aven-LICENSE.txt").write_text("Mozilla Public License Version 2.0")
+                with self.assertRaisesRegex(ValueError, "LICENSE"):
+                    PACKAGE.check_aven_notices(root, platform)
+
     def test_installer_is_ready_for_separate_signing(self):
         with tempfile.TemporaryDirectory() as folder:
             helper = Path(folder) / "aven-updater"

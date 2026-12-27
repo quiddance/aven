@@ -470,6 +470,65 @@ def package(cache: Path, output: Path, destination: Path, driver: Path, arch: st
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
+def check_distribution(root: Path, arch: str) -> None:
+    """Recheck source and attribution after assembling the final Windows tree."""
+    storage = root / "PrivateStorage"
+    # A build without the optional provider must not ship an orphaned library.
+    for path in root.rglob("*"):
+        if (
+            path.name.lower() in {"dokan2.dll", "avenvaultprovider.exe", "avenvaultcontrol.exe"}
+            and path.parent != storage
+        ):
+            raise ValueError("Unexpected Windows vault location")
+    if not storage.exists():
+        return
+    manifest_path = storage / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("Missing Windows vault manifest")
+    manifest = json.loads(manifest_path.read_bytes())
+    if (
+        manifest.get("architecture") != arch
+        or manifest.get("dokan") != DOKAN_VERSION
+        or manifest.get("cppcryptfs") != VERSION
+        or manifest.get("schema") != 1
+    ):
+        raise ValueError("Wrong Windows vault package")
+    files = manifest["files"]
+    pinned = distribution_pins(arch)
+    required = {
+        "AvenVaultProvider.exe",
+        "AvenVaultControl.exe",
+        "dokan2.dll",
+        "notices/cppcryptfs-LICENSE.txt",
+        "notices/OpenSSL-LICENSE.txt",
+        "notices/RapidJSON-LICENSE.txt",
+    }
+    if not required.issubset(files) or any(files.get(name) != value for name, value in pinned.items()):
+        raise ValueError("Incomplete or outdated Windows vault sources and notices")
+    actual = {path.relative_to(storage).as_posix(): path for path in storage.rglob("*") if path.is_file()}
+    del actual["manifest.json"]
+    if set(actual) != set(files) or any(
+        not path.stat().st_size or digest(path) != files[name] for name, path in actual.items()
+    ):
+        raise ValueError("Windows vault distribution differs from its manifest")
+
+
+def distribution_pins(arch: str) -> dict[str, str]:
+    archive = f"dokany-v{DOKAN_VERSION}.zip"
+    installer = "Dokan_ARM64.msi" if arch == "arm64" else "Dokan_x64.msi"
+    return {
+        f"source/{archive}": SOURCE_ARCHIVES[archive]["sha256"],
+        "source/platforms/windows/vault/dokan-mount-attributes.patch": DOKAN_PATCH_SHA256,
+        "source/platforms/windows/vault/build-dokan.ps1": digest(ROOT / "platforms/windows/vault/build-dokan.ps1"),
+        "source/tools/windows_vault.py": digest(Path(__file__)),
+        "notices/Dokany-Modifications.md": digest(ROOT / "platforms/windows/vault/DOKANY_MODIFICATIONS.md"),
+        "notices/GPL-3.0.txt": digest(ROOT / "platforms/windows/vault/licenses/GPL-3.0.txt"),
+        "notices/Dokany-LGPL.txt": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+        "notices/Dokany-MIT.txt": "7c7007fc460a096242df72182da1158536e62b170dea738d338bb6ebb394b27c",
+        installer: DOKAN_HASHES[arch],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)

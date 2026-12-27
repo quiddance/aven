@@ -30,6 +30,11 @@ WINDOWS_LIBRARIES = (
     "aven_adblock.dll",
     "custos.dll",
 )
+# Verbatim license and attribution from Microsoft.WindowsAppSDK 2.6.5.
+WINDOWS_SDK_NOTICES = {
+    "WindowsAppSDK-LICENSE.txt": "5b11e6347756e40fe0274bc08c97f89201b94f0d50181a09a00f1f4740840501",
+    "WindowsAppSDK-NOTICE.txt": "572b43d41dea717dae7dc5de69acb20a74df025e8f5a3c0aa6f7bca02615e23c",
+}
 WINDOWS_NOTICES = (
     "AvenIcons-LICENSE.txt",
     "Arc-Import-LICENSE.txt",
@@ -168,6 +173,19 @@ def check_windows_runtime(root, arch, entries):
         if not required(root / name).read_bytes().strip():
             raise ValueError(f"Empty Windows notice: {name}")
 
+    for name, expected in WINDOWS_SDK_NOTICES.items():
+        if windows_custos.digest(required(root / name)) != expected:
+            raise ValueError(f"Windows App SDK notice differs from the reviewed package: {name}")
+    if (root / "ContentBlockingNotices.txt").read_bytes() != (
+        ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt"
+    ).read_bytes():
+        raise ValueError("Stale ContentBlockingNotices.txt")
+    if __package__:
+        from . import windows_vault
+    else:
+        import windows_vault
+    windows_vault.check_distribution(root, sdk_arch)
+
     sdk = root / "Custos"
     receipt = json.loads(required(sdk / "receipt.json").read_text(encoding="utf-8"))
     windows_custos.validate_qualification(receipt, sdk_arch)
@@ -260,6 +278,14 @@ def configure(args):
         config.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
 
+def check_aven_notices(root, platform):
+    terms = root / "Contents/Resources/Libraries" if platform == "darwin" else root
+    for name in ("LICENSE", "NOTICE"):
+        document = terms / f"Aven-{name}.txt"
+        if document.is_symlink() or not document.is_file() or document.read_bytes() != (ROOT / name).read_bytes():
+            raise ValueError(f"Missing or changed {document.name}")
+
+
 def pack(args):
     root = args.root.resolve(strict=True)
     output = args.output.resolve()
@@ -269,6 +295,7 @@ def pack(args):
     executable, helper, config = paths(root, args.os)
     if not all(path.is_file() for path in (executable, helper, config)):
         raise ValueError("Configure the release installation before packaging")
+    check_aven_notices(root, args.os)
     entries = sorted(root.rglob("*"))
     if args.os == "windows":
         pattern = (ROOT / "updater/windows_browser_data.regex").read_text(encoding="utf-8").strip()

@@ -65,6 +65,12 @@ Implementation references include [installer transport](../updater/installer.go)
 
 ## Build a release artifact
 
+Keep `Aven-LICENSE.txt` and `Aven-NOTICE.txt` from the matching source revision
+at the installation root for Windows and Linux and under
+`Contents/Resources/Libraries` for macOS. The updater packager checks both
+against the root LICENSE and NOTICE before writing the archive. For Windows,
+also follow [runtime and provider qualification](../platforms/windows/README.md#release-qualification).
+
 Use a self-contained, user-writable installation directory. Keep profiles, Keychain-backed data, and workspace state in their usual application-data locations outside the installation. For package-manager or administrator-managed installs, updates should go through that distribution channel. The helper runs with the user’s existing permissions.
 
 Use Go 1.27.5 or newer for the updater. The packaging script uses `GOTOOLCHAIN=local`, so ensure the required compiler is on `PATH` before configuring an installation. See the [shared Go dependency inventory](../network/vpn/THIRD_PARTY.md).

@@ -25,6 +25,9 @@ class PlatformMediaTests(unittest.TestCase):
         ]:
             self.assertIn(assignment, args)
         changes = (engine.ROOT / engine.FFMPEG_ADTS).read_text()
+        for change in changes.split("diff --git ")[1:]:
+            with self.subTest(file=change.splitlines()[0]):
+                self.assertRegex(change, r"(?m)^\+.*Aven.*[0-9]+ December 2026")
         self.assertIn("+#define CONFIG_AAC_DEMUXER 1", changes)
         for source in ("aacdec", "apetag", "img2"):
             self.assertIn(f'+      "libavformat/{source}.c",', changes)
