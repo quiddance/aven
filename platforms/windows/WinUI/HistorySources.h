@@ -188,6 +188,17 @@ class ClosedImportDatabase {
                                                          sqlite3_close};
 };
 
+// A source is reviewed against the selection space still available. Both
+// decoded text and normalized output must fit before a visit can be kept.
+struct HistoryReview {
+  static constexpr size_t kTextLimit = 64 * 1024 * 1024;
+  int32_t remaining = 100000;
+  size_t capacity = kTextLimit;
+  size_t decoded = 0;
+  int32_t examined = 0;
+  bool limited = false;
+};
+
 // Pass a detached, per-source sink. A negative result invalidates all rows
 // from this source, including rows received before cancellation or an error.
 // Success returns the number skipped before destination deduplication.
@@ -196,6 +207,7 @@ inline int32_t ReadHistoryDatabase(
     bool gecko,
     decltype(&aven_core_history_import_query) query,
     decltype(&aven_core_history_import_visit) validate,
+    HistoryReview& review,
     void* sink,
     AvenHistoryVisit add,
     const std::shared_ptr<std::atomic_bool>& cancelled) {
@@ -217,38 +229,56 @@ inline int32_t ReadHistoryDatabase(
   if (!statement)
     return cancelled->load() ? -3 : -1;
   auto* row = statement.get();
-  size_t bytes = 0;
   const auto text = [&](int column) -> const char* {
-    if (sqlite3_column_type(row, column) != SQLITE_TEXT)
+    if (review.limited || sqlite3_column_type(row, column) != SQLITE_TEXT)
       return nullptr;
+    const auto length = static_cast<size_t>(sqlite3_column_bytes(row, column));
+    if (length > review.capacity - review.decoded) {
+      // Exhaust this selection, including for later profiles. Never retry
+      // with the same leftover bytes once a field has exceeded them.
+      review.decoded = review.capacity;
+      review.limited = true;
+      return nullptr;
+    }
+    review.decoded += length;
     const auto* data =
         reinterpret_cast<const char*>(sqlite3_column_text(row, column));
-    const int length = sqlite3_column_bytes(row, column);
-    bytes += length;
     if (!data || length > 32768 || std::memchr(data, 0, length))
       return nullptr;
     return data;
   };
-  int count = 0;
+  const bool ranked = sqlite3_column_count(row) == 4;
   int32_t skipped = 0;
   int step;
   while ((step = sqlite3_step(row)) == SQLITE_ROW) {
     if (cancelled->load())
       return -3;
-    if (++count > 100000)
-      return -2;
+    if (ranked && sqlite3_column_int(row, 3) != review.examined + 1)
+      return -1;
+    if (review.examined == review.remaining) {
+      review.limited = true;
+      break;
+    }
     const auto* url = text(0);
     const auto* title =
         sqlite3_column_type(row, 1) == SQLITE_NULL ? "" : text(1);
-    if (bytes > 64 * 1024 * 1024)
-      return -2;
+    if (review.limited)
+      break;
     if (!url || !title || sqlite3_column_type(row, 2) != SQLITE_INTEGER ||
         !validate(gecko, url, title, sqlite3_column_int64(row, 2), sink, add))
       ++skipped;
+    ++review.examined;
+    if (review.limited)
+      break;
   }
   if (cancelled->load())
     return -3;
-  return step == SQLITE_DONE && source.Valid() ? skipped : -1;
+  // Older Core libraries return unranked triples. Never present an arbitrary
+  // subset of such a result as the newest matching visits.
+  if (review.limited && !ranked)
+    return -2;
+  return (step == SQLITE_DONE || review.limited) && source.Valid() ? skipped
+                                                                   : -1;
 }
 
 }  // namespace aven::winui

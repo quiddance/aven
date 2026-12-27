@@ -6634,6 +6634,33 @@ Checking or unchecking tiles with a pointer, keyboard or accessibility tool
 updates the review action and hides the existing-Space option for multiple
 profiles. See [formats and limits](MIGRATION.md#windows-bookmarks).
 
+The history checkbox in Advanced has wrapping text and accessibility
+help. It explains that review checks profiles in display order, newest visits
+first within each profile, up to 100,000 matching visits or 64 MiB total.
+A selected profile folder without an available database shows the local file
+requirement when no selected folder can supply history. With a mixed selection,
+review names any folder missing its database. Setup and existing-Space
+bookmark imports do not add history.
+
+A review that reaches a limit keeps the visits that fit. The polite summary
+names each affected profile, shows the number of newest matches checked or
+says its history was left out, and repeats this information after saving.
+An additional matching row signals incomplete history. No full count of
+older visits is attempted. Duplicates and skipped rows count separately
+inside the reviewed range. **Back** lets the user choose fewer profiles
+before saving. The hint and results use the existing wrapping Settings
+text, focus order, scrolling, theme and motion behavior. There is no new
+focus stop, shortcut or animation.
+
+[QUI-335](https://linear.app/quiddance/issue/QUI-335), 27 December 2026.
+[Core's query](../core/Sources/AvenCore/BrowserHistoryDatabaseImport.swift)
+feeds [the Windows reader](../platforms/windows/WinUI/HistorySources.h)
+and [profile review](../platforms/windows/WinUI/BrowserProfileSources.h).
+[SQLite boundary tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopHistoryWindowTests.swift)
+and the [Windows reader peer](../platforms/windows/Tests/history_import_window_test.py)
+use synthetic data. Live setup and Settings, keyboard focus, Narrator, narrow
+layouts, reduced motion and restart with a saved profile await target checks.
+
 **Review** runs file reads and parsing in the background with selection disabled
 and **Cancel** focused. The polite status region raises a live-region event
 for discovery, reading, saving and results. Unreadable, empty or invalid sources are named as excluded,
