@@ -39,7 +39,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
     function QV-Shell([IntPtr]$Owner) {
         if (!(QV-Owner $Owner)) { return }
         $ownerProcess=0;$ownerThread=[AvenPinnedInput]::GetWindowThreadProcessId($Owner,[ref]$ownerProcess)
-        $matches=@(foreach ($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
+        $matchedItems=@(foreach ($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
             $candidateProcess=0;$candidateThread=[AvenPinnedInput]::GetWindowThreadProcessId($candidate,[ref]$candidateProcess)
             if ($candidate -ne $Owner -and $ownerThread -ne 0 -and $candidateThread -eq $ownerThread -and
                 $candidateProcess -eq $featurePid -and [AvenPinnedInput]::ModalOwner($candidate) -eq $Owner -and
@@ -47,8 +47,8 @@ function Invoke-PinnedQuickViewWitness($Original) {
                 [AvenPinnedInput]::ClassName($candidate) -ceq 'AvenQuickView' -and
                 [AvenPinnedInput]::IsWindowVisible($candidate) -and [AvenPinnedInput]::IsWindowEnabled($candidate)) { $candidate }
         })
-        Feature-Require ($matches.Count -le 1) 'More than one Quick View shell belongs to this exact owner.'
-        if ($matches.Count -eq 1) { $matches[0] }
+        Feature-Require ($matchedItems.Count -le 1) 'More than one Quick View shell belongs to this exact owner.'
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
     function QV-ShellWaitSnapshot([IntPtr]$Owner,[string]$Key,$Source) {
         $data=[ordered]@{expected=[ordered]@{owner=$Owner.ToInt64();key=$Key;viewport=$Source.viewport.ToInt64();
@@ -101,7 +101,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
         $data
     }
     function QV-Document([IntPtr]$RootOwner,[string]$Label,[string]$Token,[switch]$Preview) {
-        $matches=@(foreach ($viewport in [AvenPinnedInput]::ChromiumChildren($RootOwner,$featurePid)) {
+        $matchedItems=@(foreach ($viewport in [AvenPinnedInput]::ChromiumChildren($RootOwner,$featurePid)) {
             if ([AvenPinnedInput]::GetParent($viewport) -ne $RootOwner -or
                 [AvenPinnedInput]::ClassName($viewport) -cne 'Chrome_WidgetWin_1') { continue }
             $root=[Windows.Automation.AutomationElement]::FromHandle($viewport)
@@ -119,8 +119,8 @@ function Invoke-PinnedQuickViewWitness($Original) {
             [pscustomobject]@{owner=$RootOwner;viewport=$viewport;root=$root;field=$field;token=$Token;
                 id=($field.GetRuntimeId()-join ',');value=(Field-Value $field);bounds=$bounds}
         })
-        Feature-Require ($matches.Count -le 1) 'A fixture token is exposed by multiple native viewports.'
-        if ($matches.Count -eq 1) { $matches[0] }
+        Feature-Require ($matchedItems.Count -le 1) 'A fixture token is exposed by multiple native viewports.'
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
     function QV-Source([IntPtr]$Owner,[string]$Key) {
         if (!(QV-Owner $Owner)) { return }
@@ -324,9 +324,15 @@ function Invoke-PinnedQuickViewWitness($Original) {
         } catch {
             $originalShellWaitFailure=$_
             try { $quick.shell_wait_failure=QV-ShellWaitSnapshot -Owner $Owner -Key $Key -Source $Source }
-            catch { try { $quick.shell_wait_observation_error=$_.Exception.GetType().FullName } catch {} }
+            catch {
+                try { $quick.shell_wait_observation_error = $_.Exception.GetType().FullName }
+                catch { Write-Warning 'Could not record the Quick View shell observation failure.' -WarningAction Continue }
+            }
             try { QV-Capture -Owner $Owner -Target $Owner -Label ($Key+'-shell-timeout') }
-            catch { try { $quick.shell_wait_capture_error=$_.Exception.GetType().FullName } catch {} }
+            catch {
+                try { $quick.shell_wait_capture_error = $_.Exception.GetType().FullName }
+                catch { Write-Warning 'Could not record the Quick View shell capture failure.' -WarningAction Continue }
+            }
             throw $originalShellWaitFailure
         }
         $record=Wait-For 'exactly one new actual loopback preview document' {
@@ -578,7 +584,10 @@ function Invoke-PinnedQuickViewWitness($Original) {
                             $observation.sample_count++
                             if($observation.samples.Count -eq $observation.sample_cap){$observation.samples.RemoveAt(0);$observation.truncated=$true}
                             $observation.samples.Add($sample)
-                        } catch {try {$observation.observation_error=$_.Exception.GetType().FullName}catch {}}
+                        } catch {
+                            try { $observation.observation_error = $_.Exception.GetType().FullName }
+                            catch { Write-Warning 'Could not record the promotion observation failure.' -WarningAction Continue }
+                        }
                     }
                 }
             } catch {
@@ -587,11 +596,17 @@ function Invoke-PinnedQuickViewWitness($Original) {
                 try {
                     if($CaptureHelper){QV-Capture -Owner $scene.owner -Target $scene.shell -Label ($Key+'-promotion-refusal-timeout');$observation.capture='existing-guarded-preview-capture'}
                     else {$observation.capture='helper-unavailable'}
-                } catch {try {$observation.capture_error=$_.Exception.GetType().FullName}catch {}}
+                } catch {
+                    try { $observation.capture_error = $_.Exception.GetType().FullName }
+                    catch { Write-Warning 'Could not record the preview capture failure.' -WarningAction Continue }
+                }
                 try {
                     $ownerCapture=Feature-OwnedFailureCapture $scene.owner $featurePid ($Key+'-promotion-refusal-owner')
                     if($ownerCapture){$observation.owner_capture=$ownerCapture}
-                } catch {try {$observation.owner_capture_error=$_.Exception.GetType().FullName}catch {}}
+                } catch {
+                    try { $observation.owner_capture_error = $_.Exception.GetType().FullName }
+                    catch { Write-Warning 'Could not record the owner capture failure.' -WarningAction Continue }
+                }
                 throw $refusalFailure
             }
             $quick.refusals.Add(@{owner=$Key;token=$scene.token;edit_before=$scene.page.id;edit_after=$refused.id;
@@ -620,8 +635,8 @@ function Invoke-PinnedQuickViewWitness($Original) {
             $rows[0].id -cnotin $beforeSavedIds -and $spaceRows.Count -eq 1 -and
             @($spaceRows[0].tabs | Where-Object {$_.id -ceq $rows[0].id}).Count -eq 1 -and
             $snapshot.selectedSpaceID -ceq $saved) 'Promotion did not persist one real tab in its exact owner Space.'
-        $profile=if($rows[0].profileID){$rows[0].profileID}else{$spaceRows[0].profileID}
-        Feature-Require ($profile -ceq $spaceSeed.profileID) 'Promotion persisted a different effective profile.'
+        $profileIdentifier=if($rows[0].profileID){$rows[0].profileID}else{$spaceRows[0].profileID}
+        Feature-Require ($profileIdentifier -ceq $spaceSeed.profileID) 'Promotion persisted a different effective profile.'
         QV-Capture -Owner $Owner -Target $Owner -Label ($Key+'-promoted')
         $quick.checks.Add($Key+'-real-save-refusal-retry-same-js-document-draft-history-profile-one-load-one-tab')
         Feature-Require (@((Saved-Workspace).spaces.tabs | Where-Object {$_.url -ceq $scene.url -and $_.id -ceq $rows[0].id}).Count -eq 1) 'The adopted saved tab identity changed.'

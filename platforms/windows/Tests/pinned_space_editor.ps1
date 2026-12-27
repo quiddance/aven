@@ -149,9 +149,9 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         if($property){$property.Value}
     }
     function SE-Space([string]$Id) {
-        $matches=@((Saved-Workspace).spaces|Where-Object {$_.id -ceq $Id})
-        Feature-Require ($matches.Count -eq 1) 'The exact saved editor Space disappeared or duplicated.'
-        $matches[0]
+        $matchedItems=@((Saved-Workspace).spaces|Where-Object {$_.id -ceq $Id})
+        Feature-Require ($matchedItems.Count -eq 1) 'The exact saved editor Space disappeared or duplicated.'
+        $matchedItems[0]
     }
     function SE-Pairs($Values) {
         $pairs=if($null -eq $Values){@()}else{@($Values)};Feature-Require ($pairs.Count%2 -eq 0) 'A saved child selection list has odd cardinality.'
@@ -165,8 +165,8 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
     function SE-Selection($State,[string]$SavedId,[string]$SpaceId,[string]$TabId) {
         $records=@($State.regularWindowStates|Where-Object {$_.id -ceq $SavedId})
         if($records.Count -ne 1 -or $records[0].spaceID -cne $SpaceId){return $false}
-        $matches=@(SE-Pairs $records[0].selections|Where-Object {$_.space -ceq $SpaceId})
-        $matches.Count -eq 1 -and $matches[0].tab -ceq $TabId
+        $matchedItems=@(SE-Pairs $records[0].selections|Where-Object {$_.space -ceq $SpaceId})
+        $matchedItems.Count -eq 1 -and $matchedItems[0].tab -ceq $TabId
     }
     function SE-Selections($State,[switch]$ChildSpareTrip) {
         [ordered]@{selected=$State.selectedSpaceID;side=$State.sidebarPosition;visible=$State.sidebarVisible;
@@ -277,7 +277,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
     }
     function SE-Popup($Field) {
         $id=$Field.GetRuntimeId()-join ','
-        $matches=@(foreach($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
+        $matchedItems=@(foreach($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
             if([AvenPinnedInput]::ClassName($candidate) -cne 'Microsoft.UI.Content.PopupWindowSiteBridge' -or
                 [AvenPinnedInput]::ModalOwner($candidate) -ne $featureOwner -or
                 ![AvenPinnedInput]::IsWindowVisible($candidate) -or ![AvenPinnedInput]::IsWindowEnabled($candidate)){continue}
@@ -285,8 +285,8 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
             $name=Find-Named $root 'Name' $featureEdit
             if($name -and $name.Current.ProcessId -eq $featurePid -and ($name.GetRuntimeId()-join ',') -ceq $id){$candidate}
         })
-        Feature-Require ($matches.Count -le 1) 'The editor Name belongs to multiple native popup providers.'
-        if($matches.Count){$matches[0]}else{[IntPtr]::Zero}
+        Feature-Require ($matchedItems.Count -le 1) 'The editor Name belongs to multiple native popup providers.'
+        if($matchedItems.Count){$matchedItems[0]}else{[IntPtr]::Zero}
     }
     function SE-Open([string]$SpaceId) {
         SE-Ready;$saved=SE-Space $SpaceId

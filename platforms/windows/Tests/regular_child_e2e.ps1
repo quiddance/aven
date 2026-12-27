@@ -10,10 +10,10 @@ $ErrorActionPreference = 'Stop'
 if ($TestTransferPointer -and !$ShowInNewWindow) { throw '-TestTransferPointer requires -ShowInNewWindow.' }
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $captureHelper = (Resolve-Path -LiteralPath $WindowCapture).Path
-$profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-regular-child-fixture-' + [Guid]::NewGuid().ToString('N'))
+$fixtureProfileRoot = Join-Path ([IO.Path]::GetTempPath()) ('aven-regular-child-fixture-' + [Guid]::NewGuid().ToString('N'))
 $suite = if ($TestTransferPointer) { 'windows-regular-child-pointer' } elseif ($ShowInNewWindow) { 'windows-regular-transfer' } else { 'windows-regular-child' }
 $run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-' + $suite)
-New-Item -ItemType Directory -Path $profile,$run | Out-Null
+New-Item -ItemType Directory -Path $fixtureProfileRoot,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
     checks=[Collections.Generic.List[string]]::new(); captures=[Collections.Generic.List[object]]::new()
@@ -216,8 +216,8 @@ public static class RegularChildNative {
     [RegularChildNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
     $fixture = [RegularChildFixture]::new($TestTransferPointer.IsPresent)
     $origin = 'http://127.0.0.1:{0}' -f $fixture.Port
-    $snapshotPath = Join-Path $profile 'Workspace.json'
-    $arguments = @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'))
+    $snapshotPath = Join-Path $fixtureProfileRoot 'Workspace.json'
+    $arguments = @('--force-renderer-accessibility', ('--user-data-dir="' + $fixtureProfileRoot + '"'))
     if ($ShowInNewWindow) {
         $personal = 'D1000000-0000-0000-0000-000000000001'
         $work = 'D1000000-0000-0000-0000-000000000002'
@@ -241,15 +241,16 @@ public static class RegularChildNative {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($process.HasExited) { throw "The exact Aven fixture exited before $Name ($($process.ExitCode))." }
-            try { $value = & $Read; if ($value) { return $value } }
-            catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $value = & $Read }
+            catch [Windows.Automation.ElementNotAvailableException] { $value = $null }
+            if ($value) { return $value }
             Start-Sleep -Milliseconds 100
         } while ($clock.Elapsed.TotalSeconds -lt 12)
         throw "Timed out waiting for $Name."
     }
     function OwnsProcess([IntPtr]$Target) {
         $record = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
-        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($profile) -and
+        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($fixtureProfileRoot) -and
             [RegularChildNative]::Owned($Target,$process.Id)
     }
     function Element([IntPtr]$Target, [string]$Name, [switch]$TextInput, [switch]$Invokable) {
@@ -278,7 +279,7 @@ public static class RegularChildNative {
         if (!(OwnsProcess $Target) -or ($Target -ne $main -and $Target -ne $child)) {
             throw 'Aven capture target ownership changed.'
         }
-        $file = Join-Path $profile "$Phase.bmp"
+        $file = Join-Path $fixtureProfileRoot "$Phase.bmp"
         $message = & $captureHelper $Target.ToInt64() $process.Id $exe $file
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $file)) { throw "Owned capture failed: $message" }
         $image = [Drawing.Bitmap]::new($file)
@@ -670,7 +671,7 @@ public static class RegularChildNative {
     Wait-Result 'child retires and original Chromium regains foreground' {
         ![RegularChildNative]::IsWindow($child) -and (Browser-Focus $main $mainPage)
     } | Out-Null
-    $snapshotPath = Join-Path $profile 'Workspace.json'
+    $snapshotPath = Join-Path $fixtureProfileRoot 'Workspace.json'
     $snapshot = Get-Content -LiteralPath $snapshotPath -Raw
     if (!$snapshot.Contains('/child-fixture') -or !$snapshot.Contains('/regular-fixture') -or
         $fixture.ChildRequests -ne 1 -or (Value $mainField) -cne 'retained main draft') {
@@ -728,8 +729,14 @@ public static class RegularChildNative {
                 if (Element $main $label) { $report.main_status = $label; break }
             }
         }
-        if ($main) { try { Capture $main 'main-on-error' } catch {} }
-        if ($child) { try { Capture $child 'child-on-error' } catch {} }
+        if ($main) {
+            try { Capture $main 'main-on-error' }
+            catch { $report.main_capture_error = $_.Exception.GetType().FullName }
+        }
+        if ($child) {
+            try { Capture $child 'child-on-error' }
+            catch { $report.child_capture_error = $_.Exception.GetType().FullName }
+        }
     }
 } finally {
     if ($process -and !$process.HasExited) {
@@ -737,8 +744,8 @@ public static class RegularChildNative {
         $process.WaitForExit(3000) | Out-Null
     }
     if ($fixture) { $fixture.Dispose() }
-    if (Test-Path -LiteralPath $profile) {
-        Remove-Item -LiteralPath $profile -Force -Recurse -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fixtureProfileRoot) {
+        Remove-Item -LiteralPath $fixtureProfileRoot -Force -Recurse -ErrorAction SilentlyContinue
     }
     $report.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding UTF8

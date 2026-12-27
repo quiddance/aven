@@ -11,9 +11,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $captureHelper = (Resolve-Path -LiteralPath $WindowCapture).Path
-$profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-page-actions-fixture-' + [Guid]::NewGuid().ToString('N'))
+$fixtureProfileRoot = Join-Path ([IO.Path]::GetTempPath()) ('aven-page-actions-fixture-' + [Guid]::NewGuid().ToString('N'))
 $run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-windows-page-actions')
-New-Item -ItemType Directory -Path $profile,$run | Out-Null
+New-Item -ItemType Directory -Path $fixtureProfileRoot,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
     checks=[Collections.Generic.List[string]]::new(); captures=[Collections.Generic.List[object]]::new()
@@ -193,21 +193,22 @@ public static class PageActionsNative {
         $report.hashes[$file] = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exe) $file)).Hash
     }
     $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
-        -ArgumentList @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'), $url) -PassThru
+        -ArgumentList @('--force-renderer-accessibility', ('--user-data-dir="' + $fixtureProfileRoot + '"'), $url) -PassThru
     $report.pid = $process.Id
     function Wait-Result([string]$Name, [scriptblock]$Read, [switch]$AllowTimeout) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($process.HasExited) { throw "The exact Aven fixture exited before $Name ($($process.ExitCode))." }
-            try { $value = & $Read; if ($value) { return $value } }
-            catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $value = & $Read }
+            catch [Windows.Automation.ElementNotAvailableException] { $value = $null }
+            if ($value) { return $value }
             Start-Sleep -Milliseconds 100
         } while ($clock.Elapsed.TotalSeconds -lt 12)
         if (!$AllowTimeout) { throw "Timed out waiting for $Name." }
     }
     function OwnsProcess([IntPtr]$Target) {
         $record = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
-        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($profile) -and
+        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($fixtureProfileRoot) -and
             [PageActionsNative]::Owned($Target,$process.Id)
     }
     function Element([IntPtr]$Target, [string]$Name, [switch]$Invokable) {
@@ -237,7 +238,7 @@ public static class PageActionsNative {
             (!$DevTools -and [PageActionsNative]::GetAncestor($Target,3) -ne $main)) {
             throw 'Aven capture target ownership changed.'
         }
-        $file = Join-Path $profile "$Phase.bmp"
+        $file = Join-Path $fixtureProfileRoot "$Phase.bmp"
         $message = & $captureHelper $Target.ToInt64() $process.Id $exe $file
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $file)) { throw "Owned capture failed: $message" }
         $image = [Drawing.Bitmap]::new($file)
@@ -667,8 +668,10 @@ public static class PageActionsNative {
     $report.location = $_.ScriptStackTrace
     if ($report.viewport) { $report.viewport.on_error = Viewport }
     if ($main -and $process -and !$process.HasExited) {
-        try { Record-Popup 'page-actions-on-error' } catch {}
-        try { Capture $main 'page-actions-on-error' } catch {}
+        try { Record-Popup 'page-actions-on-error' }
+        catch { $report.popup_observation_error = $_.Exception.GetType().FullName }
+        try { Capture $main 'page-actions-on-error' }
+        catch { $report.main_capture_error = $_.Exception.GetType().FullName }
     }
 } finally {
     if ($process -and !$process.HasExited) {
@@ -676,8 +679,8 @@ public static class PageActionsNative {
         $process.WaitForExit(3000) | Out-Null
     }
     if ($fixture) { $fixture.Dispose() }
-    if (Test-Path -LiteralPath $profile) {
-        Remove-Item -LiteralPath $profile -Force -Recurse -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fixtureProfileRoot) {
+        Remove-Item -LiteralPath $fixtureProfileRoot -Force -Recurse -ErrorAction SilentlyContinue
     }
     $report.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding UTF8

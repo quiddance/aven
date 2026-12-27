@@ -41,9 +41,9 @@ function Invoke-PinnedFeatureWitness {
         }
     }
     function Feature-One([string]$AccessibleName, $ControlType) {
-        $matches = @(Feature-Controls $AccessibleName $ControlType)
-        if ($matches.Count -gt 1) { throw "Ambiguous owned control: $AccessibleName" }
-        if ($matches.Count -eq 1) { $matches[0] }
+        $matchedItems = @(Feature-Controls $AccessibleName $ControlType)
+        if ($matchedItems.Count -gt 1) { throw "Ambiguous owned control: $AccessibleName" }
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
     function Feature-Focus {
         $front = [AvenPinnedInput]::GetForegroundWindow()
@@ -561,8 +561,8 @@ function Invoke-PinnedFeatureWitness {
             $rightProperties=@($RightValue.PSObject.Properties)
             if($leftProperties.Count -ne $rightProperties.Count){return $false}
             foreach($property in $leftProperties) {
-                $matches=@($rightProperties | Where-Object {[string]::Equals($_.Name,$property.Name,[StringComparison]::Ordinal)})
-                if($matches.Count -ne 1 -or !(Feature-JsonEqual $property.Value $matches[0].Value)){return $false}
+                $matchedItems=@($rightProperties | Where-Object {[string]::Equals($_.Name,$property.Name,[StringComparison]::Ordinal)})
+                if($matchedItems.Count -ne 1 -or !(Feature-JsonEqual $property.Value $matchedItems[0].Value)){return $false}
             }
             return $true
         }
@@ -870,9 +870,9 @@ function Invoke-PinnedFeatureWitness {
                 $folder = Wait-For 'one new folder in the initiating Space' {
                     $state = Saved-Workspace
                     $space = @($state.spaces | Where-Object { $_.id -ceq $script:seed.spaces.personal.id })
-                    $matches = @($space.folders | Where-Object { $_ -and $_.name -ceq 'Feature Folder' })
-                    if ($space.Count -eq 1 -and $matches.Count -eq 1 -and $matches[0].id -and
-                        $state.selectedSpaceID -ceq $space[0].id) { $matches[0] }
+                    $matchedItems = @($space.folders | Where-Object { $_ -and $_.name -ceq 'Feature Folder' })
+                    if ($space.Count -eq 1 -and $matchedItems.Count -eq 1 -and $matchedItems[0].id -and
+                        $state.selectedSpaceID -ceq $space[0].id) { $matchedItems[0] }
                 }
                 Feature-CreationDelta -BeforeState $beforeFolder -AfterState (Saved-Workspace) -CreatedKind Folder -CreatedName 'Feature Folder'
                 $null = Feature-Retained $original
@@ -899,10 +899,10 @@ function Invoke-PinnedFeatureWitness {
                 Feature-NameForm Profile 'Feature Profile'
                 $created = Wait-For 'atomic same-named Profile and Space selected' {
                     $state = Saved-Workspace
-                    $profile = @($state.profiles | Where-Object { $_.name -ceq 'Feature Profile' })
+                    $matchedProfiles = @($state.profiles | Where-Object { $_.name -ceq 'Feature Profile' })
                     $space = @($state.spaces | Where-Object { $_.name -ceq 'Feature Profile' })
-                    if ($profile.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $profile[0].id -and
-                        $state.selectedSpaceID -ceq $space[0].id) { [pscustomobject]@{ profile=$profile[0]; space=$space[0] } }
+                    if ($matchedProfiles.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $matchedProfiles[0].id -and
+                        $state.selectedSpaceID -ceq $space[0].id) { [pscustomobject]@{ profile=$matchedProfiles[0]; space=$space[0] } }
                 }
                 Feature-CreationDelta -BeforeState $beforeProfile -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Feature Profile'
                 if ($feature.icon_field_available) {
@@ -964,14 +964,14 @@ function Invoke-PinnedFeatureWitness {
                     Feature-NameForm Profile 'Recoverable Child Profile'
                     $failedPair=Wait-For 'saved atomic pair and child-local profile-load failure status' {
                         $state=Saved-Workspace
-                        $profile=@($state.profiles | Where-Object {$_.name -ceq 'Recoverable Child Profile'})
+                        $matchedProfiles=@($state.profiles | Where-Object {$_.name -ceq 'Recoverable Child Profile'})
                         $space=@($state.spaces | Where-Object {$_.name -ceq 'Recoverable Child Profile'})
                         $row=Feature-One 'Space Recoverable Child Profile' $featureButton
                         $status=Feature-One 'The Profile and Space were created, but the Space could not open.' ([Windows.Automation.ControlType]::Text)
                         $selected=Feature-One 'Space Personal Draft' $featureButton
-                        if($profile.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $profile[0].id -and
+                        if($matchedProfiles.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $matchedProfiles[0].id -and
                             $row -and $status -and $selected -and $selected.Current.ItemStatus -ceq 'Selected') {
-                            [pscustomobject]@{profile=$profile[0];space=$space[0]}
+                            [pscustomobject]@{profile=$matchedProfiles[0];space=$space[0]}
                         }
                     }
                     Feature-CreationDelta -BeforeState $beforeFault -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Recoverable Child Profile'
@@ -1015,11 +1015,11 @@ function Invoke-PinnedFeatureWitness {
                 Feature-NameForm Profile 'Child Feature Profile'
                 $childProfile=Wait-For 'atomic child Profile and Space after real profile loading' {
                     $state=Saved-Workspace
-                    $profile=@($state.profiles | Where-Object { $_.name -ceq 'Child Feature Profile' })
+                    $matchedProfiles=@($state.profiles | Where-Object { $_.name -ceq 'Child Feature Profile' })
                     $space=@($state.spaces | Where-Object { $_.name -ceq 'Child Feature Profile' })
                     $selected=Feature-One 'Space Child Feature Profile' $featureButton
-                    if($profile.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $profile[0].id -and
-                        $selected -and $selected.Current.ItemStatus -ceq 'Selected'){$profile[0]}
+                    if($matchedProfiles.Count -eq 1 -and $space.Count -eq 1 -and $space[0].profileID -ceq $matchedProfiles[0].id -and
+                        $selected -and $selected.Current.ItemStatus -ceq 'Selected'){$matchedProfiles[0]}
                 }
                 Feature-CreationDelta -BeforeState $beforeChildProfile -AfterState (Saved-Workspace) -CreatedKind Profile -CreatedName 'Child Feature Profile'
             }
@@ -1056,10 +1056,10 @@ function Invoke-PinnedFeatureWitness {
                 $lease = [IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
                 Feature-Metadata
                 $warning = Wait-For 'first real save warning owned by this browser process' {
-                    $matches = @([AvenPinnedInput]::NormalOwnedWindows($featurePid) | Where-Object {
+                    $matchedItems = @([AvenPinnedInput]::NormalOwnedWindows($featurePid) | Where-Object {
                         [AvenPinnedInput]::ClassName($_) -ceq '#32770' -and [AvenPinnedInput]::WindowTitle($_) -ceq 'Aven' -and
                         [AvenPinnedInput]::IsWindowVisible($_) -and [AvenPinnedInput]::GetForegroundWindow() -eq $_ })
-                    if ($matches.Count -eq 1) { $matches[0] }
+                    if ($matchedItems.Count -eq 1) { $matchedItems[0] }
                 }
                 $feature.first_warning_hwnd = $warning.ToInt64()
                 Feature-Require ((Saved-Workspace -Digest) -ceq $savedBefore) 'The refused save changed old Workspace bytes.'
@@ -1093,9 +1093,9 @@ function Invoke-PinnedFeatureWitness {
             $null = Feature-Retained $original
             $metadataPrefix='/event/feature/'+$original.token+'/metadata/'
             $metadata=Wait-For 'trusted latest metadata beacon with retained draft, cookie and storage' {
-                foreach($event in (Fixture-State).events) {
-                    if($event.StartsWith($metadataPrefix,[StringComparison]::Ordinal)) {
-                        $value=$event.Substring($metadataPrefix.Length) | ConvertFrom-Json
+                foreach($fixtureEvent in (Fixture-State).events) {
+                    if($fixtureEvent.StartsWith($metadataPrefix,[StringComparison]::Ordinal)) {
+                        $value=$fixtureEvent.Substring($metadataPrefix.Length) | ConvertFrom-Json
                         if($value.revision -eq 3 -and $value.url -ceq $latest -and $value.title -ceq 'Feature Revision 3' -and
                             $value.draft -ceq $original.value -and $value.cookie -cmatch '(?:^|; )aven-feature=retained(?:;|$)' -and
                             $value.storage -ceq 'retained') { $value }

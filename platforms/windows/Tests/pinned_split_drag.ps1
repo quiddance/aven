@@ -131,10 +131,10 @@ function Invoke-PinnedSplitDragWitness($Original) {
         $suffix = if ($Role -ceq 'primary') { '' } else { ' '+$Role }
         $root = [Windows.Automation.AutomationElement]::FromHandle($page.viewport)
         $document = Find-Named $root ('Multiwindow document state'+$suffix) $featureEdit
-        $profile = Find-Named $root ('Multiwindow profile state'+$suffix) $featureEdit
+        $profileControl = Find-Named $root ('Multiwindow profile state'+$suffix) $featureEdit
         $trusted = Find-Named $root ('Feature trusted input'+$suffix) $featureEdit
         $marker = Find-Named $root ('Feature document '+$page.token) ([Windows.Automation.ControlType]::Text)
-        Feature-Require ($document -and $profile -and $trusted -and $marker) 'The exact Split document lost its public witnesses.'
+        Feature-Require ($document -and $profileControl -and $trusted -and $marker) 'The exact Split document lost its public witnesses.'
         $native = Wait-For 'the exact focused Split renderer' {
             $focus = Feature-Focus
             if (!$focus -or $focus.id -cne $page.id) { return }
@@ -146,13 +146,13 @@ function Invoke-PinnedSplitDragWitness($Original) {
             }
         }
         $state = (SD-Read $document) | ConvertFrom-Json
-        $profileValue = (SD-Read $profile) | ConvertFrom-Json
+        $profileValue = (SD-Read $profileControl) | ConvertFrom-Json
         Feature-Require ($state.token -ceq $page.token -and $state.draft -ceq $page.value -and
             $state.history_state.step -eq 1 -and $profileValue.token -ceq $page.token -and
             $profileValue.cookie -ceq 'personal' -and $profileValue.storage -ceq 'personal' -and
             (SD-Read $trusted) -ceq $page.value) 'The trusted Split draft, history or actual profile witness differs.'
         [pscustomobject]@{role=$Role;tab=$Tab;page=$page;renderer=$native;document_node=$document;document=$state;
-            profile_node=$profile;profile=$profileValue;trusted=$trusted;marker=$marker}
+            profile_node=$profileControl;profile=$profileValue;trusted=$trusted;marker=$marker}
     }
     function SD-Documents {
         if (!(SD-Identity)) { return $false }

@@ -63,7 +63,7 @@ if ($TestUnloadPageOrigin -and (!$PinnedReturnOnly -or $PinnedReturnRuntime -ne 
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $run -Force | Out-Null
-$profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-e2e-' + [Guid]::NewGuid())
+$fixtureProfileRoot = Join-Path ([IO.Path]::GetTempPath()) ('aven-e2e-' + [Guid]::NewGuid())
 $report = [ordered]@{
     executable = $exe
     os = [Environment]::OSVersion.Version.ToString()
@@ -791,10 +791,9 @@ public sealed class AvenTestDesktop : IDisposable {
     function Wait-For([string]$Description, [scriptblock]$Condition) {
         $deadline = [DateTime]::UtcNow.AddSeconds(12)
         do {
-            try {
-                $value = & $Condition
-                if ($value) { return $value }
-            } catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $value = & $Condition }
+            catch [Windows.Automation.ElementNotAvailableException] { $value = $null }
+            if ($value) { return $value }
             Start-Sleep -Milliseconds 120
         } while ([DateTime]::UtcNow -lt $deadline)
         throw "Timed out waiting for $Description."
@@ -824,7 +823,9 @@ public sealed class AvenTestDesktop : IDisposable {
                     $element = Find-Named -Parent $root -Name $Name -Type $Type
                     if ($element) { return $element }
                 }
-            } catch [Windows.Automation.ElementNotAvailableException] {}
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                continue
+            }
         }
     }
 
@@ -877,7 +878,10 @@ public sealed class AvenTestDesktop : IDisposable {
         $link = Find-PageElement $Name ([Windows.Automation.ControlType]::Hyperlink)
         $report["chromium_ax_$($Path.TrimStart('/').Replace('-', '_'))"] = [bool]$link
         if ($link -and !$link.Current.HasKeyboardFocus) {
-            try { $link.SetFocus() } catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $link.SetFocus() }
+            catch [Windows.Automation.ElementNotAvailableException] {
+                Write-Verbose 'The link was replaced during focus. Continue with keyboard navigation.'
+            }
             Start-Sleep -Milliseconds 250
         }
         for ($attempt = 0; $attempt -lt 5 -and $fixture.StorageMarker('download-focus') -cne $Path; ++$attempt) {
@@ -973,7 +977,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Read-Workspace {
         # Swift can atomically replace the saved snapshot while this read is open.
-        $path = Join-Path $profile 'Workspace.json'
+        $path = Join-Path $fixtureProfileRoot 'Workspace.json'
         $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
         $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
         try {
@@ -984,10 +988,10 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Name-WorkspaceItem([string]$Name) {
-        $input = Wait-For 'name field in the Workspace dialog' {
+        $fieldControl = Wait-For 'name field in the Workspace dialog' {
             Find-Named -Parent $window -Name 'Name' -Type ([Windows.Automation.ControlType]::Edit)
         }
-        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Name)
+        $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Name)
         Invoke-Button 'Save'
         Wait-For 'Workspace dialog dismissed' {
             !(Find-Named -Parent $window -Name 'Name' -Type ([Windows.Automation.ControlType]::Edit))
@@ -1039,7 +1043,7 @@ public sealed class AvenTestDesktop : IDisposable {
     function Start-WorkspaceBrowser([string[]]$AdditionalArguments) {
         $accessibility = if (!$UseDefaultRendererAccessibility) { @('--force-renderer-accessibility') } else { @() }
         Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -ArgumentList (@(
-            ('--user-data-dir="' + $profile + '"')
+            ('--user-data-dir="' + $fixtureProfileRoot + '"')
         ) + $accessibility + $AdditionalArguments) -PassThru
     }
 
@@ -1205,13 +1209,13 @@ public sealed class AvenTestDesktop : IDisposable {
         if (!$workProfile.id -or $workSpace.profileID -ne $workProfile.id) {
             throw 'Isolated Work was not stored with the selected profile.'
         }
-        $storage = Join-Path $profile ('Profile ' + $workProfile.id)
+        $storage = Join-Path $fixtureProfileRoot ('Profile ' + $workProfile.id)
         if (!(Test-Path -LiteralPath (Join-Path $storage 'Local Storage')) -or
             !(Test-Path -LiteralPath (Join-Path $storage 'Network\Cookies'))) {
             throw 'Chromium did not create distinct on-disk storage for the Work profile.'
         }
         $saved | Add-Member -NotePropertyName websiteProfiles -NotePropertyValue @{ localhost = $workProfile.id } -Force
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($saved | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($saved | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
 
         $fixture.ClearStorageMarkers()
         $script:process = Start-WorkspaceBrowser @()
@@ -1328,8 +1332,8 @@ public sealed class AvenTestDesktop : IDisposable {
                             title = 'Unavailable fixture'; pinned = $false } }
             )
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($GlanceOnly -and $GlanceWorkProfile) {
@@ -1346,8 +1350,8 @@ public sealed class AvenTestDesktop : IDisposable {
             selectedSpaceID = $workSpace
             websiteProfiles = @{ localhost = $personal }
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($PinnedReturnOnly) {
@@ -1400,8 +1404,8 @@ public sealed class AvenTestDesktop : IDisposable {
                                pinnedURL = "http://localhost:$($fixture.Port)/pin-return-policy-home" }) })
             selectedSpaceID = $returnSpace
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($HistoryShortcutsOnly) {
@@ -1420,8 +1424,8 @@ public sealed class AvenTestDesktop : IDisposable {
             )
             selectedSpaceID = $personalSpace
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($InlineTabRenameOnly) {
@@ -1443,8 +1447,8 @@ public sealed class AvenTestDesktop : IDisposable {
                             @{ id = $renameSource; url = "$origin/rename-source"; title = 'Rename source'; pinned = $false }) })
             selectedSpaceID = $renameSpace
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($OrdinaryReorderOnly) {
@@ -1470,8 +1474,8 @@ public sealed class AvenTestDesktop : IDisposable {
             $seed.sidebarPosition = 'right'
             $seed.spaces[0].theme = @{ appearance = 'dark' }
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($PrimaryPlacementOnly) {
@@ -1490,8 +1494,8 @@ public sealed class AvenTestDesktop : IDisposable {
             selectedSpaceID = $space
             primaryWindowFrame = @(@($seedFrame[0], $seedFrame[1]), @($seedFrame[2], $seedFrame[3]))
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($SpaceEditorAutosaveOnly) {
@@ -1517,8 +1521,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 gradient=@{ hue=0.45; spread=1.0/3.0; hasThirdColor=$true }
             }
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixtureProfileRoot 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($WebsiteProfileSettingsOnly) {
@@ -1534,8 +1538,8 @@ public sealed class AvenTestDesktop : IDisposable {
                           tabs = @(@{ id = $liveTab; url = "$origin/first"; title = 'First fixture'; pinned = $false }) })
             selectedSpaceID = $workSpace
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        $path = Join-Path $profile 'Workspace.json'
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        $path = Join-Path $fixtureProfileRoot 'Workspace.json'
         [IO.File]::WriteAllText($path, ($seed | ConvertTo-Json -Depth 16), [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($ArchiveOnly -or $ReopenArchiveOnly) {
@@ -1575,8 +1579,8 @@ public sealed class AvenTestDesktop : IDisposable {
                    tab = @{ id = $keyboardTab; url = "$origin/archive-reopen-key"; title = 'Keyboard archive fixture'; pinned = $false } }
             )
         }
-        New-Item -ItemType Directory -Path $profile | Out-Null
-        $path = Join-Path $profile 'Workspace.json'
+        New-Item -ItemType Directory -Path $fixtureProfileRoot | Out-Null
+        $path = Join-Path $fixtureProfileRoot 'Workspace.json'
         [IO.File]::WriteAllText($path, ($seed | ConvertTo-Json -Depth 16), [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } else {
@@ -1602,7 +1606,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $edit = [Windows.Automation.ControlType]::Edit
         $document = [Windows.Automation.ControlType]::Document
         $value = [Windows.Automation.ValuePattern]::Pattern
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $renderer = Wait-For 'one visible Chromium history browser' {
             $child = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
             if ($child -ne [IntPtr]::Zero) { $child }
@@ -1755,7 +1759,7 @@ public sealed class AvenTestDesktop : IDisposable {
         exit 0
     }
     if ($PinnedReturnOnly) {
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button
         $edit = [Windows.Automation.ControlType]::Edit
         $doc = [Windows.Automation.ControlType]::Document
@@ -2035,7 +2039,7 @@ public sealed class AvenTestDesktop : IDisposable {
         return
     }
     if ($InlineTabRenameOnly) {
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button
         $edit = [Windows.Automation.ControlType]::Edit
         $valuePattern = [Windows.Automation.ValuePattern]::Pattern
@@ -2217,7 +2221,7 @@ public sealed class AvenTestDesktop : IDisposable {
         exit 0
     }
     if ($OrdinaryReorderOnly) {
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button
         $edit = [Windows.Automation.ControlType]::Edit
         $menuItem = [Windows.Automation.ControlType]::MenuItem
@@ -2535,7 +2539,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $glanceValuePattern = [Windows.Automation.ValuePattern]::Pattern
         $original = Wait-For 'live source draft' { Find-PageElement 'Draft' $editType }
         $original.GetCurrentPattern($glanceValuePattern).SetValue('retained source draft')
-        $workspaceFile = Join-Path $profile 'Workspace.json'
+        $workspaceFile = Join-Path $fixtureProfileRoot 'Workspace.json'
         $beforeWorkspace = [IO.File]::ReadAllText($workspaceFile)
         function Glance-Window {
             $target = [AvenTestDesktop]::OwnedAuxiliaryWindow($hwnd, $process.Id, $glanceTitle)
@@ -2554,7 +2558,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Invoke-MenuItem 'New Glance'
         $glance = Wait-For 'owned Glance window from Aven Menu' { Glance-Window }
         $glanceRoot = [Windows.Automation.AutomationElement]::FromHandle($glance)
-        $input = Wait-For 'visible blank Glance address' {
+        $fieldControl = Wait-For 'visible blank Glance address' {
             Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
         }
         Wait-For 'Glance initially owns the foreground' { Glance-OwnsForeground $glance } | Out-Null
@@ -2565,7 +2569,7 @@ public sealed class AvenTestDesktop : IDisposable {
             expected = $glance.ToInt64()
             name = if ($focused) { $focused.Current.Name } else { '' }
             thread_handles = [AvenTestDesktop]::FocusHandles($glance)
-            address_focused = $input.Current.HasKeyboardFocus
+            address_focused = $fieldControl.Current.HasKeyboardFocus
         }
         # Physical text proves focus independently of accessibility reporting.
         Glance-Key $glance 'typedfocus'
@@ -2581,8 +2585,8 @@ public sealed class AvenTestDesktop : IDisposable {
             } | Out-Null
             $report.glance_automatic_focus = $true
         } catch {
-            if (!($input.Current.HasKeyboardFocus)) { Glance-Key $glance '{TAB}' }
-            if (!($input.Current.HasKeyboardFocus)) { Click-Element $input }
+            if (!($fieldControl.Current.HasKeyboardFocus)) { Glance-Key $glance '{TAB}' }
+            if (!($fieldControl.Current.HasKeyboardFocus)) { Click-Element $fieldControl }
             Wait-For 'Glance address focused after explicit input' {
                 $field = Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
                 $field -and $field.Current.HasKeyboardFocus
@@ -2593,7 +2597,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Save-Capture 'glance-blank' $glanceRoot
         if ($GlanceWorkProfile) {
             if (!(Find-Named $glanceRoot 'Profile: Work')) { throw 'Glance did not show the selected Work profile.' }
-            $input.GetCurrentPattern($glanceValuePattern).SetValue("http://localhost:$($fixture.Port)/glance-wrong-profile")
+            $fieldControl.GetCurrentPattern($glanceValuePattern).SetValue("http://localhost:$($fixture.Port)/glance-wrong-profile")
             Glance-Key $glance '{ENTER}'
             Wait-For 'direct wrong-profile refusal' {
                 Find-Named $glanceRoot 'This address cannot open in Glance for this profile.'
@@ -2602,7 +2606,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 [AvenTestDesktop]::VisibleChromiumChildren($glance).Count -ne 0) {
                 throw 'A wrong-profile direct address made a request or created a renderer.'
             }
-            $input.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-redirect")
+            $fieldControl.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-redirect")
             Glance-Key $glance '{ENTER}'
             Wait-For 'wrong-profile redirect refusal' {
                 $fixture.RequestCount('/glance-redirect') -eq 1 -and
@@ -2611,11 +2615,11 @@ public sealed class AvenTestDesktop : IDisposable {
             if ($fixture.RequestCount('/glance-wrong-profile') -ne 0) { throw 'Wrong-profile redirect reached HTTP.' }
             $report.checks.Add('Glance used the nondefault Work profile and refused direct and redirected Personal destinations before HTTP.')
             Glance-Key $glance '^l'
-            $input = Wait-For 'Glance address again after redirect refusal' {
+            $fieldControl = Wait-For 'Glance address again after redirect refusal' {
                 Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
             }
         }
-        $input.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-draft")
+        $fieldControl.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-draft")
         Glance-Key $glance '{ENTER}'
         function Glance-Field {
             foreach ($child in [AvenTestDesktop]::VisibleChromiumChildren($glance)) {
@@ -2816,7 +2820,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 (Find-AvenElement 'Downloads' $button)) {
                 throw 'The Archive showed a second section in single-section mode.'
             }
-            if ($TestAbsentDownloadRepository -and (Test-Path -LiteralPath (Join-Path $profile 'DownloadIndex'))) {
+            if ($TestAbsentDownloadRepository -and (Test-Path -LiteralPath (Join-Path $fixtureProfileRoot 'DownloadIndex'))) {
                 throw 'The absent download repository created a durable index.'
             }
             $report.checks.Add('Archive remained functional as the only Library section.')
@@ -2882,7 +2886,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $saved = Read-Workspace
         $selectedSpace = $saved.spaces | Where-Object { $_.id -eq $saved.selectedSpaceID }
         $restored = $selectedSpace.tabs | Where-Object { $_.id -eq $selectedSpace.selectedTabID }
-        $workStorage = Join-Path $profile ('Profile ' + $work)
+        $workStorage = Join-Path $fixtureProfileRoot ('Profile ' + $work)
         if ($selectedSpace.profileID -ne $work -or !$restored.id -or $restored.id -eq $previous -or
             $restored.url -ne "$origin/archive-seed?archivemark=work" -or
             @($saved.archivedTabs | Where-Object { $_.id -eq $recover }).Count -ne 0 -or
@@ -2953,7 +2957,7 @@ public sealed class AvenTestDesktop : IDisposable {
             Start-Sleep -Milliseconds 250
             $report.quick_view_ordinary_pointer = $fixture.RequestCount('/quick-source-pointer')
         }
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $before = [IO.File]::ReadAllText($workspacePath)
         Shift-ClickPageLink 'Preview this link'
         Wait-For 'fixture receives physical Shift-down' { $fixture.RequestCount('/quick-source-shift') -gt 0 } | Out-Null
@@ -3152,7 +3156,7 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         $second.SetFocus()
         Press 'retained in second'
-        $file = Join-Path $profile 'Workspace.json'
+        $file = Join-Path $fixtureProfileRoot 'Workspace.json'
         $before = [IO.File]::ReadAllText($file)
         $buttonType = [Windows.Automation.ControlType]::Button
         $pattern = [Windows.Automation.ValuePattern]::Pattern
@@ -3475,8 +3479,8 @@ public sealed class AvenTestDesktop : IDisposable {
             } | Out-Null
             $report.checks.Add('Add normalized the host through Swift, cleared the draft and displayed its rules in canonical order.')
 
-            $workspacePath = Join-Path $profile 'Workspace.json'
-            $backup = Join-Path $profile 'website-profile-fixture-backup.json'
+            $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
+            $backup = Join-Path $fixtureProfileRoot 'website-profile-fixture-backup.json'
             $before = [IO.File]::ReadAllText($workspacePath)
             [IO.File]::Move($workspacePath, $backup)
             try {
@@ -3615,8 +3619,8 @@ public sealed class AvenTestDesktop : IDisposable {
             } | Out-Null
             Press '^l'
             Wait-For 'Ctrl+L retains complete known address' {
-                $input = Find-AvenElement 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
-                $input -and $input.GetCurrentPattern($pattern).Current.Value -ceq "$origin/first"
+                $fieldControl = Find-AvenElement 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+                $fieldControl -and $fieldControl.GetCurrentPattern($pattern).Current.Value -ceq "$origin/first"
             } | Out-Null
             Press '{ESC}'
             $report.checks.Add('Changing the Links switch and closing Settings preserved Chromium focus and draft, and Ctrl+L retained the complete URL.')
@@ -3810,7 +3814,7 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     if ($PrimaryPlacementOnly) {
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button
         $edit = [Windows.Automation.ControlType]::Edit
         $placementValuePattern = [Windows.Automation.ValuePattern]::Pattern
@@ -4017,7 +4021,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $edit = [Windows.Automation.ControlType]::Edit
         $button = [Windows.Automation.ControlType]::Button
         $valuePattern = [Windows.Automation.ValuePattern]::Pattern
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         function Set-SpaceDraftName($Field, [string]$Name) {
             $pattern = $Field.GetCurrentPattern($valuePattern)
             $pattern.SetValue($Name)
@@ -4341,7 +4345,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('Swift retained the name for a non-breaking-space draft. Escape kept the later valid name and the previous blue despite invalid hex. A valid Aurora choice then saved.')
 
         $field = Open-SpaceEditor 'Valid Name Beside Invalid Tint'
-        $backup = Join-Path $profile 'space-autosave-fixture-backup.json'
+        $backup = Join-Path $fixtureProfileRoot 'space-autosave-fixture-backup.json'
         $before = [IO.File]::ReadAllText($workspacePath)
         [IO.File]::Move($workspacePath, $backup)
         try {
@@ -4473,7 +4477,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $draft.SetFocus()
         Press 'draft before switching'
         Wait-StorageMarker '/overlay-draft' 'draft before switching'
-        $workspacePath = Join-Path $profile 'Workspace.json'
+        $workspacePath = Join-Path $fixtureProfileRoot 'Workspace.json'
         $before = [IO.File]::ReadAllText($workspacePath)
         $field = Open-SpaceEditor 'Personal'
         $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
@@ -4634,7 +4638,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Open-DownloadLink 'Download fixture' '/download-finished'
         $name = 'fixture-caf' + [char]0x00e9 + '.txt'
         $file = Wait-For 'completed Unicode attachment in a unique application directory' {
-            Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $name -File -Recurse -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath (Join-Path $fixtureProfileRoot 'Downloads') -Filter $name -File -Recurse -ErrorAction SilentlyContinue
         }
         if ([IO.File]::ReadAllText($file.FullName) -cne "Aven downloads fixture`n") {
             throw 'The downloaded attachment differs from the HTTP payload.'
@@ -4670,7 +4674,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'Downloads footer progress cleared' {
             Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
         } | Out-Null
-        if (Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter 'slow-fixture.bin' -File -Recurse) {
+        if (Get-ChildItem -LiteralPath (Join-Path $fixtureProfileRoot 'Downloads') -Filter 'slow-fixture.bin' -File -Recurse) {
             throw 'Cancelled transfer was incorrectly committed as a completed file.'
         }
         Save-Capture 'downloads-cancelled'
@@ -4678,7 +4682,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
         Press '{ESC}'
         if ($DownloadCaptureProbe) {
-            $database = Join-Path $profile 'DownloadIndex\AvenDownloads.sqlite'
+            $database = Join-Path $fixtureProfileRoot 'DownloadIndex\AvenDownloads.sqlite'
             function Capture-Rows([string]$ProfileID) {
                 $rows = & $DownloadCaptureProbe list $database $ProfileID
                 if ($LASTEXITCODE) { throw "Repository visitor returned $LASTEXITCODE." }
@@ -4712,8 +4716,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 if ($step -eq 8) { throw 'Tab did not reach the native Downloads Library entry.' }
                 Press '{ENTER}'
                 Wait-For 'focused Downloads Library search' {
-                    $input = Find-AvenElement $downloadSearchName ([Windows.Automation.ControlType]::Edit)
-                    if ($input -and $input.Current.HasKeyboardFocus) { $input }
+                    $fieldControl = Find-AvenElement $downloadSearchName ([Windows.Automation.ControlType]::Edit)
+                    if ($fieldControl -and $fieldControl.Current.HasKeyboardFocus) { $fieldControl }
                 }
             }
             function Assert-DownloadsLibraryHidesPage {
@@ -4964,15 +4968,15 @@ public sealed class AvenTestDesktop : IDisposable {
                 $workRoot = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
                 $workRequests = $fixture.RequestCount($workPage)
             }
-            $locked = Join-Path $profile 'test-writer-ready'
-            $release = Join-Path $profile 'test-writer-release'
+            $locked = Join-Path $fixtureProfileRoot 'test-writer-ready'
+            $release = Join-Path $fixtureProfileRoot 'test-writer-release'
             $writer = Start-Process -FilePath $DownloadCaptureProbe -ArgumentList @('lock', ('"' + $database + '"'),
                 ('"' + $locked + '"'), ('"' + $release + '"')) -WindowStyle Hidden -PassThru
             try {
                 Wait-For 'an exact SQLite writer lock in the fixture' { Test-Path -LiteralPath $locked } | Out-Null
                 Open-DownloadLink 'Download fixture' $workAttachment
                 $workFile = Wait-For 'a second Unicode attachment in a new private directory' {
-                    Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $workName -File -Recurse |
+                    Get-ChildItem -LiteralPath (Join-Path $fixtureProfileRoot 'Downloads') -Filter $workName -File -Recurse |
                         Where-Object FullName -cne $personalPath
                 }
                 Click-Element (Wait-For 'Work Downloads footer control' {
@@ -5108,7 +5112,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 $shell = New-Object -ComObject Shell.Application
                 function Fixture-Explorer([string]$Path) {
                     $folder = Split-Path -Parent $Path
-                    if ((Split-Path -Parent $folder) -cne (Join-Path $profile 'Downloads')) {
+                    if ((Split-Path -Parent $folder) -cne (Join-Path $fixtureProfileRoot 'Downloads')) {
                         throw 'Explorer verification requires a disposable download folder.'
                     }
                     $views = $shell.Windows()
@@ -5121,7 +5125,9 @@ public sealed class AvenTestDesktop : IDisposable {
                                 $selected = if ($items.Count -eq 1) { $items.Item(0).Path } else { '' }
                                 return @{ window = $view; path = $selected; selected_count = $items.Count }
                             }
-                        } catch [Runtime.InteropServices.COMException] {}
+                        } catch [Runtime.InteropServices.COMException] {
+                            continue
+                        }
                     }
                 }
                 function Fixture-Identity([string]$Path) {
@@ -5216,7 +5222,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     $report.download_library_group_final_page = @(Read-DownloadProjection)
                     $report.checks.Add('The native list exposed two nonfocusable date headings in correct order. Load More crossed yesterday without repeating its heading and returned focus to search.')
 
-                    $target = Join-Path $profile 'Downloads\{D2000000-0000-0000-0000-000000000002}\group-02.txt'
+                    $target = Join-Path $fixtureProfileRoot 'Downloads\{D2000000-0000-0000-0000-000000000002}\group-02.txt'
                     $targetIdentity = Fixture-Identity $target
                     $exclusive = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
                     try {
@@ -5291,8 +5297,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 Wait-For 'independent Work tab with the gated fixture' {
                     Find-PageElement 'Download queued fixture' ([Windows.Automation.ControlType]::Hyperlink)
                 } | Out-Null
-                $locked = Join-Path $profile 'reveal-writer-ready'
-                $release = Join-Path $profile 'reveal-writer-release'
+                $locked = Join-Path $fixtureProfileRoot 'reveal-writer-ready'
+                $release = Join-Path $fixtureProfileRoot 'reveal-writer-release'
                 $writer = Start-Process -FilePath $DownloadCaptureProbe -ArgumentList @('lock', ('"' + $database + '"'),
                     ('"' + $locked + '"'), ('"' + $release + '"')) -WindowStyle Hidden -PassThru
                 try {
@@ -5317,7 +5323,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     $report.download_library_gated_original_work_row = $true
                     $fixture.FinishRevealDownload()
                     $queuedFile = Wait-For 'gated real Chromium completion' {
-                        Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter 'reveal-queued.txt' -File -Recurse
+                        Get-ChildItem -LiteralPath (Join-Path $fixtureProfileRoot 'Downloads') -Filter 'reveal-queued.txt' -File -Recurse
                     }
                     $queuedPath = $queuedFile.FullName
                     Wait-For 'existing download worker held on the gated completion' {
@@ -5517,7 +5523,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Request-WindowClose
         Wait-ForExit 'the Downloads run'
         if ($TestAbsentDownloadRepository) {
-            if (Test-Path -LiteralPath (Join-Path $profile 'DownloadIndex')) {
+            if (Test-Path -LiteralPath (Join-Path $fixtureProfileRoot 'DownloadIndex')) {
                 throw 'The absent addon created durable downloads state.'
             }
             $report.checks.Add('The exact executable retained the live Downloads workflow without an addon or a durable directory.')
@@ -5553,26 +5559,26 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'second fixture selected' { Find-Named $window 'Second fixture, selected' } | Out-Null
         Invoke-Button 'First fixture'
         Wait-For 'first fixture selected' { Find-Named $window 'First fixture, selected' } | Out-Null
-        $before = Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw
+        $before = Get-Content -LiteralPath (Join-Path $fixtureProfileRoot 'Workspace.json') -Raw
         Wait-For 'browser keyboard focus before the split shortcut' {
             [AvenTestDesktop]::ChromiumHasFocus($hwnd)
         } | Out-Null
         Press '^+='
-        $input = Wait-CommandInput $splitInput
-        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
+        $fieldControl = Wait-CommandInput $splitInput
+        $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
         Wait-For 'ranked existing-tab split action' { Find-AvenElement 'Second fixture, Add to Split' } | Out-Null
         Save-Capture 'split-command-prospective'
         Press '{ESC}'
         Wait-For 'split command dismissed without commit' { !(Find-AvenElement $splitInput) } | Out-Null
-        if ((Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw) -cne $before) {
+        if ((Get-Content -LiteralPath (Join-Path $fixtureProfileRoot 'Workspace.json') -Raw) -cne $before) {
             throw 'Cancelling the split command changed the saved Workspace.'
         }
         $report.checks.Add('Ctrl+Shift+Equals from Chromium opened a prospective pane and Escape left the saved Workspace unchanged.')
 
         Open-FooterMenu
         Invoke-MenuItem $splitMenu
-        $input = Wait-CommandInput $splitInput
-        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
+        $fieldControl = Wait-CommandInput $splitInput
+        $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
         Wait-For 'selected existing tab result' {
             $result = Find-AvenElement 'Second fixture, Add to Split'
             if ($result -and $result.Current.ItemStatus -eq 'Selected') { $result }
@@ -5591,8 +5597,8 @@ public sealed class AvenTestDesktop : IDisposable {
 
         Open-FooterMenu
         Invoke-MenuItem $splitMenu
-        $input = Wait-CommandInput $splitInput
-        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-third")
+        $fieldControl = Wait-CommandInput $splitInput
+        $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-third")
         Wait-For 'selected direct split result' {
             $result = Find-AvenElement 'Open URL'
             $result -and $result.Current.ItemStatus -eq 'Selected'
@@ -5607,8 +5613,8 @@ public sealed class AvenTestDesktop : IDisposable {
 
         Open-FooterMenu
         Invoke-MenuItem $splitMenu
-        $input = Wait-CommandInput $splitInput
-        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-fourth")
+        $fieldControl = Wait-CommandInput $splitInput
+        $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-fourth")
         Wait-For 'selected direct fourth split result' {
             $result = Find-AvenElement 'Open URL'
             $result -and $result.Current.ItemStatus -eq 'Selected'
@@ -5798,8 +5804,8 @@ public sealed class AvenTestDesktop : IDisposable {
     if ($FindOnly) {
         Press '^f'
         $find = Wait-For 'focused native Find field' {
-            $input = Find-Named -Parent $window -Name 'Find in page' -Type ([Windows.Automation.ControlType]::Edit)
-            if ($input -and $input.Current.HasKeyboardFocus) { $input }
+            $fieldControl = Find-Named -Parent $window -Name 'Find in page' -Type ([Windows.Automation.ControlType]::Edit)
+            if ($fieldControl -and $fieldControl.Current.HasKeyboardFocus) { $fieldControl }
         }
         $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Juniper')
         Wait-For 'first of three Chromium matches' { Find-Named $window '1 of 3' } | Out-Null
@@ -5863,8 +5869,8 @@ public sealed class AvenTestDesktop : IDisposable {
             $query = 'keep this command'
             if (!$case.page_only) {
                 Press '^l'
-                $input = Wait-CommandInput
-                $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($query)
+                $fieldControl = Wait-CommandInput
+                $fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($query)
             }
             Capture-LiveOverlay "overlay-before-$($case.name)"
             if (![AvenTestDesktop]::SetWindowPos($hwnd, [IntPtr]::Zero,
@@ -5880,8 +5886,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 }
             } | Out-Null
             if (!$case.page_only) {
-                $input = Wait-CommandInput
-                if ($input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $query) {
+                $fieldControl = Wait-CommandInput
+                if ($fieldControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $query) {
                     throw "Moving or resizing changed the current command in $($case.name)."
                 }
             }
@@ -6418,7 +6424,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.download_work_requests = $fixture.RequestCount('/download-work')
         $report.download_slow_requests = $fixture.RequestCount('/download-slow')
         $report.download_fixture_last_focus = $fixture.StorageMarker('download-focus')
-        $report.download_files = @(Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+        $report.download_files = @(Get-ChildItem -LiteralPath (Join-Path $fixtureProfileRoot 'Downloads') -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
     }
     try {
         if ($window) {
@@ -6444,8 +6450,8 @@ public sealed class AvenTestDesktop : IDisposable {
     }
     if ($fixture) { $fixture.Dispose() }
     if ($unloadDestinationFixture) { $unloadDestinationFixture.Dispose() }
-    if (Test-Path -LiteralPath $profile) {
-        Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fixtureProfileRoot) {
+        Remove-Item -LiteralPath $fixtureProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     $report.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding utf8

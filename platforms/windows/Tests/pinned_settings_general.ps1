@@ -13,7 +13,7 @@ function Invoke-PinnedSettingsGeneralWitness {
     $sgError = 'Could not save this setting.'
 
     function SG-Window([IntPtr]$Owner) {
-        $matches = @(foreach ($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
+        $matchedItems = @(foreach ($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
             if ($candidate -ne $Owner -and [AvenPinnedInput]::ModalOwner($candidate) -eq $Owner -and
                 [AvenPinnedInput]::Owner($candidate) -eq $featurePid -and
                 [AvenPinnedInput]::IsWindowVisible($candidate) -and [AvenPinnedInput]::IsWindowEnabled($candidate) -and
@@ -22,8 +22,8 @@ function Invoke-PinnedSettingsGeneralWitness {
                 if ($root.Current.ProcessId -eq $featurePid -and !$root.Current.IsOffscreen) { $candidate }
             }
         })
-        Feature-Require ($matches.Count -le 1) 'More than one Settings window belongs to the same exact browser owner.'
-        if ($matches.Count -eq 1) { $matches[0] }
+        Feature-Require ($matchedItems.Count -le 1) 'More than one Settings window belongs to the same exact browser owner.'
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
     function SG-Control([IntPtr]$SettingsHandle, [string]$Name, $Type) {
         Feature-Require ([AvenPinnedInput]::Owner($SettingsHandle) -eq $featurePid -and
@@ -56,7 +56,7 @@ function Invoke-PinnedSettingsGeneralWitness {
     }
     function SG-EmptyGap([IntPtr]$Owner,[Drawing.Rectangle]$Frame,[Drawing.Rectangle]$Gap,[int]$X,[int]$Y) {
         if (!(SG-BrowserFrame $Owner).Equals($Frame) -or !$Gap.Contains($X,$Y)) {
-            try{$captionProbe.gap.frame_or_point++}catch{}
+            $captionProbe.gap.frame_or_point++
             return $false
         }
         $root = [Windows.Automation.AutomationElement]::FromHandle($Owner)
@@ -64,7 +64,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         if (!$logo -or $logo.Current.ProcessId -ne $featurePid -or $logo.Current.IsOffscreen -or
             $logo.Current.BoundingRectangle.IsEmpty -or $Y -lt $logo.Current.BoundingRectangle.Top -or
             $Y -ge $logo.Current.BoundingRectangle.Bottom) {
-            try{$captionProbe.gap.logo_or_row++}catch{}
+            $captionProbe.gap.logo_or_row++
             return $false
         }
         foreach ($control in $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)) {
@@ -74,7 +74,7 @@ function Invoke-PinnedSettingsGeneralWitness {
                 [Windows.Automation.ControlType]::ComboBox,[Windows.Automation.ControlType]::ListItem)) {
                 $bounds = $control.Current.BoundingRectangle
                 if (!$bounds.IsEmpty -and $bounds.Contains([Windows.Point]::new($X,$Y))) {
-                    try{$captionProbe.gap.interactive_control++}catch{}
+                    $captionProbe.gap.interactive_control++
                     return $false
                 }
             }
@@ -83,7 +83,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         $allowed=$point -and $point.Current.ProcessId -eq $featurePid -and !$point.Current.IsOffscreen -and
             $point.Current.ControlType -in @([Windows.Automation.ControlType]::Pane,
                 [Windows.Automation.ControlType]::Window,[Windows.Automation.ControlType]::TitleBar)
-        if(!$allowed){try{$captionProbe.gap.point_owner_or_role++}catch{}}
+        if (!$allowed) { $captionProbe.gap.point_owner_or_role++ }
         $allowed
     }
     function SG-Activate([IntPtr]$Owner) {
@@ -115,13 +115,15 @@ function Invoke-PinnedSettingsGeneralWitness {
         # Bounded read-only point qualification. The first admitted point receives one click.
         for ($x=$frame.Left+4; $x -lt $frame.Right-4; $x+=8) {
             $gap = [Drawing.Rectangle]::new($x-1,$y-1,3,3)
-            try{$captionProbe.scan_points++;if(!$captionProbe.first_point){$captionProbe.first_point=@($x,$y)};$captionProbe.last_point=@($x,$y)}catch{}
+            $captionProbe.scan_points++
+            if (!$captionProbe.first_point) { $captionProbe.first_point=@($x,$y) }
+            $captionProbe.last_point=@($x,$y)
             $guard = [Func[bool]]{ SG-EmptyGap -Owner $Owner -Frame $frame -Gap $gap -X $x -Y $y }
             if ($guard.Invoke()) {
-                try{$captionProbe.native_calls++}catch{}
+                $captionProbe.native_calls++
                 $hit = [AvenPinnedInput]::ObserveOwnedBrowserCaptionHit($Owner,$featurePid,$front,$frontOwner,$frame,$gap,$x,$y,$guard,$observed)
                 if ($hit -ne [IntPtr]::Zero) { $admitted=[pscustomobject]@{x=$x;y=$y;gap=$gap;guard=$guard;hit=$hit}; break }
-                try{$captionProbe.native_zero++}catch{}
+                $captionProbe.native_zero++
             }
         }
         try{Feature-Require ([bool]$admitted) 'No exposed exact empty caption gap qualified; no activation click was sent.'}catch{
@@ -337,9 +339,11 @@ function Invoke-PinnedSettingsGeneralWitness {
             $pointAvailable=$Control.TryGetClickablePoint([ref]$point)
             try {$sg.initial_toggle_point=@{available=$pointAvailable;point=@($point.X,$point.Y);
                 bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height);id=$id;
-                owner=$Owner.ToInt64();settings=$SettingsHandle.ToInt64();pid=$featurePid}} catch {}
+                owner=$Owner.ToInt64();settings=$SettingsHandle.ToInt64();pid=$featurePid}}
+            catch { Write-Warning 'Could not record the initial toggle point.' -WarningAction Continue }
             if(!$pointAvailable) {
-                try {SG-ObserveMissingTogglePoint -Owner $Owner -SettingsHandle $SettingsHandle -Control $Control -Pattern $togglePattern -Id $id -Bounds $bounds} catch {}
+                try {SG-ObserveMissingTogglePoint -Owner $Owner -SettingsHandle $SettingsHandle -Control $Control -Pattern $togglePattern -Id $id -Bounds $bounds}
+                catch { Write-Warning 'Could not inspect the missing toggle point.' -WarningAction Continue }
             }
             Feature-Require ($pointAvailable -and $bounds.Width -gt 0 -and $bounds.Height -gt 0 -and
                 ![double]::IsNaN($point.X) -and ![double]::IsInfinity($point.X) -and
@@ -361,7 +365,8 @@ function Invoke-PinnedSettingsGeneralWitness {
         }
         try {$sg.last_settings_click=@{owner=$Owner.ToInt64();settings=$SettingsHandle.ToInt64();id=$id;
             bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height);x=$x;y=$y;hit=$hit.ToInt64();
-            point_method=$(if($isToggle){'UIA clickable point'}else{'peer center'});clickable_point=$(if($isToggle){@($point.X,$point.Y)}else{$null})}} catch {}
+            point_method=$(if($isToggle){'UIA clickable point'}else{'peer center'});clickable_point=$(if($isToggle){@($point.X,$point.Y)}else{$null})}}
+        catch { Write-Warning 'Could not record the Settings click.' -WarningAction Continue }
         [AvenPinnedInput]::ClickSettings($Owner,$SettingsHandle,$featurePid,$hit,$x,$y)
     }
     function SG-Toggle([IntPtr]$SettingsHandle) {
@@ -464,7 +469,10 @@ function Invoke-PinnedSettingsGeneralWitness {
         SG-Activate $sg[$Key]
         $featureOwner=$sg[$Key]
         try {$sg.address_cancel=[ordered]@{owner=$Key};$sg.address_cancel.before=SG-AddressFocusSnapshot $Key}
-        catch {try {$sg.address_cancel_observation_error=$_.Exception.GetBaseException().GetType().Name} catch {}}
+        catch {
+            try { $sg.address_cancel_observation_error = $_.Exception.GetBaseException().GetType().Name }
+            catch { Write-Warning 'Could not record the address focus observation failure.' -WarningAction Continue }
+        }
         Feature-Key ControlL
         $command=Feature-Command
         Feature-Require ((Field-Value $command) -ceq $sg.addresses[$Key]) 'Ctrl+L did not retain the complete current URL.'
@@ -475,7 +483,10 @@ function Invoke-PinnedSettingsGeneralWitness {
             if($_.Exception.Message -cne 'Timed out waiting for address cancellation returned to the original exact renderer Edit.') {throw}
             $addressCancelFailure=$_
             try {$sg.address_cancel.timeout=SG-AddressFocusSnapshot $Key}
-            catch {try {$sg.address_cancel_observation_error=$_.Exception.GetBaseException().GetType().Name} catch {}}
+            catch {
+                try { $sg.address_cancel_observation_error = $_.Exception.GetBaseException().GetType().Name }
+                catch { Write-Warning 'Could not record the address cancellation observation failure.' -WarningAction Continue }
+            }
             throw $addressCancelFailure
         }
         SG-AssertRetained
@@ -492,11 +503,11 @@ function Invoke-PinnedSettingsGeneralWitness {
     function SG-Address([IntPtr]$Owner,[string]$Address) {
         $root=[Windows.Automation.AutomationElement]::FromHandle($Owner)
         $name='Not secure, '+$Address
-        $matches=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,(Property ([Windows.Automation.AutomationElement]::NameProperty) $name)) | Where-Object {
+        $matchedItems=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,(Property ([Windows.Automation.AutomationElement]::NameProperty) $name)) | Where-Object {
             $_.Current.ProcessId -eq $featurePid -and $_.Current.ControlType -eq $featureButton -and !$_.Current.IsOffscreen
         })
-        Feature-Require ($matches.Count -le 1) 'The exact address projection is ambiguous.'
-        if ($matches.Count -eq 1 -and $matches[0].Current.HelpText -ceq 'Connection is not secure') { $matches[0] }
+        Feature-Require ($matchedItems.Count -le 1) 'The exact address projection is ambiguous.'
+        if ($matchedItems.Count -eq 1 -and $matchedItems[0].Current.HelpText -ceq 'Connection is not secure') { $matchedItems[0] }
     }
     function SG-AssertRetained {
         Feature-Require ((SG-Selections) -ceq $sg.selection) 'Settings changed saved Space/profile/tab or sidebar selection.'
@@ -578,7 +589,10 @@ function Invoke-PinnedSettingsGeneralWitness {
             if($_.Exception.Message -cne 'Timed out waiting for both regular labels and all open Settings projections match one saved preference.'){throw}
             $preferenceFailure=$_
             try {$sg.preference_timeout=SG-PreferenceSnapshot $Enabled $ForegroundSettings}
-            catch {try {$sg.preference_observation_error=$_.Exception.GetBaseException().GetType().Name} catch {}}
+            catch {
+                try { $sg.preference_observation_error = $_.Exception.GetBaseException().GetType().Name }
+                catch { Write-Warning 'Could not record the preference observation failure.' -WarningAction Continue }
+            }
             throw $preferenceFailure
         }
         SG-AssertRetained
@@ -589,7 +603,8 @@ function Invoke-PinnedSettingsGeneralWitness {
         $current=SG-Toggle $settingsHandle
         Feature-Require ($current.on -ne $Enabled) 'The requested real toggle would not change state.'
         try {$sg.preference_attempt=@{owner=$Key;settings=$settingsHandle.ToInt64();before_on=$current.on;
-            requested=$Enabled;keyboard=[bool]$Keyboard}} catch {}
+            requested=$Enabled;keyboard=[bool]$Keyboard}}
+        catch { Write-Warning 'Could not record the preference change attempt.' -WarningAction Continue }
         if($Keyboard) {
             $focus=SG-SettingFocus $owner $settingsHandle
             Feature-Require ($focus -and $focus.id -ceq ($current.item.GetRuntimeId() -join ',')) 'The exact toggle must already own focus for one Space activation.'

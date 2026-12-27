@@ -64,10 +64,10 @@ function Invoke-PinnedChildNormal {
             $root=[Windows.Automation.AutomationElement]::FromHandle($commandRoot.hwnd)
             if(!$root -or $root.Current.ProcessId -ne $browserPid){continue}
             $report.winui_command_queries++
-            $matches=[Collections.Generic.List[object]]::new()
-            if($root.Current.Name -ceq 'Search or Enter URL'){$matches.Add($root)}
-            foreach($field in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)){$matches.Add($field)}
-            foreach($field in $matches){
+            $matchedItems=[Collections.Generic.List[object]]::new()
+            if($root.Current.Name -ceq 'Search or Enter URL'){$matchedItems.Add($root)}
+            foreach($field in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)){$matchedItems.Add($field)}
+            foreach($field in $matchedItems){
                 $current=$field.Current
                 if($current.ProcessId -ne $browserPid -or $current.ControlType -ne [Windows.Automation.ControlType]::Edit -or
                     $current.Name -cne 'Search or Enter URL' -or $current.IsOffscreen -or !$current.IsEnabled -or !$current.HasKeyboardFocus){continue}

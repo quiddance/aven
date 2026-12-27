@@ -229,11 +229,11 @@ function Invoke-PinnedSplitHoverWitness($Selected, $Unselected) {
                                 $query=[Windows.Automation.AndCondition]::new(
                                     (Property ([Windows.Automation.AutomationElement]::NameProperty) $name),
                                     (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureButton))
-                                $matches=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$query)
-                                @{expected=$name;count=$matches.Count;truncated=$matches.Count -gt 4;
+                                $matchedItems=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$query)
+                                @{expected=$name;count=$matchedItems.Count;truncated=$matchedItems.Count -gt 4;
                                     root_self_match=($current.ControlType -eq $featureButton -and $current.Name -ceq $name);
-                                    matches=@(for($i=0;$i -lt [Math]::Min(4,$matches.Count);$i++) {
-                                        $node=$matches.Item($i);$value=$node.Current
+                                    matches=@(for($i=0;$i -lt [Math]::Min(4,$matchedItems.Count);$i++) {
+                                        $node=$matchedItems.Item($i);$value=$node.Current
                                         @{bounds=$value.BoundingRectangle.ToString();runtime_id=($node.GetRuntimeId()-join ',');native_hwnd=$value.NativeWindowHandle;
                                             process_id=$value.ProcessId;enabled=$value.IsEnabled;offscreen=$value.IsOffscreen}
                                     })}

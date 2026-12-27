@@ -1,6 +1,6 @@
 # Full private storage, transfer, chooser and close workflow from the owned V5 case.
 function Invoke-PinnedPrivateWitness {
-    $profile = $data
+    $fixtureProfileRoot = $data
     $StartupSeconds = $PinnedCaseStartupSeconds
     $report.status = 'failed'
     $report.architecture = $Architecture
@@ -9,16 +9,16 @@ function Invoke-PinnedPrivateWitness {
     $report.hashes = [ordered]@{}
     $main = [IntPtr]::Zero
     $process = $fixture = $null
-    $regularCloseLog = Join-Path $profile 'regular-close-browser.log'
-    $privateDownloadLog = Join-Path $profile 'private-download-initial.log'
-    $privateRelaunchLog = Join-Path $profile 'private-download-relaunch.log'
+    $regularCloseLog = Join-Path $fixtureProfileRoot 'regular-close-browser.log'
+    $privateDownloadLog = Join-Path $fixtureProfileRoot 'private-download-initial.log'
+    $privateRelaunchLog = Join-Path $fixtureProfileRoot 'private-download-relaunch.log'
     function Read-PrivateDownloadLog([string]$Path, [string]$Phase, [switch]$FailureContext) {
         $record=[ordered]@{phase=$Phase;status='missing';messages=@();content_retained=$false}
         if(![IO.File]::Exists($Path)){return $record}
         try{
             $file=Get-Item -LiteralPath $Path -Force
             if($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                $file.DirectoryName -ine [IO.Path]::GetFullPath($profile) -or
+                $file.DirectoryName -ine [IO.Path]::GetFullPath($fixtureProfileRoot) -or
                 $file.Name -cnotin @('private-download-initial.log','private-download-relaunch.log')){throw 'Owned diagnostic log identity differs.'}
             $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,
                 ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
@@ -92,7 +92,7 @@ function Invoke-PinnedPrivateWitness {
     $mediaPayload = $mediaJson | ConvertFrom-Json
     $fixture = [PrivateFixture]::new([Convert]::FromBase64String($mediaPayload.png),[Convert]::FromBase64String($mediaPayload.wav))
     $url = 'http://127.0.0.1:{0}/regular-fixture' -f $fixture.Port
-    $workspace = Join-Path $profile 'Default\Workspace.json'
+    $workspace = Join-Path $fixtureProfileRoot 'Default\Workspace.json'
     $profileId = [Guid]::NewGuid().ToString('D').ToUpperInvariant()
     $spaceId = [Guid]::NewGuid().ToString('D').ToUpperInvariant()
     $tabId = [Guid]::NewGuid().ToString('D').ToUpperInvariant()
@@ -120,13 +120,13 @@ function Invoke-PinnedPrivateWitness {
     try { $seedFile.Write($seedBytes, 0, $seedBytes.Length) }
     finally { $seedFile.Dispose() }
     $report.workspace_seed = (Get-FileHash -LiteralPath $workspace).Hash
-    $downloadDirectory = Join-Path $profile 'Downloads'
+    $downloadDirectory = Join-Path $fixtureProfileRoot 'Downloads'
     New-Item -ItemType Directory -Path $downloadDirectory | Out-Null
     $preferences = [ordered]@{ download=[ordered]@{ default_directory=$downloadDirectory
         directory_upgrade=$true; prompt_for_download=$false }
         savefile=[ordered]@{ default_directory=$downloadDirectory } }
     # Workspace.json stays in Default. The live page uses its exact registered Chromium profile.
-    $workspaceProfile = Join-Path $profile ('Profile ' + $profileId)
+    $workspaceProfile = Join-Path $fixtureProfileRoot ('Profile ' + $profileId)
     New-Item -ItemType Directory -Path $workspaceProfile | Out-Null
     $preferencesPath = Join-Path $workspaceProfile 'Preferences'
     [IO.File]::WriteAllText($preferencesPath,
@@ -162,22 +162,23 @@ function Invoke-PinnedPrivateWitness {
         -ArgumentList @('--aven-desktop','--aven-winui-island','--aven-desktop-swift',
             '--lang=en-US','--mute-audio','--enable-logging','--log-level=0',
             '--vmodule=download_file_picker=1,pinned_downloads=1,window=1',('--log-file="'+$privateDownloadLog+'"'),
-            ('--user-data-dir="' + $profile + '"')) -PassThru
+            ('--user-data-dir="' + $fixtureProfileRoot + '"')) -PassThru
     $script:browser = $process
     $report.pid = $process.Id
     function Wait-Result([string]$Name, [scriptblock]$Read, [int]$Seconds = 15) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($process.HasExited) { throw "The exact Aven fixture exited before $Name ($($process.ExitCode))." }
-            try { $value = & $Read; if ($value) { return $value } }
-            catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $value = & $Read }
+            catch [Windows.Automation.ElementNotAvailableException] { $value = $null }
+            if ($value) { return $value }
             Start-Sleep -Milliseconds 100
         } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
         throw "Timed out waiting for $Name."
     }
     function OwnsProcess([IntPtr]$Target) {
         $record = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
-        $owned = $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($profile) -and
+        $owned = $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($fixtureProfileRoot) -and
             [PrivateNative]::Owned($Target,$process.Id)
         if ($owned) {
             if ($record.CommandLine -match '(?:^|\s)"?--aven-pinned-private-window"?(?:=|\s|$)') {
@@ -412,7 +413,10 @@ function Invoke-PinnedPrivateWitness {
         try {
             $item = [Windows.Automation.AutomationElement]::FocusedElement
             if ($item) { $focus = TitleMenuElementState $item }
-        } catch [Windows.Automation.ElementNotAvailableException] {}
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # The focused element can disappear while the menu is opening.
+            $focus = $null
+        }
         $scope = [Windows.Automation.TreeScope]::Descendants
         $filters = [Windows.Automation.Condition[]]@(
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::MenuItem)
@@ -520,12 +524,12 @@ function Invoke-PinnedPrivateWitness {
     function PrivateSubmitSnapshot([IntPtr]$Target,$Rows,[string]$Phase,[string]$PageRoute) {
         if (!(OwnsProcess $Target) -or [PrivateNative]::GetWindow($Target,4) -ne $main) { return }
         try {
-            $input = CommandField $Target
+            $fieldControl = CommandField $Target
             $inputState = $null
-            if ($input) {
-                $inputState = TitleMenuElementState $input
+            if ($fieldControl) {
+                $inputState = TitleMenuElementState $fieldControl
                 $value = $null
-                if ($inputState -and $input.TryGetCurrentPattern($vp,[ref]$value)) {
+                if ($inputState -and $fieldControl.TryGetCurrentPattern($vp,[ref]$value)) {
                     $inputState.value = [string]$value.Current.Value
                 }
             }
@@ -583,7 +587,7 @@ function Invoke-PinnedPrivateWitness {
         $frame=TitleFooter-Frame $Target
         $focus=[PrivateNative]::Focus($Target)
         $stem='private-submit-failure-'+$report.private_submit.Count
-        $bmp=Join-Path $profile ($stem+'.bmp');$png=Join-Path $run ($stem+'.png')
+        $bmp=Join-Path $fixtureProfileRoot ($stem+'.bmp');$png=Join-Path $run ($stem+'.png')
         if ((Test-Path -LiteralPath $bmp) -or (Test-Path -LiteralPath $png)) { throw 'Fresh private submit capture paths required.' }
         $arguments='{0} {1} "{2}" "{3}"' -f $Target.ToInt64(),$process.Id,$exe,$bmp
         $start=[Diagnostics.ProcessStartInfo]::new($CaptureHelper,$arguments)
@@ -623,15 +627,15 @@ function Invoke-PinnedPrivateWitness {
                 $field -and $field.Current.HasKeyboardFocus -and $field.Current.ProcessId -eq $process.Id -and (OwnsForeground $Target)
             } | Out-Null
             PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'native_new_tab_opened' -PageRoute $PageRoute
-            $input = Wait-Result 'exact owned focused private command Edit' {
+            $fieldControl = Wait-Result 'exact owned focused private command Edit' {
                 $field = CommandField $Target
                 if ($field -and $field.Current.HasKeyboardFocus -and $field.Current.IsEnabled -and
                     $field.Current.ProcessId -eq $process.Id -and (OwnsForeground $Target)) { $field }
             }
-            $editId = $input.GetRuntimeId() -join ','
+            $editId = $fieldControl.GetRuntimeId() -join ','
             PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'focused_before_value' -PageRoute $PageRoute
             $address = "http://127.0.0.1:$($fixture.Port)$PageRoute"
-            $input.GetCurrentPattern($vp).SetValue($address)
+            $fieldControl.GetCurrentPattern($vp).SetValue($address)
             PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'after_set_value' -PageRoute $PageRoute
             $resolved = Wait-Result 'same focused Edit value and enabled private Open URL action' {
                 $field = CommandField $Target
@@ -680,11 +684,11 @@ function Invoke-PinnedPrivateWitness {
         $condition = [Windows.Automation.AndCondition]::new(
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$ButtonLabel),
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button))
-        $matches = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
+        $matchedItems = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
             $_.Current.ProcessId -eq $process.Id -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
         })
-        if ($matches.Count -ne 1) { return }
-        $item = $matches[0]
+        if ($matchedItems.Count -ne 1) { return }
+        $item = $matchedItems[0]
         $id = $item.GetRuntimeId() -join ','
         if ($id -and !$item.Current.BoundingRectangle.IsEmpty) {
             [pscustomobject]@{ item=$item; id=$id; bounds=$item.Current.BoundingRectangle; status=$item.Current.ItemStatus }
@@ -978,8 +982,8 @@ function Invoke-PinnedPrivateWitness {
                 })
                 if (!$openPopup.Count) { $current }
             }
-            foreach ($event in 'pointerdown','pointerup','click') {
-                if ($fixture.Count("/state/$($Route.key)-focus-probe-$event")) {
+            foreach ($eventKind in 'pointerdown','pointerup','click') {
+                if ($fixture.Count("/state/$($Route.key)-focus-probe-$eventKind")) {
                     throw 'The private renderer received pointer input before the measured keyboard handoff.'
                 }
             }
@@ -1056,10 +1060,10 @@ function Invoke-PinnedPrivateWitness {
             $hit -ne $page.focus -or $pageHit -ne $page.viewport) {
             throw 'The exact Edit point does not belong to the focused private renderer.'
         }
-        foreach ($event in $events) {
-            $path = "/state/$($Route.key)-focus-probe-$event"
-            $proof.events[$event] = [ordered]@{ before=$fixture.Count($path); after=$null; last=$null }
-            if ($proof.events[$event].before -ne 0) {
+        foreach ($eventKind in $events) {
+            $path = "/state/$($Route.key)-focus-probe-$eventKind"
+            $proof.events[$eventKind] = [ordered]@{ before=$fixture.Count($path); after=$null; last=$null }
+            if ($proof.events[$eventKind].before -ne 0) {
                 throw 'The selected document already received a page pointer event.'
             }
         }
@@ -1072,15 +1076,15 @@ function Invoke-PinnedPrivateWitness {
         [AvenPinnedInput]::ClickPage($Target,$process.Id,$Native.viewport,$x,$y)
         $proof.clicks = $true
         $null = Wait-Result 'the original private Edit receives one trusted physical click' {
-            foreach ($event in $events) {
-                $path = "/state/$($Route.key)-focus-probe-$event"
-                $proof.events[$event].after = $fixture.Count($path)
-                $proof.events[$event].last = $fixture.Data($path)
+            foreach ($eventKind in $events) {
+                $path = "/state/$($Route.key)-focus-probe-$eventKind"
+                $proof.events[$eventKind].after = $fixture.Count($path)
+                $proof.events[$eventKind].last = $fixture.Data($path)
             }
             if (!(& $sameDraft)) { return }
-            foreach ($event in $events) {
-                if ($proof.events[$event].after -ne 1 -or
-                    $proof.events[$event].last -cne "$($Route.token)|true|true|true|true") { return }
+            foreach ($eventKind in $events) {
+                if ($proof.events[$eventKind].after -ne 1 -or
+                    $proof.events[$eventKind].last -cne "$($Route.token)|true|true|true|true") { return }
             }
             $true
         }
@@ -1312,7 +1316,7 @@ function Invoke-PinnedPrivateWitness {
 
     function Read-DownloadControl([IntPtr]$Target,[string]$Label,[switch]$Button,[switch]$Row) {
         if (!(TitleMenuForeground $Target) -or ![AvenPinnedInput]::IsDefaultInputDesktop()) { return }
-        $matches = @{}
+        $matchedItems = @{}
         $condition = if ($Row) {
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
                 [Windows.Automation.ControlType]::Button)
@@ -1330,11 +1334,11 @@ function Invoke-PinnedPrivateWitness {
                 if (($Button -or $Row) -and ($state.ControlType -ne [Windows.Automation.ControlType]::Button -or
                     !$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke))) { continue }
                 $id = $node.GetRuntimeId() -join ','
-                if ($id) { $matches[$id] = [pscustomobject]@{ id=$id; invoke=$invoke; owner=$handle; item=$node
+                if ($id) { $matchedItems[$id] = [pscustomobject]@{ id=$id; invoke=$invoke; owner=$handle; item=$node
                     name=$state.Name; detail=$(if ($Row) { $state.Name.Substring($Label.Length+2) }) } }
             }
         }
-        if ($matches.Count -eq 1) { $matches.Values | Select-Object -First 1 }
+        if ($matchedItems.Count -eq 1) { $matchedItems.Values | Select-Object -First 1 }
     }
 
     function Invoke-DownloadControl([string]$Label) {
@@ -1450,8 +1454,8 @@ function Invoke-PinnedPrivateWitness {
         if ($privatePoint) { $proof.clickable_point=$privatePoint }
         if ($privatePoint) {
             $proof.pointer_events_before = [ordered]@{}
-            foreach ($event in @('pointerdown','pointerup','click')) {
-                $proof.pointer_events_before[$event] = $fixture.Count('/state'+$session.route+'-pointer-'+$event)
+            foreach ($eventKind in @('pointerdown','pointerup','click')) {
+                $proof.pointer_events_before[$eventKind] = $fixture.Count('/state'+$session.route+'-pointer-'+$eventKind)
             }
             $downloads.private_pointer_action = $proof
         }
@@ -1689,7 +1693,8 @@ function Invoke-PinnedPrivateWitness {
                     TitleFooter-Capture $target $viewport 'private'
                 }
             } catch {
-                try { $downloads.initial_edit_guard_observation_error = $_.Exception.GetType().FullName } catch {}
+                try { $downloads.initial_edit_guard_observation_error = $_.Exception.GetType().FullName }
+                catch { Write-Warning 'Could not record the initial edit observation failure.' -WarningAction Continue }
             }
             throw 'The exact initial private Edit changed before Downloads.'
         }
@@ -1753,15 +1758,15 @@ function Invoke-PinnedPrivateWitness {
     function Read-PrivateSaveOwnedFiles([string]$CompleteDirectory, [string]$ExpectedFile) {
         $snapshot = [ordered]@{ status='scope_not_admitted'; utc=[DateTime]::UtcNow.ToString('o'); directories=@() }
         try {
-            $profileInfo = Get-Item -LiteralPath $profile -Force
+            $profileInfo = Get-Item -LiteralPath $fixtureProfileRoot -Force
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
             if (!$profileInfo.PSIsContainer -or ($profileInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                 $profileInfo.Parent.FullName.TrimEnd('\') -ine $tempRoot -or
                 $profileInfo.Name -cnotmatch '^aven-private-fixture-[a-f0-9]{32}$' -or
-                $CompleteDirectory -ine (Join-Path (Join-Path $profile 'Private Save') 'complete') -or
+                $CompleteDirectory -ine (Join-Path (Join-Path $fixtureProfileRoot 'Private Save') 'complete') -or
                 $ExpectedFile -ine (Join-Path $CompleteDirectory 'aven-private.txt') -or
-                $downloadDirectory -ine (Join-Path $profile 'Downloads')) { return $snapshot }
-            $privateSave = Get-Item -LiteralPath (Join-Path $profile 'Private Save') -Force
+                $downloadDirectory -ine (Join-Path $fixtureProfileRoot 'Downloads')) { return $snapshot }
+            $privateSave = Get-Item -LiteralPath (Join-Path $fixtureProfileRoot 'Private Save') -Force
             if (!$privateSave.PSIsContainer -or ($privateSave.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $snapshot }
             $directories = [Collections.Generic.List[object]]::new()
             foreach ($directory in @($CompleteDirectory,$downloadDirectory)) {
@@ -1901,7 +1906,7 @@ function Invoke-PinnedPrivateWitness {
             !(Read-PrivateDownloadControl $Session.target 'Download Preview')) {
             throw 'The exact decoded private Media drawer is unavailable before capture.'
         }
-        $bmp=Join-Path $profile 'private-media-drawer.bmp'
+        $bmp=Join-Path $fixtureProfileRoot 'private-media-drawer.bmp'
         $png=Join-Path $run 'aven-private-media-drawer.png'
         if ((Test-Path -LiteralPath $bmp) -or (Test-Path -LiteralPath $png)) { throw 'Expected fresh private Media capture paths.' }
         $arguments='{0} {1} "{2}" "{3}"' -f $Session.target.ToInt64(),$process.Id,$exe,$bmp
@@ -1935,7 +1940,7 @@ function Invoke-PinnedPrivateWitness {
         function Read-RegularRepositorySnapshot {
             $rows = [ordered]@{}
             foreach ($suffix in @('', '-wal', '-shm')) {
-                $path = Join-Path $profile ('Default\AvenDownloads.sqlite' + $suffix)
+                $path = Join-Path $fixtureProfileRoot ('Default\AvenDownloads.sqlite' + $suffix)
                 if (!(Test-Path -LiteralPath $path)) {
                     if (!$suffix) { throw 'The isolated regular repository must exist before private Media.' }
                     $rows[$suffix] = $null
@@ -2079,7 +2084,7 @@ function Invoke-PinnedPrivateWitness {
         Close-PrivateDownloadPanel $Session.target
         $mediaRows = @()
         foreach ($kind in @('png','wav')) {
-            $directory = Join-Path (Join-Path $profile 'Private Save') $kind
+            $directory = Join-Path (Join-Path $fixtureProfileRoot 'Private Save') $kind
             New-Item -ItemType Directory -Path $directory | Out-Null
             $label = if ($kind -ceq 'png') { 'Private image download fixture' } else { 'Private audio download fixture' }
             Click-DownloadLink -Target $Session.target -Viewport $Session.viewport -Label $label
@@ -2274,7 +2279,7 @@ function Invoke-PinnedPrivateWitness {
 
     $downloads.phase = 'private_completed'
     $workspaceBefore = (Get-FileHash -LiteralPath $workspace).Hash
-    $privateRoot = Join-Path $profile 'Private Save'
+    $privateRoot = Join-Path $fixtureProfileRoot 'Private Save'
     $completeDirectory = Join-Path $privateRoot 'complete'
     $slowDirectory = Join-Path $privateRoot 'slow'
     New-Item -ItemType Directory -Path $completeDirectory,$slowDirectory | Out-Null
@@ -2459,7 +2464,7 @@ function Invoke-PinnedPrivateWitness {
         $knownUtility = @($downloads.actions | Where-Object { $_.utility_process } | ForEach-Object utility_process)
         $owned = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object {
             $_.ExecutablePath -ieq $exe -and
-                (($_.CommandLine -and $_.CommandLine.Contains($profile)) -or $_.ProcessId -in $knownUtility)
+                (($_.CommandLine -and $_.CommandLine.Contains($fixtureProfileRoot)) -or $_.ProcessId -in $knownUtility)
         })
         if (!$owned.Count) { break }
         Start-Sleep -Milliseconds 100
@@ -2467,7 +2472,7 @@ function Invoke-PinnedPrivateWitness {
     if ($owned.Count) { throw 'Exact owned browser children remained before the offline History read.' }
     $historyHelper = Join-Path $PSScriptRoot 'pinned_private_history.py'
     $python = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
-    $historyJson = & $python -I -B $historyHelper --profile-root $profile --profile-id $profileId
+    $historyJson = & $python -I -B $historyHelper --profile-root $fixtureProfileRoot --profile-id $profileId
     if ($LASTEXITCODE -ne 0) { throw 'The exact private download-history audit failed.' }
     $downloads.history = $historyJson | ConvertFrom-Json
     if ($downloads.history.status -cne 'passed') { throw 'The private History reader did not pass.' }
@@ -2477,7 +2482,7 @@ function Invoke-PinnedPrivateWitness {
         -ArgumentList @('--aven-desktop','--aven-winui-island','--aven-desktop-swift',
             '--lang=en-US','--mute-audio','--enable-logging','--log-level=0',
             '--vmodule=download_file_picker=1,pinned_downloads=1,window=1',('--log-file="'+$privateRelaunchLog+'"'),
-            ('--user-data-dir="' + $profile + '"')) -PassThru
+            ('--user-data-dir="' + $fixtureProfileRoot + '"')) -PassThru
     $script:browser = $process
     $main = Wait-Result -Name 'fresh owned Aven process after private drawer session ends' -Read {
         foreach ($handle in [PrivateNative]::OwnedWindows($process.Id)) {
@@ -2572,7 +2577,7 @@ function Invoke-PinnedPrivateWitness {
     }
     if ($process -and !$process.HasExited) {
         $record = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
-        if ($record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($profile)) {
+        if ($record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($fixtureProfileRoot)) {
             $process.Kill()
             $process.WaitForExit(4000) | Out-Null
         }

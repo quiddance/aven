@@ -1289,8 +1289,8 @@ with ExitStack() as stack:
             $rightProperties = @($Right.PSObject.Properties)
             if ($leftProperties.Count -ne $rightProperties.Count) { return $false }
             foreach ($property in $leftProperties) {
-                $matches = @($rightProperties | Where-Object { [String]::Equals($_.Name, $property.Name, [StringComparison]::Ordinal) })
-                if ($matches.Count -ne 1 -or !(Test-SameWorkspaceValue $property.Value $matches[0].Value)) { return $false }
+                $matchedItems = @($rightProperties | Where-Object { [String]::Equals($_.Name, $property.Name, [StringComparison]::Ordinal) })
+                if ($matchedItems.Count -ne 1 -or !(Test-SameWorkspaceValue $property.Value $matchedItems[0].Value)) { return $false }
             }
             return $true
         }
@@ -2752,8 +2752,8 @@ with ExitStack() as stack:
                     throw $closeFocusFailure
                 }
                 Assert-ActionsPage $draft
-                $event = "/event/page-actions-key/personal/$document/$KeyName"
-                $beforeEvents = @((Fixture-State).events | Where-Object { $_ -ceq $event }).Count
+                $eventPath = "/event/page-actions-key/personal/$document/$KeyName"
+                $beforeEvents = @((Fixture-State).events | Where-Object { $_ -ceq $eventPath }).Count
                 if ($draft.Contains([string]$KeyName)) { throw 'The probe key is already in the draft.' }
                 [AvenPinnedInput]::PressLowercase($owner, $browserPid, [IntPtr]$before.focus_hwnd, $KeyName)
                 $typed = Wait-For 'one native key reaches the original linked Chromium Edit' {
@@ -2764,7 +2764,7 @@ with ExitStack() as stack:
                         ($field.GetRuntimeId() -join ',') -cne $original.runtime_id -or
                         $field.Current.ProcessId -ne $browserPid -or !$field.Current.HasKeyboardFocus -or $field.Current.IsOffscreen) { return }
                     $value = Field-Value $field
-                    $events = @((Fixture-State).events | Where-Object { $_ -ceq $event })
+                    $events = @((Fixture-State).events | Where-Object { $_ -ceq $eventPath })
                     if ($events.Count -eq ($beforeEvents + 1) -and $value.Length -eq ($draft.Length + 1) -and $value.Replace([string]$KeyName,'') -ceq $draft) { $value }
                 }
                 Assert-ActionsPage $typed
@@ -2778,7 +2778,7 @@ with ExitStack() as stack:
                         (Field-Value $field) -ceq $draft
                 } | Out-Null
                 Assert-ActionsPage $draft
-                [ordered]@{ before = $before; inserted = $typed; restored = $draft; trusted_event = $event; prior_events = $beforeEvents }
+                [ordered]@{ before = $before; inserted = $typed; restored = $draft; trusted_event = $eventPath; prior_events = $beforeEvents }
             }
 
             function Invoke-InspectorFromPanel {
@@ -4770,10 +4770,10 @@ with ExitStack() as stack:
                 ($space.tabs.id -join ',') -cne ($Expected -join ',')) { return }
             foreach ($tab in $space.tabs) {
                 $planned = @($seed.pin, $seed.first, $seed.draft, $seed.last) | Where-Object { $_.id -ceq $tab.id }
-                $profile = if ($tab.profileID) { $tab.profileID } else { $space.profileID }
+                $profileIdentifier = if ($tab.profileID) { $tab.profileID } else { $space.profileID }
                 if ($tab.url -cne $planned.url -or $tab.pinned -ne $planned.pinned -or
                     $tab.pinnedURL -cne $planned.pinnedURL -or $tab.folderID -or $tab.essential -or
-                    $profile -cne $work.profileID) { return }
+                    $profileIdentifier -cne $work.profileID) { return }
             }
             $lastTop = [double]::NegativeInfinity
             $visible = @(foreach ($name in $Names) {
@@ -5207,9 +5207,9 @@ with ExitStack() as stack:
             foreach ($name in $Names) {
                 $tile = Reorder-Row $name
                 $id = $tile.GetRuntimeId() -join ','
-                $matches = @($essentialButtons | Where-Object { ($_.GetRuntimeId() -join ',') -ceq $id -and
+                $matchedItems = @($essentialButtons | Where-Object { ($_.GetRuntimeId() -join ',') -ceq $id -and
                     $_.Current.ProcessId -eq $browserPid -and $_.Current.IsControlElement -and $_.Current.IsContentElement })
-                if ($matches.Count -ne 1) { throw 'A current Essential tile is missing or duplicated under its actual Group peer.' }
+                if ($matchedItems.Count -ne 1) { throw 'A current Essential tile is missing or duplicated under its actual Group peer.' }
                 $demonstration.essential_group.tiles += [ordered]@{name=$name;runtime_id=$id}
             }
         }
@@ -5908,15 +5908,15 @@ with ExitStack() as stack:
                     $queryRoot = if ($definition.in_scroll) { $scroll } else { $root }
                     if (!$queryRoot) { throw 'The continuity ScrollViewer scope was not established.' }
                     $query = Property ([Windows.Automation.AutomationElement]::NameProperty) $definition.name
-                    $matches = @($queryRoot.FindAll([Windows.Automation.TreeScope]::Descendants,$query) | Where-Object {
+                    $matchedItems = @($queryRoot.FindAll([Windows.Automation.TreeScope]::Descendants,$query) | Where-Object {
                         $state=$_.Current
                         $state.ProcessId -eq $browserPid -and !$state.IsOffscreen -and
                         ($state.IsEnabled -or $definition.disabled_ok) -and
                         (!$definition.type -or $state.ControlType.ProgrammaticName -ceq $definition.type) -and
                         (!$definition.heading -or $state.ItemStatus -cin @('Expanded','Collapsed'))
                     })
-                    if ($matches.Count -ne 1) { throw "The current owned continuity control is absent or ambiguous: $($definition.role)." }
-                    $element = $matches[0];$current = $element.Current
+                    if ($matchedItems.Count -ne 1) { throw "The current owned continuity control is absent or ambiguous: $($definition.role)." }
+                    $element = $matchedItems[0];$current = $element.Current
                     $identity = $element.GetRuntimeId() -join ','
                     if (!$identity -or $current.BoundingRectangle.IsEmpty) { throw 'A continuity peer lacks current identity/bounds.' }
                     $record = [ordered]@{name=$current.Name;runtime_id=$identity;type=$current.ControlType.ProgrammaticName
@@ -7946,8 +7946,8 @@ with ExitStack() as stack:
     function Verify-RendererSidebarShortcut([IntPtr]$Owner, $HiddenBounds, [string]$Token, [string[]]$Requests) {
         Edit 'Work Draft field' 'shortcut draft'
         $page = Read-SidebarPage $Owner 'Work Draft field'
-        $event = "/event/sidebar-ctrl-s/work/$Token/"
-        if ((Fixture-State).events -ccontains $event) { throw 'The Work shortcut beacon was already present.' }
+        $eventPath = "/event/sidebar-ctrl-s/work/$Token/"
+        if ((Fixture-State).events -ccontains $eventPath) { throw 'The Work shortcut beacon was already present.' }
         $marker = UIA-Item 'Save Work marker' ([Windows.Automation.ControlType]::Button)
         $identity = $marker.GetRuntimeId() -join ','
         $marker.SetFocus()
@@ -7960,7 +7960,7 @@ with ExitStack() as stack:
         $deadline = [DateTime]::UtcNow.AddMilliseconds(450)
         do {
             if ([AvenPinnedInput]::GetForegroundWindow() -ne $Owner -or ![AvenPinnedInput]::IsWindowEnabled($Owner) -or
-                (Fixture-State).events -ccontains $event -or (Saved-Workspace -Digest) -cne $hidden.workspace_sha256) {
+                (Fixture-State).events -ccontains $eventPath -or (Saved-Workspace -Digest) -cne $hidden.workspace_sha256) {
                 throw 'Ctrl+S opened a modal, reached Work, or changed the saved sidebar again.'
             }
             Start-Sleep -Milliseconds 60
@@ -8792,10 +8792,10 @@ with ExitStack() as stack:
         $saved = Saved-Workspace
         $space = $saved.spaces | Where-Object { $_.id -ceq $expected.id }
         $tab = $space.tabs | Where-Object { $_.id -ceq $expected.tabs[0].id }
-        $profile = if ($tab.profileID) { $tab.profileID } else { $space.profileID }
+        $profileIdentifier = if ($tab.profileID) { $tab.profileID } else { $space.profileID }
         if ($saved.selectedSpaceID -cne $expected.id -or $space.selectedTabID -cne $expected.tabs[0].id -or
             @($space.tabs).Count -ne 1 -or !$tab.pinned -or $tab.essential -or $tab.folderID -or
-            $profile -cne $expected.profileID -or $tab.pinnedURL -cne $expected.tabs[0].pinnedURL) {
+            $profileIdentifier -cne $expected.profileID -or $tab.pinnedURL -cne $expected.tabs[0].pinnedURL) {
             throw 'Pinned Return changed the selected pin identity, placement, saved destination, or Work profile.'
         }
         $tab
@@ -8816,7 +8816,7 @@ with ExitStack() as stack:
         Edit $awayField 'retained pin draft'
         $page = Read-SidebarPage $owner $awayField
         $token = $report.work_pointer.document
-        $event = "/event/check/work/$token/"
+        $eventPath = "/event/check/work/$token/"
         $sessionPrefix = "/event/return-session/work/$token/"
         $initial = Wait-For 'the original Work session marker' {
             $state = Fixture-State
@@ -8846,7 +8846,7 @@ with ExitStack() as stack:
                 utc = [DateTime]::UtcNow.ToString('o'); sha256 = (Saved-Workspace -Digest)
                 write_utc = [IO.File]::GetLastWriteTimeUtc($workspace).ToString('o')
                 url = (Read-PinnedReturnTab).url; requests = $navigation; released = $state.return_released
-                checks = @($state.events | Where-Object { $_ -ceq $event }).Count
+                checks = @($state.events | Where-Object { $_ -ceq $eventPath }).Count
                 document_retired = $state.events -ccontains "/event/retired/work/$token/"
             }
             if ($Modal) {
@@ -8870,7 +8870,7 @@ with ExitStack() as stack:
         $report.pinned_return.activations.Add((Press-SidebarButton $owner $arrow -UseSpace))
         Unload-Prompt -Page work -Action Cancel -BeforeDecision {
             param($modal)
-            Wait-For 'the original Work document unload check' { (Fixture-State).events -ccontains $event } | Out-Null
+            Wait-For 'the original Work document unload check' { (Fixture-State).events -ccontains $eventPath } | Out-Null
             & $assertSource 'cancel_prompt' $requests 1 $modal
         }
         & $waitForOwner
@@ -8883,7 +8883,7 @@ with ExitStack() as stack:
             Unload-Prompt -Page work -Action Leave -BeforeDecision {
                 param($modal)
                 Wait-For 'the repeated Work unload check' {
-                    @((Fixture-State).events | Where-Object { $_ -ceq $event }).Count -ge 2
+                    @((Fixture-State).events | Where-Object { $_ -ceq $eventPath }).Count -ge 2
                 } | Out-Null
                 & $assertSource 'leave_prompt' $requests 2 $modal
             }
@@ -10327,7 +10327,8 @@ with ExitStack() as stack:
                 $qvLogObservation.records=$qvLogRecords.ToArray()
             }
         } catch {
-            try {$report.quick_view_admission_observation_error=$_.Exception.GetBaseException().GetType().FullName} catch {}
+            try { $report.quick_view_admission_observation_error = $_.Exception.GetBaseException().GetType().FullName }
+            catch { Write-Warning 'Could not record the Quick View admission observation failure.' -WarningAction Continue }
         }
     }
     if (($PinnedSidebarPin -or $PinnedSidebarReorder) -and !$SelfTest) {

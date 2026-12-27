@@ -8,9 +8,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $captureHelper = (Resolve-Path -LiteralPath $WindowCapture).Path
-$profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-private-fixture-' + [Guid]::NewGuid().ToString('N'))
+$fixtureProfileRoot = Join-Path ([IO.Path]::GetTempPath()) ('aven-private-fixture-' + [Guid]::NewGuid().ToString('N'))
 $run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-windows-private-product')
-New-Item -ItemType Directory -Path $profile,$run | Out-Null
+New-Item -ItemType Directory -Path $fixtureProfileRoot,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
     visible_owner_only=$VisibleOwnerOnly.IsPresent
@@ -138,21 +138,22 @@ public static class PrivateNative {
         $report.hashes[$file] = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exe) $file)).Hash
     }
     $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
-        -ArgumentList @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'), $url) -PassThru
+        -ArgumentList @('--force-renderer-accessibility', ('--user-data-dir="' + $fixtureProfileRoot + '"'), $url) -PassThru
     $report.pid = $process.Id
     function Wait-Result([string]$Name, [scriptblock]$Read) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($process.HasExited) { throw "The exact Aven fixture exited before $Name ($($process.ExitCode))." }
-            try { $value = & $Read; if ($value) { return $value } }
-            catch [Windows.Automation.ElementNotAvailableException] {}
+            try { $value = & $Read }
+            catch [Windows.Automation.ElementNotAvailableException] { $value = $null }
+            if ($value) { return $value }
             Start-Sleep -Milliseconds 100
         } while ($clock.Elapsed.TotalSeconds -lt 12)
         throw "Timed out waiting for $Name."
     }
     function OwnsProcess([IntPtr]$Target) {
         $record = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
-        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($profile) -and
+        $record -and $record.ExecutablePath -ieq $exe -and $record.CommandLine.Contains($fixtureProfileRoot) -and
             [PrivateNative]::Owned($Target,$process.Id)
     }
     function Element([IntPtr]$Target, [string]$Name, [switch]$TextInput, [switch]$Invokable) {
@@ -181,7 +182,7 @@ public static class PrivateNative {
         if (!(OwnsProcess $Target) -or ($Target -ne $main -and [PrivateNative]::GetWindow($Target,4) -ne $main)) {
             throw 'Aven capture target ownership changed.'
         }
-        $file = Join-Path $profile "$Phase.bmp"
+        $file = Join-Path $fixtureProfileRoot "$Phase.bmp"
         $message = & $captureHelper $Target.ToInt64() $process.Id $exe $file
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $file)) { throw "Owned capture failed: $message" }
         $image = [Drawing.Bitmap]::new($file)
@@ -282,8 +283,8 @@ public static class PrivateNative {
             $button -and $button.Current.IsEnabled
         } | Out-Null
         Invoke-Owned $Target 'Search or enter a URL'
-        $input = Wait-Result 'private command field' { CommandField $Target }
-        $input.GetCurrentPattern($vp).SetValue("http://127.0.0.1:$($fixture.Port)/private-fixture")
+        $fieldControl = Wait-Result 'private command field' { CommandField $Target }
+        $fieldControl.GetCurrentPattern($vp).SetValue("http://127.0.0.1:$($fixture.Port)/private-fixture")
         if (OwnsForeground $Target) {
             Send-OwnedKeys $Target '{ENTER}'
         } else {
@@ -428,7 +429,7 @@ public static class PrivateNative {
         ($fixture.Data('/state/regular-current') -eq 'regular|regular') -and
             $candidate -and $candidate.GetCurrentPattern($vp).Current.Value -ceq 'retained original regular draft'
     } | Out-Null
-    $snapshot = Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw
+    $snapshot = Get-Content -LiteralPath (Join-Path $fixtureProfileRoot 'Workspace.json') -Raw
     if ($snapshot -match 'private-fixture|retained private draft') { throw 'Private state escaped into saved Workspace.' }
     $report.checks.Add('Ctrl+Shift+N reopened an empty private session. The new renderer loaded with no prior private site data or regular Workspace records.')
 
@@ -462,12 +463,13 @@ public static class PrivateNative {
                              'Private browsing is unavailable with the current browser flags.')) {
             if (Element $main $label) { $report.visible_status = $label; break }
         }
-        try { Capture $main 'regular-on-error' } catch {}
+        try { Capture $main 'regular-on-error' }
+        catch { $report.main_capture_error = $_.Exception.GetType().FullName }
     }
 } finally {
     if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit(3000) | Out-Null }
     if ($fixture) { $fixture.Dispose() }
-    Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $fixtureProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
     $report.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding UTF8
     Write-Output ($report.status+' '+$run)

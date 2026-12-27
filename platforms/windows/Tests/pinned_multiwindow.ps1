@@ -186,8 +186,8 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         if($rows.Count -ne 1 -or $rows[0].spaceID -cne $Space){return $false}
         $pairs=@($rows[0].selections)
         if($pairs.Count%2 -ne 0){return $false}
-        $matches=@(for($index=0;$index -lt $pairs.Count;$index+=2){if($pairs[$index] -ceq $Space){$pairs[$index+1]}})
-        $matches.Count -eq 1 -and $matches[0] -ceq $Tab
+        $matchedItems=@(for($index=0;$index -lt $pairs.Count;$index+=2){if($pairs[$index] -ceq $Space){$pairs[$index+1]}})
+        $matchedItems.Count -eq 1 -and $matchedItems[0] -ceq $Tab
     }
     function MW-FrameValid($Frame) {
         if($null -eq $Frame -or @($Frame).Count -ne 2 -or @($Frame[0]).Count -ne 2 -or @($Frame[1]).Count -ne 2){return $false}
@@ -624,9 +624,9 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     @($state.spaces|Where-Object {$_.id -ceq $Pin.row.space})[0].selectedTabID -ceq $Pin.row.tab.id
                 }else {
                     $owner=@($state.regularWindowStates|Where-Object {$_.id -ceq $savedIds[$Pin.owner]})[0]
-                    $matches=@(for($i=0;$i -lt @($owner.selections).Count;$i+=2) {
+                    $matchedItems=@(for($i=0;$i -lt @($owner.selections).Count;$i+=2) {
                         if($owner.selections[$i] -ceq $Pin.row.space -and $owner.selections[$i+1] -ceq $Pin.row.tab.id){$true}
-                    });$matches.Count -eq 1
+                    });$matchedItems.Count -eq 1
                 }
                 if($pinRow.Count -eq 1 -and $requestRow.Count -eq 1 -and
                     $requestSelected -and $pinSelected -and
@@ -1275,9 +1275,9 @@ function Invoke-PinnedMultiWindowWitness($Original) {
                     ($link.GetRuntimeId()-join ',') -ceq $linkId -and $link.Current.BoundingRectangle.Equals($bounds)
             })
             $issued=Wait-For 'one real HTTP background document in the expected browser profile' {
-                $matches=@((MW-State).sources|Where-Object {$_.role -ceq $route.role})
-                Feature-Require ($matches.Count -le $(if($route.role -ceq 'background-assigned'){5}else{1})) 'The background request exceeded its separate finite failure/attempt bound.'
-                if($matches.Count -ge 1){$matches[0]}
+                $matchedItems=@((MW-State).sources|Where-Object {$_.role -ceq $route.role})
+                Feature-Require ($matchedItems.Count -le $(if($route.role -ceq 'background-assigned'){5}else{1})) 'The background request exceeded its separate finite failure/attempt bound.'
+                if($matchedItems.Count -ge 1){$matchedItems[0]}
             }
             Feature-Require ($issued.cookie -ceq $route.profile -and
                 [AvenPinnedInput]::GetForegroundWindow() -eq $featureOwner) 'Background navigation used the wrong context or activated another window.'
@@ -1560,11 +1560,11 @@ function Invoke-PinnedMultiWindowWitness($Original) {
             $title='Split pane '+$title+', pane '+$position+' of '+@($group[0].tabIDs).Count
         }
         $root=[Windows.Automation.AutomationElement]::FromHandle($featureOwner)
-        $matches=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new(
+        $matchedItems=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new(
             (Property ([Windows.Automation.AutomationElement]::NameProperty) $title),
             (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureButton)))|Where-Object {$_.Current.ProcessId -eq $featurePid})
-        Feature-Require ($matches.Count -le 1) 'The exact saved Split row has ambiguous accessible identities.'
-        if($matches.Count -eq 1){$matches[0]}
+        Feature-Require ($matchedItems.Count -le 1) 'The exact saved Split row has ambiguous accessible identities.'
+        if($matchedItems.Count -eq 1){$matchedItems[0]}
     }
     function MW-SplitRowMenu($Pane) {
         $reveal=Feature-One 'Scroll to Selected Tab' $featureButton;if($reveal){Feature-Click $reveal}
@@ -1594,9 +1594,9 @@ function Invoke-PinnedMultiWindowWitness($Original) {
         Feature-Require (!$tab.pinned -and !$tab.essential -and !$tab.folderID -and !$tab.profileID -and $tab.url -ceq ($script:seed.origin+'/feature-page?multi='+$role)) 'Split submission copied placement or persisted the wrong destination.'
         Feature-Require (Feature-JsonEqual @((MW-State).sources|Where-Object {$_.role -cne $role}) $beforeSources) 'Adding a Split pane requested another existing or unrelated document.'
         $request=@((MW-State).sources|Where-Object {$_.role -ceq $role})[0]
-        $profile=(MW-ReadOnly $page ('Multiwindow profile state '+$role))|ConvertFrom-Json
-        Feature-Require ($request.cookie -ceq $splitSpaceKey -and $profile.token -ceq $page.token -and
-            $profile.cookie -ceq $splitSpaceKey -and $profile.storage -ceq $splitSpaceKey) 'The added pane made its first request in the wrong inherited profile.'
+        $profileState=(MW-ReadOnly $page ('Multiwindow profile state '+$role))|ConvertFrom-Json
+        Feature-Require ($request.cookie -ceq $splitSpaceKey -and $profileState.token -ceq $page.token -and
+            $profileState.cookie -ceq $splitSpaceKey -and $profileState.storage -ceq $splitSpaceKey) 'The added pane made its first request in the wrong inherited profile.'
         Feature-Click $page.field $page.viewport;Feature-Type $page.field ('protected-'+$role)
         $history=Find-Named ([Windows.Automation.AutomationElement]::FromHandle($page.viewport)) ('Advance split history '+$role) $featureButton
         Feature-Click $history $page.viewport

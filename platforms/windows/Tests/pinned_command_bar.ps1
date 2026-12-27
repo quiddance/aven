@@ -673,10 +673,10 @@ library.load=load;library.run(Path(module),Path(root),dock)
  $theme=Get-Content -Raw -LiteralPath $workspace|ConvertFrom-Json;$selected=@($theme.spaces|Where-Object id -CEQ $seed.spaces.personal.id)
  Feature-Require ($ownsTemp -and $selected.Count -eq 1 -and $theme.selectedSpaceID -ceq $selected[0].id) 'Disposable fixture selection changed.'
  $selected[0]|Add-Member -MemberType NoteProperty -Name theme -Value ([pscustomobject]@{appearance=$Appearance}) -Force
- foreach($profile in $theme.profiles){
-  if(!$profile.preferences){$profile|Add-Member NoteProperty preferences ([pscustomobject]@{})}
-  $profile.preferences|Add-Member NoteProperty suggestions $false -Force
-  $profile.preferences|Add-Member NoteProperty searchProviders @([pscustomobject]@{id=[Guid]::NewGuid().ToString().ToUpperInvariant();name='Command Loopback';queryURL=($seed.origin+'/feature-page?command=provider&q={query}')}) -Force
+ foreach($profileEntry in $theme.profiles){
+  if(!$profileEntry.preferences){$profileEntry|Add-Member NoteProperty preferences ([pscustomobject]@{})}
+  $profileEntry.preferences|Add-Member NoteProperty suggestions $false -Force
+  $profileEntry.preferences|Add-Member NoteProperty searchProviders @([pscustomobject]@{id=[Guid]::NewGuid().ToString().ToUpperInvariant();name='Command Loopback';queryURL=($seed.origin+'/feature-page?command=provider&q={query}')}) -Force
  }
  $faviconPath=Join-Path $repo 'platforms\windows\Tests\fixtures\sidebar-favicon-192.png'
  $faviconHash='982A0796859F2C19BFC44BF659E7E6EAB432B4765A023529B593395A02621CDE'
@@ -688,8 +688,8 @@ library.load=load;library.run(Path(module),Path(root),dock)
  $iconTabs[0]|Add-Member NoteProperty faviconData ([Convert]::ToBase64String([IO.File]::ReadAllBytes($faviconPath))) -Force
  $report.cached_icon_seed=[ordered]@{sha256=$faviconHash;tab=$iconTabs[0].id;profile=$selected[0].profileID;schema='AvenTab.faviconData Data base64';width=192;height=192;regular_only=$true}
  [IO.File]::WriteAllText($workspace,($theme|ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($false))
- $args=@('--aven-desktop','--aven-winui-island','--aven-desktop-swift','--aven-pinned-private-window','--force-renderer-accessibility','--enable-logging','--lang=en-US','--mute-audio',('--user-data-dir="'+$data+'"'),('--log-file="'+(Join-Path $temp 'chrome_debug.log')+'"'))
- $script:browser=Start-Process -FilePath $exe -ArgumentList $args -WorkingDirectory (Split-Path $exe) -PassThru;$null=$script:browser.get_Handle();$browserPid=$script:browser.Id
+ $browserArguments=@('--aven-desktop','--aven-winui-island','--aven-desktop-swift','--aven-pinned-private-window','--force-renderer-accessibility','--enable-logging','--lang=en-US','--mute-audio',('--user-data-dir="'+$data+'"'),('--log-file="'+(Join-Path $temp 'chrome_debug.log')+'"'))
+ $script:browser=Start-Process -FilePath $exe -ArgumentList $browserArguments -WorkingDirectory (Split-Path $exe) -PassThru;$null=$script:browser.get_Handle();$browserPid=$script:browser.Id
  $titleFixtureBirth=$script:browser.StartTime.ToUniversalTime().Ticks.ToString()
  $owner=Wait-For 'owned visible primary' {if($script:browser.HasExited){throw 'Owned browser exited.'};$h=[AvenPinnedInput]::VisiblePrimary($browserPid);if($h -ne [IntPtr]::Zero){$h}};$regularOwner=$owner;$privateOwner=[IntPtr]::Zero;$privateMode=$false
  $activationReturned=[AvenPinnedInput]::SetForegroundWindow($owner)

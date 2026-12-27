@@ -123,11 +123,11 @@ function Invoke-PinnedSplitGroupCloseWitness($Original) {
             $title='Split pane '+$title+', pane '+$position+' of '+@($group[0].tabIDs).Count
         }
         $root=[Windows.Automation.AutomationElement]::FromHandle($featureOwner)
-        $matches=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new(
+        $matchedItems=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new(
             (Property ([Windows.Automation.AutomationElement]::NameProperty) $title),
             (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureButton)))|Where-Object {$_.Current.ProcessId -eq $featurePid})
-        Feature-Require ($matches.Count -le 1) 'The exact saved Split row has ambiguous accessible identities.'
-        if($matches.Count -eq 1){$matches[0]}
+        Feature-Require ($matchedItems.Count -le 1) 'The exact saved Split row has ambiguous accessible identities.'
+        if($matchedItems.Count -eq 1){$matchedItems[0]}
     }
 
     function MW-SplitRowMenu($Pane) {
@@ -156,10 +156,10 @@ function Invoke-PinnedSplitGroupCloseWitness($Original) {
         $suffix = if ($Role -ceq 'primary') { '' } else { ' '+$Role }
         $root = [Windows.Automation.AutomationElement]::FromHandle($page.viewport)
         $document = Find-Named $root ('Multiwindow document state'+$suffix) $featureEdit
-        $profile = Find-Named $root ('Multiwindow profile state'+$suffix) $featureEdit
+        $profileControl = Find-Named $root ('Multiwindow profile state'+$suffix) $featureEdit
         $trusted = Find-Named $root ('Feature trusted input'+$suffix) $featureEdit
         $marker = Find-Named $root ('Feature document '+$page.token) ([Windows.Automation.ControlType]::Text)
-        Feature-Require ($document -and $profile -and $trusted -and $marker) 'The exact Split document lost its public witnesses.'
+        Feature-Require ($document -and $profileControl -and $trusted -and $marker) 'The exact Split document lost its public witnesses.'
         $native = Wait-For 'the exact focused Split renderer' {
             $focus = Feature-Focus
             if (!$focus -or $focus.id -cne $page.id) { return }
@@ -171,13 +171,13 @@ function Invoke-PinnedSplitGroupCloseWitness($Original) {
             }
         }
         $state = (GC-Read $document) | ConvertFrom-Json
-        $profileValue = (GC-Read $profile) | ConvertFrom-Json
+        $profileValue = (GC-Read $profileControl) | ConvertFrom-Json
         Feature-Require ($state.token -ceq $page.token -and $state.draft -ceq $page.value -and
             $state.history_state.step -eq 1 -and $profileValue.token -ceq $page.token -and
             $profileValue.cookie -ceq 'personal' -and $profileValue.storage -ceq 'personal' -and
             (GC-Read $trusted) -ceq $page.value) 'The trusted Split draft, history or actual profile witness differs.'
         [pscustomobject]@{role=$Role;tab=$Tab;page=$page;renderer=$native;document_node=$document;document=$state;
-            profile_node=$profile;profile=$profileValue;trusted=$trusted;marker=$marker}
+            profile_node=$profileControl;profile=$profileValue;trusted=$trusted;marker=$marker}
     }
 
     function GC-Documents {
