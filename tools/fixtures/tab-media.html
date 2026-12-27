@@ -53,9 +53,17 @@ notification.onended = () => {
 };
 effect.onclick = async () => { await notification.play(); document.title = 'effect-playing'; };
 film.onclick = async () => {
-  audio.pause();
-  video.srcObject = canvasVideo();
-  await video.play(); document.title = 'video-playing';
+  if (!video.srcObject) {
+    audio.pause(); audio.removeAttribute('src'); audio.load();
+    const stream = canvasVideo();
+    stream.addTrack(silentAudio.stream.getAudioTracks()[0].clone());
+    video.srcObject = stream;
+    await video.play();
+  } else {
+    video.muted = !video.muted;
+  }
+  film.textContent = video.muted ? 'Unmute' : 'Mute';
+  document.title = video.muted ? 'video-muted' : 'video-playing';
 };
 remove.onclick = () => {
   audio.pause(); audio.removeAttribute('src'); audio.load();

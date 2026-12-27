@@ -75,6 +75,8 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   auto GetWeakPtr() { return shared_from_this(); }
   auto* GetPrimaryMainFrame() { return frame; }
   auto* media_web_contents_observer() { return this; }
+  bool muted = false;
+  bool IsAudioMuted() const { return muted; }
   bool IsCurrentlyAudible() const { return false; }
   bool IsBeingDestroyed() const { return false; }
   bool HasPictureInPictureVideo() const { return active; }
@@ -164,10 +166,12 @@ struct Profile {
 enum class ContentSettingsType { AUTO_PICTURE_IN_PICTURE };
 constexpr int CONTENT_SETTING_BLOCK = 0;
 struct HostContentSettingsMapFactory {
+  static inline bool allowed = true;
   static HostContentSettingsMapFactory* GetForProfile(Profile*) {
-    return nullptr;
+    static HostContentSettingsMapFactory settings;
+    return &settings;
   }
-  int GetContentSetting(int, GURL, ContentSettingsType) { return 1; }
+  int GetContentSetting(int, GURL, ContentSettingsType) { return allowed; }
 };
 #include "shared.h"
 #if defined(_WIN32)
@@ -223,10 +227,9 @@ struct Delegate {
 };
 struct Window : Delegate {
   content::WebContents* selected = nullptr;
-  bool locked = false, away = false, eligible = true, allowed = true;
+  bool locked = false, away = false, eligible = true;
   int updates = 0;
   bool PlaybackSource(content::WebContents*) const { return eligible; }
-  bool AutomaticPictureAllowed(content::WebContents*) const { return allowed; }
   bool PlaybackBackground() const { return away; }
   bool RegularWindowHasForeground() const { return !away; }
   bool PlaybackMounted(content::WebContents* page) const {
@@ -308,7 +311,7 @@ int main() {
   window.selected = b.get();
   window.away = true;
   assert(!admitted());
-  window.allowed = false;
+  HostContentSettingsMapFactory::allowed = false;
   assert(!admitted());
   manager->opener = a.get();
   base::TimeTicks::now += 4;
@@ -328,7 +331,10 @@ int main() {
   b->recent = false;
   window.selected = a.get();
   assert(!attempt());
-  window.allowed = true;
+  HostContentSettingsMapFactory::allowed = true;
+  b->muted = true;
+  assert(!attempt());
+  b->muted = false;
   assert(attempt() && !attempt());
   using Controller = VideoPictureInPictureWindowControllerImpl;
   auto* controller = Controller::FromWebContents(b.get());
@@ -341,9 +347,13 @@ int main() {
   controller->entering = MediaPlayerId{2, 1};
   assert(!admitted() && !manager->opener);  // Same number, different frame.
   controller->entering = player;
-  window.allowed = false;
+  HostContentSettingsMapFactory::allowed = false;
   assert(!admitted());
-  window.allowed = true;
+  HostContentSettingsMapFactory::allowed = true;
+  assert(attempt());
+  b->muted = true;
+  assert(!admitted());  // Tab was muted after dispatch.
+  b->muted = false;
   assert(attempt());
   source.playback.video = MediaPlayerId{2};
   assert(!admitted());

@@ -2982,6 +2982,8 @@ class PageDelegate : public content::WebContentsObserver,
     _pipAutomatic = automatic;
     aven::DispatchMeetingPicture(session, automatic);
   } else {
+    if (automatic && !aven::AutomaticVideoAllowed(_contents.get()))
+      return;
     _pipAutomatic = automatic;
     if (!_delegate->EnterPlayingVideoPictureInPicture())
       _pipAutomatic = NO;

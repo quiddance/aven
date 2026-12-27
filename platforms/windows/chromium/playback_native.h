@@ -260,7 +260,7 @@ bool RequestPlaybackPicture(content::WebContents* page,
        (automatic || !players.request->automatic)) ||
       (automatic && players.request && players.request->cancelled &&
        page->GetLastInteractionTimeTicks() <= *players.request->cancelled) ||
-      (automatic && !AutomaticPictureAllowed(page)))
+      (automatic && !AutomaticVideoAllowed(page)))
     return false;
   const auto previous = std::exchange(
       players.request,
@@ -317,7 +317,7 @@ content::PictureInPictureResult EnterPlaybackPicture(
       players->playback.Video(page) != request.player ||
       PictureInPictureWindowManager::GetInstance()->GetWebContents() ||
       (request.automatic && ((!PlaybackBackground() && PlaybackMounted(page)) ||
-                             !AutomaticPictureAllowed(page))))
+                             !AutomaticVideoAllowed(page))))
     return refused;
   const auto weak = weak_factory_.GetWeakPtr();
   const auto tab = page->GetWeakPtr();

@@ -141,6 +141,8 @@ struct MediaSessionImpl : MediaSession {
 }
 struct Contents {
   content::MediaSessionImpl* session;
+  bool muted = false;
+  bool IsAudioMuted() const { return muted; }
   Frame* GetPrimaryMainFrame() { return session && session->frame.primary ? &session->frame : nullptr; }
   void* GetBrowserContext() { return nullptr; }
   GURL GetLastCommittedURL() { return {}; }
@@ -209,6 +211,7 @@ int main() {
     [page enterPictureInPictureAutomatically:YES];
     assert(!session.manual && !session.automatic && !delegate.fallback);
     session.registered = true;
+    page->_contents->muted = true;
     assert(page.canFloatMeeting);
     [page enterPictureInPictureAutomatically:NO];
     [page enterPictureInPictureAutomatically:YES];
@@ -240,11 +243,18 @@ int main() {
     [page enterPictureInPictureAutomatically:NO];
     assert(!delegate.fallback);
     page.meeting = NO;
+    [page enterPictureInPictureAutomatically:YES];
+    assert(!delegate.fallback); // Tab mute blocks automatic video, not meetings.
     [page enterPictureInPictureAutomatically:NO];
     assert(delegate.fallback == 1);
     page->_contents->session = &session;
     [page enterPictureInPictureAutomatically:NO];
     assert(session.manual == 3 && delegate.fallback == 2);
+    page->_contents->muted = false;
+    settings.blocked = true;
+    [page enterPictureInPictureAutomatically:YES];
+    assert(delegate.fallback == 2);
+    settings.blocked = false;
     delegate.video_available = false;
     [page enterPictureInPictureAutomatically:YES];
     assert(session.manual == 3 && delegate.fallback == 3 && !page->_pipAutomatic);
