@@ -140,8 +140,8 @@ function Invoke-PinnedSplitResizeWitness {
         if([AvenPinnedInput]::GetForegroundWindow() -eq $featureOwner){return}
         $f=Feature-Focus
         if(!$f){return}
-        $matches=@(SR-Handles|Where-Object{$_.id -ceq $f.id -and $_.popup -eq $f.front})
-        if($matches.Count -eq 1 -and
+        $matchedItems=@(SR-Handles|Where-Object{$_.id -ceq $f.id -and $_.popup -eq $f.front})
+        if($matchedItems.Count -eq 1 -and
             [AvenPinnedInput]::SplitResizePopupInputIdle($featureOwner,$featurePid,$f.front,$f.native)){
             [pscustomobject]@{popup=$f.front;native=$f.native;id=$f.id}
         }
@@ -311,7 +311,7 @@ function Invoke-PinnedSplitResizeWitness {
         Feature-Require ($(if($handle.horizontal){[Math]::Abs($y-($box.Top+$box.Height/2))}else{[Math]::Abs($x-($box.Left+$box.Width/2))}) -gt 15*$scale) 'The full-gap press must be outside the visible center grip.'
         $focus=Feature-Focus;$before=Saved-Workspace;$digest=Saved-Workspace -Digest
         $write=[IO.File]::GetLastWriteTimeUtc($workspace).ToString('o');$requests=@((RJ-State).sources)
-        $initial=@(SR-Frames|ForEach-Object{$_.box.ToString()});$input=@(SR-DocumentInput)
+        $initial=@(SR-Frames|ForEach-Object{$_.box.ToString()});$initialInput=@(SR-DocumentInput)
         $ownerFrame=[AvenPinnedInput]::PrimaryFrame($featureOwner,$featurePid)
         $viewportFrame=[AvenPinnedInput]::ViewportBounds($featureOwner,$featurePid,$pages['a'].viewport)
         Feature-Require ($focus -and $focus.front -eq $featureOwner -and (SR-Continuity) -and
@@ -362,7 +362,7 @@ function Invoke-PinnedSplitResizeWitness {
             Feature-Require (& $same) 'The held resize scene changed before its terminal action.'
             $heldFrames=@(SR-Frames|ForEach-Object{$_.box.ToString()});$heldInput=@(SR-DocumentInput)
             Feature-Require (!(Feature-JsonEqual $initial $heldFrames) -and
-                (Feature-JsonEqual @($input.pointers) @($heldInput.pointers))) 'Resize must change live bounds without delivering document clicks.'
+                (Feature-JsonEqual @($initialInput.pointers) @($heldInput.pointers))) 'Resize must change live bounds without delivering document clicks.'
             if($Normalizes){Feature-Require (@(SR-Handles).Count -eq 3) 'The grouped grid must keep its three handles until actual physical release.'}
             if($Capture){Feature-Capture ('resize-held-'+$Label);Feature-Require (& $same) 'WGC changed the held scene.'}
             if($Escape){

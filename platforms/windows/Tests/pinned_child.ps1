@@ -33,7 +33,7 @@ function Invoke-PinnedChildFooterWitness {
     function Child2-Tab([string]$TargetTitle) {
         if (!(Exact-Child)) { return }
         $root = [Windows.Automation.AutomationElement]::FromHandle($child)
-        $matches = @(foreach ($label in @($TargetTitle, ($TargetTitle + ', selected'))) {
+        $matchedItems = @(foreach ($label in @($TargetTitle, ($TargetTitle + ', selected'))) {
             $node = Find-Named $root $label $button
             if ($node -and $node.Current.ProcessId -eq $browserPid -and !$node.Current.IsOffscreen -and
                 $node.Current.IsEnabled -and !$node.Current.BoundingRectangle.IsEmpty) {
@@ -41,8 +41,8 @@ function Invoke-PinnedChildFooterWitness {
                     selected=$node.Current.ItemStatus -ceq 'Selected' }
             }
         })
-        if ($matches.Count -gt 1) { throw 'The child tab title is not unique.' }
-        if ($matches.Count -eq 1) { $matches[0] }
+        if ($matchedItems.Count -gt 1) { throw 'The child tab title is not unique.' }
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
 
     function Child2-ClickTab([string]$TargetTitle) {
@@ -378,7 +378,7 @@ function Invoke-PinnedChildFooterWitness {
 
     function Child2Dl-Read([string]$ExpectedLabel, [switch]$RequireButton) {
         if (!(Child2Dl-Foreground)) { return }
-        $matches = @{}
+        $matchedItems = @{}
         $condition = Property ([Windows.Automation.AutomationElement]::NameProperty) $ExpectedLabel
         foreach ($handle in Child2Dl-Roots) {
             $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -390,11 +390,11 @@ function Invoke-PinnedChildFooterWitness {
                 if ($RequireButton -and ($current.ControlType -ne $button -or
                     !$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke))) { continue }
                 $id = $node.GetRuntimeId() -join ','
-                if ($id) { $matches[$id] = [pscustomobject]@{ id=$id; node=$node; invoke=$invoke; owner=$handle } }
+                if ($id) { $matchedItems[$id] = [pscustomobject]@{ id=$id; node=$node; invoke=$invoke; owner=$handle } }
             }
         }
-        if ($matches.Count -gt 1) { throw 'More than one exact enabled child Downloads control matched.' }
-        if ($matches.Count -eq 1) { $matches.Values | Select-Object -First 1 }
+        if ($matchedItems.Count -gt 1) { throw 'More than one exact enabled child Downloads control matched.' }
+        if ($matchedItems.Count -eq 1) { $matchedItems.Values | Select-Object -First 1 }
     }
 
     function Child2Dl-Invoke([string]$ExpectedActionLabel) {
@@ -426,12 +426,12 @@ function Invoke-PinnedChildFooterWitness {
                 $condition=[Windows.Automation.AndCondition]::new(
                     (Property ([Windows.Automation.AutomationElement]::NameProperty) 'Close Downloads'),
                     (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Button)))
-                $matches=@(foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)) {
+                $matchedItems=@(foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)) {
                     $value=$node.Current
                     if($value.ProcessId -eq $browserPid -and !$value.IsOffscreen -and $value.IsEnabled -and
                         ($node.GetRuntimeId() -join ',') -ceq $ExpectedCloseControl.id){$node}
                 })
-                if($matches.Count -eq 1 -and ($ExpectedCloseControl.node.GetRuntimeId() -join ',') -ceq $ExpectedCloseControl.id) {
+                if($matchedItems.Count -eq 1 -and ($ExpectedCloseControl.node.GetRuntimeId() -join ',') -ceq $ExpectedCloseControl.id) {
                     return $candidate
                 }
                 return [IntPtr]::Zero
@@ -585,14 +585,14 @@ function Invoke-PinnedChildFooterWitness {
         $condition = [Windows.Automation.AndCondition]::new(
             (Property ([Windows.Automation.AutomationElement]::NameProperty) $spaceNames[$ExpectedDestinationKey]),
             (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $button))
-        $matches = @(if ($target) {
+        $matchedItems = @(if ($target) {
             foreach ($item in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
                 if (($item.GetRuntimeId() -join ',') -ceq $target.id -and
                     $item.Current.BoundingRectangle.Equals($target.bounds)) { $item }
             }
         })
-        if ($matches.Count -gt 1) { throw 'The exact footer Space provider is not unique.' }
-        $node = if ($matches.Count -eq 1) { $matches[0] } else { $null }
+        if ($matchedItems.Count -gt 1) { throw 'The exact footer Space provider is not unique.' }
+        $node = if ($matchedItems.Count -eq 1) { $matchedItems[0] } else { $null }
         $pattern = $null
         if (!$node -or $node.Current.ProcessId -ne $browserPid -or $node.Current.IsOffscreen -or !$node.Current.IsEnabled -or
             !$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -1174,7 +1174,7 @@ function Invoke-PinnedChildFooterWitness {
         $entry=[ordered]@{ name=$Name; actual_name=$item.actual_name; id=$item.id; x=$x; y=$y; site=$site.ToInt64() }
         if($Name -ceq 'New Tab' -and $item.actual_name -ceq 'Create New') {
             $menuTarget=Wait-For 'one exact child Create New popup and New Tab item' {
-                $matches=@(foreach($popup in [AvenPinnedInput]::ChildFooterPopupWindows($child,$browserPid)) {
+                $matchedItems=@(foreach($popup in [AvenPinnedInput]::ChildFooterPopupWindows($child,$browserPid)) {
                     $root=[Windows.Automation.AutomationElement]::FromHandle($popup)
                     $menuItem=Find-Named $root 'New Tab' ([Windows.Automation.ControlType]::MenuItem)
                     if($menuItem -and $menuItem.Current.ProcessId -eq $browserPid -and $menuItem.Current.IsEnabled -and
@@ -1182,8 +1182,8 @@ function Invoke-PinnedChildFooterWitness {
                         [pscustomobject]@{popup=$popup;node=$menuItem;id=($menuItem.GetRuntimeId() -join ',')}
                     }
                 })
-                if($matches.Count -gt 1){throw 'The child New Tab menu item is ambiguous.'}
-                if($matches.Count -eq 1){$matches[0]}
+                if($matchedItems.Count -gt 1){throw 'The child New Tab menu item is ambiguous.'}
+                if($matchedItems.Count -eq 1){$matchedItems[0]}
             }
             $bounds=$menuTarget.node.Current.BoundingRectangle
             $mx=[int][Math]::Floor($bounds.Left+$bounds.Width/2)
@@ -1210,7 +1210,7 @@ function Invoke-PinnedChildFooterWitness {
 
     function Read-ChildEdit([string]$Key) {
         if (!(Exact-Child)) { return }
-        $matches = @(foreach ($native in [AvenPinnedInput]::ChromiumChildren($child, $browserPid)) {
+        $matchedItems = @(foreach ($native in [AvenPinnedInput]::ChromiumChildren($child, $browserPid)) {
             if ([AvenPinnedInput]::GetParent($native) -ne $child) { continue }
             $root = [Windows.Automation.AutomationElement]::FromHandle($native)
             $field = Find-Named $root $childFields[$Key] $edit
@@ -1224,8 +1224,8 @@ function Invoke-PinnedChildFooterWitness {
                     x = $x; y = $y; viewport = $native.ToInt64() }
             }
         })
-        if ($matches.Count -gt 1) { throw 'Multiple matching child renderer fields appeared.' }
-        if ($matches.Count -eq 1) { $matches[0] }
+        if ($matchedItems.Count -gt 1) { throw 'Multiple matching child renderer fields appeared.' }
+        if ($matchedItems.Count -eq 1) { $matchedItems[0] }
     }
 
     function Focus-WindowIdentity([IntPtr]$Handle) {

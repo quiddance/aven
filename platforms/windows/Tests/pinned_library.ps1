@@ -710,8 +710,8 @@ function Test-SpacesManager($Original, [switch]$PrivateWindow) {
     Feature-Require (!(Feature-One 'Create' $featureButton).Current.IsEnabled) 'Unicode whitespace enabled Create.'
     Feature-Type $name 'Owned Uncommitted Space' -Replace
     $profiles=Feature-One 'Profile' ([Windows.Automation.ControlType]::ComboBox)
-    $profile=@($profiles.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
-    Feature-Require ($profile.Count -eq 1 -and $profile[0].Current.Name -ceq 'Personal') 'New Space did not default to the selected column profile.'
+    $profileSelection=@($profiles.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+    Feature-Require ($profileSelection.Count -eq 1 -and $profileSelection[0].Current.Name -ceq 'Personal') 'New Space did not default to the selected column profile.'
     Feature-Require ([bool](Feature-One 'Private Space' ([Windows.Automation.ControlType]::CheckBox))) 'New Space has no private-Space option.'
     Feature-Button 'Cancel'
     Feature-Require (@((Saved-Workspace).spaces|Where-Object {$_.name -ceq 'Owned Uncommitted Space'}).Count -eq 0) 'Cancel created a Space.'
@@ -756,7 +756,7 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
         }
     }
     function Protection-Named([string]$Name,$Container=$null) {
-        $seen=@{};$matches=@(foreach($root in $(if($Container){$Container}else{Feature-Roots})) {
+        $seen=@{};$matchedItems=@(foreach($root in $(if($Container){$Container}else{Feature-Roots})) {
             foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,
                 (Property ([Windows.Automation.AutomationElement]::NameProperty) $Name))) {
                 $id=$node.GetRuntimeId()-join ','
@@ -765,8 +765,8 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
                 }
             }
         })
-        Feature-Require ($matches.Count -le 1) 'Ambiguous owned protection surface.'
-        if($matches.Count -eq 1){$matches[0]}
+        Feature-Require ($matchedItems.Count -le 1) 'Ambiguous owned protection surface.'
+        if($matchedItems.Count -eq 1){$matchedItems[0]}
     }
     function Protection-OpenManager {
         if(!(Protection-Named 'Spaces Manager')) {
@@ -1502,9 +1502,8 @@ function Invoke-SpacesAuxiliaryOwners($Original, [string]$FixtureRoot) {
     Feature-Require (![AvenPinnedInput]::IsWindowVisible($quick) -and
         ![AvenPinnedInput]::IsWindowVisible($glance)) 'A protected auxiliary surface was not parked.'
     foreach($owner in @($primary,$child,$glance,$quick)) {
-        $exposed=$null
         try {$exposed=Find-Named ([Windows.Automation.AutomationElement]::FromHandle($owner)) 'Feature draft' $featureEdit}
-        catch [Windows.Automation.ElementNotAvailableException] {}
+        catch [Windows.Automation.ElementNotAvailableException] { $exposed = $null }
         Feature-Require (!$exposed) 'A locked owner still exposes its private draft through a fresh accessibility tree.'
     }
 
@@ -1682,8 +1681,8 @@ function Invoke-PinnedLibraryWitness($Original) {
                 $query=[Windows.Automation.AndCondition]::new((Property ([Windows.Automation.AutomationElement]::NameProperty) $name),
                     (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureEdit))
                 foreach($root in Feature-Roots){
-                    $matches=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,$query));$sample.search_count+=$matches.Count
-                    foreach($field in ($matches|Select-Object -First 4)){
+                    $matchedItems=@($root.FindAll([Windows.Automation.TreeScope]::Descendants,$query));$sample.search_count+=$matchedItems.Count
+                    foreach($field in ($matchedItems|Select-Object -First 4)){
                         $bounds=$field.Current.BoundingRectangle
                         $sample.search+=@{root_id=($root.GetRuntimeId()-join ',');id=($field.GetRuntimeId()-join ',');pid=$field.Current.ProcessId;enabled=$field.Current.IsEnabled;
                             offscreen=$field.Current.IsOffscreen;focused=$field.Current.HasKeyboardFocus;empty=((Field-Value $field) -ceq '');
@@ -1735,15 +1734,15 @@ function Invoke-PinnedLibraryWitness($Original) {
     }
     function Library-OpenDownloads {
         $downloads=Wait-For 'one actual footer Downloads control' {
-            $matches=@(foreach($root in Feature-Roots){
+            $matchedItems=@(foreach($root in Feature-Roots){
                 foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,
                     (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureButton))){
                     if($node.Current.ProcessId -eq $featurePid -and !$node.Current.IsOffscreen -and
                         $node.Current.IsEnabled -and $node.Current.Name -cmatch '^Downloads(?:, [0-9]+ in progress)?$'){$node}
                 }
             })
-            if($matches.Count -gt 1){throw 'Ambiguous footer Downloads control.'}
-            if($matches.Count -eq 1){$matches[0]}
+            if($matchedItems.Count -gt 1){throw 'Ambiguous footer Downloads control.'}
+            if($matchedItems.Count -eq 1){$matchedItems[0]}
         }
         Library-RememberEntryFocus
         Feature-Click $downloads
@@ -1808,7 +1807,7 @@ function Invoke-PinnedLibraryWitness($Original) {
     }
     function Library-DownloadRow([string]$Name,[switch]$Any) {
         $prefix=$Name+', ';$seen=@{}
-        $matches=@(foreach($root in Feature-Roots){
+        $matchedItems=@(foreach($root in Feature-Roots){
             $query=Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $featureButton
             foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$query)){
                 $state=$node.Current;$id=$node.GetRuntimeId()-join ',';$bounds=$state.BoundingRectangle
@@ -1818,19 +1817,19 @@ function Invoke-PinnedLibraryWitness($Original) {
                     !$seen.ContainsKey($id)){$seen[$id]=$true;$node}
             }
         })
-        Feature-Require ($matches.Count -le 1) "Ambiguous owned Library row: $Name"
-        if($matches.Count -eq 1){$matches[0]}
+        Feature-Require ($matchedItems.Count -le 1) "Ambiguous owned Library row: $Name"
+        if($matchedItems.Count -eq 1){$matchedItems[0]}
     }
     function Library-OwnedNamed([string]$Name) {
-        $matches=@(foreach($root in Feature-Roots){
+        $matchedItems=@(foreach($root in Feature-Roots){
             $query=Property ([Windows.Automation.AutomationElement]::NameProperty) $Name
             foreach($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants,$query)){
                 if($node.Current.ProcessId -eq $featurePid -and !$node.Current.IsOffscreen -and
                     $node.Current.BoundingRectangle.Width -ge 4 -and $node.Current.BoundingRectangle.Height -ge 4){$node}
             }
         })
-        Feature-Require ($matches.Count -le 1) "Ambiguous owned Library control: $Name"
-        if($matches.Count -eq 1){$matches[0]}
+        Feature-Require ($matchedItems.Count -le 1) "Ambiguous owned Library control: $Name"
+        if($matchedItems.Count -eq 1){$matchedItems[0]}
     }
     function Library-Capture([string]$Label) {
         if (!$CaptureHelper) { return }
@@ -1857,7 +1856,7 @@ function Invoke-PinnedLibraryWitness($Original) {
             ($scroll.node.GetRuntimeId()-join ',') -ceq $scroll.id) 'The Library scroll owner changed.'
         $scroll.pattern.SetScrollPercent(-1,100)
     }
-    function Library-Download([string]$Profile,[switch]$Held,[ValidateSet('txt','png','pdf','wav','mp4')][string]$Kind='txt') {
+    function Library-Download([string]$ProfileKey,[switch]$Held,[ValidateSet('txt','png','pdf','wav','mp4')][string]$Kind='txt') {
         $page=Feature-Page
         $label=if($Held){'Start held Library download'}elseif($Kind -ceq 'png'){'Download Library PNG'}elseif($Kind -ceq 'pdf'){'Download Library PDF'}elseif($Kind -ceq 'wav'){'Download Library Audio'}elseif($Kind -ceq 'mp4'){'Download Library Video'}else{'Download Library fixture'}
         $root=[Windows.Automation.AutomationElement]::FromHandle($page.viewport)
@@ -1869,14 +1868,14 @@ function Invoke-PinnedLibraryWitness($Original) {
             $rows=@((Fixture-State).downloads)
             if($rows.Count -eq $before+1){
                 $row=$rows[-1]
-                Feature-Require ($row.profile -ceq $Profile -and $row.cookie_matches) 'The real download used the wrong regular cookie/profile context.'
+                Feature-Require ($row.profile -ceq $ProfileKey -and $row.cookie_matches) 'The real download used the wrong regular cookie/profile context.'
                 $row
             }
         }
     }
     function Library-File($Row) {
-        $profile=$script:seed.spaces.($Row.profile).profileID
-        $folder=[IO.Path]::GetFullPath((Join-Path (Join-Path $temp 'downloads') $profile))
+        $profileIdentifier=$script:seed.spaces.($Row.profile).profileID
+        $folder=[IO.Path]::GetFullPath((Join-Path (Join-Path $temp 'downloads') $profileIdentifier))
         $path=Join-Path $folder $Row.name
         Wait-For 'the exact real Chromium completion file and payload' {
             if(!(Test-Path -LiteralPath $path -PathType Leaf)){return}
@@ -1895,11 +1894,11 @@ function Invoke-PinnedLibraryWitness($Original) {
         $choiceItem=Wait-For "actual Library filter choice $Choice" {Feature-One $Choice $featureMenuItem}
         Feature-Click $choiceItem
     }
-    function Library-CreateArchive([string]$Profile) {
+    function Library-CreateArchive([string]$ProfileKey) {
         $before=Saved-Workspace
         Feature-Key ControlT
         $field=Feature-Command
-        $url=$script:seed.origin+'/library-archive-'+$Profile
+        $url=$script:seed.origin+'/library-archive-'+$ProfileKey
         Feature-Type $field $url -Replace; Feature-Key Enter
         $document=Wait-For 'real newly loaded archive candidate document in its exact owned viewport' {
             $pages=@(foreach($viewport in [AvenPinnedInput]::ChromiumChildren($featureOwner,$featurePid)) {
@@ -1921,7 +1920,7 @@ function Invoke-PinnedLibraryWitness($Original) {
         }
         $draft=$document.field
         Feature-Click $draft $document.viewport
-        Feature-Type $draft ('archive-'+$Profile)
+        Feature-Type $draft ('archive-'+$ProfileKey)
         $current=Saved-Workspace
         $created=@($current.spaces.tabs | Where-Object {$_.url -ceq $url})
         Feature-Require ($created.Count -eq 1) 'The real candidate has no unique Swift tab identity.'
@@ -1960,10 +1959,12 @@ function Invoke-PinnedLibraryWitness($Original) {
         }finally{if($hold){$hold.Dispose()}}
         $stale=Wait-For 'same verified row after temporary refusal' {Feature-One ('Show '+$Row.name+' in File Explorer') $featureButton}
         Library-Query (Library-Search Downloads) 'nothing-matches-library-stale'
-        $staleDisposition='native-control-retired'
-        try{$stale.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke();$staleDisposition='stale-native-invoke-refused'}
-        catch [Windows.Automation.ElementNotAvailableException]{}
-        catch [InvalidOperationException]{}
+        try {
+            $stale.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $staleDisposition='stale-native-invoke-refused'
+        } catch [Windows.Automation.ElementNotAvailableException], [InvalidOperationException] {
+            $staleDisposition='native-control-retired'
+        }
         Library-NoShell $before 'stale native control/token never reaches Shell'
         Feature-Require ((Field-Value (Library-Search Downloads)) -ceq 'nothing-matches-library-stale') 'A stale control changed the active search.'
         $library.stale_reveal=$staleDisposition

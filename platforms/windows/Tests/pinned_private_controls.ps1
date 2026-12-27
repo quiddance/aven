@@ -181,12 +181,12 @@ function TitleFooter-Button([IntPtr]$Target,[string]$Label,$Admission) {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label),
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::Button))
-    $matches = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
+    $matchedItems = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
         $_.Current.ProcessId -eq $process.Id -and !$_.Current.IsOffscreen -and
             !$_.Current.BoundingRectangle.IsEmpty -and (& $Admission $_.Current.BoundingRectangle)
     })
-    if ($matches.Count -eq 1) {
-        $n = $matches[0]
+    if ($matchedItems.Count -eq 1) {
+        $n = $matchedItems[0]
         [pscustomobject]@{ item=$n; id=($n.GetRuntimeId() -join ','); bounds=$n.Current.BoundingRectangle
             enabled=$n.Current.IsEnabled; status=$n.Current.ItemStatus }
     }
@@ -420,7 +420,7 @@ function TitleFooter-Capture([IntPtr]$Target,[IntPtr]$Viewport,[ValidateSet('reg
     if ($Viewport -eq [IntPtr]::Zero -or (BrowserChild $Target) -ne $Viewport -or $viewportBounds.IsEmpty) {
         throw 'The exact live owned Chromium viewport is unavailable before capture.'
     }
-    $bmp = Join-Path $profile "title-footer-$Kind.bmp"
+    $bmp = Join-Path $fixtureProfileRoot "title-footer-$Kind.bmp"
     $png = Join-Path $run "aven-$Kind-title-footer.png"
     if ((Test-Path -LiteralPath $bmp) -or (Test-Path -LiteralPath $png)) { throw 'Expected fresh screenshot paths.' }
     $arg = '{0} {1} "{2}" "{3}"' -f $Target.ToInt64(),$process.Id,$exe,$bmp
@@ -821,10 +821,10 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
     Initialize-PrivateSaveAsStandardProxies -Target $Target -Viewport $Viewport -Dialog $dialog -Observation $observation
     if ($Action -ceq 'Save') {
         $dir = Get-Item -LiteralPath $OwnedDirectory -Force
-        $profileDir = Get-Item -LiteralPath $profile -Force
-        $privateRoot = Get-Item -LiteralPath (Join-Path $profile 'Private Save') -Force
+        $profileDir = Get-Item -LiteralPath $fixtureProfileRoot -Force
+        $privateRoot = Get-Item -LiteralPath (Join-Path $fixtureProfileRoot 'Private Save') -Force
         if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $dir.FullName -ine (Join-Path (Join-Path $profile 'Private Save') $Kind) -or
+            $dir.FullName -ine (Join-Path (Join-Path $fixtureProfileRoot 'Private Save') $Kind) -or
             ($profileDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             !$privateRoot.PSIsContainer -or ($privateRoot.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             @(Get-ChildItem -LiteralPath $dir.FullName -Force).Count) { throw 'Private Save As requires an empty, exact disposable directory.' }
@@ -1205,9 +1205,9 @@ function Add-PrivateLinkPointerSample($Session,[string]$Phase) {
     } catch { $sample.status='observation_unavailable'; $sample.failure_type=$_.Exception.GetType().Name }
     finally {
         $sample.dom=[ordered]@{}
-        foreach ($event in @('geometry','pointerdown','pointerup','click')) {
-            $path='/state'+$Session.route+'-pointer-'+$event
-            $sample.dom[$event]=[ordered]@{ count=$fixture.Count($path); last=$fixture.Data($path) }
+        foreach ($eventKind in @('geometry','pointerdown','pointerup','click')) {
+            $path='/state'+$Session.route+'-pointer-'+$eventKind
+            $sample.dom[$eventKind]=[ordered]@{ count=$fixture.Count($path); last=$fixture.Data($path) }
         }
         $witness.samples.Add($sample)
     }
@@ -1220,7 +1220,7 @@ function Save-PrivateLinkPointerCapture($Session,[ValidateSet('before','failure'
     $outerRun=$run
     $run=Join-Path $outerRun ('private-link-'+$Phase)
     $png=Join-Path $run 'aven-private-title-footer.png'
-    $bmp=Join-Path $profile 'title-footer-private.bmp'
+    $bmp=Join-Path $fixtureProfileRoot 'title-footer-private.bmp'
     $bmpWasAbsent=!(Test-Path -LiteralPath $bmp)
     $hadImage=$report.title_footer.Contains('screenshot')
     $oldImage=$report.title_footer.screenshot
@@ -1341,13 +1341,13 @@ function Test-PrivateDownloadPointerTarget($Session,[string]$Role) {
     if (!$action -or !$action.sent -or !$action.pointer_events_before -or
         $action.viewport -ne $Session.viewport.ToInt64() -or
         $action.clickable_point.token -cne $Session.token -or $action.clickable_point.role -cne $Role) { return $false }
-    foreach ($event in @('pointerdown','pointerup','click')) {
-        if (!$action.pointer_events_before.Contains($event)) { return $false }
-        $path='/state'+$Session.route+'-pointer-'+$event
+    foreach ($eventKind in @('pointerdown','pointerup','click')) {
+        if (!$action.pointer_events_before.Contains($eventKind)) { return $false }
+        $path='/state'+$Session.route+'-pointer-'+$eventKind
         $text=$fixture.Data($path)
-        if ($fixture.Count($path) -ne ($action.pointer_events_before[$event]+1) -or !$text) { return $false }
+        if ($fixture.Count($path) -ne ($action.pointer_events_before[$eventKind]+1) -or !$text) { return $false }
         $row=$text | ConvertFrom-Json
-        if ($row.token -cne $Session.token -or $row.type -cne $event -or $row.trusted -ne $true -or $row.target -cne $Role) {
+        if ($row.token -cne $Session.token -or $row.type -cne $eventKind -or $row.trusted -ne $true -or $row.target -cne $Role) {
             return $false
         }
     }

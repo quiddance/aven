@@ -189,7 +189,7 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
                                 bounds=$node.Current.BoundingRectangle.ToString()};$node=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)})
                         }catch{$failure.source_point_error=@{type=$_.Exception.GetBaseException().GetType().Name;hresult=$_.Exception.GetBaseException().HResult}}
                         $wanted=@(@($key,$Source,$Target)|Where-Object{$_ -cin @('a','b','c','d','e','f','g','h','i','j')}|ForEach-Object{'Row Join '+$_.ToUpperInvariant()}|Select-Object -Unique)
-                        $matches=[Collections.Generic.List[object]]::new()
+                        $matchedItems=[Collections.Generic.List[object]]::new()
                         $stack=[Collections.Generic.Stack[Windows.Automation.AutomationElement]]::new()
                         $stack.Push([Windows.Automation.AutomationElement]::FromHandle($island));$walker=[Windows.Automation.TreeWalker]::RawViewWalker
                         try{while($stack.Count -and $failure.raw_walk_count -lt 2048){
@@ -199,13 +199,13 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
                             $matching=@($wanted|Where-Object{$name -ceq $_ -or $name -ceq ($_+', selected') -or
                                 $name.StartsWith(('Split pane '+$_+', pane '),[StringComparison]::Ordinal)})
                             if($matching.Count){
-                                $matches.Add(@{id=($node.GetRuntimeId()-join ',');name=$name;pid=$node.Current.ProcessId;type=$node.Current.ControlType.ProgrammaticName;
+                                $matchedItems.Add(@{id=($node.GetRuntimeId()-join ',');name=$name;pid=$node.Current.ProcessId;type=$node.Current.ControlType.ProgrammaticName;
                                     control=$node.Current.IsControlElement;content=$node.Current.IsContentElement;offscreen=$node.Current.IsOffscreen;
                                     enabled=$node.Current.IsEnabled;status=$node.Current.ItemStatus;bounds=$node.Current.BoundingRectangle.ToString();native=$node.Current.NativeWindowHandle})
                             }
                             for($child=$walker.GetFirstChild($node);$child -and ($failure.raw_walk_count+$stack.Count) -lt 2048;$child=$walker.GetNextSibling($child)){$stack.Push($child)}
                             if($child){$failure.raw_walk_truncated=$true}
-                        }}finally{$failure.raw_matches=@($matches.ToArray());$failure.raw_walk_truncated=($failure.raw_walk_truncated -or $stack.Count -gt 0)}
+                        }}finally{$failure.raw_matches=@($matchedItems.ToArray());$failure.raw_walk_truncated=($failure.raw_walk_truncated -or $stack.Count -gt 0)}
                     }
                 }catch{$failure.diagnostic_error=@{type=$_.Exception.GetBaseException().GetType().Name;hresult=$_.Exception.GetBaseException().HResult}}
                 $join.row_failure=$failure
@@ -358,8 +358,8 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
         $ids=@($Keys|ForEach-Object{$seed.tabs.$_.id})
         $layout=if($Keys.Count -eq 2){'sideBySide'}elseif($Keys.Count -eq 3){'columns'}else{'grid'}
         $group=Wait-For 'the exact committed Sidebar Split membership and selected source' {
-            $space=RJ-Space;$matches=@($space.splits|Where-Object{Feature-JsonEqual @($_.tabIDs) $ids})
-            if($matches.Count -eq 1 -and $matches[0].layout -ceq $layout -and $space.selectedTabID -ceq $seed.tabs.$Moving.id){$matches[0]}
+            $space=RJ-Space;$matchedItems=@($space.splits|Where-Object{Feature-JsonEqual @($_.tabIDs) $ids})
+            if($matchedItems.Count -eq 1 -and $matchedItems[0].layout -ceq $layout -and $space.selectedTabID -ceq $seed.tabs.$Moving.id){$matchedItems[0]}
         }
         $boxes=[Collections.Generic.List[object]]::new();$rowRight=[double]::NegativeInfinity
         foreach($key in $Keys){

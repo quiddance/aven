@@ -146,10 +146,10 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
     }
     function TWD-TabsOnly {
         foreach($name in @('Space '+$script:seed.spaces.personal.name,'Space '+$script:seed.spaces.work.name,'Pins','Essentials')) {
-            $matches=@(([Windows.Automation.AutomationElement]::FromHandle($featureOwner)).FindAll(
+            $matchedItems=@(([Windows.Automation.AutomationElement]::FromHandle($featureOwner)).FindAll(
                 [Windows.Automation.TreeScope]::Descendants,(Property ([Windows.Automation.AutomationElement]::NameProperty) $name))|
                 Where-Object {$_.Current.ProcessId -eq $featurePid -and !$_.Current.IsOffscreen -and !$_.Current.BoundingRectangle.IsEmpty})
-            Feature-Require ($matches.Count -eq 0) ('A detached owner exposed '+$name)
+            Feature-Require ($matchedItems.Count -eq 0) ('A detached owner exposed '+$name)
         }
         foreach($name in @('Downloads','New Tab')) {
             Feature-Require ([bool](Feature-One $name $featureButton)) ('The tabs-only owner lost '+$name)

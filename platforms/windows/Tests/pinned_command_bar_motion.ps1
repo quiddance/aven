@@ -211,13 +211,13 @@ function Command-AlphaScene {
   [AvenPinnedInput]::ModalOwner($privateOwner) -eq $regularOwner) 'Alpha observation lost its direct private owner.'}
 }
 function Command-Scrim {
- $matches=@(foreach($item in [AvenPinnedInput]::NormalOwnedWindows($featurePid)){
+ $matchedItems=@(foreach($item in [AvenPinnedInput]::NormalOwnedWindows($featurePid)){
   if([AvenPinnedInput]::ClassName($item) -ceq 'AvenCommandScrim' -and
    [AvenPinnedInput]::ModalOwner($item) -eq $featureOwner -and
    [AvenPinnedInput]::IsWindowVisible($item)){$item}
  })
- Feature-Require ($matches.Count -le 1) 'More than one exact owned command scrim is visible.'
- if($matches.Count -eq 1){$matches[0]}else{[IntPtr]::Zero}
+ Feature-Require ($matchedItems.Count -le 1) 'More than one exact owned command scrim is visible.'
+ if($matchedItems.Count -eq 1){$matchedItems[0]}else{[IntPtr]::Zero}
 }
 function Command-ReadAlpha([IntPtr]$Scrim) {
  Command-AlphaScene
@@ -445,8 +445,8 @@ library.load=load;library.run(Path(module),Path(root),dock)
  Feature-Require ($ownsTemp -and $selected.Count -eq 1 -and $theme.selectedSpaceID -ceq $selected[0].id) 'Disposable fixture selection changed.'
  $selected[0]|Add-Member -MemberType NoteProperty -Name theme -Value ([pscustomobject]@{appearance=$Appearance}) -Force
  [IO.File]::WriteAllText($workspace,($theme|ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($false))
- $args=@('--aven-desktop','--aven-winui-island','--aven-desktop-swift','--aven-pinned-private-window','--force-renderer-accessibility','--enable-logging','--lang=en-US','--mute-audio',('--user-data-dir="'+$data+'"'),('--log-file="'+(Join-Path $temp 'chrome_debug.log')+'"'))
- $script:browser=Start-Process -FilePath $exe -ArgumentList $args -WorkingDirectory (Split-Path $exe) -PassThru;$null=$script:browser.get_Handle();$browserPid=$script:browser.Id
+ $browserArguments=@('--aven-desktop','--aven-winui-island','--aven-desktop-swift','--aven-pinned-private-window','--force-renderer-accessibility','--enable-logging','--lang=en-US','--mute-audio',('--user-data-dir="'+$data+'"'),('--log-file="'+(Join-Path $temp 'chrome_debug.log')+'"'))
+ $script:browser=Start-Process -FilePath $exe -ArgumentList $browserArguments -WorkingDirectory (Split-Path $exe) -PassThru;$null=$script:browser.get_Handle();$browserPid=$script:browser.Id
  $titleFixtureBirth=$script:browser.StartTime.ToUniversalTime().Ticks.ToString()
  $owner=Wait-For 'owned visible primary' {if($script:browser.HasExited){throw 'Owned browser exited.'};$h=[AvenPinnedInput]::VisiblePrimary($browserPid);if($h -ne [IntPtr]::Zero){$h}};$regularOwner=$owner;$privateOwner=[IntPtr]::Zero;$privateMode=$false
  [AvenPinnedInput]::SetForegroundWindow($owner)|Out-Null;$null=Wait-For 'exact owned foreground' {[AvenPinnedInput]::GetForegroundWindow() -eq $owner}

@@ -189,8 +189,8 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
 
     def test_no_existing_case_or_fixture_caller_changes(self):
         expected = {
-            # Includes the QUI-171 address checks and QUI-344 named arguments.
-            "pinned_features.ps1": "C657020C60AF828E2C76774909173C11D7859EF0230D88739B8EDAF010B6E818",
+            # Includes the QUI-171 address checks, QUI-344 named arguments and QUI-343 local variables.
+            "pinned_features.ps1": "6AD9293A95B85D64A179F1B9A90E537E72A258CA026ED6E3416F61643536349C",
             # QUI-339 updated the TLS context and QUI-341 made the certificate disposable.
             "pinned_child_fixture.py": "E8F924811886DCFECA15BD45E0154AE50BDDD00B3F9F20384B9342A7E06AB495",
         }

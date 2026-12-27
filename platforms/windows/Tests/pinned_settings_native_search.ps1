@@ -167,13 +167,13 @@ function NS-TypeDraft([string]$Key,[string]$Name,[string]$Text) {
     } | Out-Null
     $id
 }
-function NS-SavedProfile([string]$Profile) {
-    $rows=@((Saved-Workspace).profiles | Where-Object {$_.id -ceq $Profile})
+function NS-SavedProfile([string]$ProfileIdentifier) {
+    $rows=@((Saved-Workspace).profiles | Where-Object {$_.id -ceq $ProfileIdentifier})
     Feature-Require ($rows.Count -eq 1) 'The exact native Search profile disappeared.'
     $rows[0]
 }
-function NS-SavedSuggestions([string]$Profile) {
-    $row=NS-SavedProfile $Profile
+function NS-SavedSuggestions([string]$ProfileIdentifier) {
+    $row=NS-SavedProfile $ProfileIdentifier
     if($row.preferences -and $row.preferences.PSObject.Properties['suggestions']){[bool]$row.preferences.suggestions}
     else {$true}
 }
@@ -224,12 +224,12 @@ function NS-StepEngine([string]$Key) {
     $ns.choices.Add(@{owner=$Key;before=$before.name;after=$after.name;visible_choices=$names;down=1;enter=1})
     $ns.checks.Add('actual-engine-choice-effective-readback-'+$Key)
 }
-function NS-MirrorRefusal([string]$Key,[string]$Profile,[string]$OtherKey,[string]$OtherProfile) {
+function NS-MirrorRefusal([string]$Key,[string]$ProfileIdentifier,[string]$OtherKey,[string]$OtherProfile) {
     $before=NS-Ready $Key;$other=NS-Read $OtherKey
     if(!$other){NS-Pending ('background native Search read unavailable in '+$OtherKey)}
     if(!$before -or !$other){return}
     if(!$before.toggle.Current.IsEnabled){NS-Pending ('suggestions are read-only in '+$Key);return}
-    Feature-Require (!(NS-Read $Key).error -and (NS-SavedSuggestions $Profile) -eq $before.on) 'Native and saved suggestions must agree before deliberate refusal.'
+    Feature-Require (!(NS-Read $Key).error -and (NS-SavedSuggestions $ProfileIdentifier) -eq $before.on) 'Native and saved suggestions must agree before deliberate refusal.'
     $otherSaved=NS-SavedProfile $OtherProfile;$digest=Saved-Workspace -Digest;$target=!$before.on
     $hold=[IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
     try {
@@ -240,7 +240,7 @@ function NS-MirrorRefusal([string]$Key,[string]$Profile,[string]$OtherKey,[strin
                 $current.retry.Current.IsEnabled -and
                 [int]($current.error.GetCurrentPropertyValue([Windows.Automation.AutomationElementIdentifiers]::LiveSettingProperty)) -eq 1){$current}
         }
-        Feature-Require ((Saved-Workspace -Digest) -ceq $digest -and (NS-SavedSuggestions $Profile) -eq $before.on) 'The refused mirror replacement changed durable bytes.'
+        Feature-Require ((Saved-Workspace -Digest) -ceq $digest -and (NS-SavedSuggestions $ProfileIdentifier) -eq $before.on) 'The refused mirror replacement changed durable bytes.'
         Feature-Require ((NS-Read $OtherKey).on -eq $other.on -and (Feature-JsonEqual (NS-SavedProfile $OtherProfile) $otherSaved)) 'The failed mirror changed another profile.'
         SG-CaptureSettings $Key native-search-refused
         $ns.owners[$Key].refusal=@{digest=$digest;active=$target;stored=$before.on;error=$failed.error.Current.Name}
@@ -249,22 +249,22 @@ function NS-MirrorRefusal([string]$Key,[string]$Profile,[string]$OtherKey,[strin
     Wait-For 'one Retry saved current native values without reverting the active choice' {
         $current=NS-Read $Key
         $current -and $current.on -eq $target -and $current.name -ceq $before.name -and !$current.error -and !$current.retry -and
-            (NS-SavedSuggestions $Profile) -eq $target
+            (NS-SavedSuggestions $ProfileIdentifier) -eq $target
     } | Out-Null
     Feature-Require ((NS-Read $OtherKey).on -eq $other.on -and (Feature-JsonEqual (NS-SavedProfile $OtherProfile) $otherSaved)) 'Retry changed another profile.'
     $ns.checks.Add('native-active-mirror-refusal-bytes-retry-profile-isolation-'+$Key)
 }
 function Invoke-PinnedNativeSearchPreparation([IntPtr]$PrimaryNative) {
     $ns.phase='unused_profile_preparation'
-    $profile=$script:seed.spaces.work.profileID;$uuid=[Guid]::Empty
-    Feature-Require ([Guid]::TryParse($profile,[ref]$uuid) -and $uuid -ne [Guid]::Empty) 'The unused fixture profile ID is invalid.'
+    $profileIdentifier=$script:seed.spaces.work.profileID;$uuid=[Guid]::Empty
+    Feature-Require ([Guid]::TryParse($profileIdentifier,[ref]$uuid) -and $uuid -ne [Guid]::Empty) 'The unused fixture profile ID is invalid.'
     $directory=Get-Item -LiteralPath $data -Force;$root=Get-Item -LiteralPath $temp -Force
     Feature-Require ($directory.PSIsContainer -and $root.PSIsContainer -and $root.Name -cmatch '^aven-pinned-[a-f0-9]{32}$' -and
         $directory.Name -ceq 'browser' -and $directory.Parent.FullName -ieq $root.FullName) 'Profile preparation is outside the disposable fixture root.'
     for($node=$directory;$node;$node=$node.Parent) {
         Feature-Require (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'The disposable profile path has a reparse ancestor.'
     }
-    $path=Join-Path $directory.FullName ('Profile '+$profile)
+    $path=Join-Path $directory.FullName ('Profile '+$profileIdentifier)
     if(Test-Path -LiteralPath $path) {
         $ns.preparation.status='inconclusive-path-already-present'
         NS-Pending 'unused profile preparation was not reached before native loading'
@@ -317,12 +317,12 @@ function Invoke-PinnedNativeSearchPreparation([IntPtr]$PrimaryNative) {
 function NS-SavedTabs {
     foreach($space in (Saved-Workspace).spaces) {
         foreach($tab in $space.tabs) {
-            $profile=if($tab.profileID){$tab.profileID}else{$space.profileID}
-            [pscustomobject]@{id=$tab.id;profile=$profile;url=$tab.url;title=$tab.title;space=$space.id}
+            $profileIdentifier=if($tab.profileID){$tab.profileID}else{$space.profileID}
+            [pscustomobject]@{id=$tab.id;profile=$profileIdentifier;url=$tab.url;title=$tab.title;space=$space.id}
         }
     }
 }
-function NS-ObserveManagement([string]$Key,[string]$Profile) {
+function NS-ObserveManagement([string]$Key,[string]$ProfileIdentifier) {
     $owner=$sg[$Key];$handle=$sg.windows[$Key]
     $name='retained native '+$Key+' draft';$url='invalid native '+$Key+' URL'
     $nameID=NS-TypeDraft -Key $Key -Name 'Provider name' -Text $name
@@ -334,7 +334,7 @@ function NS-ObserveManagement([string]$Key,[string]$Profile) {
     try {
         $saved=Wait-For $description {
             $rows=@(NS-SavedTabs | Where-Object {
-                $_.id -cnotin $before -and $_.url -ceq 'chrome://settings/searchEngines' -and $_.profile -ceq $Profile
+                $_.id -cnotin $before -and $_.url -ceq 'chrome://settings/searchEngines' -and $_.profile -ceq $ProfileIdentifier
             })
             if($rows.Count -eq 1 -and [AvenPinnedInput]::IsWindow($handle) -and
                 [AvenPinnedInput]::Owner($handle) -eq $featurePid -and [AvenPinnedInput]::ModalOwner($handle) -eq $owner -and
@@ -356,7 +356,7 @@ function NS-ObserveManagement([string]$Key,[string]$Profile) {
             }
         }
     })
-    $observation=[ordered]@{owner=$Key;settings=$handle.ToInt64();retained_hidden=$true;tab=$saved.id;profile=$Profile;
+    $observation=[ordered]@{owner=$Key;settings=$handle.ToInt64();retained_hidden=$true;tab=$saved.id;profile=$ProfileIdentifier;
         saved_url=$saved.url;saved_title=$saved.title;document_count=$documents.Count;controls=@();actual_url=$null;
         local_filter='pending native observation review';add_edit_default='pending native observation review';global_subroutes='pending'}
     $ns.management.Add($observation)
@@ -429,7 +429,7 @@ function Invoke-PinnedSettingsNativeSearchWitness {
     foreach($key in @('primary','child')) {
         $other=if($key -ceq 'primary'){'child'}else{'primary'}
         $sg.windows[$key]=SG-Open $sg[$key]
-        NS-MirrorRefusal -Key $key -Profile $profiles[$key] -OtherKey $other -OtherProfile $profiles[$other]
+        NS-MirrorRefusal -Key $key -ProfileIdentifier $profiles[$key] -OtherKey $other -OtherProfile $profiles[$other]
         $current=NS-Read $key
         $ns.owners[$key].expected=@{engine=$current.name;suggestions=$current.on}
         SG-AssertRetained
