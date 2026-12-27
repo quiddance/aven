@@ -12,16 +12,17 @@ $FreshOutputLeaf=$binding.output_leaf+'-'+$Mode
 $CaptureHelperSha256='765A0478AEB84D572B9AE1DFA27C7C969EB34E5517C4C71826EF60F0B216EE3E'
 if(!$ProductsSha256 -or !$ExpectedUiSha256 -or !$ExpectedNativeSha256 -or !$ExpectedUserPid -or !$ExpectedUserBirth -or
  $FreshOutputLeaf -cnotmatch '^[a-z][a-z0-9-]{0,110}$'){throw 'Passed installed UI/native/product/process pins remain unbound.'}
-$repo='\\Mac\AvenSource'
+# Bind the script and helpers to the same staged source snapshot.
+$repo=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
 $exe='C:\Users\nick\Aven Dev\chrome.exe'
 $CaptureHelper='C:\Users\nick\aven-build\aven-window-motion-delivered\window-motion.exe'
 $Python='C:\Users\nick\AppData\Local\vpython-root.0\store\cpython-mi7dcjml3vvcqgcfj26qe857pk\contents\bin\python.exe'
 $main=Join-Path $repo 'platforms\windows\Tests\pinned_smoke.ps1'
 $inputSource=Join-Path $repo 'platforms\windows\Tests\pinned_input.cs'
 $fixtureModule=Join-Path $repo 'platforms\linux\Tests\pinned_smoke.py'
-foreach($pair in @(@($main,'F2F1ADCF28E10EBCF2BE1E7F7711FAB238BFB56728FBDDC4218EE8C3352EE62B'),
- @($inputSource,'D4099D94973A1AE44639A1D8775D2A22FC3EF723BC44FE5ECA8230F5B07A9669'),
- @($fixtureModule,'7C70B08A67E23DF04C9F0A663A4F4608D4452C833CE926EBEB367C6E83FCA13F'),
+foreach($pair in @(@($main,'1A1F5F8B5ED7A4DECD55CEE5B1BDF6EAB4F6A3388DC12A89B51A6B7F76E21D62'),
+ @($inputSource,'4CAF47387ED9974D81CCDE33D18868FFE0E95045B1C07C018A6BB7BAADD801D3'),
+ @($fixtureModule,'8CE653C65E59E1DA6DE3A07029DBE88170E5AC48852A85931D67C524165F389D'),
  @($Python,'5F7B89A612C9B8AF1D6456CDFCD1DBE5CA630849E79AEBCED9BEE9A6694952EC'),
  @($CaptureHelper,$CaptureHelperSha256))){if((Get-FileHash -LiteralPath $pair[0]).Hash -cne $pair[1]){throw 'Existing owned helper/source changed.'}}
 $productsPath=$binding.products_path
@@ -40,7 +41,7 @@ $privateNative=Join-Path $repo 'platforms\windows\Tests\pinned_private_native.cs
 if((Get-FileHash -LiteralPath $privateNative).Hash -cne 'E461E540982E14CDE6FEE95A49BDF0E43100233BDEF4B93319A5CECD6D13A162'){throw 'Existing physical-client/caption helper changed.'}
 Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll') -TypeDefinition ([IO.File]::ReadAllText($privateNative))
 $featureSource=Join-Path $repo 'platforms\windows\Tests\pinned_features.ps1'
-if((Get-FileHash -LiteralPath $featureSource).Hash -cne '71A6BD429FBBA013E1751F59F7163B932D7EA6AE27B6744D1A41580DB2360C6F'){throw 'Exact canonical feature helpers changed.'}
+if((Get-FileHash -LiteralPath $featureSource).Hash -cne 'C657020C60AF828E2C76774909173C11D7859EF0230D88739B8EDAF010B6E818'){throw 'Exact canonical feature helpers changed.'}
 foreach($sourceSet in @(@($main,@('Wait-For','Stop-OwnedFixtureProcesses','Property','Find-Named','Field-Value','Fixture-State','Saved-Workspace','Placement-SeedFrame','Workspace-Placement','Pin-PixelDigest')), @($featureSource,@('Feature-Require','Feature-Roots','Feature-Controls','Feature-One','Feature-Focus','Feature-OwnedFailureCapture','Feature-Key','Feature-Click','Feature-Button','Feature-Page','Feature-Retained','Feature-Command','Feature-Type','Feature-Navigate')))){
  $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($sourceSet[0],[ref]$tokens,[ref]$errors)
  if($errors.Count){throw ($errors.Message -join '; ')}
@@ -57,7 +58,7 @@ $script:captureEvidencePending=$false
 
 $report=[ordered]@{status='starting';scope='Owned empty recent-download hover regular Light/Dark and forced-dark private; one regular footer Library/Escape retention';current_route='setup';captures=[Collections.Generic.List[object]]::new()}
 $commandSource=Join-Path $repo 'platforms\windows\Tests\pinned_command_bar.ps1'
-if((Get-FileHash -LiteralPath $commandSource).Hash -cne '73A408CDD7A98F1E19E7684F76616D2CD3C59D2E9283DCB8B52F6565D68EFCBB'){throw 'Existing exact private ownership guard changed.'}
+if((Get-FileHash -LiteralPath $commandSource).Hash -cne 'CAA1D77D3AD3A24B0DD67C266352833EF367D5DA0B049389E14DC19A0DD9F5E0'){throw 'Existing exact private ownership guard changed.'}
 $t=$null;$e=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($commandSource,[ref]$t,[ref]$e);if($e.Count){throw 'Private guard source parse failed.'}
 foreach($name in @('Assert-PrivateTitleFixture')){$defs=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true));if($defs.Count -ne 1){throw 'One existing private ownership guard required.'};. ([scriptblock]::Create($defs[0].Extent.Text))}
 function Read-HoverContent {
@@ -149,7 +150,7 @@ try{
  $data=Join-Path $temp 'browser';$null=New-Item -ItemType Directory -Path $data;$workspace=Join-Path $data 'Default\Workspace.json'
  $caseServer=Join-Path $repo 'platforms\windows\Tests\pinned_library_fixture.py'
  $childFixture=Join-Path $repo 'platforms\windows\Tests\pinned_child_fixture.py'
- foreach($pin in @(@($caseServer,'D2C1215CFE1BB4BE06C31FEABE64D90F1F34489E8F2303B097618CCF111A634C'),@($childFixture,'19D3B563EC75DD12A1E7FEE41BFF849A444287B889D1F1E22C7E5F6E5F43F06D'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
+ foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'E8F924811886DCFECA15BD45E0154AE50BDDD00B3F9F20384B9342A7E06AB495'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
  $seedCode=@'
 import importlib.util,json,sys
 from pathlib import Path

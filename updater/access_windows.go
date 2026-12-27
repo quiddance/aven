@@ -177,3 +177,20 @@ func candidateVerifier(ctx context.Context, root string, files archiveContents) 
 		return nil
 	}, nil
 }
+
+// os.Rename on Windows can replace a file with a directory. Installation
+// and rollback both require a vacant destination, even after verification.
+func moveInstallation(from, to string) error {
+	src, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	dst, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(src, dst, 0); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
