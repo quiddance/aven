@@ -759,12 +759,12 @@ with ExitStack() as stack:
 
     function UIA-Item([string]$Name, $Type) {
         Wait-For $Name {
-            $item = Find-Named $script:window $Name $Type
+            $item = Find-Named -Root $script:window -Name $Name -Type $Type
             if ($item -and !$item.Current.IsOffscreen) { return $item }
             $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
             foreach ($child in [AvenPinnedInput]::ChromiumChildren($hwnd, $script:browser.Id)) {
                 $root = [Windows.Automation.AutomationElement]::FromHandle($child)
-                $item = Find-Named $root $Name $Type
+                $item = Find-Named -Root $root -Name $Name -Type $Type
                 if ($item -and !$item.Current.IsOffscreen) { return $item }
             }
         }
@@ -869,14 +869,14 @@ with ExitStack() as stack:
         $viewport = $focus.native_child_hwnd
         $report.tab_traversal.steps.Add([ordered]@{ key = 'initial'; focus = $focus })
         for ($index = 1; $index -lt $targets.Count; $index++) {
-            $focus = Advance-TabFocus $owner $false $focus
+            $focus = Advance-TabFocus -Owner $owner -Reverse $false -From $focus
             if ($focus.surface -cne 'page' -or $focus.native_child_hwnd -ne $viewport -or
                 $focus.runtime_id -cne $targetIds[$index]) {
                 throw "Tab skipped the expected Personal DOM control '$($targets[$index].Current.Name)'."
             }
         }
 
-        $focus = Advance-TabFocus $owner $false $focus -AwaitWinUI
+        $focus = Advance-TabFocus -Owner $owner -Reverse $false -From $focus -AwaitWinUI
         if ($focus.surface -cne 'chrome') { throw 'Tab from the last DOM control missed native WinUI chrome.' }
         $island = $focus.native_child_hwnd
         $chromeStops = [Collections.Generic.List[string]]::new()
@@ -884,20 +884,20 @@ with ExitStack() as stack:
             if ($focus.native_child_hwnd -ne $island -or $chromeStops.Contains($focus.runtime_id) -or
                 $chromeStops.Count -ge 24) { throw 'Forward native chrome traversal did not reach the page.' }
             $chromeStops.Add($focus.runtime_id)
-            $focus = Advance-TabFocus $owner $false $focus
+            $focus = Advance-TabFocus -Owner $owner -Reverse $false -From $focus
         } while ($focus.surface -ceq 'chrome')
         if ($focus.native_child_hwnd -ne $viewport -or $focus.runtime_id -cne $targetIds[0]) {
             throw 'Tab from WinUI did not return to the first DOM field in the original viewport.'
         }
 
         for ($index = $chromeStops.Count - 1; $index -ge 0; $index--) {
-            $focus = Advance-TabFocus $owner $true $focus -AwaitWinUI:($index -eq $chromeStops.Count - 1)
+            $focus = Advance-TabFocus -Owner $owner -Reverse $true -From $focus -AwaitWinUI:($index -eq $chromeStops.Count - 1)
             if ($focus.surface -cne 'chrome' -or $focus.native_child_hwnd -ne $island -or
                 $focus.runtime_id -cne $chromeStops[$index]) {
                 throw 'Shift+Tab did not retrace the witnessed native WinUI focus order.'
             }
         }
-        $focus = Advance-TabFocus $owner $true $focus
+        $focus = Advance-TabFocus -Owner $owner -Reverse $true -From $focus
         if ($focus.surface -cne 'page' -or $focus.native_child_hwnd -ne $viewport -or
             $focus.runtime_id -cne $targetIds[-1]) {
             throw 'Shift+Tab from WinUI did not return to the last DOM control in the original viewport.'
@@ -1107,7 +1107,7 @@ with ExitStack() as stack:
                 if ($dialog.Current.Name -cne 'Leave site?' -or $dialog.Current.IsOffscreen -or
                     [AvenPinnedInput]::ModalOwner($foreground) -ne $owner -or
                     [AvenPinnedInput]::IsWindowEnabled($owner)) { return }
-                $cancel = Find-Named $dialog Cancel $buttonType
+                $cancel = Find-Named -Root $dialog -Name Cancel -Type $buttonType
                 $focused = [Windows.Automation.AutomationElement]::FocusedElement
                 if (!$cancel -or !$focused -or !$cancel.Current.HasKeyboardFocus -or
                     ($focused.GetRuntimeId() -join ',') -cne ($cancel.GetRuntimeId() -join ',')) { return }
@@ -1120,7 +1120,7 @@ with ExitStack() as stack:
                         Where-Object { $_.StartsWith('Page: ', [StringComparison]::Ordinal) }
                 )
                 if ($labels.Count -ne 1 -or $labels[0] -cne "Page: $origin") { return }
-                $target = if ($Action -ceq 'Cancel') { $cancel } else { Find-Named $dialog $Action $buttonType }
+                $target = if ($Action -ceq 'Cancel') { $cancel } else { Find-Named -Root $dialog -Name $Action -Type $buttonType }
                 if ($target -and !$target.Current.IsOffscreen) {
                     [pscustomobject]@{ hwnd = $foreground; focus = $focus; button = $target; cancel = $cancel; page_label = $labels[0] }
                 }
@@ -1449,7 +1449,7 @@ with ExitStack() as stack:
     }
 
     function Sidebar-Button([string]$Name) {
-        $item = Find-Named $script:window $Name ([Windows.Automation.ControlType]::Button)
+        $item = Find-Named -Root $script:window -Name $Name -Type ([Windows.Automation.ControlType]::Button)
         if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $script:browser.Id) { $item }
     }
 
@@ -1775,7 +1775,7 @@ with ExitStack() as stack:
                 throw 'Island-first Tab looped or left the original WinUI control order.'
             }
             $lastChrome = $focus
-            $focus = Advance-TabFocus $owner $false $focus
+            $focus = Advance-TabFocus -Owner $owner -Reverse $false -From $focus
         } while ($focus.surface -ceq 'chrome')
         $proof.last_chrome = $lastChrome
         $proof.page_focus = $focus
@@ -1827,7 +1827,7 @@ with ExitStack() as stack:
             foreach ($surface in (@($owner) + $popups)) {
                 $root = [Windows.Automation.AutomationElement]::FromHandle($surface)
                 if (!$root -or $root.Current.ProcessId -ne $browserPid) { continue }
-                $item = Find-Named $root $Label ([Windows.Automation.ControlType]::MenuItem)
+                $item = Find-Named -Root $root -Name $Label -Type ([Windows.Automation.ControlType]::MenuItem)
                 $invoke = $null
                 if ($item -and $item.Current.ProcessId -eq $browserPid -and $item.Current.Name -ceq $Label -and
                     $item.Current.IsEnabled -and !$item.Current.IsOffscreen -and
@@ -1933,7 +1933,7 @@ with ExitStack() as stack:
                     [AvenPinnedInput]::ClassName($handle) -ceq 'Microsoft.UI.Content.PopupWindowSiteBridge') { $roots += $popup }
             }
             foreach ($root in $roots) {
-                $open = Find-Named $root 'Open URL' ([Windows.Automation.ControlType]::Button)
+                $open = Find-Named -Root $root -Name 'Open URL' -Type ([Windows.Automation.ControlType]::Button)
                 if ($open -and $open.Current.ProcessId -eq $browserPid -and
                     $open.Current.IsEnabled -and !$open.Current.IsOffscreen) { return $current }
             }
@@ -1955,7 +1955,7 @@ with ExitStack() as stack:
         $viewport = [IntPtr]$renderer.native_child_hwnd
         $pageRoot = [Windows.Automation.AutomationElement]::FromHandle($viewport)
         $original = Wait-For 'original visible private page Edit' {
-            $field = Find-Named $pageRoot 'Private Submit field' $editType
+            $field = Find-Named -Root $pageRoot -Name 'Private Submit field' -Type $editType
             if ($field -and $field.Current.ProcessId -eq $browserPid -and $field.Current.IsEnabled -and !$field.Current.IsOffscreen) { $field }
         }
         $state = Fixture-State
@@ -2231,7 +2231,7 @@ with ExitStack() as stack:
             }
             foreach ($root in $roots) {
                 if (!$root -or $root.Current.ProcessId -ne $browserPid) { continue }
-                $item = Find-Named $root $Name $Type
+                $item = Find-Named -Root $root -Name $Name -Type $Type
                 if ($item -and $item.Current.ProcessId -eq $browserPid -and !$item.Current.IsOffscreen) { return $item }
             }
         }
@@ -2371,7 +2371,7 @@ with ExitStack() as stack:
             $field = UIA-Item $fieldName ([Windows.Automation.ControlType]::Edit)
             $foreground = Read-ActionsOwner
             $sameDocument = if ($PinnedDevTools) {
-                Test-DevToolsDocument $state $document ([bool]$report.pinned_devtools.f12.hwnd)
+                Test-DevToolsDocument -State $state -Token $document -InspectorObserved ([bool]$report.pinned_devtools.f12.hwnd)
             } else {
                 ($state.loads.personal -join ',') -ceq $document -and
                     (@($state.requests | Where-Object { $_ -cne '/favicon.ico' }) -join '|') -ceq '/personal'
@@ -2444,7 +2444,7 @@ with ExitStack() as stack:
                 $sample.zoom_in = @(foreach ($rootHandle in @($owner) + $popupHandles) {
                     if ([AvenPinnedInput]::Owner($rootHandle) -ne $browserPid) { continue }
                     $root = [Windows.Automation.AutomationElement]::FromHandle($rootHandle)
-                    $zoom = Find-Named $root 'Zoom In' $buttonType
+                    $zoom = Find-Named -Root $root -Name 'Zoom In' -Type $buttonType
                     if ($zoom -and $zoom.Current.ProcessId -eq $browserPid) {
                         [ordered]@{ root_hwnd = $rootHandle.ToInt64(); control = Read-ActionsElement $zoom }
                     }
@@ -2454,7 +2454,7 @@ with ExitStack() as stack:
                 if ([AvenPinnedInput]::Owner($viewport) -eq $browserPid -and
                     [AvenPinnedInput]::DirectChild($owner, $viewport) -eq $viewport) {
                     $root = [Windows.Automation.AutomationElement]::FromHandle($viewport)
-                    $element = Find-Named $root $fieldName ([Windows.Automation.ControlType]::Edit)
+                    $element = Find-Named -Root $root -Name $fieldName -Type ([Windows.Automation.ControlType]::Edit)
                     if ($element -and $element.Current.ProcessId -eq $browserPid) {
                         $sample.expected_field = Read-ActionsElement $element
                         $sample.draft = Field-Value $element
@@ -2548,7 +2548,7 @@ with ExitStack() as stack:
                     if ($proof.tab_out) { throw 'The original Page Actions opening did not stay in WinUI after Tab-out.' }
                     $origin = Advance-ActionsTabOut $origin
                 } else {
-                    $origin = Advance-TabFocus $owner $false $origin $proof.tab_stops
+                    $origin = Advance-TabFocus -Owner $owner -Reverse $false -From $origin -Steps $proof.tab_stops
                 }
             }
             $anchor = Find-ActionsControl 'Page Actions' $buttonType
@@ -2929,7 +2929,7 @@ with ExitStack() as stack:
                         @([AvenPinnedInput]::OwnedDevToolsWindows($owner, $browserPid)).Count) {
                         throw 'Docked tools must stay within the primary window.'
                     }
-                    $item = Find-Named $script:window 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    $item = Find-Named -Root $script:window -Name 'Elements' -Type ([Windows.Automation.ControlType]::TabItem)
                     return $item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $browserPid
                 }
 
@@ -2964,12 +2964,12 @@ with ExitStack() as stack:
 
                 $proof.phase = 'dock_console'
                 $frontend = UIA-Item 'DevTools' ([Windows.Automation.ControlType]::Document)
-                $console = Find-Named $frontend 'Console' ([Windows.Automation.ControlType]::TabItem)
+                $console = Find-Named -Root $frontend -Name 'Console' -Type ([Windows.Automation.ControlType]::TabItem)
                 if ($console -and !$console.Current.IsOffscreen) {
                     $null = Click-DockControl $console
                 } else {
                     # The Console tab can overflow in narrow docks. Open its drawer instead.
-                    $elements = Find-Named $frontend 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    $elements = Find-Named -Root $frontend -Name 'Elements' -Type ([Windows.Automation.ControlType]::TabItem)
                     $toolsInput = Click-DockControl $elements
                     [AvenPinnedInput]::PressEscape($owner, $browserPid, $toolsInput)
                 }
@@ -3360,11 +3360,11 @@ with ExitStack() as stack:
                 [AvenPinnedInput]::ClickProbeCaption($owner, $child, $browserPid, $primaryFrame, $childFrame,
                     $caption.x, $caption.y, $caption.raw)
                 $trial.caption.click_sent = $true
-                Wait-For 'the real caption click changes foreground from the independent child to the exact primary' {
+                Wait-For -Description 'the real caption click changes foreground from the independent child to the exact primary' -Check {
                     if ([AvenPinnedInput]::ProbeInputIdle($owner, $browserPid) -and
                         ([AvenPinnedInput]::PrimaryFrame($owner, $browserPid)).Equals($primaryFrame) -and
                         ([AvenPinnedInput]::ProbeChildFrame($child, $browserPid)).Equals($childFrame)) { $true }
-                } 5 | Out-Null
+                } -TimeoutSeconds 5 | Out-Null
                 $trial.caption.after_foreground = [AvenPinnedInput]::GetForegroundWindow().ToInt64()
                 $trial.caption.after_focus = Read-ActivationWindow ([AvenPinnedInput]::FocusedWindow($owner))
                 $trial.caption.surfaces_after = Read-ProbeSurfaces $child $diagnosticPoint
@@ -3668,7 +3668,7 @@ with ExitStack() as stack:
         }
 
         function Find-RenameEditor([string]$Title) {
-            $element = Find-Named $script:window "Rename $Title" $editType
+            $element = Find-Named -Root $script:window -Name "Rename $Title" -Type $editType
             if ($element -and $element.Current.ProcessId -eq $browserPid -and !$element.Current.IsOffscreen) { $element }
         }
 
@@ -3754,7 +3754,7 @@ with ExitStack() as stack:
                 $focusBefore.focus_hwnd -ne $Renderer.ToInt64() -or $focusBefore.native_child_hwnd -ne $Original.viewport_hwnd) {
                 throw 'The right-click requires the original focused Chromium Edit and renderer.'
             }
-            $null = Assert-RenamePage $Scenario $Original $Renderer $Token $Requests
+            $null = Assert-RenamePage -Scenario $Scenario -Original $Original -Renderer $Renderer -Token $Token -Requests $Requests
             $ownerIdentity = $script:window.GetRuntimeId() -join ','
             $sameRowQuery = [Windows.Automation.AndCondition]::new(
                 (Property ([Windows.Automation.AutomationElement]::NameProperty) $rowName),
@@ -3791,7 +3791,7 @@ with ExitStack() as stack:
             $focusBefore = $settled.focus
             $proof.last_settled_row = [ordered]@{ name = $rowName; runtime_id = $rowIdentity
                 selected_tab = $Scenario.tab.id; bounds = $bounds.ToString() }
-            $null = Assert-RenamePage $Scenario $Original $Renderer $Token $Requests
+            $null = Assert-RenamePage -Scenario $Scenario -Original $Original -Renderer $Renderer -Token $Token -Requests $Requests
             $null = Read-RenameOwner 'send_right_click'
             $readPoint = {
                 param([Windows.Point]$At)
@@ -3887,7 +3887,7 @@ with ExitStack() as stack:
                 }
                 foreach ($menuRoot in $roots) {
                     if (!$menuRoot -or $menuRoot.Current.ProcessId -ne $browserPid) { continue }
-                    $item = Find-Named $menuRoot $renameLabel $menuType
+                    $item = Find-Named -Root $menuRoot -Name $renameLabel -Type $menuType
                     if ($item -and $item.Current.ProcessId -eq $browserPid -and
                         $item.Current.IsEnabled -and !$item.Current.IsOffscreen) { return $item }
                 }
@@ -3915,7 +3915,7 @@ with ExitStack() as stack:
                 if ($Scenario.kind -cne 'root' -or
                     $menu.foreground_class -cne 'Microsoft.UI.Content.PopupWindowSiteBridge') { throw }
                 $menuRetry = Wait-For 'the same owned root Rename popup and focused item to settle' {
-                    Read-RenameMenuFocus 'retry_root_menu_enter' $menuId $menu.foreground
+                    Read-RenameMenuFocus -Phase 'retry_root_menu_enter' -MenuId $menuId -SamePopup $menu.foreground
                 } -TimeoutSeconds 2
                 $retry = [ordered]@{ kind = $Scenario.kind; item_runtime_id = $menuId; input = 'Enter'
                     foreground = $menuRetry.foreground.ToInt64(); focus_hwnd = $menuRetry.focus.ToInt64()
@@ -3954,7 +3954,7 @@ with ExitStack() as stack:
                     if (!(Read-RenameFocus $Editor)) { throw 'Selecting the title lost the exact editor.' }
                     Press $Text
                     Wait-For 'the typed text in the original WinUI Edit' {
-                        $field = Find-Named $script:window $Editor.label $editType
+                        $field = Find-Named -Root $script:window -Name $Editor.label -Type $editType
                         if ($field -and (Read-RenameFocus $Editor) -and (Field-Value $field) -ceq $Text) { $true }
                     } | Out-Null
                 }
@@ -3968,8 +3968,8 @@ with ExitStack() as stack:
             Wait-For "settled selected $Title row and saved rename" {
                 $native = Read-RenameOwner 'await_saved_row'
                 if ($native.surface -cne 'primary' -or
-                    (Find-Named $script:window $Editor.label $editType) -or
-                    (Find-Named $script:window $errorLabel $statusType)) { return }
+                    (Find-Named -Root $script:window -Name $Editor.label -Type $editType) -or
+                    (Find-Named -Root $script:window -Name $errorLabel -Type $statusType)) { return }
                 $row = Sidebar-Button "$Title, selected"
                 $focused = Read-TabFocus $owner -ObserveTransition
                 $saved = Saved-RenameEntry $Scenario $SavedTitle
@@ -4032,7 +4032,7 @@ with ExitStack() as stack:
             $step = [ordered]@{}
             $proof.cases[$scenario.kind] = $step
             if ($scenario.kind -ceq 'folder') {
-                Show-Space work 2 'Personal Draft field'
+                Show-Space -Key work -Ordinal 2 -CurrentField 'Personal Draft field'
             } elseif ($scenario.kind -ceq 'root') {
                 $step.selection_setup = Invoke-RenameFixtureRow 'Sidebar Root Pin'
             }
@@ -4056,21 +4056,21 @@ with ExitStack() as stack:
                 @($requests | Where-Object { $_ -ceq "/$($scenario.key)" }).Count -ne 1) {
                 throw "Expected one live selected $($scenario.kind) fixture document and draft."
             }
-            $step.original = Assert-RenamePage $scenario $page $renderer $token $requests
+            $step.original = Assert-RenamePage -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
 
             if ($scenario.kind -ceq 'ordinary') {
                 $before = Saved-Workspace -Digest
-                $step.escape_editor = Open-RenameEditor $scenario $page $renderer $token $requests
-                Send-RenameInput $step.escape_editor text 'canceled title'
+                $step.escape_editor = Open-RenameEditor -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
+                Send-RenameInput -Editor $step.escape_editor -Key text -Text 'canceled title'
                 Send-RenameInput $step.escape_editor Escape
-                $step.escape = Wait-RenameResult $scenario $step.escape_editor $scenario.before ''
+                $step.escape = Wait-RenameResult -Scenario $scenario -Editor $step.escape_editor -Title $scenario.before -SavedTitle ''
                 if ((Saved-Workspace -Digest) -cne $before) { throw 'Escape wrote to the disposable Workspace.' }
-                $step.escape_page = Assert-RenamePage $scenario $page $renderer $token $requests
+                $step.escape_page = Assert-RenamePage -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
             }
 
-            $step.editor = Open-RenameEditor $scenario $page $renderer $token $requests
+            $step.editor = Open-RenameEditor -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
             $text = '  ' + $scenario.after + '  '
-            Send-RenameInput $step.editor text $text
+            Send-RenameInput -Editor $step.editor -Key text -Text $text
             if ($scenario.kind -ceq 'ordinary') {
                 $before = Saved-Workspace -Digest
                 $deny = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -4079,7 +4079,7 @@ with ExitStack() as stack:
                     $step.denied = Wait-For 'save failure with original focused, untrimmed rename draft' {
                         $focus = Read-RenameFocus $step.editor
                         $field = Find-RenameEditor $scenario.before
-                        $status = Find-Named $script:window $errorLabel $statusType
+                        $status = Find-Named -Root $script:window -Name $errorLabel -Type $statusType
                         if ($focus -and $field -and $status -and $status.Current.ProcessId -eq $browserPid -and
                             !$status.Current.IsOffscreen -and (Field-Value $field) -ceq $text) {
                             [ordered]@{ label = $status.Current.Name; draft = (Field-Value $field); focus = $focus
@@ -4089,14 +4089,14 @@ with ExitStack() as stack:
                     if ($step.denied.workspace_sha256 -cne $before -or !(Saved-RenameEntry $scenario '')) {
                         throw 'A refused rename changed the original title or Workspace bytes.'
                     }
-                    $step.denied_page = Assert-RenamePage $scenario $page $renderer $token $requests
+                    $step.denied_page = Assert-RenamePage -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
                 } finally { $deny.Dispose() }
             }
             $decision = if ($scenario.kind -ceq 'root') { 'Tab' } else { 'Enter' }
             $step.decision = $decision
             Send-RenameInput $step.editor $decision
-            $step.committed = Wait-RenameResult $scenario $step.editor $scenario.after $scenario.after -Blur:($decision -ceq 'Tab')
-            $step.retained = Assert-RenamePage $scenario $page $renderer $token $requests
+            $step.committed = Wait-RenameResult -Scenario $scenario -Editor $step.editor -Title $scenario.after -SavedTitle $scenario.after -Blur:($decision -ceq 'Tab')
+            $step.retained = Assert-RenamePage -Scenario $scenario -Original $page -Renderer $renderer -Token $token -Requests $requests
             Edit $scenario.field ''
         }
 
@@ -4109,7 +4109,7 @@ with ExitStack() as stack:
             if ($scenario.kind -ceq 'folder') {
                 $selectionSetup = Invoke-RenameFixtureRow $scenario.after
             } elseif ($scenario.kind -ceq 'ordinary') {
-                Show-Space personal 1 'Work Draft field'
+                Show-Space -Key personal -Ordinal 1 -CurrentField 'Work Draft field'
             }
             Marker $scenario.key $scenario.marker
             $saved = Wait-For "restored $($scenario.kind) title scope and selected row" {
@@ -4475,7 +4475,7 @@ with ExitStack() as stack:
                 $usedPid = $usedCount = $usedActive = $usedCapture = $usedCaptureChild = 'UNOBSERVED'
                 $failedClause = ''
                 if ($usedId -cne $heldReorder.id) { $failedClause = 'source_runtime_id' }
-                elseif (($usedPid = (Read-HeldSourceProperty $heldReorder.source ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int]))) -ne $browserPid) { $failedClause = 'source_process_id' }
+                elseif (($usedPid = (Read-HeldSourceProperty -Source $heldReorder.source -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int]))) -ne $browserPid) { $failedClause = 'source_process_id' }
                 elseif (($usedCount = $queue.Count) -ne 7) { $failedClause = 'queue_count' }
                 elseif (($usedActive = $queue[2]) -ne $owner.ToInt64()) { $failedClause = 'queue_active_owner' }
                 elseif (($usedCapture = $queue[4]) -ne 0 -and
@@ -4493,7 +4493,7 @@ with ExitStack() as stack:
                     throw 'The held gesture source or native owner/capture changed.'
                 }
                 if ($heldReorder.canceled) {
-                    if ($ghost.Count -or !(Read-HeldSourceProperty $heldReorder.source ([Windows.Automation.AutomationElement]::IsControlElementProperty) ([bool])) -or !(Read-HeldSourceProperty $heldReorder.source ([Windows.Automation.AutomationElement]::IsContentElementProperty) ([bool]))) { return }
+                    if ($ghost.Count -or !(Read-HeldSourceProperty -Source $heldReorder.source -Property ([Windows.Automation.AutomationElement]::IsControlElementProperty) -ExpectedType ([bool])) -or !(Read-HeldSourceProperty -Source $heldReorder.source -Property ([Windows.Automation.AutomationElement]::IsContentElementProperty) -ExpectedType ([bool]))) { return }
                     Assert-ReorderPoint $Point
                     return $true
                 }
@@ -4502,7 +4502,7 @@ with ExitStack() as stack:
                     Assert-ReorderPoint $Point
                     return $true
                 }
-                if ($ghost.Count -ne 2 -or (Read-HeldSourceProperty $heldReorder.source ([Windows.Automation.AutomationElement]::IsControlElementProperty) ([bool])) -or (Read-HeldSourceProperty $heldReorder.source ([Windows.Automation.AutomationElement]::IsContentElementProperty) ([bool]))) { return }
+                if ($ghost.Count -ne 2 -or (Read-HeldSourceProperty -Source $heldReorder.source -Property ([Windows.Automation.AutomationElement]::IsControlElementProperty) -ExpectedType ([bool])) -or (Read-HeldSourceProperty -Source $heldReorder.source -Property ([Windows.Automation.AutomationElement]::IsContentElementProperty) -ExpectedType ([bool]))) { return }
                 if (!$heldReorder.ghost_hwnd) {
                     $heldReorder.ghost_hwnd=$ghost[0];$heldReorder.ghost_generation=$ghost[1]
                     $heldReorder.focus=$queue[3];$heldReorder.capture=$queue[4]
@@ -4559,8 +4559,8 @@ with ExitStack() as stack:
                                 throw 'The timeout observation lost its exact owned native island.'
                             }
                             $root=[Windows.Automation.AutomationElement]::FromHandle($island)
-                            if ((Read-HeldSourceProperty $root ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])) -ne $browserPid -or
-                                (Read-HeldSourceProperty $root ([Windows.Automation.AutomationElement]::NativeWindowHandleProperty) ([int])) -ne $island.ToInt64()) {
+                            if ((Read-HeldSourceProperty -Source $root -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])) -ne $browserPid -or
+                                (Read-HeldSourceProperty -Source $root -Property ([Windows.Automation.AutomationElement]::NativeWindowHandleProperty) -ExpectedType ([int])) -ne $island.ToInt64()) {
                                 throw 'The timeout RawView root did not match its exact native island.'
                             }
                             $walker=[Windows.Automation.TreeWalker]::RawViewWalker
@@ -4576,7 +4576,7 @@ with ExitStack() as stack:
                                     foreach ($property in @(@('pid',[Windows.Automation.AutomationElement]::ProcessIdProperty,[int]),
                                         @('control',[Windows.Automation.AutomationElement]::IsControlElementProperty,[bool]),
                                         @('content',[Windows.Automation.AutomationElement]::IsContentElementProperty,[bool]))) {
-                                        try {$match.properties[$property[0]]=[ordered]@{value=(Read-HeldSourceProperty $node $property[1] $property[2]);status='read'}}
+                                        try {$match.properties[$property[0]]=[ordered]@{value=(Read-HeldSourceProperty -Source $node -Property $property[1] -ExpectedType $property[2]);status='read'}}
                                         catch {$match.properties[$property[0]]=[ordered]@{status='unavailable';exception=$_.Exception.GetType().FullName;
                                             inner_exception=$(if($_.Exception.InnerException){$_.Exception.InnerException.GetType().FullName}else{$null})}}
                                     }
@@ -4585,7 +4585,7 @@ with ExitStack() as stack:
                                     $next=$walker.GetNextSibling($node)
                                     if ($next) {$pending.Push(@{element=$next;depth=$entry.depth})}
                                 }
-                                try {$nodePid=Read-HeldSourceProperty $node ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])}
+                                try {$nodePid=Read-HeldSourceProperty -Source $node -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])}
                                 catch {++$seen.unavailable_nodes;$seen.truncated=$true;continue}
                                 if ($nodePid -ne $browserPid) {$seen.truncated=$true;continue}
                                 if ($entry.depth -ge 24) {$seen.truncated=$true;continue}
@@ -4639,7 +4639,7 @@ with ExitStack() as stack:
                 param([Windows.Automation.AutomationElement]$Node)
                 $row=[ordered]@{pid=$null;id=$null;enabled=$null;offscreen=$null;control=$null;content=$null;
                     rect=$null;type=$null;errors=[Collections.Generic.List[string]]::new()}
-                try {$row.pid=Read-HeldSourceProperty $Node ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])}
+                try {$row.pid=Read-HeldSourceProperty -Source $Node -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])}
                 catch {$row.errors.Add('pid:'+(& $errorName $_));return $row}
                 if($row.pid -ne $browserPid){$row.errors.Add('scope:foreign_pid');return $row}
                 try {
@@ -4653,7 +4653,7 @@ with ExitStack() as stack:
                     @('rect',[Windows.Automation.AutomationElement]::BoundingRectangleProperty,[Windows.Rect]),
                     @('type',[Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]))) {
                     try {
-                        $value=Read-HeldSourceProperty $Node $property[1] $property[2]
+                        $value=Read-HeldSourceProperty -Source $Node -Property $property[1] -ExpectedType $property[2]
                         $row[$property[0]]=if($property[0] -ceq 'rect'){@($value.Left,$value.Top,$value.Right,$value.Bottom)}
                             elseif($property[0] -ceq 'type'){$name=$value.ProgrammaticName;$name.Substring(0,[Math]::Min(64,$name.Length))}else{$value}
                     }catch{$row.errors.Add($property[0]+':'+(& $errorName $_))}
@@ -4732,7 +4732,7 @@ with ExitStack() as stack:
             $firstStep = $null
             try {
                 if ($proof.phase -ceq 'denied_save') {
-                    try {$prepared.path.before_press=Read-ReorderPress $dragSource $from $heldReorder.id}
+                    try {$prepared.path.before_press=Read-ReorderPress -Source $dragSource -Point $from -ExpectedId $heldReorder.id}
                     catch {
                         $errorName=$_.Exception.GetBaseException().GetType().Name
                         $prepared.path.before_press=[ordered]@{error=$errorName.Substring(0,[Math]::Min(128,$errorName.Length))}
@@ -4838,7 +4838,7 @@ with ExitStack() as stack:
                 $roots = @([Windows.Automation.AutomationElement]::FromHandle($foreground)) + $roots
             }
             foreach ($root in $roots) {
-                $item = Find-Named $root $Name $menuType
+                $item = Find-Named -Root $root -Name $Name -Type $menuType
                 if ($item -and $item.Current.ProcessId -eq $browserPid -and !$item.Current.IsOffscreen) { return $item }
             }
         }
@@ -4870,7 +4870,7 @@ with ExitStack() as stack:
                 $witness.initial = $source
                 $witness.phase = 'reverse_tab'
                 for ($step = 0; $step -lt 12 -and !(& $onRow $source); ++$step) {
-                    $source = Advance-TabFocus $owner $true $source $witness.steps
+                    $source = Advance-TabFocus -Owner $owner -Reverse $true -From $source -Steps $witness.steps
                     if ($source.surface -cne 'chrome' -or $source.native_child_hwnd -ne $island.ToInt64()) {
                         throw 'Reverse Tab left the verified WinUI sidebar before Reorder Last.'
                     }
@@ -4909,7 +4909,7 @@ with ExitStack() as stack:
                 if ($failure -isnot [InvalidOperationException] -or
                     $failure.Message -cne 'The exact pinned window lost foreground or focus before key input.') { throw }
                 $witness.enter_presend_refusal = $true
-                $menuFocus = Wait-For "the same owned $Name focus after native pre-send refusal" $focusedMenuItem 2
+                $menuFocus = Wait-For -Description "the same owned $Name focus after native pre-send refusal" -Check $focusedMenuItem -TimeoutSeconds 2
                 $witness.enter_retry_focus = [ordered]@{ foreground = $menuFocus.foreground; focus = $menuFocus.focus }
                 [AvenPinnedInput]::PressEnter([IntPtr]$menuFocus.foreground, $browserPid, [IntPtr]$menuFocus.focus)
             }
@@ -5065,13 +5065,13 @@ with ExitStack() as stack:
         $clickProof.path = [ordered]@{ press = $click; move = $near; site = $island.ToInt64()
             press_sent = $false; move_while_down_verified = $false; release_sent = $false }
         $clickProof.path.row_runtime_id = $rowId
-        $clickProof.path.press_row = Read-OrdinaryClickPoint $click $rowId $rowBounds
-        $clickProof.path.move_row = Read-OrdinaryClickPoint $near $rowId $rowBounds
+        $clickProof.path.press_row = Read-OrdinaryClickPoint -Point $click -RuntimeId $rowId -Bounds $rowBounds
+        $clickProof.path.move_row = Read-OrdinaryClickPoint -Point $near -RuntimeId $rowId -Bounds $rowBounds
         if (!$clickProof.path.press_row.eligible -or !$clickProof.path.move_row.eligible) {
             throw 'Both physical points must resolve to the independently verified ordinary Work Draft button.'
         }
         [AvenPinnedInput]::MoveOwnedPointer($owner, $browserPid, $click[0], $click[1], $false)
-        $clickProof.path.before_down = Read-OrdinaryClickPoint $click $rowId $rowBounds
+        $clickProof.path.before_down = Read-OrdinaryClickPoint -Point $click -RuntimeId $rowId -Bounds $rowBounds
         if (!$clickProof.path.before_down.eligible) { throw 'The exact ordinary row stopped owning the press point.' }
         try {
             [AvenPinnedInput]::BeginSidebarDrag($owner, $browserPid, $island, $click[0], $click[1])
@@ -5100,7 +5100,7 @@ with ExitStack() as stack:
         Verify-WorkPointer
         Marker work Work
         if ($placementOnly) {
-            Edit $field 'original reorder draft' {
+            Edit -Name $field -Value 'original reorder draft' -OnTextFailure {
                 param($retainedEdit)
                 $seen=[ordered]@{phase='after_original_initial_edit_text_refusal';timing_qualified=$false;
                     scope='After-refusal non-atomic observations only; original input/wait/error unchanged'}
@@ -5123,12 +5123,12 @@ with ExitStack() as stack:
                     $focused=[Windows.Automation.AutomationElement]::FocusedElement
                     $seen.global_ax_present=$null -ne $focused
                     if($focused){
-                        $observedPid=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])
+                        $observedPid=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])
                         $seen.global_ax=[ordered]@{pid=$observedPid;same_pid=($observedPid -eq $browserPid)}
                         if($observedPid -eq $browserPid){
                             $seen.global_ax.id=$focused.GetRuntimeId() -join ','
-                            $seen.global_ax.name=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::NameProperty) ([string])
-                            $seen.global_ax.focused=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty) ([bool])
+                            $seen.global_ax.name=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::NameProperty) -ExpectedType ([string])
+                            $seen.global_ax.focused=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty) -ExpectedType ([bool])
                         }
                     }
                 }catch{$seen.global_ax_error_type=$_.Exception.GetBaseException().GetType().FullName}
@@ -5140,10 +5140,10 @@ with ExitStack() as stack:
                     @('focused',[Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,[bool]),
                     @('offscreen',[Windows.Automation.AutomationElement]::IsOffscreenProperty,[bool]),
                     @('bounds',[Windows.Automation.AutomationElement]::BoundingRectangleProperty,[Windows.Rect]))){
-                    try{$seen.retained_edit.properties[$property[0]]=[ordered]@{status='read';value=(Read-HeldSourceProperty $retainedEdit $property[1] $property[2])}}
+                    try{$seen.retained_edit.properties[$property[0]]=[ordered]@{status='read';value=(Read-HeldSourceProperty -Source $retainedEdit -Property $property[1] -ExpectedType $property[2])}}
                     catch{$seen.retained_edit.properties[$property[0]]=[ordered]@{status='unavailable';exception_type=$_.Exception.GetBaseException().GetType().FullName}}
                 }
-                try{$seen.retained_edit.value=Read-HeldSourceProperty $retainedEdit ([Windows.Automation.ValuePattern]::ValueProperty) ([string])}
+                try{$seen.retained_edit.value=Read-HeldSourceProperty -Source $retainedEdit -Property ([Windows.Automation.ValuePattern]::ValueProperty) -ExpectedType ([string])}
                 catch{$seen.retained_edit.value_error_type=$_.Exception.GetBaseException().GetType().FullName}
             }
         } else {
@@ -5159,7 +5159,7 @@ with ExitStack() as stack:
         if (($requests -join '|') -cne '/reorder-first|/work') {
             throw 'Ordinary selection did not load exactly the original Work document before reorder.'
         }
-        $proof.original = [ordered]@{ page = (Assert-SidebarWorkPage $owner $page $token $requests)
+        $proof.original = [ordered]@{ page = (Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests)
             renderer_hwnd = $renderer.ToInt64(); site_hwnd = $island.ToInt64(); requests = $requests }
         $initialNames = @('Reorder First', $draftRow, 'Reorder Last')
         $dragNames = @('Reorder Last', 'Reorder First', $draftRow)
@@ -5217,9 +5217,9 @@ with ExitStack() as stack:
         if (!$placementOnly) {
             $proof.phase = 'native_move_menu'
             $proof.menu_input = [ordered]@{}
-            Choose-ReorderMenu 'Move Up' $menuUp @('Reorder First', 'Reorder Last', $draftRow)
-            Choose-ReorderMenu 'Move Down' $initial $initialNames
-            $null = Assert-SidebarWorkPage $owner $page $token $requests
+            Choose-ReorderMenu -Name 'Move Up' -Expected $menuUp -Names @('Reorder First', 'Reorder Last', $draftRow)
+            Choose-ReorderMenu -Name 'Move Down' -Expected $initial -Names $initialNames
+            $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             $proof.menu_status = 'verified'
             $report.checks.Add('The owned native Move Up and Move Down commands saved both orders and restored focus to the same moved tab.')
 
@@ -5229,7 +5229,7 @@ with ExitStack() as stack:
             $pitch = [int]$proof.pitch.physical
             $dpi = [int]$proof.pitch.dpi
             $held = [ordered]@{}
-            Invoke-ReorderDrag 'Reorder Last' 'Reorder First' $false {
+            Invoke-ReorderDrag -Source 'Reorder Last' -AnchorName 'Reorder First' -After $false -OnHeld {
                 param([int[]]$Release)
                 $held.point = $Release
                 $held.native_move = 'SendInput absolute virtual desktop'
@@ -5244,7 +5244,7 @@ with ExitStack() as stack:
             if ($proof.drag_order.sha256 -ceq $held.sha256) { throw 'The valid drop did not save a distinct order.' }
 
             $proof.phase = 'cancel_invalid_equivalent'
-            Invoke-ReorderDrag 'Reorder First' $draftRow $true {
+            Invoke-ReorderDrag -Source 'Reorder First' -AnchorName $draftRow -After $true -OnHeld {
                 $native = [AvenPinnedInput]::FocusedWindow($owner)
                 if ([AvenPinnedInput]::Owner($native) -ne $browserPid -or
                     [AvenPinnedInput]::DirectChild($owner, $native) -ne $island) {
@@ -5253,15 +5253,15 @@ with ExitStack() as stack:
                 [AvenPinnedInput]::PressEscape($owner, $browserPid, $native)
                 $heldReorder.canceled=$true
             }
-            Assert-ReorderUnchanged $proof.drag_order $dragOrder $dragNames
+            Assert-ReorderUnchanged -Before $proof.drag_order -Expected $dragOrder -Names $dragNames
             $toolbar = (Reorder-Row 'Hide Sidebar').Current.BoundingRectangle
             $railTop = (Reorder-Region @('Essentials')).bounds.Top
             if ($toolbar.Bottom -ge $railTop) { throw 'The measured toolbar target is not outside the sidebar drop rail.' }
             $proof.invalid_target = [ordered]@{ name = 'Hide Sidebar'; bounds = $toolbar; rail_top = $railTop }
-            Invoke-ReorderDrag 'Reorder First' 'Hide Sidebar' $false
-            Assert-ReorderUnchanged $proof.drag_order $dragOrder $dragNames
-            Invoke-ReorderDrag 'Reorder Last' 'Reorder First' $false
-            Assert-ReorderUnchanged $proof.drag_order $dragOrder $dragNames
+            Invoke-ReorderDrag -Source 'Reorder First' -AnchorName 'Hide Sidebar' -After $false
+            Assert-ReorderUnchanged -Before $proof.drag_order -Expected $dragOrder -Names $dragNames
+            Invoke-ReorderDrag -Source 'Reorder Last' -AnchorName 'Reorder First' -After $false
+            Assert-ReorderUnchanged -Before $proof.drag_order -Expected $dragOrder -Names $dragNames
             $proof.canceled = @('escape', 'outside_sidebar', 'equivalent')
 
             $proof.phase = 'denied_save'
@@ -5270,7 +5270,7 @@ with ExitStack() as stack:
             try {
                 $deniedInput = [ordered]@{ input_returned = $false; held = $null; wait_failure = $null }
                 $proof.denied_input = $deniedInput
-                Invoke-ReorderDrag 'Reorder First' $draftRow $true {
+                Invoke-ReorderDrag -Source 'Reorder First' -AnchorName $draftRow -After $true -OnHeld {
                     param([int[]]$Release)
                     $heldObservation = [ordered]@{ timing = 'held_before_original_release'; point = $Release
                         native_held = [AvenPinnedInput]::HeldReorderPoint($Release[0], $Release[1]) }
@@ -5347,7 +5347,7 @@ with ExitStack() as stack:
                     } catch { $snapshot.observation_error = $_.Exception.Message }
                     throw $denialFailure
                 }
-                Assert-ReorderUnchanged $proof.drag_order $dragOrder $dragNames
+                Assert-ReorderUnchanged -Before $proof.drag_order -Expected $dragOrder -Names $dragNames
             } finally { $denyReplace.Dispose() }
 
             $proof.phase = 'held_motion_retry'
@@ -5381,7 +5381,7 @@ with ExitStack() as stack:
             $capture = [ordered]@{ before = $null; upper = $null; lower = $null
                 paint_wait_ms = $paintWaitMs; contexts = [ordered]@{}; geometry = $null }
             $proof.capture = $capture
-            Invoke-ReorderDrag 'Reorder First' $draftRow $true {
+            Invoke-ReorderDrag -Source 'Reorder First' -AnchorName $draftRow -After $true -OnHeld {
                 param([int[]]$Release)
                 $anchorBounds = $captureGeometry.anchor
                 $area = $captureGeometry.area
@@ -5466,12 +5466,12 @@ with ExitStack() as stack:
                 $top = $projectedTop - $area.Top
                 $bottom = $top + [int]$anchorBounds.Height
                 $mid = [int](($top + $bottom) / 2)
-                $motion = [ordered]@{ upper_cue = (Reorder-StripeDelta $upperImage $lowerImage $top 3)
-                    lower_cue = (Reorder-StripeDelta $upperImage $lowerImage $bottom 3)
+                $motion = [ordered]@{ upper_cue = (Reorder-StripeDelta -A $upperImage -B $lowerImage -Y $top -Radius 3)
+                    lower_cue = (Reorder-StripeDelta -A $upperImage -B $lowerImage -Y $bottom -Radius 3)
                     shifted_top = [Math]::Abs([int]$lowerImage.GetPixel(7, $top + 5).R - $lowerImage.GetPixel(7, $top - 4).R)
                     shifted_bottom = [Math]::Abs([int]$upperImage.GetPixel(7, $bottom - 5).R - $upperImage.GetPixel(7, $bottom + 4).R)
-                    old_position = (Reorder-StripeDelta $beforeImage $lowerImage ($mid + $pitch))
-                    settled_position = (Reorder-StripeDelta $upperImage $lowerImage $mid) }
+                    old_position = (Reorder-StripeDelta -A $beforeImage -B $lowerImage -Y ($mid + $pitch))
+                    settled_position = (Reorder-StripeDelta -A $upperImage -B $lowerImage -Y $mid) }
                 $proof.motion = $motion
                 $proof.capture = $capture
                 if ($motion.upper_cue -lt 50 -or $motion.lower_cue -lt 50 -or $motion.shifted_top -lt 15 -or
@@ -5480,7 +5480,7 @@ with ExitStack() as stack:
                 }
             } finally { $beforeImage.Dispose(); $upperImage.Dispose(); $lowerImage.Dispose() }
             $proof.retry_order = Wait-For 'the exact off-seed order after releasing the saved retry' { Read-ReorderOrder $finalOrder $finalNames }
-            $proof.live = Assert-SidebarWorkPage $owner $page $token $requests
+            $proof.live = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             if ([AvenPinnedInput]::Owner($renderer) -ne $browserPid -or
                 [AvenPinnedInput]::ClassName($renderer) -cne 'Chrome_RenderWidgetHostHWND' -or
                 [AvenPinnedInput]::GetParent($renderer) -ne [IntPtr]$page.viewport_hwnd -or
@@ -5531,7 +5531,7 @@ with ExitStack() as stack:
                     url=$parts[3]; back_enabled=$back.Current.IsEnabled; forward_enabled=$forward.Current.IsEnabled
                     button_runtime_id=$id; click=@($x,$y); focus_change='trusted history button click, then trusted original Edit click' }
             }
-            $same = Assert-SidebarWorkPage $owner $page $token $requests
+            $same = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             $edit = UIA-Item $field ([Windows.Automation.ControlType]::Edit)
             $editBounds = $edit.Current.BoundingRectangle
             if (($edit.GetRuntimeId() -join ',') -cne $page.runtime_id -or $editBounds.IsEmpty) {
@@ -5559,13 +5559,13 @@ with ExitStack() as stack:
                         $focused=[Windows.Automation.AutomationElement]::FocusedElement
                         $seen.global_ax_present=$null -ne $focused
                         if($focused){
-                            $focusedPid=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])
+                            $focusedPid=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])
                             $seen.global_ax=[ordered]@{pid=$focusedPid;same_pid=($focusedPid -eq $browserPid)}
                             if($focusedPid -eq $browserPid){
                                 $seen.global_ax.id=$focused.GetRuntimeId() -join ','
-                                $seen.global_ax.name=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::NameProperty) ([string])
-                                $seen.global_ax.focused=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty) ([bool])
-                                $seen.global_ax.offscreen=Read-HeldSourceProperty $focused ([Windows.Automation.AutomationElement]::IsOffscreenProperty) ([bool])
+                                $seen.global_ax.name=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::NameProperty) -ExpectedType ([string])
+                                $seen.global_ax.focused=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty) -ExpectedType ([bool])
+                                $seen.global_ax.offscreen=Read-HeldSourceProperty -Source $focused -Property ([Windows.Automation.AutomationElement]::IsOffscreenProperty) -ExpectedType ([bool])
                             }
                         }
                     }catch{$seen.global_ax_error_type=$_.Exception.GetBaseException().GetType().FullName}
@@ -5577,7 +5577,7 @@ with ExitStack() as stack:
                         @('focused',[Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,[bool]),
                         @('offscreen',[Windows.Automation.AutomationElement]::IsOffscreenProperty,[bool]),
                         @('bounds',[Windows.Automation.AutomationElement]::BoundingRectangleProperty,[Windows.Rect]))){
-                        try{$seen.original_edit.properties[$property[0]]=[ordered]@{status='read';value=(Read-HeldSourceProperty $edit $property[1] $property[2])}}
+                        try{$seen.original_edit.properties[$property[0]]=[ordered]@{status='read';value=(Read-HeldSourceProperty -Source $edit -Property $property[1] -ExpectedType $property[2])}}
                         catch{$seen.original_edit.properties[$property[0]]=[ordered]@{status='unavailable';exception_type=$_.Exception.GetBaseException().GetType().FullName}}
                     }
                     throw $focusFailure
@@ -5666,8 +5666,8 @@ with ExitStack() as stack:
                     throw 'The held source changed saved identity, selection or metadata before release.'
                 }
                 $queue = [AvenPinnedInput]::ProbeGuiState($owner)
-                if (($sourceRow.GetRuntimeId() -join ',') -cne $sourceId -or (Read-HeldSourceProperty $sourceRow ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])) -ne $browserPid -or
-                    (Read-HeldSourceProperty $sourceRow ([Windows.Automation.AutomationElement]::IsControlElementProperty) ([bool])) -or (Read-HeldSourceProperty $sourceRow ([Windows.Automation.AutomationElement]::IsContentElementProperty) ([bool])) -or $queue.Count -ne 7 -or
+                if (($sourceRow.GetRuntimeId() -join ',') -cne $sourceId -or (Read-HeldSourceProperty -Source $sourceRow -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])) -ne $browserPid -or
+                    (Read-HeldSourceProperty -Source $sourceRow -Property ([Windows.Automation.AutomationElement]::IsControlElementProperty) -ExpectedType ([bool])) -or (Read-HeldSourceProperty -Source $sourceRow -Property ([Windows.Automation.AutomationElement]::IsContentElementProperty) -ExpectedType ([bool])) -or $queue.Count -ne 7 -or
                     $queue[3] -ne $sample.native_focus -or $queue[4] -ne $sample.native_capture) {
                     throw 'The held drag lost its original Raw source identity, focus or native capture observation.'
                 }
@@ -5678,7 +5678,7 @@ with ExitStack() as stack:
                 # Read retained DOM state; the inert held ghost can cover the Edit's physical hit.
                 $viewport = [IntPtr]$page.viewport_hwnd
                 $retainedRoot = [Windows.Automation.AutomationElement]::FromHandle($viewport)
-                $retainedEdit = Find-Named $retainedRoot 'Work Draft field' ([Windows.Automation.ControlType]::Edit)
+                $retainedEdit = Find-Named -Root $retainedRoot -Name 'Work Draft field' -Type ([Windows.Automation.ControlType]::Edit)
                 if (!$retainedEdit -or $retainedEdit.Current.ProcessId -ne $browserPid -or
                     $retainedEdit.Current.IsOffscreen -or ($retainedEdit.GetRuntimeId() -join ',') -cne $page.runtime_id) {
                     throw 'The held document lost its original Edit under the exact retained viewport.'
@@ -5697,7 +5697,7 @@ with ExitStack() as stack:
                 if ($hit.Count -ne 3 -or $hit[1] -ne $renderer.ToInt64()) {
                     throw 'The held document is not beneath its exact retained renderer or inert owned ghost.'
                 }
-                $null = Assert-SidebarWorkPage $owner $page $token $requests -RetainedObservation $observed
+                $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests -RetainedObservation $observed
             }
             function Move-PlacementPoint([int[]]$Point) {
                 Assert-PlacementHeld
@@ -6081,7 +6081,7 @@ with ExitStack() as stack:
                 !(Test-SameWorkspaceValue $aEvents $demoVisibility.a) -or !(Test-SameWorkspaceValue $bEvents $demoVisibility.b)) {
                 throw 'The drag selected, hid, retired or reloaded an original demonstration document.'
             }
-            $same = Assert-SidebarWorkPage $owner $page $token $requests
+            $same = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             if ([AvenPinnedInput]::Owner($renderer) -ne $browserPid -or
                 [AvenPinnedInput]::GetParent($renderer) -ne [IntPtr]$same.viewport_hwnd -or
                 ![AvenPinnedInput]::IsWindowVisible($renderer)) { throw 'The demonstration replaced the original selected renderer.' }
@@ -6109,16 +6109,16 @@ with ExitStack() as stack:
                     try {
                         if ($Stem -ceq 'demo-selected-b-pins') {
                             $demonstration.b_pinned = Wait-For 'selected B pinned without replacing its live document' {
-                                Read-DemonstrationState tabs pins $pinOrder
+                                Read-DemonstrationState -A tabs -B pins -Order $pinOrder
                             }
                         } elseif ($Stem -ceq 'demo-background-a-essential') {
                             $demonstration.a_essential = Wait-For 'background loaded A in Essentials while B stays selected and visible' {
-                                Read-DemonstrationState essentials pins $finalOrder
+                                Read-DemonstrationState -A essentials -B pins -Order $finalOrder
                             }
                             $demonstration.history_after_background_placement = Record-ReorderHistory
-                            $null = Read-DemonstrationState essentials pins $finalOrder
+                            $null = Read-DemonstrationState -A essentials -B pins -Order $finalOrder
                             $demonstration.final = Wait-For 'the focused two-gesture retained state and original documents' {
-                                Read-DemonstrationState essentials pins $finalOrder
+                                Read-DemonstrationState -A essentials -B pins -Order $finalOrder
                             }
                             Assert-DemonstrationEssentialGroup @('Essential Reorder First')
                             $outcome.essential_group_verified=$true
@@ -6160,15 +6160,15 @@ with ExitStack() as stack:
                 $Gesture
             }
         }
-        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState tabs tabs $demoStartOrder -InitialState }
+        $demonstration.before = Wait-For 'original ordinary A and selected ordinary B' { Read-DemonstrationState -A tabs -B tabs -Order $demoStartOrder -InitialState }
         if ($CaptureMotion) {
             if ($placementOnly) {
-                & $recordFocused 'demo-selected-b-pins' { Invoke-PlacementDrag $draftRow 'End of Pins' 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] }
+                & $recordFocused 'demo-selected-b-pins' { Invoke-PlacementDrag -Source $draftRow -Target 'End of Pins' -Stem 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] }
             } else {
-            $null = Record-PinMotion 'demo-selected-b-pins' { Invoke-PlacementDrag $draftRow 'End of Pins' 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] } -OwnedDrag -Clips $proof.drag_motion_clips
+            $null = Record-PinMotion 'demo-selected-b-pins' { Invoke-PlacementDrag -Source $draftRow -Target 'End of Pins' -Stem 'demo-selected-b-pins' -PinsEnd; $demonstration.captures['demo-selected-b-pins'] } -OwnedDrag -Clips $proof.drag_motion_clips
             }
-        } else { Invoke-PlacementDrag $draftRow 'End of Pins' 'demo-selected-b-pins' -PinsEnd }
-        $demonstration.b_pinned = Wait-For 'selected B pinned without replacing its live document' { Read-DemonstrationState tabs pins $pinOrder }
+        } else { Invoke-PlacementDrag -Source $draftRow -Target 'End of Pins' -Stem 'demo-selected-b-pins' -PinsEnd }
+        $demonstration.b_pinned = Wait-For 'selected B pinned without replacing its live document' { Read-DemonstrationState -A tabs -B pins -Order $pinOrder }
         if ($placementOnly) { $null=Assert-PlacementContinuity 'after_selected_b_pins' }
         if ($CaptureMotion) {
             $entryEdit = UIA-Item $field ([Windows.Automation.ControlType]::Edit)
@@ -6181,9 +6181,9 @@ with ExitStack() as stack:
                 popup_content='unknown';before_popup_handles=@();after_popup_handles=@();observed_empty_ms=0 }
             $demonstration.recording_entry = $entry
             $entryGuard = {
-                $same = Assert-SidebarWorkPage $owner $page $token $requests
+                $same = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
                 if ($entryId -cne $page.runtime_id -or ($entryEdit.GetRuntimeId() -join ',') -cne $entryId -or
-                    (Read-HeldSourceProperty $entryEdit ([Windows.Automation.AutomationElement]::ProcessIdProperty) ([int])) -ne $browserPid -or
+                    (Read-HeldSourceProperty -Source $entryEdit -Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) -ExpectedType ([int])) -ne $browserPid -or
                     !$entryEdit.Current.BoundingRectangle.Equals($entryBounds) -or $entryBounds.IsEmpty -or
                     $entryBounds.Width -lt 2 -or $entryBounds.Height -lt 2 -or
                     [AvenPinnedInput]::PageHit($owner,$browserPid,$entryPoint[0],$entryPoint[1]) -ne [IntPtr]$page.viewport_hwnd -or
@@ -6217,28 +6217,28 @@ with ExitStack() as stack:
             $entry.status = 'same_original_page_and_observed_owned_popup_retirement'
             if ($placementOnly) {
                 & $recordFocused 'demo-background-a-essential' {
-                    Invoke-PlacementDrag 'Reorder First' 'Essentials' 'demo-background-a-essential'
+                    Invoke-PlacementDrag -Source 'Reorder First' -Target 'Essentials' -Stem 'demo-background-a-essential'
                     & $returnFocusedPointer $demonstration.captures['demo-background-a-essential']
                 }
             } else {
-            $null = Record-PinMotion 'demo-background-a-essential' { Invoke-PlacementDrag 'Reorder First' 'Essentials' 'demo-background-a-essential'; $demonstration.captures['demo-background-a-essential'] } -OwnedDrag -Clips $proof.drag_motion_clips
+            $null = Record-PinMotion 'demo-background-a-essential' { Invoke-PlacementDrag -Source 'Reorder First' -Target 'Essentials' -Stem 'demo-background-a-essential'; $demonstration.captures['demo-background-a-essential'] } -OwnedDrag -Clips $proof.drag_motion_clips
             }
-        } else { Invoke-PlacementDrag 'Reorder First' 'Essentials' 'demo-background-a-essential' }
-        $demonstration.a_essential = Wait-For 'background loaded A in Essentials while B stays selected and visible' { Read-DemonstrationState essentials pins $finalOrder }
+        } else { Invoke-PlacementDrag -Source 'Reorder First' -Target 'Essentials' -Stem 'demo-background-a-essential' }
+        $demonstration.a_essential = Wait-For 'background loaded A in Essentials while B stays selected and visible' { Read-DemonstrationState -A essentials -B pins -Order $finalOrder }
         if ($placementOnly) { $null=Assert-PlacementContinuity 'after_background_a_essentials' }
         $demonstration.history_after_background_placement = Record-ReorderHistory
-        $null = Read-DemonstrationState essentials pins $finalOrder
+        $null = Read-DemonstrationState -A essentials -B pins -Order $finalOrder
 
         if ($placementOnly) {
             $demonstration.final = Wait-For 'the focused two-gesture retained state and original documents' {
-                Read-DemonstrationState essentials pins $finalOrder
+                Read-DemonstrationState -A essentials -B pins -Order $finalOrder
             }
             Assert-DemonstrationEssentialGroup @('Essential Reorder First')
             if ($proof.drag_motion_clips.Count -ne 2 -or
                 @($proof.drag_motion_clips | Where-Object { $_.status -cne 'recorded' }).Count) {
                 throw 'PlacementDemo requires exactly its two completed owned-secondary WGC recordings.'
             }
-            $proof.live = Assert-SidebarWorkPage $owner $page $token $requests
+            $proof.live = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             $report.processes = @(Process-Roles)
             $report.checks.Add('PlacementDemo only: selected B moved to Pins and background loaded A moved to Essentials through the recorded physical drags. Both original documents, the B draft/history/selection and exact Workspace IDs were retained; broader regressions were not run.')
             $report.checks.Add('Fresh unaffected row/heading/Essentials/scroll/New Tab identities survived the existing trusted Back capability refresh and both moves. Exposed original title peers were checked individually; absent title peers remain unverified, and RuntimeId does not prove paint continuity.')
@@ -6252,19 +6252,19 @@ with ExitStack() as stack:
             return
         }
 
-        Invoke-PlacementDrag $draftRow 'Essentials' 'demo-second-essential'
-        $demonstration.two_tiles = Wait-For 'the same two live documents as Essentials' { Read-DemonstrationState essentials essentials $pinOrder }
+        Invoke-PlacementDrag -Source $draftRow -Target 'Essentials' -Stem 'demo-second-essential'
+        $demonstration.two_tiles = Wait-For 'the same two live documents as Essentials' { Read-DemonstrationState -A essentials -B essentials -Order $pinOrder }
         Assert-DemonstrationEssentialGroup @('Essential Reorder First','Essential Work Draft')
-        $null = Assert-SidebarWorkPage $owner $page $token $requests
+        $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         if ($CaptureMotion) {
-            $null = Record-PinMotion 'demo-tile-reorder' { Invoke-PlacementDrag 'Essential Reorder First' 'Essential Work Draft' 'demo-tile-reorder'; $demonstration.captures['demo-tile-reorder'] } -OwnedDrag -Clips $proof.drag_motion_clips
-        } else { Invoke-PlacementDrag 'Essential Reorder First' 'Essential Work Draft' 'demo-tile-reorder' }
-        $demonstration.reordered = Wait-For 'existing Essential A reordered after B by pointer' { Read-DemonstrationState essentials essentials $finalOrder }
+            $null = Record-PinMotion 'demo-tile-reorder' { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Essential Work Draft' -Stem 'demo-tile-reorder'; $demonstration.captures['demo-tile-reorder'] } -OwnedDrag -Clips $proof.drag_motion_clips
+        } else { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Essential Work Draft' -Stem 'demo-tile-reorder' }
+        $demonstration.reordered = Wait-For 'existing Essential A reordered after B by pointer' { Read-DemonstrationState -A essentials -B essentials -Order $finalOrder }
         foreach ($trial in @('noop','escape','invalid')) {
-            if ($trial -ceq 'noop') { Invoke-PlacementDrag 'Essential Reorder First' 'Essentials' 'demo-tile-noop' -Noop }
-            elseif ($trial -ceq 'escape') { Invoke-PlacementDrag 'Essential Reorder First' 'End of Pins' 'demo-tile-escape' -PinsEnd -Cancel }
-            else { Invoke-PlacementDrag 'Essential Reorder First' 'Hide Sidebar' 'demo-tile-invalid' }
-            $unchanged = Read-DemonstrationState essentials essentials $finalOrder
+            if ($trial -ceq 'noop') { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Essentials' -Stem 'demo-tile-noop' -Noop }
+            elseif ($trial -ceq 'escape') { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'End of Pins' -Stem 'demo-tile-escape' -PinsEnd -Cancel }
+            else { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Hide Sidebar' -Stem 'demo-tile-invalid' }
+            $unchanged = Read-DemonstrationState -A essentials -B essentials -Order $finalOrder
             if (!$unchanged -or $unchanged.sha256 -cne $demonstration.reordered.sha256 -or
                 $unchanged.write_utc -cne $demonstration.reordered.write_utc) {
                 throw 'The Essential no-op, Escape or invalid drop changed saved bytes, order or the retained documents.'
@@ -6273,31 +6273,31 @@ with ExitStack() as stack:
         }
         if ($CaptureMotion) {
             $null = Record-PinMotion 'demo-page-ghost' {
-                Invoke-PlacementDrag 'Essential Reorder First' 'Essentials' 'demo-page-ghost' -Noop -PageGhost
+                Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Essentials' -Stem 'demo-page-ghost' -Noop -PageGhost
                 $demonstration.captures['demo-page-ghost']
             } -OwnedDrag -Clips $proof.drag_motion_clips
-        } else { Invoke-PlacementDrag 'Essential Reorder First' 'Essentials' 'demo-page-ghost' -Noop -PageGhost }
-        $demonstration.page_ghost = Read-DemonstrationState essentials essentials $finalOrder
+        } else { Invoke-PlacementDrag -Source 'Essential Reorder First' -Target 'Essentials' -Stem 'demo-page-ghost' -Noop -PageGhost }
+        $demonstration.page_ghost = Read-DemonstrationState -A essentials -B essentials -Order $finalOrder
         if (!$demonstration.page_ghost -or $demonstration.page_ghost.sha256 -cne $demonstration.reordered.sha256 -or
             $demonstration.page_ghost.write_utc -cne $demonstration.reordered.write_utc) {
             throw 'The whole-page ghost excursion changed placement, selection or retained documents.'
         }
-        Invoke-PlacementDrag 'Essential Work Draft' 'End of Pins' 'demo-b-back-to-pins' -PinsEnd
-        $demonstration.b_returned = Wait-For 'selected B returns to Pins without changing A or its live page' { Read-DemonstrationState essentials pins $pinOrder }
+        Invoke-PlacementDrag -Source 'Essential Work Draft' -Target 'End of Pins' -Stem 'demo-b-back-to-pins' -PinsEnd
+        $demonstration.b_returned = Wait-For 'selected B returns to Pins without changing A or its live page' { Read-DemonstrationState -A essentials -B pins -Order $pinOrder }
         $demonstration.a_unpin_menu = Choose-PlacementMenu 'Remove Pin' 'Essential Reorder First'
-        $demonstration.a_unpinned = Wait-For 'background loaded A unpinned without activation' { Read-DemonstrationState tabs pins $finalOrder }
+        $demonstration.a_unpinned = Wait-For 'background loaded A unpinned without activation' { Read-DemonstrationState -A tabs -B pins -Order $finalOrder }
         $demonstration.b_unpin_menu = Choose-PlacementMenu 'Remove Pin' $draftRow
-        $null = Wait-For 'selected B restored to ordinary placement' { Read-DemonstrationState tabs tabs $pinOrder }
-        Invoke-ReorderDrag $draftRow 'Reorder First' $false
-        $demonstration.restored = Wait-For 'the original final order with both documents retained' { Read-DemonstrationState tabs tabs $finalOrder }
+        $null = Wait-For 'selected B restored to ordinary placement' { Read-DemonstrationState -A tabs -B tabs -Order $pinOrder }
+        Invoke-ReorderDrag -Source $draftRow -AnchorName 'Reorder First' -After $false
+        $demonstration.restored = Wait-For 'the original final order with both documents retained' { Read-DemonstrationState -A tabs -B tabs -Order $finalOrder }
         $demonstration.history_after_restore = Record-ReorderHistory
         $report.checks.Add('Owned physical drags pinned selected B, then made background loaded A an Essential without selecting it or replacing either document. Real history state and native Back/Forward survived; Essential reorder, no-op, Escape and invalid drops retained the same draft and saved only intended placement changes.')
 
         $proof.phase = 'shared_profile'
-        Show-Space shared 3 $field
+        Show-Space -Key shared -Ordinal 3 -CurrentField $field
         Marker shared Work
         $sharedToken = (Fixture-State).loads.shared -join ','
-        Show-Space work 2 'Shared Work field'
+        Show-Space -Key work -Ordinal 2 -CurrentField 'Shared Work field'
         $roundTripRequests = @((Fixture-State).requests | Where-Object { $_ -cne '/favicon.ico' })
         if (($roundTripRequests -join '|') -cne '/reorder-first|/work|/shared' -or $sharedToken -cnotmatch '^[a-f0-9]{32}$' -or
             $work.profileID -cne $shared.profileID) {
@@ -6305,7 +6305,7 @@ with ExitStack() as stack:
         }
         $proof.shared_profile = [ordered]@{ work_profile = $work.profileID; shared_profile = $shared.profileID
             work_document = $token; shared_document = $sharedToken; storage = 'Work|Work' }
-        $proof.shared_profile.returned_page = Assert-SidebarWorkPage $owner $page $token $roundTripRequests
+        $proof.shared_profile.returned_page = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $roundTripRequests
         if (![AvenPinnedInput]::IsWindowVisible($renderer) -or
             [AvenPinnedInput]::GetParent($renderer) -ne [IntPtr]$page.viewport_hwnd) {
             throw 'The shared-profile round trip did not retain the original Work renderer.'
@@ -6324,7 +6324,7 @@ with ExitStack() as stack:
         if ($restoredPage.value -or $documents.Count -ne 2 -or $documents[0] -cne $token -or $documents[1] -ceq $token) {
             throw 'Clean relaunch did not restore the selected Work tab once with the same profile and an empty form.'
         }
-        Show-Space shared 3 $field
+        Show-Space -Key shared -Ordinal 3 -CurrentField $field
         Marker shared Work
         $state = Fixture-State
         if ((@($state.requests | Where-Object { $_ -cne '/favicon.ico' }) -join '|') -cne '/reorder-first|/work|/shared|/work|/shared' -or
@@ -6334,7 +6334,7 @@ with ExitStack() as stack:
         $proof.restored_documents = [ordered]@{ work = $documents; shared = $state.loads.shared; storage = 'Work|Work' }
 
         $proof.phase = 'same_space_placement'
-        Show-Space work 2 'Shared Work field'
+        Show-Space -Key work -Ordinal 2 -CurrentField 'Shared Work field'
         Edit $field 'retained placement draft'
         $page = Read-SidebarPage $owner $field
         $focus = Wait-SidebarPageFocus $owner $field
@@ -6388,7 +6388,7 @@ with ExitStack() as stack:
             if (@($state.loads.'reorder-pin').Count -or $state.requests -ccontains '/reorder-pin') {
                 throw 'Moving the inactive pin loaded its document.'
             }
-            $null = Assert-SidebarWorkPage $owner $page $token $requests
+            $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
             if ([AvenPinnedInput]::Owner($renderer) -ne $browserPid -or
                 [AvenPinnedInput]::ClassName($renderer) -cne 'Chrome_RenderWidgetHostHWND' -or
                 [AvenPinnedInput]::GetParent($renderer) -ne [IntPtr]$page.viewport_hwnd -or
@@ -6407,11 +6407,11 @@ with ExitStack() as stack:
         $placement.menu_essential = Wait-For 'the same inactive pin in Essentials after its real menu' { Read-PlacementState $true }
         $placement.pins_menu = Choose-PlacementMenu 'Move to Pins' 'Essential Reorder Pin'
         $placement.root = Wait-For 'the same inactive Essential returned to root Pins' { Read-PlacementState $false }
-        Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-cancel' -Cancel
+        Invoke-PlacementDrag -Source 'Reorder Pin' -Target 'Essentials' -Stem 'placement-cancel' -Cancel
         Assert-PlacementUnchanged $placement.root
         $denyReplace = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
-            Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-denied'
+            Invoke-PlacementDrag -Source 'Reorder Pin' -Target 'Essentials' -Stem 'placement-denied'
             $placement.denial = Wait-For 'the exact placement save refusal' {
                 $script:window.FindAll([Windows.Automation.TreeScope]::Descendants, $statusType) |
                     Where-Object { $_.Current.ProcessId -eq $browserPid -and !$_.Current.IsOffscreen -and
@@ -6420,15 +6420,15 @@ with ExitStack() as stack:
             }
             Assert-PlacementUnchanged $placement.root
         } finally { $denyReplace.Dispose() }
-        Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-essential'
+        Invoke-PlacementDrag -Source 'Reorder Pin' -Target 'Essentials' -Stem 'placement-essential'
         $placement.essential = Wait-For 'pointer placement in Essentials after the save retry' { Read-PlacementState $true }
-        Invoke-PlacementDrag 'Essential Reorder Pin' 'Reorder Placement Folder' 'placement-folder'
+        Invoke-PlacementDrag -Source 'Essential Reorder Pin' -Target 'Reorder Placement Folder' -Stem 'placement-folder'
         $placement.folder_pin = Wait-For 'the same inactive pin under the exact folder header' { Read-PlacementState $false $seed.folder.id }
-        Invoke-PlacementDrag 'Reorder Pin' 'Essentials' 'placement-folder-essential'
+        Invoke-PlacementDrag -Source 'Reorder Pin' -Target 'Essentials' -Stem 'placement-folder-essential'
         $placement.folder_essential = Wait-For 'the inactive folder pin dragged back to Essentials' { Read-PlacementState $true }
-        Invoke-PlacementDrag 'Essential Reorder Pin' 'End of Pins' 'placement-pins-end' -PinsEnd
+        Invoke-PlacementDrag -Source 'Essential Reorder Pin' -Target 'End of Pins' -Stem 'placement-pins-end' -PinsEnd
         $placement.restored_pin = Wait-For 'the same inactive Essential pointer-dropped into root Pins after its folder' { Read-PlacementState $false }
-        $placement.live = Assert-SidebarWorkPage $owner $page $token $requests
+        $placement.live = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         $report.checks.Add('Same-Space pointer drags moved the inactive pin through Essentials and its folder, then restored root Pins through the actual named append region after folders. Escape and denied save preserved bytes and the same live Work page. Real menu actions were also checked; held captures await visual review.')
         $report.processes = @(Process-Roles)
         Close-PlacementRestart
@@ -6984,7 +6984,7 @@ with ExitStack() as stack:
                 if (![AvenPinnedInput]::IsDefaultInputDesktop() -or
                     [AvenPinnedInput]::VisiblePrimary($browserPid) -ne $owner -or
                     ![AvenPinnedInput]::IsWindowEnabled($owner)) { return }
-                $inputField = Find-Named $script:window $label $editType
+                $inputField = Find-Named -Root $script:window -Name $label -Type $editType
                 $native = Read-TabFocus $owner -ObserveTransition
                 if (!$inputField -or !$native -or $native.surface -cne 'chrome' -or
                     $native.uia_pid -ne $browserPid -or $native.name -cne $label -or
@@ -7031,7 +7031,7 @@ with ExitStack() as stack:
                     [AvenPinnedInput]::PressEnter($owner, $browserPid, [IntPtr]$editorFocus)
                     $step.denied = Wait-For 'denied Essential save retains the same untrimmed focused editor' {
                         $current = & $readEditor
-                        $status = Find-Named $script:window $renameError ([Windows.Automation.ControlType]::Text)
+                        $status = Find-Named -Root $script:window -Name $renameError -Type ([Windows.Automation.ControlType]::Text)
                         if ($current -and $current.value -ceq $attempt.draft -and $status -and
                             $status.Current.ProcessId -eq $browserPid -and !$status.Current.IsOffscreen) { $current }
                     }
@@ -7048,8 +7048,8 @@ with ExitStack() as stack:
                 [AvenPinnedInput]::PressEnter($owner, $browserPid, [IntPtr]$editorFocus)
             }
             $step.result = Wait-For 'Essential Rename settles the same selected tile and only the expected saved title' {
-                if ((Find-Named $script:window $label $editType) -or
-                    (Find-Named $script:window $renameError ([Windows.Automation.ControlType]::Text))) { return }
+                if ((Find-Named -Root $script:window -Name $label -Type $editType) -or
+                    (Find-Named -Root $script:window -Name $renameError -Type ([Windows.Automation.ControlType]::Text))) { return }
                 $sameTile = Sidebar-Button ('Essential ' + $attempt.title)
                 $native = Read-TabFocus $owner -ObserveTransition
                 if (!$sameTile -or !$native -or $native.surface -cne 'chrome' -or
@@ -7283,7 +7283,7 @@ with ExitStack() as stack:
         Wait-For 'beforeunload from the exact current Personal document after Create' {
             (Fixture-State).events -ccontains "/event/check/personal/$vetoDocument/"
         } | Out-Null
-        Unload-Prompt personal Cancel {
+        Unload-Prompt -Page personal -Action Cancel -BeforeDecision {
             $proof.assign_new_pending_profile = Wait-For 'Create durably saves only the new catalog Profile before the unload decision' {
                 Read-UnassignedCreatedPinProfile
             }
@@ -7315,7 +7315,7 @@ with ExitStack() as stack:
                 $seen.viewport_bounds = @($bounds.Left,$bounds.Top,$bounds.Right,$bounds.Bottom,$bounds.Width,$bounds.Height)
             } catch { $seen.viewport_bounds_error_type = $_.Exception.GetBaseException().GetType().FullName }
             try {
-                $item = Find-Named $script:window $field ([Windows.Automation.ControlType]::Edit)
+                $item = Find-Named -Root $script:window -Name $field -Type ([Windows.Automation.ControlType]::Edit)
                 $seen.field_found = $null -ne $item
                 if ($item) {
                     $current = $item.Current
@@ -7385,7 +7385,7 @@ with ExitStack() as stack:
             if (!$target -or @($stateBefore.loads.work).Count -or $stateBefore.requests -ccontains $target.route) {
                 throw 'Saved favicon proof requires an untouched Work selection and never-requested saved pin.'
             }
-            Show-Space work 2 $field
+            Show-Space -Key work -Ordinal 2 -CurrentField $field
             $workPage = Read-SidebarPage $owner 'Work Draft field'
             function Read-SavedTiffPin {
                 $state = Fixture-State
@@ -7428,7 +7428,7 @@ with ExitStack() as stack:
             $sameWork = Read-SidebarPage $owner 'Work Draft field'
             if ($sameWork.runtime_id -cne $workPage.runtime_id -or $sameWork.viewport_hwnd -ne $workPage.viewport_hwnd -or
                 $sameWork.value -cne $workPage.value) { throw 'Saved TIFF capture changed the selected Work document.' }
-            Show-Space personal 1 'Work Draft field'
+            Show-Space -Key personal -Ordinal 1 -CurrentField 'Work Draft field'
             try { $null = Wait-SidebarPageFocus $owner $field }
             catch {
                 $focusFailure=$_
@@ -7453,7 +7453,7 @@ with ExitStack() as stack:
                             $snapshot.global_ax.offscreen=$current.IsOffscreen;$snapshot.global_ax.focused=$current.HasKeyboardFocus
                         }
                     }
-                    $item=Find-Named $script:window $field ([Windows.Automation.ControlType]::Edit)
+                    $item=Find-Named -Root $script:window -Name $field -Type ([Windows.Automation.ControlType]::Edit)
                     if($item -and $item.Current.ProcessId -eq $browserPid){
                         $current=$item.Current;$snapshot.expected_edit=[ordered]@{id=($item.GetRuntimeId() -join ',')
                             offscreen=$current.IsOffscreen;focused=$current.HasKeyboardFocus;bounds=$current.BoundingRectangle}
@@ -7476,7 +7476,7 @@ with ExitStack() as stack:
             $report.checks.Add('Captured the never-loaded saved TIFF pin in Work and returned to the same Personal document; image appearance still requires review of the owned capture.')
             $late = [ordered]@{ attempts = [Collections.Generic.List[object]]::new() }
             $proof.unloaded_essential_rename = $late
-            Show-Space work 2 $field
+            Show-Space -Key work -Ordinal 2 -CurrentField $field
             $workFocus = Wait-SidebarPageFocus $owner 'Work Draft field'
             $workRenderer = [IntPtr]$workFocus.focus_hwnd
             $workSource = Read-SidebarPage $owner 'Work Draft field'
@@ -7562,7 +7562,7 @@ with ExitStack() as stack:
                 $readEditor = {
                     if (![AvenPinnedInput]::IsDefaultInputDesktop() -or [AvenPinnedInput]::VisiblePrimary($browserPid) -ne $owner -or
                         ![AvenPinnedInput]::IsWindowEnabled($owner)) { return }
-                    $inputField = Find-Named $script:window $label ([Windows.Automation.ControlType]::Edit)
+                    $inputField = Find-Named -Root $script:window -Name $label -Type ([Windows.Automation.ControlType]::Edit)
                     $native = Read-TabFocus $owner -ObserveTransition
                     if (!$inputField -or !$native -or $native.surface -cne 'chrome' -or $native.uia_pid -ne $browserPid -or
                         $native.name -cne $label -or $native.control_type -cne 'ControlType.Edit' -or
@@ -7600,8 +7600,8 @@ with ExitStack() as stack:
                 if ($attempt.key -ceq 'Escape') { [AvenPinnedInput]::PressEscape($owner, $browserPid, [IntPtr]$editorFocus) }
                 else { [AvenPinnedInput]::PressEnter($owner, $browserPid, [IntPtr]$editorFocus) }
                 $step.result = Wait-For 'the same unloaded Essential with only the expected custom title change' {
-                    if ((Find-Named $script:window $label ([Windows.Automation.ControlType]::Edit)) -or
-                        (Find-Named $script:window 'Could not rename this tab. Press Enter to retry.' ([Windows.Automation.ControlType]::Text))) { return }
+                    if ((Find-Named -Root $script:window -Name $label -Type ([Windows.Automation.ControlType]::Edit)) -or
+                        (Find-Named -Root $script:window -Name 'Could not rename this tab. Press Enter to retry.' -Type ([Windows.Automation.ControlType]::Text))) { return }
                     $state = Read-UnloadedRenameState $attempt.title $attempt.saved
                     $native = Read-TabFocus $owner -ObserveTransition
                     if (!$state -or $state.row_id -cne $late.essential.row_id -or !$native -or
@@ -7626,7 +7626,7 @@ with ExitStack() as stack:
                 }
                 $step.source_after = Assert-UnloadedRenameScene
             }
-            Show-Space personal 1 'Work Draft field'
+            Show-Space -Key personal -Ordinal 1 -CurrentField 'Work Draft field'
             $null = Wait-SidebarPageFocus $owner $field
             $returnedPersonal = Read-SidebarPage $owner $field
             if ($returnedPersonal.runtime_id -cne $personalBefore.runtime_id -or
@@ -7640,9 +7640,9 @@ with ExitStack() as stack:
         if($CaptureMotion){
             $proof.motion=[Collections.Generic.List[object]]::new()
             $motionPages=@{personal=(Read-SidebarPage $owner $field)}
-            Show-Space work 2 $field
+            Show-Space -Key work -Ordinal 2 -CurrentField $field
             $motionPages.work=Read-SidebarPage $owner 'Work Draft field'
-            Show-Space personal 1 'Work Draft field'
+            Show-Space -Key personal -Ordinal 1 -CurrentField 'Work Draft field'
             $quiet=[pscustomobject]@{digest=(Saved-Workspace -Digest);watch=[Diagnostics.Stopwatch]::StartNew()}
             $null=Wait-For 'settled mounted-page metadata before motion capture' {
                 $digest=Saved-Workspace -Digest
@@ -7682,11 +7682,11 @@ with ExitStack() as stack:
                     workspace_sha256=(Saved-Workspace -Digest);requests=@($state.requests);profiles=$saved.profiles}
             }
             $proof.motion_initial=Read-PinMotionEndpoint personal $true
-            $clip=Record-PinMotion 'space-work' {Show-Space work 2 $field}
+            $clip=Record-PinMotion 'space-work' {Show-Space -Key work -Ordinal 2 -CurrentField $field}
             $clip.before=$proof.motion_initial
             $clip.after=Wait-For 'the same Work page after the recorded Space transition' {Read-PinMotionEndpoint work $true}
             $motionBefore=$clip.after
-            $clip=Record-PinMotion 'space-personal' {Show-Space personal 1 'Work Draft field'}
+            $clip=Record-PinMotion 'space-personal' {Show-Space -Key personal -Ordinal 1 -CurrentField 'Work Draft field'}
             $clip.before=$motionBefore
             $clip.after=Wait-For 'the same Personal page after the recorded Space transition' {Read-PinMotionEndpoint personal $true}
             $motionBefore=$clip.after
@@ -7805,16 +7805,16 @@ with ExitStack() as stack:
             Wait-For 'the original Work viewport hit after hiding the overlay' {
                 !(Sidebar-Button $picker) -and [AvenPinnedInput]::PageHit($Owner, $pidOfBrowser, $x, $y) -eq $viewport
             } | Out-Null
-            $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+            $null = Assert-SidebarWorkPage -Owner $Owner -Expected $Page -Token $Token -Requests $Requests
         }
         [AvenPinnedInput]::ClickPage($Owner, $pidOfBrowser, $viewport, $x, $y)
         $before = Wait-For 'one trusted Work probe click and its viewport size' {
             $state = Fixture-State
-            if ((Work-PointerEvidence $state $Token 'sidebar-probe') -and (Work-PointerEvidence $state $Token 'sidebar-size')) { $state }
+            if ((Work-PointerEvidence -State $state -Token $Token -EventName 'sidebar-probe') -and (Work-PointerEvidence -State $state -Token $Token -EventName 'sidebar-size')) { $state }
         }
-        $click = @(Work-PointerEvidence $before $Token 'sidebar-probe')
+        $click = @(Work-PointerEvidence -State $before -Token $Token -EventName 'sidebar-probe')
         if ($click.Count -ne 1 -or $click[0] -cnotmatch '^trusted-mouse\|\d+,\d+$') { throw 'The exposed Work probe did not receive one trusted primary click.' }
-        $sizes = @(Work-PointerEvidence $before $Token 'sidebar-size')
+        $sizes = @(Work-PointerEvidence -State $before -Token $Token -EventName 'sidebar-size')
         $originalFocus = & $focusWork
         $island = & $reveal
         $revealedBounds = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
@@ -7824,11 +7824,11 @@ with ExitStack() as stack:
             $revealFocus.native_child_hwnd -ne $Page.viewport_hwnd -or !(Sidebar-Button 'Show Sidebar')) {
             throw 'Passive right reveal changed the original Work focus, geometry, or saved visibility cue.'
         }
-        $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+        $null = Assert-SidebarWorkPage -Owner $Owner -Expected $Page -Token $Token -Requests $Requests
         $coveredClick = Test-InertSidebarPoint $x $y
         if ($coveredClick) { [AvenPinnedInput]::ClickIsland($Owner, $pidOfBrowser, $island, $x, $y) }
         Start-Sleep -Milliseconds 300
-        $during = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe')
+        $during = @(Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-probe')
         if (($during -join ',') -cne $click[0] -or [AvenPinnedInput]::IslandHit($Owner, $pidOfBrowser, $x, $y) -ne $island) {
             throw 'The owned WinUI reveal did not intercept the covered Work point.'
         }
@@ -7836,12 +7836,12 @@ with ExitStack() as stack:
         & $assertHidden
         [AvenPinnedInput]::ClickPage($Owner, $pidOfBrowser, $viewport, $x, $y)
         $after = Wait-For 'the same Work point receiving its second native click' {
-            $events = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe')
+            $events = @(Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-probe')
             if ($events.Count -ge 2) { $events }
         }
         $restoredBounds = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
         if (($after -join ',') -cne (($click + $click) -join ',') -or !$restoredBounds.Equals($bounds) -or
-            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-size') -join ',') -cne ($sizes -join ',') -or
+            ((Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-size') -join ',') -cne ($sizes -join ',') -or
             (Saved-Workspace -Digest) -cne $Hidden.workspace_sha256) {
             throw 'Transient right reveal reflowed or saved the Work page, or duplicated its probe click.'
         }
@@ -7870,7 +7870,7 @@ with ExitStack() as stack:
         & $assertHidden
         if ($returned.runtime_id -cne $Page.runtime_id -or $returned.native_child_hwnd -ne $Page.viewport_hwnd -or
             (Saved-Workspace -Digest) -cne $Hidden.workspace_sha256 -or
-            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe') -join ',') -cne ($after -join ',')) {
+            ((Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-probe') -join ',') -cne ($after -join ',')) {
             throw 'Command Bar dismissal failed to restore the original Work focus and page route.'
         }
         $report.sidebar_pointer = [ordered]@{
@@ -7907,7 +7907,7 @@ with ExitStack() as stack:
         $domHeight = [int]$Matches[2]
         $dockedWidth = $hiddenWidth - ($report.sidebar_pointer.before.Right - $bounds.Right) * 96 / $dpi
         $before = @(Wait-For 'fresh Work DOM bounds after showing the right dock' {
-            $sizes = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-size')
+            $sizes = @(Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-size')
             if ($sizes.Count -gt $hiddenSizes.Count -and $sizes[-1] -cmatch '^(\d+)x(\d+)$' -and
                 [Math]::Abs([int]$Matches[1] - $dockedWidth) -le 3 -and [int]$Matches[2] -eq $domHeight) { $sizes }
         })
@@ -7926,14 +7926,14 @@ with ExitStack() as stack:
             }
         } finally { [AvenPinnedInput]::ReleaseSidebarDrag() }
         $live = Wait-For 'the same Work document observing the new divider width' {
-            $sizes = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-size')
+            $sizes = @(Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-size')
             if ($sizes.Count -gt $before.Count -and $sizes[-1] -cmatch '^(\d+)x(\d+)$' -and
                 [Math]::Abs($domWidth - [int]$Matches[1] - 36) -le 3 -and [int]$Matches[2] -eq $domHeight) { $sizes }
         }
         $settled = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
-        $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+        $null = Assert-SidebarWorkPage -Owner $Owner -Expected $Page -Token $Token -Requests $Requests
         if (!$settled.Equals($changed) -or (Saved-Workspace -Digest) -cne $Shown.workspace_sha256 -or
-            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe') -join ',') -cne ($report.sidebar_pointer.work_events -join ',')) {
+            ((Work-PointerEvidence -State (Fixture-State) -Token $Token -EventName 'sidebar-probe') -join ',') -cne ($report.sidebar_pointer.work_events -join ',')) {
             throw 'Divider drag changed the saved preferences or sent unintended input to Work.'
         }
         $report.sidebar_pointer.divider = [ordered]@{
@@ -7956,7 +7956,7 @@ with ExitStack() as stack:
             throw 'Ctrl+S requires the exact non-editable Work page control and viewport.'
         }
         [AvenPinnedInput]::PressControlS($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
-        $hidden = Wait-SidebarPreferences $Owner $page $false 'left' $HiddenBounds
+        $hidden = Wait-SidebarPreferences -Owner $Owner -Page $page -Visible $false -Side 'left' -HiddenBounds $HiddenBounds
         $deadline = [DateTime]::UtcNow.AddMilliseconds(450)
         do {
             if ([AvenPinnedInput]::GetForegroundWindow() -ne $Owner -or ![AvenPinnedInput]::IsWindowEnabled($Owner) -or
@@ -7965,7 +7965,7 @@ with ExitStack() as stack:
             }
             Start-Sleep -Milliseconds 60
         } while ([DateTime]::UtcNow -lt $deadline)
-        $null = Assert-SidebarWorkPage $Owner $page $Token $Requests
+        $null = Assert-SidebarWorkPage -Owner $Owner -Expected $page -Token $Token -Requests $Requests
         $report.pinned_sidebar_preferences.renderer_shortcut = [ordered]@{ initial_focus = $focus; hidden = $hidden }
         Edit 'Work Draft field' ''
         $report.checks.Add('One physical Ctrl+S from the live Work page saved sidebar visibility. The page received no trusted Ctrl+S.')
@@ -7978,7 +7978,7 @@ with ExitStack() as stack:
         if (!(Sidebar-Button 'Show Sidebar') -or (Sidebar-Button 'Switch Space. Current Space: Personal Draft')) {
             throw 'The first visible pinned window did not restore the hidden sidebar.'
         }
-        Show-Space work 2 'Personal Draft field'
+        Show-Space -Key work -Ordinal 2 -CurrentField 'Personal Draft field'
         Marker work empty
         Verify-WorkPointer
         Edit $field 'sidebar draft'
@@ -7986,27 +7986,27 @@ with ExitStack() as stack:
         $token = $report.work_pointer.document
         if ($page.viewport_hwnd -ne $report.work_pointer.viewport_hwnd) { throw 'The Work viewport changed before saving preferences.' }
         $requests = @((Fixture-State).requests | Where-Object { $_ -cne '/favicon.ico' })
-        $hidden = Wait-SidebarPreferences $owner $page $false 'right' $null
+        $hidden = Wait-SidebarPreferences -Owner $owner -Page $page -Visible $false -Side 'right' -HiddenBounds $null
         $witness = [ordered]@{ owner_hwnd = $owner.ToInt64(); page = $page; document = $token
             initial_hidden = $hidden; initial_requests = $requests }
         $report.pinned_sidebar_preferences = $witness
 
-        if ($TestSidebarPointer) { Verify-SidebarReveal $owner $page $hidden $token $requests }
+        if ($TestSidebarPointer) { Verify-SidebarReveal -Owner $owner -Page $page -Hidden $hidden -Token $token -Requests $requests }
         $witness.show_activation = Press-SidebarButton $owner 'Show Sidebar' -UseSpace
-        $witness.shown_right = Wait-SidebarPreferences $owner $page $true 'right' $hidden.bounds
+        $witness.shown_right = Wait-SidebarPreferences -Owner $owner -Page $page -Visible $true -Side 'right' -HiddenBounds $hidden.bounds
         $witness.show_focus = Wait-SidebarPageFocus $owner $field
-        $null = Assert-SidebarWorkPage $owner $page $token $requests
-        if ($TestSidebarPointer) { Verify-SidebarDivider $owner $page $witness.shown_right $token $requests }
+        $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
+        if ($TestSidebarPointer) { Verify-SidebarDivider -Owner $owner -Page $page -Shown $witness.shown_right -Token $token -Requests $requests }
 
         $witness.dock_menu_anchor = Press-SidebarButton $owner 'Hide Sidebar' -OpenMenu
         $witness.dock_menu_selection = Press-SidebarDockLeft $owner
-        $witness.moved_left = Wait-SidebarPreferences $owner $page $true 'left' $hidden.bounds
-        $null = Assert-SidebarWorkPage $owner $page $token $requests
+        $witness.moved_left = Wait-SidebarPreferences -Owner $owner -Page $page -Visible $true -Side 'left' -HiddenBounds $hidden.bounds
+        $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
 
         $witness.hide_activation = Press-SidebarButton $owner 'Hide Sidebar' -UseSpace
-        $witness.hidden_left = Wait-SidebarPreferences $owner $page $false 'left' $hidden.bounds
+        $witness.hidden_left = Wait-SidebarPreferences -Owner $owner -Page $page -Visible $false -Side 'left' -HiddenBounds $hidden.bounds
         $witness.hide_focus = Wait-SidebarPageFocus $owner $field
-        $null = Assert-SidebarWorkPage $owner $page $token $requests
+        $null = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         Edit $field ''
         $report.processes = @(Process-Roles)
         $quit = {
@@ -8031,12 +8031,12 @@ with ExitStack() as stack:
         if (($restoredRequests -join ',') -cne (($requests + '/work') -join ',')) {
             throw 'The preference relaunch did not load exactly one new Work document.'
         }
-        $witness.restored_hidden = Wait-SidebarPreferences $owner $restored $false 'left' $null
+        $witness.restored_hidden = Wait-SidebarPreferences -Owner $owner -Page $restored -Visible $false -Side 'left' -HiddenBounds $null
         $witness.restored_show_activation = Press-SidebarButton $owner 'Show Sidebar' -UseSpace
-        $witness.restored_left = Wait-SidebarPreferences $owner $restored $true 'left' $witness.restored_hidden.bounds
-        $null = Assert-SidebarWorkPage $owner $restored $witness.restored_document $restoredRequests
+        $witness.restored_left = Wait-SidebarPreferences -Owner $owner -Page $restored -Visible $true -Side 'left' -HiddenBounds $witness.restored_hidden.bounds
+        $null = Assert-SidebarWorkPage -Owner $owner -Expected $restored -Token $witness.restored_document -Requests $restoredRequests
         if ($TestRendererSidebarShortcut) {
-            Verify-RendererSidebarShortcut $owner $witness.restored_hidden.bounds $witness.restored_document $restoredRequests
+            Verify-RendererSidebarShortcut -Owner $owner -HiddenBounds $witness.restored_hidden.bounds -Token $witness.restored_document -Requests $restoredRequests
         }
         & $quit
         $report.checks.Add('Title controls saved sidebar visibility and dock with the original Work draft and viewport. Relaunch restored hidden Left.')
@@ -8083,7 +8083,7 @@ with ExitStack() as stack:
             if ($current.ProcessId -ne $browserPid -or !$current.HasKeyboardFocus -or $current.IsOffscreen) { return }
             $runtimeId = $focused.GetRuntimeId() -join ','
             $tree = [Windows.Automation.AutomationElement]::FromHandle($Settings)
-            $local = Find-Named $tree $current.Name $current.ControlType
+            $local = Find-Named -Root $tree -Name $current.Name -Type $current.ControlType
             if (!$runtimeId -or !$local -or $local.Current.ProcessId -ne $browserPid -or !$local.Current.HasKeyboardFocus -or
                 ($local.GetRuntimeId() -join ',') -cne $runtimeId -or
                 [AvenPinnedInput]::GetForegroundWindow() -ne $foreground -or
@@ -8148,7 +8148,7 @@ with ExitStack() as stack:
 
         function Read-SettingsRadio([IntPtr]$Settings, [string]$Label) {
             $tree = [Windows.Automation.AutomationElement]::FromHandle($Settings)
-            $item = Find-Named $tree $Label $radioType
+            $item = Find-Named -Root $tree -Name $Label -Type $radioType
             if ($item -and $item.Current.ProcessId -eq $browserPid -and $item.Current.IsEnabled -and
                 !$item.Current.IsOffscreen) { $item }
         }
@@ -8191,7 +8191,7 @@ with ExitStack() as stack:
                 $state.right_runtime_id = $right.GetRuntimeId() -join ','
             }
             $tree = [Windows.Automation.AutomationElement]::FromHandle($Settings)
-            $status = Find-Named $tree $errorLabel ([Windows.Automation.ControlType]::Text)
+            $status = Find-Named -Root $tree -Name $errorLabel -Type ([Windows.Automation.ControlType]::Text)
             if ($status -and $status.Current.ProcessId -eq $browserPid -and !$status.Current.IsOffscreen) {
                 $state.status = $status.Current.Name
             }
@@ -8315,7 +8315,7 @@ with ExitStack() as stack:
             if ([AvenPinnedInput]::Owner($foreground) -ne $browserPid -or
                 [AvenPinnedInput]::GetAncestor($foreground, 3) -ne $owner) { return }
             foreach ($tree in @($script:window, [Windows.Automation.AutomationElement]::FromHandle($foreground))) {
-                $item = Find-Named $tree $settingsLabel ([Windows.Automation.ControlType]::MenuItem)
+                $item = Find-Named -Root $tree -Name $settingsLabel -Type ([Windows.Automation.ControlType]::MenuItem)
                 if ($item -and $item.Current.ProcessId -eq $browserPid -and $item.Current.IsEnabled -and
                     !$item.Current.IsOffscreen) { return $item }
             }
@@ -8342,7 +8342,7 @@ with ExitStack() as stack:
         $settingsTree = [Windows.Automation.AutomationElement]::FromHandle($settings)
         $descendants = [Windows.Automation.TreeScope]::Descendants
         $nameProperty = [Windows.Automation.AutomationElement]::NameProperty
-        if (!(Find-Named $settingsTree 'General' ([Windows.Automation.ControlType]::ListItem)) -or
+        if (!(Find-Named -Root $settingsTree -Name 'General' -Type ([Windows.Automation.ControlType]::ListItem)) -or
             !$settingsTree.FindFirst($descendants, (Property $nameProperty 'Sidebar position'))) {
             throw 'The owned Settings window did not expose General and its accessible Sidebar position group.'
         }
@@ -8394,10 +8394,10 @@ with ExitStack() as stack:
             retry = [ordered]@{ mouse_sent = $false } }
         $deny = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
-            Select-SettingsRight $settings $digest $proof.radio_attempts.denied
+            Select-SettingsRight -Settings $settings -ExpectedDigest $digest -Attempt $proof.radio_attempts.denied
             $proof.denied_focus = Wait-For 'owned native Settings focus and the accessible save refusal' {
                 $active = Read-SettingsNativeFocus $settings
-                $errorText = Find-Named $settingsTree $errorLabel ([Windows.Automation.ControlType]::Text)
+                $errorText = Find-Named -Root $settingsTree -Name $errorLabel -Type ([Windows.Automation.ControlType]::Text)
                 if ($active -and $errorText -and !$errorText.Current.IsOffscreen -and
                     $errorText.Current.ProcessId -eq $browserPid) { $active }
             }
@@ -8435,11 +8435,11 @@ with ExitStack() as stack:
         } finally { $deny.Dispose() }
 
         try {
-            Select-SettingsRight $settings $digest $proof.radio_attempts.retry
+            Select-SettingsRight -Settings $settings -ExpectedDigest $digest -Attempt $proof.radio_attempts.retry
             $proof.saved_radios = Wait-SettingsSelection $settings Right
             $closeFocus = Wait-For 'owned native Settings focus with Swift Right saved and the refusal cleared' {
                 $active = Read-SettingsNativeFocus $settings
-                $errorText = Find-Named $settingsTree $errorLabel ([Windows.Automation.ControlType]::Text)
+                $errorText = Find-Named -Root $settingsTree -Name $errorLabel -Type ([Windows.Automation.ControlType]::Text)
                 if ($active -and (!$errorText -or $errorText.Current.IsOffscreen) -and
                     (Saved-Workspace).sidebarPosition -ceq 'right') { $active }
             }
@@ -8605,7 +8605,7 @@ with ExitStack() as stack:
             $roots = @($script:window)
             if ($foreground -ne $owner) { $roots = @([Windows.Automation.AutomationElement]::FromHandle($foreground)) + $roots }
             foreach ($root in $roots) {
-                $item = Find-Named $root $Label $Type
+                $item = Find-Named -Root $root -Name $Label -Type $Type
                 if ($item -and $item.Current.ProcessId -eq $pidOfBrowser -and
                     ($AllowOffscreen -or !$item.Current.IsOffscreen)) { return $item }
             }
@@ -8713,7 +8713,7 @@ with ExitStack() as stack:
             [ordered]@{ exit = $script:browser.ExitCode; processes = $processes }
         }
 
-        Show-Space work 2 'Personal Draft field'
+        Show-Space -Key work -Ordinal 2 -CurrentField 'Personal Draft field'
         Marker work empty
         Edit $field 'retained during Space editor autosave'
         $page = Read-SidebarPage $owner $field
@@ -8759,7 +8759,7 @@ with ExitStack() as stack:
         $witness.recovered_style = Wait-For 'Swift save of inherited opacity' { Editor-SavedStyle 'light' $false }
         $witness.recovered_workspace_sha256 = Saved-Workspace -Digest
         if ($witness.recovered_workspace_sha256 -ceq $witness.rejected_workspace_sha256) { throw 'Retry did not commit the opacity draft.' }
-        $witness.recovered_page = Assert-SidebarWorkPage $owner $page $token $requests
+        $witness.recovered_page = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         Edit $field ''
         $witness.first_exit = Close-EditorBrowser
 
@@ -8810,7 +8810,7 @@ with ExitStack() as stack:
         $pinDestination = $seedWork.tabs[0].pinnedURL
         $homePath = ([Uri]$pinDestination).AbsolutePath
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
-        Show-Space work 2 'Personal Draft field'
+        Show-Space -Key work -Ordinal 2 -CurrentField 'Personal Draft field'
         Marker work empty
         Verify-WorkPointer
         Edit $awayField 'retained pin draft'
@@ -8868,19 +8868,19 @@ with ExitStack() as stack:
         }
         & $assertSource 'ready' $requests 0
         $report.pinned_return.activations.Add((Press-SidebarButton $owner $arrow -UseSpace))
-        Unload-Prompt work Cancel {
+        Unload-Prompt -Page work -Action Cancel -BeforeDecision {
             param($modal)
             Wait-For 'the original Work document unload check' { (Fixture-State).events -ccontains $event } | Out-Null
             & $assertSource 'cancel_prompt' $requests 1 $modal
         }
         & $waitForOwner
-        $report.pinned_return.after_cancel = Assert-SidebarWorkPage $owner $page $token $requests
+        $report.pinned_return.after_cancel = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         & $assertSource 'after_cancel' $requests 1
 
         $heldRequests = $requests + $homePath
         try {
             $report.pinned_return.activations.Add((Press-SidebarButton $owner $arrow -UseSpace))
-            Unload-Prompt work Leave {
+            Unload-Prompt -Page work -Action Leave -BeforeDecision {
                 param($modal)
                 Wait-For 'the repeated Work unload check' {
                     @((Fixture-State).events | Where-Object { $_ -ceq $event }).Count -ge 2
@@ -8889,7 +8889,7 @@ with ExitStack() as stack:
             }
             Wait-For 'the approved destination GET with its response held' { (Fixture-State).requests -ccontains $homePath } | Out-Null
             & $waitForOwner
-            $report.pinned_return.held_page = Assert-SidebarWorkPage $owner $page $token $heldRequests
+            $report.pinned_return.held_page = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $heldRequests
             & $assertSource 'held_response' $heldRequests 2
         } finally {
             Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($script:seed.origin + '/release-pinned-return') -TimeoutSec 2 | Out-Null
@@ -8947,7 +8947,7 @@ with ExitStack() as stack:
         $token = $report.work_pointer.document
         $report.pinned_sidebar = [ordered]@{ space_id = $seedWork.id; folder_id = $seedWork.folders[0].id
             draft_id = $draft; root_id = $root; original_document = $token }
-        $null = Wait-PinnedSidebarState $draft $false $false
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $false -FolderCollapsed $false
         $names = @('Essential Sidebar Essential', 'Work Draft', 'Sidebar Root Pin', 'Sidebar Reading Folder',
             'Sidebar Draft Pin, selected', 'New Tab')
         $report.pinned_sidebar.expanded_order = @(foreach ($name in $names) {
@@ -8962,13 +8962,13 @@ with ExitStack() as stack:
 
         $before = Fixture-State
         $null = Press-SidebarButton $owner 'Sidebar Root Pin'
-        $null = Wait-PinnedSidebarState $root $false $false
+        $null = Wait-PinnedSidebarState -Selected $root -PinsCollapsed $false -FolderCollapsed $false
         $report.pinned_sidebar.root_focus = Wait-SidebarPageFocus $owner 'Sidebar Root field'
         if ((Sidebar-Button 'Sidebar Root Pin, selected').Current.ItemStatus -cne 'Selected') {
             throw 'The selected root pin was not exposed by UI Automation.'
         }
         $null = Press-SidebarButton $owner 'Sidebar Draft Pin'
-        $null = Wait-PinnedSidebarState $draft $false $false
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $false -FolderCollapsed $false
         $report.pinned_sidebar.work_focus = Wait-SidebarPageFocus $owner 'Work Draft field'
         $page = Read-SidebarPage $owner 'Work Draft field'
         $after = Fixture-State
@@ -8986,22 +8986,22 @@ with ExitStack() as stack:
         $report.pinned_sidebar.work_before_disclosure = $page
 
         $folder = Press-SidebarButton $owner 'Sidebar Reading Folder'
-        $null = Wait-PinnedSidebarState $draft $false $true
-        $report.pinned_sidebar.folder_focus = Wait-SidebarDisclosure $owner $folder 'Collapsed'
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $false -FolderCollapsed $true
+        $report.pinned_sidebar.folder_focus = Wait-SidebarDisclosure -Owner $owner -From $folder -Status 'Collapsed'
         if ((Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
             !(Sidebar-Button 'Sidebar Root Pin')) {
             throw 'Folder disclosure did not hide only its selected leaf.'
         }
-        $report.pinned_sidebar.work_after_folder = Assert-SidebarWorkPage $owner $page $token $requests
+        $report.pinned_sidebar.work_after_folder = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
 
         $heading = Press-SidebarButton $owner 'Work Draft'
-        $null = Wait-PinnedSidebarState $draft $true $true
-        $report.pinned_sidebar.heading_focus = Wait-SidebarDisclosure $owner $heading 'Collapsed'
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $true -FolderCollapsed $true
+        $report.pinned_sidebar.heading_focus = Wait-SidebarDisclosure -Owner $owner -From $heading -Status 'Collapsed'
         if ((Sidebar-Button 'Sidebar Root Pin') -or (Sidebar-Button 'Sidebar Reading Folder') -or
             (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
             !(Sidebar-Button 'Essential Sidebar Essential') -or
             !(Sidebar-Button 'New Tab')) { throw 'Space disclosure did not hide pins while leaving Essentials and New Tab visible.' }
-        $report.pinned_sidebar.work_after_heading = Assert-SidebarWorkPage $owner $page $token $requests
+        $report.pinned_sidebar.work_after_heading = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $token -Requests $requests
         $report.checks.Add('Native pin selection and both disclosures preserved the Work draft, and collapse retained native focus.')
     }
 
@@ -9009,7 +9009,7 @@ with ExitStack() as stack:
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
         $draft = $script:seed.spaces.work.selectedTabID
         $original = $report.pinned_sidebar.original_document
-        $null = Wait-PinnedSidebarState $draft $true $true
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $true -FolderCollapsed $true
         $state = Wait-For 'a newly rendered Work document with the saved Work marker' {
             $state = Fixture-State
             $tokens = @($state.loads.work)
@@ -9029,14 +9029,14 @@ with ExitStack() as stack:
         $report.pinned_sidebar.restored_document = $state.loads.work[-1]
         $requests = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
         $focus = Press-SidebarButton $owner 'Work Draft'
-        $null = Wait-PinnedSidebarState $draft $false $true
-        $report.pinned_sidebar.reopened_heading_focus = Wait-SidebarDisclosure $owner $focus 'Expanded'
+        $null = Wait-PinnedSidebarState -Selected $draft -PinsCollapsed $false -FolderCollapsed $true
+        $report.pinned_sidebar.reopened_heading_focus = Wait-SidebarDisclosure -Owner $owner -From $focus -Status 'Expanded'
         if (!(Sidebar-Button 'Sidebar Root Pin') -or !(Sidebar-Button 'New Tab') -or
             (Sidebar-Button 'Sidebar Reading Folder').Current.ItemStatus -cne 'Collapsed' -or
             (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin')) {
             throw 'Reopening Work did not restore the folder still collapsed.'
         }
-        $report.pinned_sidebar.restored_page = Assert-SidebarWorkPage $owner $page $state.loads.work[-1] $requests
+        $report.pinned_sidebar.restored_page = Assert-SidebarWorkPage -Owner $owner -Expected $page -Token $state.loads.work[-1] -Requests $requests
         $report.checks.Add('Relaunch restored both saved disclosure states, and reopening Work kept the folder collapsed and current page live.')
     }
 
@@ -9192,7 +9192,7 @@ with ExitStack() as stack:
                 if (!$focus -or $focus.surface -cne 'chrome' -or $focus.name -cne 'Search or Enter URL' -or
                     $focus.control_type -cne 'ControlType.Edit') { return }
                 $root = [Windows.Automation.AutomationElement]::FromHandle($Child)
-                $field = Find-Named $root 'Search or Enter URL' $edit
+                $field = Find-Named -Root $root -Name 'Search or Enter URL' -Type $edit
                 if ($field -and $field.Current.HasKeyboardFocus -and
                     ($field.GetRuntimeId() -join ',') -ceq $focus.runtime_id -and
                     (Field-Value $field) -ceq $Value) { $focus }
@@ -9208,7 +9208,7 @@ with ExitStack() as stack:
                 $roots = @([Windows.Automation.AutomationElement]::FromHandle($foreground)) + $roots
             }
             foreach ($root in $roots) {
-                $item = Find-Named $root $Name $menuType
+                $item = Find-Named -Root $root -Name $Name -Type $menuType
                 if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $browserPid) { return $item }
             }
         }
@@ -9223,7 +9223,7 @@ with ExitStack() as stack:
                 ($label -cne 'New Window' -and $label -cne $settingsLabel)) {
                 throw 'Expected an exact visible New Window or Settings item under the primary.'
             }
-            $current = Find-Named $root $label $menuType
+            $current = Find-Named -Root $root -Name $label -Type $menuType
             $invoke = $null
             if (!$current -or $current.Current.ProcessId -ne $browserPid -or
                 !$current.Current.IsEnabled -or $current.Current.IsOffscreen -or
@@ -9235,7 +9235,7 @@ with ExitStack() as stack:
                 if (![AvenPinnedInput]::IsWindowEnabled($handle)) { continue }
                 $popupRoot = [Windows.Automation.AutomationElement]::FromHandle($handle)
                 if (!$popupRoot -or $popupRoot.Current.ProcessId -ne $browserPid) { continue }
-                $copy = Find-Named $popupRoot $label $menuType
+                $copy = Find-Named -Root $popupRoot -Name $label -Type $menuType
                 if ($copy -and $copy.Current.ProcessId -eq $browserPid -and
                     $copy.Current.IsEnabled -and !$copy.Current.IsOffscreen -and
                     ($copy.GetRuntimeId() -join ',') -ceq $identity) { $handle }
@@ -9461,7 +9461,7 @@ with ExitStack() as stack:
         Wait-For 'beforeunload on the exact retained Personal document' {
             (Fixture-State).events -ccontains "/event/check/personal/$document/"
         } | Out-Null
-        Unload-Prompt personal Leave { Assert-RegularChildBaseline } -DisplayedSpace personal
+        Unload-Prompt -Page personal -Action Leave -BeforeDecision { Assert-RegularChildBaseline } -DisplayedSpace personal
         if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) {
             throw 'The pinned browser did not quit after the fresh child and approved primary close.'
         }
@@ -9494,7 +9494,7 @@ with ExitStack() as stack:
         }
         if (!$SelfTest) {
             $receiptPath = (Resolve-Path -LiteralPath $PinnedStageReceipt).ProviderPath
-            $report.stage_before = Read-RegularChildStage $receiptPath $stage $Architecture $PinnedStageReceiptSha256
+            $report.stage_before = Read-RegularChildStage -ReceiptPath $receiptPath -StageRoot $stage -ExpectedArchitecture $Architecture -ExpectedDigest $PinnedStageReceiptSha256
             if ($PinnedCase -ceq 'SplitDrag') {
                 . (Join-Path $PSScriptRoot 'pinned_split_drag.ps1')
                 $report.split_drag_admission = Read-PinnedSplitDragAdmission $report.stage_before $receiptPath $SplitMetadataReceipt
@@ -9508,7 +9508,7 @@ with ExitStack() as stack:
             . (Join-Path $PSScriptRoot 'pinned_private.ps1')
             Invoke-PinnedPrivateWitness
             if (!$SelfTest) {
-                $report.stage_after = Read-RegularChildStage $receiptPath $stage $Architecture $PinnedStageReceiptSha256
+                $report.stage_after = Read-RegularChildStage -ReceiptPath $receiptPath -StageRoot $stage -ExpectedArchitecture $Architecture -ExpectedDigest $PinnedStageReceiptSha256
                 if ($report.stage_after.receipt_sha256 -cne $report.stage_before.receipt_sha256 -or
                     $report.stage_after.files -ne $report.stage_before.files) { throw 'The runtime receipt changed during the case.' }
             }
@@ -9601,15 +9601,15 @@ with ExitStack() as stack:
                 plan_sha256 = '0' * 64; reader_sha256 = '0' * 64 }
             $mockRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $mockReceipt -Encoding UTF8
             $mockDigest = (Get-FileHash -LiteralPath $mockReceipt).Hash
-            $checkedMock = Read-RegularChildStage $mockReceipt $mock $Architecture $mockDigest
+            $checkedMock = Read-RegularChildStage -ReceiptPath $mockReceipt -StageRoot $mock -ExpectedArchitecture $Architecture -ExpectedDigest $mockDigest
             if ($checkedMock.files -ne (2 + $browserModules.Count)) { throw 'The case verifier must use the actual receipt file count.' }
             $rejected = $false
-            try { $null = Read-RegularChildStage $mockReceipt $mock $Architecture ('1' * 64) }
+            try { $null = Read-RegularChildStage -ReceiptPath $mockReceipt -StageRoot $mock -ExpectedArchitecture $Architecture -ExpectedDigest ('1' * 64) }
             catch { $rejected = $_.Exception.Message -ceq 'The stage receipt digest changed.' }
             if (!$rejected) { throw 'The case verifier accepted a different receipt digest.' }
             [IO.File]::WriteAllBytes((Join-Path $mock 'AvenWinUI.dll'), [byte[]]@(1, 2, 4))
             $rejected = $false
-            try { $null = Read-RegularChildStage $mockReceipt $mock $Architecture $mockDigest }
+            try { $null = Read-RegularChildStage -ReceiptPath $mockReceipt -StageRoot $mock -ExpectedArchitecture $Architecture -ExpectedDigest $mockDigest }
             catch { $rejected = $_.Exception.Message -ceq 'Staged closure differs at AvenWinUI.dll.' }
             if (!$rejected) { throw 'The case verifier accepted changed runtime bytes.' }
             [IO.File]::WriteAllBytes((Join-Path $mock 'AvenWinUI.dll'), [byte[]]@(1, 2, 3))
@@ -9617,7 +9617,7 @@ with ExitStack() as stack:
             $mockRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $mockReceipt -Encoding UTF8
             $rejected = $false
             try {
-                $null = Read-RegularChildStage $mockReceipt $mock $Architecture (Get-FileHash -LiteralPath $mockReceipt).Hash
+                $null = Read-RegularChildStage -ReceiptPath $mockReceipt -StageRoot $mock -ExpectedArchitecture $Architecture -ExpectedDigest (Get-FileHash -LiteralPath $mockReceipt).Hash
             } catch { $rejected = $_.Exception.Message -ceq 'The staged closure contains a missing or duplicate path or digest.' }
             if (!$rejected) { throw 'The case verifier accepted duplicate runtime paths.' }
             $mockRecord.files = @($mockFiles)
@@ -9625,7 +9625,7 @@ with ExitStack() as stack:
             $mockRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $mockReceipt -Encoding UTF8
             $rejected = $false
             try {
-                $null = Read-RegularChildStage $mockReceipt $mock $Architecture (Get-FileHash -LiteralPath $mockReceipt).Hash
+                $null = Read-RegularChildStage -ReceiptPath $mockReceipt -StageRoot $mock -ExpectedArchitecture $Architecture -ExpectedDigest (Get-FileHash -LiteralPath $mockReceipt).Hash
             } catch { $rejected = $_.Exception.Message -ceq 'The staged closure contains a missing or duplicate path or digest.' }
             if (!$rejected) { throw 'The case verifier accepted an escaping runtime path.' }
             Write-Output "Pinned $PinnedCase fixture setup passed without launching Chromium."
@@ -9643,7 +9643,7 @@ with ExitStack() as stack:
             Start-Browser
             Invoke-PinnedChildFooterWitness
         }
-        $report.stage_after = Read-RegularChildStage $receiptPath $stage $Architecture $PinnedStageReceiptSha256
+        $report.stage_after = Read-RegularChildStage -ReceiptPath $receiptPath -StageRoot $stage -ExpectedArchitecture $Architecture -ExpectedDigest $PinnedStageReceiptSha256
         if ($report.stage_after.receipt_sha256 -cne $report.stage_before.receipt_sha256 -or
             $report.stage_after.files -ne $report.stage_before.files) { throw 'The runtime receipt changed during the case.' }
         $report.status = 'passed'
@@ -10043,13 +10043,13 @@ with ExitStack() as stack:
     Marker personal empty
     Invoke-Item 'Save Personal marker' $buttonType
     Marker personal Personal
-    Show-Space work 2 $personal
+    Show-Space -Key work -Ordinal 2 -CurrentField $personal
     Marker work empty
     Verify-WorkPointer
-    Show-Space shared 3 $work
+    Show-Space -Key shared -Ordinal 3 -CurrentField $work
     Marker shared Work
-    Show-Space personal 1 $shared
-    Show-Space work 2 $personal
+    Show-Space -Key personal -Ordinal 1 -CurrentField $shared
+    Show-Space -Key work -Ordinal 2 -CurrentField $personal
     Edit $work 'newer draft'
     if ($PinnedSidebar) { Verify-PinnedSidebar }
     $report.processes = @(Process-Roles)
@@ -10062,13 +10062,13 @@ with ExitStack() as stack:
         $workBeforeMove = Fixture-State
         $workToken = $workBeforeMove.loads.work[-1]
         $workRequests = @($workBeforeMove.requests | Where-Object { $_ -cne '/favicon.ico' })
-        $placement.move = Move-PrimaryPlacement $primary 2 52 35
-        $placement.resize = Move-PrimaryPlacement $primary 17 132 108
+        $placement.move = Move-PrimaryPlacement -Owner $primary -Hit 2 -DX 52 -DY 35
+        $placement.resize = Move-PrimaryPlacement -Owner $primary -Hit 17 -DX 132 -DY 108
         $frame = $placement.resize.after
         $placement.cached_normal = [Drawing.Rectangle]::new(($frame.X + 32), ($frame.Y + 20), ($frame.Width + 42), ($frame.Height + 31))
         Set-PlacementCache $primary $placement.cached_normal
         if (!(Workspace-Placement (Saved-Workspace)).Equals($frame)) { throw 'Changing the live normal frame wrote geometry before close.' }
-        $placement.work_after_geometry = Assert-SidebarWorkPage $primary $placement.trusted_work $workToken $workRequests
+        $placement.work_after_geometry = Assert-SidebarWorkPage -Owner $primary -Expected $placement.trusted_work -Token $workToken -Requests $workRequests
         $report.checks.Add('Physical title dragging and border resizing both saved their exact frame only after release.')
     }
     $before = if ($PinnedPrimaryPlacement) { Saved-Workspace -Digest } else { [IO.File]::ReadAllText($workspace) }
@@ -10086,11 +10086,11 @@ with ExitStack() as stack:
     Wait-For 'the newer page unload check' { (Fixture-State).events -ccontains $newerCheck } | Out-Null
     if ((Fixture-State).events -ccontains $olderCheck) { throw 'The hidden page checked out of order.' }
     if ($PinnedPrimaryPlacement) {
-        Unload-Prompt work Leave { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the Work prompt decision.' } }
+        Unload-Prompt -Page work -Action Leave -BeforeDecision { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the Work prompt decision.' } }
     } else { Unload-Prompt work Leave }
     Wait-For 'the older page unload check' { (Fixture-State).events -ccontains $olderCheck } | Out-Null
     if ($PinnedPrimaryPlacement) {
-        Unload-Prompt personal Cancel { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the hidden Personal veto.' } }
+        Unload-Prompt -Page personal -Action Cancel -BeforeDecision { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the hidden Personal veto.' } }
     } else { Unload-Prompt personal Cancel }
     Wait-For 'browser after late veto' {
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
@@ -10110,13 +10110,13 @@ with ExitStack() as stack:
             throw 'The late veto changed the live normal frame or saved placement.'
         }
         $requests = @($pages.requests | Where-Object { $_ -cne '/favicon.ico' })
-        $placement.work_after_veto = Assert-SidebarWorkPage $primary $placement.trusted_work $newer $requests
+        $placement.work_after_veto = Assert-SidebarWorkPage -Owner $primary -Expected $placement.trusted_work -Token $newer -Requests $requests
         $placement.veto = [ordered]@{ live_frame = $heldFrame; saved_frame = $placement.resize.after; workspace_digest = $afterWorkspace }
         $report.checks.Add('The hidden Personal veto preserved the durable frame, newer live frame and original Work viewport and draft.')
     }
-    Show-Space personal 1 $work
+    Show-Space -Key personal -Ordinal 1 -CurrentField $work
     if ((Field-Value (UIA-Item $personal $editType)) -cne 'older draft') { throw 'The older draft did not survive.' }
-    Show-Space work 2 $personal
+    Show-Space -Key work -Ordinal 2 -CurrentField $personal
     $loads = (Fixture-State).loads
     foreach ($key in @('personal', 'shared', 'work')) {
         if (($loads.$key -join ',') -cne ($pages.loads.$key -join ',')) { throw "$key reloaded during Space navigation." }
@@ -10137,7 +10137,7 @@ with ExitStack() as stack:
         $pageCheck = if ($page -ceq 'work') { $newerCheck } else { $olderCheck }
         Wait-For 'the repeated unload check' { @((Fixture-State).events | Where-Object { $_ -ceq $pageCheck }).Count -ge 2 } | Out-Null
         if ($PinnedPrimaryPlacement) {
-            Unload-Prompt $page Leave {
+            Unload-Prompt -Page $page -Action Leave -BeforeDecision {
                 if (![AvenPinnedInput]::IsZoomed($primary) -or !(Workspace-Placement (Saved-Workspace)).Equals($placement.resize.after)) {
                     throw 'The maximized browser wrote placement before all unload prompts approved.'
                 }
@@ -10190,7 +10190,7 @@ with ExitStack() as stack:
         return
     }
     if ($PinnedSidebar) { Verify-RestoredPinnedSidebar }
-    Show-Space personal 1 $work
+    Show-Space -Key personal -Ordinal 1 -CurrentField $work
     Marker personal Personal
     $local = $script:seed.origin.Replace('127.0.0.1', 'localhost')
     Press '^t'
@@ -10198,7 +10198,7 @@ with ExitStack() as stack:
     Press '{ENTER}'
     UIA-Item 'Search or Enter URL' $editType | Out-Null
     Press '{ESC}'
-    Show-Space work 2 $personal
+    Show-Space -Key work -Ordinal 2 -CurrentField $personal
     Press '^t'
     Edit 'Search or Enter URL' ($local + '/allowed')
     Press '{ENTER}'
@@ -10286,7 +10286,7 @@ with ExitStack() as stack:
     }
     if ($PinnedCase -and !$SelfTest -and $report.stage_before -and !$report.stage_after) {
         try {
-            $report.stage_after = Read-RegularChildStage $receiptPath $stage $Architecture $PinnedStageReceiptSha256
+            $report.stage_after = Read-RegularChildStage -ReceiptPath $receiptPath -StageRoot $stage -ExpectedArchitecture $Architecture -ExpectedDigest $PinnedStageReceiptSha256
         } catch {
             $report.status = 'failed'
             $report.runtime_error = $_.Exception.Message

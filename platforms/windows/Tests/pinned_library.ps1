@@ -998,7 +998,7 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
             $spaces=@((Saved-Workspace).spaces|Where-Object {$_.id -notin @($before.spaces.id) -and $_.protection.storageVersion -eq 1})
             if($spaces.Count -eq 1){$spaces[0]}
         }
-        Protection-Exclusive $before (Saved-Workspace) $created
+        Protection-Exclusive -Before $before -After (Saved-Workspace) -Space $created
         Feature-Button 'Back to Browser'
         $privateURL=$script:seed.origin+'/feature-page?owned-provider-exit-private-marker=1'
         Feature-Navigate $privateURL
@@ -1074,7 +1074,7 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
             $saved=Saved-Workspace;$space=@($saved.spaces|Where-Object {$_.name -ceq 'Owned Private Space' -and $_.protection})
             if($space.Count -eq 1){$space[0]}
         }
-        Protection-Exclusive $before (Saved-Workspace) $created
+        Protection-Exclusive -Before $before -After (Saved-Workspace) -Space $created
         $proof.credential_record=Protection-Record $created
         $null=Wait-For 'successful private creation form retired' {if(!(Feature-One 'New password or passcode' $featureEdit)){$true}}
         Protection-Lock 'Owned Private Space'
@@ -1106,7 +1106,7 @@ function Test-SpacesProtection($Original, [string]$FixtureRoot,
             $saved=Saved-Workspace;$space=@($saved.spaces|Where-Object {$_.id -ceq $personalId -and $_.protection})
             if($space.Count -eq 1){$space[0]}
         }
-        Protection-Exclusive $before (Saved-Workspace) $protected
+        Protection-Exclusive -Before $before -After (Saved-Workspace) -Space $protected
         $credential=Protection-Record $protected
         $proof.credential_record=$credential
         Feature-Require (@($protected.tabs).Count -eq @($personal[0].tabs).Count -and

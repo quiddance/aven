@@ -19,11 +19,15 @@ jobs:
     timeout-minutes: 6
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      custos: ${{ steps.sdk.outputs.custos }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Read the pinned Custos revision
+        id: sdk
+        run: python3 tools/folio_build.py --custos >> "$GITHUB_OUTPUT"
       - id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -56,12 +60,23 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: e4c07523c95209affa03a9efa967522a9564f591
+          ref: ${{ needs.plan.outputs.custos }}
           path: custos
           persist-credentials: false
       - name: Check native WebAuthn sheet routing and cancellation
         working-directory: aven
         run: python3 platforms/macos/Tests/webauthn_sheet_test.py
+      - name: Identify Swift compiler and SDK
+        id: swift
+        run: echo "identity=$( (swift --version && xcrun --show-sdk-build-version) | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache public Cargo downloads and Swift module files
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            aven/.build/arm64-apple-macosx/release/ModuleCache
+          key: public-mac-${{ steps.swift.outputs.identity }}-${{ runner.arch }}-${{ hashFiles('custos/Cargo.lock', 'aven/Package.swift', 'aven/Package.resolved', 'aven/tools/folio-eidos/pins.json') }}
       - name: Build the locked Custos library
         working-directory: custos
         run: cargo build --locked --release
@@ -133,7 +148,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: e4c07523c95209affa03a9efa967522a9564f591
+          ref: ${{ needs.plan.outputs.custos }}
           path: custos
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -180,7 +195,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: quiddance/custos
-          ref: e4c07523c95209affa03a9efa967522a9564f591
+          ref: ${{ needs.plan.outputs.custos }}
           path: custos
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1

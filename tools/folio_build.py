@@ -146,7 +146,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--test", action="store_true", help="Run the windowless native editor suite")
     mode.add_argument("--prepare", action="store_true", help="Fetch and verify sources only")
+    mode.add_argument("--custos", action="store_true", help="Print the verified Custos pin for CI")
     args = parser.parse_args()
+    if args.custos:
+        print("custos=" + pins()["custos"])
+        return
     if sys.platform != "darwin":
         raise SystemExit("Use a macOS build host for the Folio editor")
     import fcntl

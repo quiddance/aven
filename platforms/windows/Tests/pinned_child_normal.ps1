@@ -153,19 +153,19 @@ function Invoke-PinnedChildNormal {
         $report[$PulseKind]=[ordered]@{trusted_x_backspace=$true;original_value_restored=$true;exact_key_value_count=$true;document=$document
             events=@((Same-Document).events|Select-Object -Skip $before.Count)}
     }
-    $primary=Wait-Normal 'native primary' {$p=[AvenPinnedInput]::VisiblePrimary($browserPid);if($p -and (Native-OwnerReady $p)){$p}} $PinnedCaseStartupSeconds
+    $primary=Wait-Normal -Context 'native primary' -Read {$p=[AvenPinnedInput]::VisiblePrimary($browserPid);if($p -and (Native-OwnerReady $p)){$p}} -Seconds $PinnedCaseStartupSeconds
     $normalIdentity = Browser-Identity
     if ($normalIdentity.CommandLine -match '(?:^|\s)--force-renderer-accessibility(?:=|\s|$)') {
         throw 'Normal mode must use default renderer accessibility.'
     }
     $report.primary_visible=Observe-NormalOwnedWindows
-    $readyState=Wait-Normal 'restored primary document DOM ready after native owner setup' {
+    $readyState=Wait-Normal -Context 'restored primary document DOM ready after native owner setup' -Read {
         $state=State
         if(@($state.requests).Count -eq 1 -and $state.requests[0] -ceq '/normal-primary' -and
             @($state.loads.normal_primary).Count -eq 1 -and
             $state.events -ccontains ('/event/normal-primary/'+$state.loads.normal_primary[0]+'/ready') -and
             (Native-OwnerReady $primary)){$state}
-    } $PinnedCaseStartupSeconds
+    } -Seconds $PinnedCaseStartupSeconds
     $primaryDocument=$readyState.loads.normal_primary[0]
     $primaryFocus=Wait-Normal 'native primary input after restored document ready' {Native-Snapshot $primary}
     $report.primary_ready=[ordered]@{document=$primaryDocument;request_count=1;dom_ready=$true

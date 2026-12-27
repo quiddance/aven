@@ -812,7 +812,7 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Find-PageElement([string]$Name, $Type) {
-        $element = Find-Named $window $Name $Type
+        $element = Find-Named -Parent $window -Name $Name -Type $Type
         if ($element) { return $element }
         foreach ($child in [AvenTestDesktop]::VisibleChromiumChildren([IntPtr]$window.Current.NativeWindowHandle)) {
             try {
@@ -821,7 +821,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     return $root
                 }
                 if ($root) {
-                    $element = Find-Named $root $Name $Type
+                    $element = Find-Named -Parent $root -Name $Name -Type $Type
                     if ($element) { return $element }
                 }
             } catch [Windows.Automation.ElementNotAvailableException] {}
@@ -838,12 +838,12 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Find-AvenElement([string]$Name, $Type = $null) {
-        $result = Find-Named $window $Name $Type
+        $result = Find-Named -Parent $window -Name $Name -Type $Type
         if ($result -and !$result.Current.IsOffscreen) { return $result }
         $owner = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
         foreach ($root in $desktop.FindAll($children, $owner)) {
-            $result = Find-Named $root $Name $Type
+            $result = Find-Named -Parent $root -Name $Name -Type $Type
             if ($result -and !$result.Current.IsOffscreen) { return $result }
         }
     }
@@ -872,7 +872,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-CommandInput | Out-Null
         Press '{ESC}'
         Wait-For 'command closed before Chromium keyboard input' {
-            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         $link = Find-PageElement $Name ([Windows.Automation.ControlType]::Hyperlink)
         $report["chromium_ax_$($Path.TrimStart('/').Replace('-', '_'))"] = [bool]$link
@@ -910,7 +910,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Invoke-Button([string]$Name) {
         Wait-For "invoke $Name" {
-            $button = Find-Named $window $Name ([Windows.Automation.ControlType]::Button)
+            $button = Find-Named -Parent $window -Name $Name -Type ([Windows.Automation.ControlType]::Button)
             if (!$button -or !$button.Current.IsEnabled) { return }
             try {
                 $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -929,12 +929,12 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Invoke-MenuItem([string]$Name) {
         $item = Wait-For $Name {
-            $item = Find-Named $window $Name ([Windows.Automation.ControlType]::MenuItem)
+            $item = Find-Named -Parent $window -Name $Name -Type ([Windows.Automation.ControlType]::MenuItem)
             if ($item) { return $item }
             $owner = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
             foreach ($topLevel in $desktop.FindAll($children, $owner)) {
-                $item = Find-Named $topLevel $Name ([Windows.Automation.ControlType]::MenuItem)
+                $item = Find-Named -Parent $topLevel -Name $Name -Type ([Windows.Automation.ControlType]::MenuItem)
                 if ($item) { return $item }
             }
         }
@@ -942,7 +942,7 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Open-TabMenu([string]$Title) {
-        $tab = Wait-For $Title { Find-Named $window $Title ([Windows.Automation.ControlType]::Button) }
+        $tab = Wait-For $Title { Find-Named -Parent $window -Name $Title -Type ([Windows.Automation.ControlType]::Button) }
         $bounds = $tab.Current.BoundingRectangle
         $x = [int]($bounds.X + $bounds.Width / 2)
         $y = [int]($bounds.Y + $bounds.Height / 2)
@@ -985,12 +985,12 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Name-WorkspaceItem([string]$Name) {
         $input = Wait-For 'name field in the Workspace dialog' {
-            Find-Named $window 'Name' ([Windows.Automation.ControlType]::Edit)
+            Find-Named -Parent $window -Name 'Name' -Type ([Windows.Automation.ControlType]::Edit)
         }
         $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Name)
         Invoke-Button 'Save'
         Wait-For 'Workspace dialog dismissed' {
-            !(Find-Named $window 'Name' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Name' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
     }
 
@@ -1004,10 +1004,10 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Select-ComboItem([string]$Name, [string]$Value) {
-        $combo = Wait-For $Name { Find-Named $window $Name ([Windows.Automation.ControlType]::ComboBox) }
+        $combo = Wait-For $Name { Find-Named -Parent $window -Name $Name -Type ([Windows.Automation.ControlType]::ComboBox) }
         $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         $option = Wait-For $Value {
-            Find-Named $window $Value ([Windows.Automation.ControlType]::ListItem)
+            Find-Named -Parent $window -Name $Value -Type ([Windows.Automation.ControlType]::ListItem)
         }
         $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
@@ -1017,15 +1017,15 @@ public sealed class AvenTestDesktop : IDisposable {
         $field = Wait-CommandInput
         $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($URL)
         Wait-For 'full URL and selected direct result' {
-            $field = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
-            $direct = Find-Named $window 'Open URL' ([Windows.Automation.ControlType]::Button)
+            $field = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
+            $direct = Find-Named -Parent $window -Name 'Open URL' -Type ([Windows.Automation.ControlType]::Button)
             $field -and $direct -and $direct.Current.ItemStatus -eq 'Selected' -and
                 $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $URL
         } | Out-Null
         Press '{ENTER}'
         if (!$ExpectDenied) {
             Wait-For 'command dismissed after submitting the fixture URL' {
-                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+                !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
             } | Out-Null
         }
     }
@@ -1247,7 +1247,7 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         Press '{ESC}'
         Wait-For 'blocked direct command dismissed' {
-            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         Navigate-Fixture "$origin/profile-redirect"
         Wait-For 'redirect source request' { $fixture.RequestCount('/profile-redirect') -gt 0 } | Out-Null
@@ -1626,7 +1626,7 @@ public sealed class AvenTestDesktop : IDisposable {
             [AvenTestDesktop]::HistoryArrow($key, $Repeat)
         }
         function History-Key([string]$Keys, [bool]$Page, [int]$Repeat = 0) {
-            $target = if ($Page) { Find-PageElement 'Draft' $edit } else { Find-Named $window 'Aven Menu' $button }
+            $target = if ($Page) { Find-PageElement 'Draft' $edit } else { Find-Named -Parent $window -Name 'Aven Menu' -Type $button }
             if (!$target) { throw 'Missing history keyboard focus control.' }
             $target.SetFocus()
             Wait-For 'the exact page or WinUI control focused' {
@@ -1640,8 +1640,8 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         History-Page 'First fixture' '/history-first'
         Wait-For 'both native history actions disabled on the initial page' {
-            $back = Find-Named $window 'Back' $button
-            $forward = Find-Named $window 'Forward' $button
+            $back = Find-Named -Parent $window -Name 'Back' -Type $button
+            $forward = Find-Named -Parent $window -Name 'Forward' -Type $button
             $back -and $forward -and !$back.Current.IsEnabled -and !$forward.Current.IsEnabled
         } | Out-Null
         History-Key '%{LEFT}' $true
@@ -1661,7 +1661,7 @@ public sealed class AvenTestDesktop : IDisposable {
         History-Page 'Second fixture' '/second'
         Navigate-Fixture "$origin/protected"
         History-Page 'Unsaved fixture' '/protected'
-        History-Key '%{LEFT}' $false 2
+        History-Key -Keys '%{LEFT}' -Page $false -Repeat 2
         History-Page 'Second fixture' '/second'
         History-Key '%{LEFT}' $false
         History-Page 'First fixture' '/history-first'
@@ -1671,7 +1671,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
         History-Key '%{RIGHT}' $true
         History-Page 'Unsaved fixture' '/protected'
-        History-Key '%{LEFT}' $true 2
+        History-Key -Keys '%{LEFT}' -Page $true -Repeat 2
         History-Page 'Second fixture' '/second'
         History-Key '%{LEFT}' $true
         History-Page 'First fixture' '/history-first'
@@ -1681,7 +1681,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
         $draft = Find-PageElement 'Draft' $edit
         $draft.SetFocus()
-        $back = Find-Named $window 'Back' $button
+        $back = Find-Named -Parent $window -Name 'Back' -Type $button
         $bounds = $back.Current.BoundingRectangle
         $x = [int]($bounds.Left + $bounds.Width / 2)
         $y = [int]($bounds.Top + $bounds.Height / 2)
@@ -1800,9 +1800,9 @@ public sealed class AvenTestDesktop : IDisposable {
                 $root = $stay
                 for ($depth = 0; $root -and $depth -lt 10; ++$depth) {
                     if ($root.Current.ProcessId -ne $process.Id) { return }
-                    if ((Find-Named $root $expected $text) -and
-                        (Find-Named $root 'Changes you made may not be saved.' $text) -and
-                        (Find-Named $root 'Leave' $button)) { return $root }
+                    if ((Find-Named -Parent $root -Name $expected -Type $text) -and
+                        (Find-Named -Parent $root -Name 'Changes you made may not be saved.' -Type $text) -and
+                        (Find-Named -Parent $root -Name 'Leave' -Type $button)) { return $root }
                     $root = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($root)
                 }
             }
@@ -1819,7 +1819,7 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         $menuItem = [Windows.Automation.ControlType]::MenuItem
         function Open-PinContext([string]$Name, [string]$Presence) {
-            $row = Wait-For "native sidebar row $Name" { Find-Named $window $Name $button }
+            $row = Wait-For "native sidebar row $Name" { Find-Named -Parent $window -Name $Name -Type $button }
             if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
                 throw 'The owned sidebar did not have foreground before opening its menu.'
             }
@@ -1981,7 +1981,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $fixture.UpdatePinnedReturnNavigation('next')
         Wait-For 'a replacement navigation while the menu is open' {
             (Saved-PinnedReturnURL) -ceq "$origin/pin-return-next" -and
-                (Find-Named $window 'Next pinned document, selected' $button)
+                (Find-Named -Parent $window -Name 'Next pinned document, selected' -Type $button)
         } | Out-Null
         $afterReplacement = (Get-FileHash -LiteralPath $workspacePath).Hash
         $menuRetired = $false
@@ -2002,20 +2002,20 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.stale_menu_retired = $menuRetired
         $report.checks.Add('A replacement navigation while the menu was open invalidated the old return action without a new request or workspace write.')
 
-        Pin-Click (Wait-For 'policy pin sidebar row' { Find-Named $window 'Policy pin document' $button })
+        Pin-Click (Wait-For 'policy pin sidebar row' { Find-Named -Parent $window -Name 'Policy pin document' -Type $button })
         Wait-For 'policy pin real loaded page and chosen row' {
             (Find-PageElement 'Policy pin document' $doc) -and $fixture.RequestCount('/pin-return-policy') -eq 1
         } | Out-Null
         Assert-PinReturnUnavailable 'Policy pin document, selected' 'Unpin Tab'
         if ($fixture.RequestCount('/pin-return-policy-home')) { throw 'A disallowed profile destination was requested.' }
-        Pin-Click (Wait-For 'unselected folder pin row' { Find-Named $window 'Folder live document' $button })
+        Pin-Click (Wait-For 'unselected folder pin row' { Find-Named -Parent $window -Name 'Folder live document' -Type $button })
         Wait-For 'the settled live folder document' { Find-PageElement 'Folder live document' $doc } | Out-Null
         $folderRenderer = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
-        Pin-Click (Wait-For 'folder row' { Find-Named $window 'Return fixture folder' $button })
+        Pin-Click (Wait-For 'folder row' { Find-Named -Parent $window -Name 'Return fixture folder' -Type $button })
         Wait-For 'collapsed folder child removed from the native tree' {
-            !(Find-Named $window 'Folder live document, selected' $button)
+            !(Find-Named -Parent $window -Name 'Folder live document, selected' -Type $button)
         } | Out-Null
-        Pin-Click (Wait-For 'collapsed folder row' { Find-Named $window 'Return fixture folder' $button })
+        Pin-Click (Wait-For 'collapsed folder row' { Find-Named -Parent $window -Name 'Return fixture folder' -Type $button })
         Open-PinContext 'Folder live document, selected' 'Unpin Tab'
         Invoke-MenuItem 'Return to Pinned URL'
         Wait-For 'folder pin returned and kept its placement' {
@@ -2050,7 +2050,7 @@ public sealed class AvenTestDesktop : IDisposable {
         function Rename-Editor([string]$Title, [switch]$Pointer) {
             $rowName = $Title
             if ($Title -in @('Rename source','New ordinary title')) { $rowName += ', selected' }
-            $row = Wait-For "sidebar row $rowName" { Find-Named $window $rowName $button }
+            $row = Wait-For "sidebar row $rowName" { Find-Named -Parent $window -Name $rowName -Type $button }
             $bounds = $row.Current.BoundingRectangle
             if ($Pointer) {
                 Open-TabMenu $rowName
@@ -2061,7 +2061,7 @@ public sealed class AvenTestDesktop : IDisposable {
             }
             Invoke-MenuItem $renameMenu
             $renameInput = Wait-For "focused Rename $Title inline field" {
-                $field = Find-Named $window "Rename $Title" $edit
+                $field = Find-Named -Parent $window -Name "Rename $Title" -Type $edit
                 if ($field -and $field.Current.HasKeyboardFocus -and
                     [AvenTestDesktop]::OwnsExactForeground($hwnd,$process.Id)) { $field }
             }
@@ -2069,7 +2069,7 @@ public sealed class AvenTestDesktop : IDisposable {
             if ($frame.Top -lt $bounds.Top -or $frame.Bottom -gt $bounds.Bottom -or
                 $frame.Left -lt $bounds.Left -or $frame.Right -gt $bounds.Right -or
                 $renameInput.GetCurrentPattern($valuePattern).Current.Value -cne $Title -or
-                (Find-Named $window 'Name' $edit)) {
+                (Find-Named -Parent $window -Name 'Name' -Type $edit)) {
                 throw 'The native editor did not replace the title within its original row.'
             }
             $renameInput
@@ -2090,12 +2090,12 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($ExpectLegacyTabRename) {
             Open-TabMenu $firstTitle
             Invoke-MenuItem ('Rename Tab' + [char]0x2026)
-            $legacy = Wait-For 'legacy rename dialog Name field' { Find-Named $window 'Name' $edit }
+            $legacy = Wait-For 'legacy rename dialog Name field' { Find-Named -Parent $window -Name 'Name' -Type $edit }
             if ($legacy.GetCurrentPattern($valuePattern).Current.Value -cne 'Rename source') {
                 throw 'The legacy rename input lost its original title.'
             }
             Invoke-Button 'Cancel'
-            Wait-For 'the legacy dialog closed' { !(Find-Named $window 'Name' $edit) } | Out-Null
+            Wait-For 'the legacy dialog closed' { !(Find-Named -Parent $window -Name 'Name' -Type $edit) } | Out-Null
             $report.checks.Add('The mixed host and UI kept the legacy Rename Tab dialog and original title.')
         } else {
             $pageDraft = Wait-For 'the accessible live Chromium draft' { Find-PageElement 'Draft' $edit }
@@ -2126,7 +2126,7 @@ public sealed class AvenTestDesktop : IDisposable {
             } finally { $denyReplace.Dispose() }
             Rename-Key '{ENTER}'
             Wait-For 'Enter retry saved and refocused the exact row' {
-                $row = Find-Named $window 'New ordinary title, selected' $button
+                $row = Find-Named -Parent $window -Name 'New ordinary title, selected' -Type $button
                 $row -and $row.Current.HasKeyboardFocus -and !(Find-Named $window $saveError) -and
                     (Renamed-Tab $renameSource).customTitleURL -ceq "$origin/rename-source"
             } | Out-Null
@@ -2140,8 +2140,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 Rename-Text $renameInput $attempt.text
                 Rename-Key $attempt.key
                 Wait-For 'no-op editor closed and row refocused' {
-                    $row = Find-Named $window 'New ordinary title, selected' $button
-                    $row -and $row.Current.HasKeyboardFocus -and !(Find-Named $window 'Rename New ordinary title' $edit)
+                    $row = Find-Named -Parent $window -Name 'New ordinary title, selected' -Type $button
+                    $row -and $row.Current.HasKeyboardFocus -and !(Find-Named -Parent $window -Name 'Rename New ordinary title' -Type $edit)
                 } | Out-Null
                 if ((Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) { throw 'A canceled or equivalent rename wrote the Workspace.' }
             }
@@ -2151,10 +2151,10 @@ public sealed class AvenTestDesktop : IDisposable {
             Rename-Text $renameInput 'New root pin'
             Rename-Key '{TAB}'
             Wait-For 'same-owner blur applied the exact root pin and kept destination focus' {
-                $row = Find-Named $window 'New root pin' $button
+                $row = Find-Named -Parent $window -Name 'New root pin' -Type $button
                 $focus = [Windows.Automation.AutomationElement]::FocusedElement
                 $row -and !$row.Current.HasKeyboardFocus -and $focus -and $focus.Current.ProcessId -eq $process.Id -and
-                    !(Find-Named $window 'Rename Rename root pin' $edit) -and (Renamed-Tab $renameRoot).customTitle -ceq 'New root pin'
+                    !(Find-Named -Parent $window -Name 'Rename Rename root pin' -Type $edit) -and (Renamed-Tab $renameRoot).customTitle -ceq 'New root pin'
             } | Out-Null
             $renameInput = Rename-Editor 'Rename folder pin'
             Rename-Text $renameInput 'New folder pin'
@@ -2184,7 +2184,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 [Windows.Forms.Application]::DoEvents()
                 [AvenTestDesktop]::FocusWindow($witness.Handle,$PID) | Out-Null
                 Wait-For 'foreign focus and retired rename field' {
-                    [AvenTestDesktop]::OwnsExactForeground($witness.Handle,$PID) -and !(Find-Named $window 'Rename New ordinary title' $edit)
+                    [AvenTestDesktop]::OwnsExactForeground($witness.Handle,$PID) -and !(Find-Named -Parent $window -Name 'Rename New ordinary title' -Type $edit)
                 } | Out-Null
                 if ((Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) { throw 'Background blur saved a draft.' }
             } finally { $witness.Dispose() }
@@ -2198,10 +2198,10 @@ public sealed class AvenTestDesktop : IDisposable {
                 $fixture.RequestCount('/rename-next') -eq 1 -and (Renamed-Tab $renameSource).url -ceq "$origin/rename-next" -and
                     (Find-PageElement 'Next rename document' ([Windows.Automation.ControlType]::Document))
             } | Out-Null
-            if ((Find-Named $window 'Rename New ordinary title' $edit) -and $renameInput.Current.HasKeyboardFocus) { Rename-Key '{ENTER}' }
+            if ((Find-Named -Parent $window -Name 'Rename New ordinary title' -Type $edit) -and $renameInput.Current.HasKeyboardFocus) { Rename-Key '{ENTER}' }
             Wait-For 'stale editor removed and replacement title displayed' {
-                !(Find-Named $window 'Rename New ordinary title' $edit) -and
-                    (Find-Named $window 'Next rename document, selected' $button)
+                !(Find-Named -Parent $window -Name 'Rename New ordinary title' -Type $edit) -and
+                    (Find-Named -Parent $window -Name 'Next rename document, selected' -Type $button)
             } | Out-Null
             $saved = Renamed-Tab $renameSource
             if ($saved.customTitle -cne 'New ordinary title' -or $saved.customTitleURL -cne "$origin/rename-source" -or
@@ -2224,7 +2224,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $valuePattern = [Windows.Automation.ValuePattern]::Pattern
 
         function Reorder-Row([string]$Name) {
-            Wait-For "ordinary sidebar row $Name" { Find-Named $window $Name $button }
+            Wait-For "ordinary sidebar row $Name" { Find-Named -Parent $window -Name $Name -Type $button }
         }
         function Reorder-Point([string]$Name) {
             $bounds = (Reorder-Row $Name).Current.BoundingRectangle
@@ -2291,7 +2291,7 @@ public sealed class AvenTestDesktop : IDisposable {
         function Live-ReorderOrder([string[]]$Names) {
             $top = 0.0
             foreach ($name in $Names) {
-                $row = Find-Named $window $name $button
+                $row = Find-Named -Parent $window -Name $name -Type $button
                 if (!$row -or $row.Current.IsOffscreen -or $row.Current.BoundingRectangle.Top -le $top) { return $false }
                 $top = $row.Current.BoundingRectangle.Top
             }
@@ -2409,7 +2409,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $sourceCount = $window.FindAll($descendants, $exposedSource).Count
         if (!$sourceCount) { throw 'The source row is absent from the control view.' }
         Save-Capture 'reorder-before'
-        Reorder-Drag 'Reorder last' 'Reorder first' $false {
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder first' -After $false -Held {
             if (![AvenTestDesktop]::LeftPointerDown() -or
                 [IO.File]::ReadAllText($workspacePath) -cne $startBytes -or
                 !(Live-ReorderOrder @('Reorder first', 'Reorder draft, selected')) -or
@@ -2423,7 +2423,7 @@ public sealed class AvenTestDesktop : IDisposable {
         try {
             $cueX = [int]($anchorBounds.Left - $ownerBounds.Left + 40)
             $cueY = [int]($anchorBounds.Top - $ownerBounds.Top)
-            $delta = Reorder-Delta $before $held $cueX $cueY 3
+            $delta = Reorder-Delta -Before $before -After $held -X $cueX -Y $cueY -Radius 3
             $report.insertion_pixel_delta = $delta
             if ($delta -lt 50) { throw 'The held screenshot has no visible before-insertion rule at the target edge.' }
         } finally { $before.Dispose(); $held.Dispose() }
@@ -2434,8 +2434,8 @@ public sealed class AvenTestDesktop : IDisposable {
 
         $reorderedBytes = [IO.File]::ReadAllText($workspacePath)
         $originalTop = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top
-        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true { Reorder-Key '{ESC}' }
-        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true {
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder draft, selected' -After $true -Held { Reorder-Key '{ESC}' }
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder draft, selected' -After $true -Held {
             Reorder-Key '^l'
             Wait-CommandInput | Out-Null
             Reorder-Key '{ESC}'
@@ -2444,8 +2444,8 @@ public sealed class AvenTestDesktop : IDisposable {
                     [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
             } | Out-Null
         }
-        Reorder-Drag 'Reorder last' 'Reorder pin' $false
-        Reorder-Drag 'Reorder last' 'Reorder first' $false
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder pin' -After $false
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder first' -After $false
         if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or !(Saved-Reorder $afterDrag) -or
             (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top -ne $originalTop) {
             throw 'Escape, opening the command modal, an invalid target or a no-op affected the durable order.'
@@ -2455,7 +2455,7 @@ public sealed class AvenTestDesktop : IDisposable {
         # Share reads while denying the replacement required by an atomic save.
         $denyReplace = [IO.File]::Open($workspacePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         try {
-            Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true
+            Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder draft, selected' -After $true
             Wait-For 'native status for denied persistence' { Find-AvenElement 'Could not read or save the workspace.' } | Out-Null
             if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or
                 !(Live-ReorderOrder @('Reorder last', 'Reorder first', 'Reorder draft, selected'))) {
@@ -2464,7 +2464,7 @@ public sealed class AvenTestDesktop : IDisposable {
         } finally { $denyReplace.Dispose() }
         $motionAnchor = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle
         Save-Capture 'reorder-vacancy-before'
-        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true {
+        Reorder-Drag -Source 'Reorder last' -Anchor 'Reorder draft, selected' -After $true -Held {
             param([int[]]$Release, [double]$Top, $Anchor)
             $upperHalf = @($Release[0], [int]($Top + $Anchor.Height / 4))
             Move-ReorderPointer $upperHalf
@@ -2486,12 +2486,12 @@ public sealed class AvenTestDesktop : IDisposable {
             $top = [int]($motionAnchor.Top - $ownerBounds.Top - $reorderPitch)
             $bottom = $top + [int]$motionAnchor.Height
             $center = [int](($top + $bottom) / 2)
-            $upperCue = Reorder-Delta $upper $lower $left $top 3
-            $lowerCue = Reorder-Delta $upper $lower $left $bottom 3
+            $upperCue = Reorder-Delta -Before $upper -After $lower -X $left -Y $top -Radius 3
+            $lowerCue = Reorder-Delta -Before $upper -After $lower -X $left -Y $bottom -Radius 3
             $rowTop = [Math]::Abs([int]$lower.GetPixel($left, $top + 5).R - $lower.GetPixel($left, $top - 4).R)
             $rowBottom = [Math]::Abs([int]$upper.GetPixel($left, $bottom - 5).R - $upper.GetPixel($left, $bottom + 4).R)
-            $oldRow = Reorder-Delta $beforeMotion $lower $left ($center + $reorderPitch)
-            $rowJitter = Reorder-Delta $upper $lower $left $center
+            $oldRow = Reorder-Delta -Before $beforeMotion -After $lower -X $left -Y ($center + $reorderPitch)
+            $rowJitter = Reorder-Delta -Before $upper -After $lower -X $left -Y $center
             $report.reorder_motion_pixels = @{ upper_cue = $upperCue; lower_cue = $lowerCue;
                 shifted_row_top = $rowTop; shifted_row_bottom = $rowBottom; old_row = $oldRow; same_row = $rowJitter }
             if ($upperCue -lt 50 -or $lowerCue -lt 50 -or $rowTop -lt 15 -or $rowBottom -lt 15 -or
@@ -2501,8 +2501,8 @@ public sealed class AvenTestDesktop : IDisposable {
         } finally { $beforeMotion.Dispose(); $upper.Dispose(); $lower.Dispose() }
         $report.checks.Add('Following row paint closed the source slot by one measured pitch. Both cue edges used that settled layout and release at the pictured physical point committed the displayed destination.')
 
-        Choose-ReorderMove 'Reorder last' 'Move Up' $afterUp
-        Choose-ReorderMove 'Reorder first' 'Move Down' $afterDrag
+        Choose-ReorderMove -Row 'Reorder last' -Direction 'Move Up' -Expected $afterUp
+        Choose-ReorderMove -Row 'Reorder first' -Direction 'Move Down' -Expected $afterDrag
         $report.checks.Add('Shift+F10 and native arrow and Enter keys chose Move Up and Move Down. The exact moved row recovered keyboard focus each time.')
 
         $draft = Wait-For 'original live draft after every move' { Find-PageElement 'Draft' $edit }
@@ -2555,7 +2555,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $glance = Wait-For 'owned Glance window from Aven Menu' { Glance-Window }
         $glanceRoot = [Windows.Automation.AutomationElement]::FromHandle($glance)
         $input = Wait-For 'visible blank Glance address' {
-            Find-Named $glanceRoot 'Glance address' $editType
+            Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
         }
         Wait-For 'Glance initially owns the foreground' { Glance-OwnsForeground $glance } | Out-Null
         Start-Sleep -Milliseconds 300
@@ -2572,7 +2572,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.glance_automatic_focus = $false
         try {
             Wait-For 'the first typed text arriving in Glance' {
-                $field = Find-Named $glanceRoot 'Glance address' $editType
+                $field = Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
                 if ($field) {
                     $typed = $field.GetCurrentPattern($glanceValuePattern).Current.Value
                     $report.glance_typed_sample = $typed
@@ -2584,7 +2584,7 @@ public sealed class AvenTestDesktop : IDisposable {
             if (!($input.Current.HasKeyboardFocus)) { Glance-Key $glance '{TAB}' }
             if (!($input.Current.HasKeyboardFocus)) { Click-Element $input }
             Wait-For 'Glance address focused after explicit input' {
-                $field = Find-Named $glanceRoot 'Glance address' $editType
+                $field = Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
                 $field -and $field.Current.HasKeyboardFocus
             } | Out-Null
         }
@@ -2612,7 +2612,7 @@ public sealed class AvenTestDesktop : IDisposable {
             $report.checks.Add('Glance used the nondefault Work profile and refused direct and redirected Personal destinations before HTTP.')
             Glance-Key $glance '^l'
             $input = Wait-For 'Glance address again after redirect refusal' {
-                Find-Named $glanceRoot 'Glance address' $editType
+                Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
             }
         }
         $input.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-draft")
@@ -2621,7 +2621,7 @@ public sealed class AvenTestDesktop : IDisposable {
             foreach ($child in [AvenTestDesktop]::VisibleChromiumChildren($glance)) {
                 $node = [Windows.Automation.AutomationElement]::FromHandle($child)
                 if ($node) {
-                    $field = Find-Named $node 'Glance draft' $editType
+                    $field = Find-Named -Parent $node -Name 'Glance draft' -Type $editType
                     if ($field) { return $field }
                 }
             }
@@ -2637,14 +2637,14 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('The title menu opens focused, blank Glance without a renderer. A submitted address opens a live page sharing the source Space profile.')
         Glance-Key $glance '^l'
         Wait-For 'Glance address shows the committed URL' {
-            $field = Find-Named $glanceRoot 'Glance address' $editType
+            $field = Find-Named -Parent $glanceRoot -Name 'Glance address' -Type $editType
             $field -and $field.Current.HasKeyboardFocus -and
                 $field.GetCurrentPattern($glanceValuePattern).Current.Value -eq "$origin/glance-draft"
         } | Out-Null
         Glance-Key $glance '{ESC}'
         Glance-Key $glance '^w'
         $stay = Wait-For 'native Glance Stay on Page button' {
-            Find-Named $glanceRoot 'Stay on Page' $buttonType
+            Find-Named -Parent $glanceRoot -Name 'Stay on Page' -Type $buttonType
         }
         Save-Capture 'glance-close-prompt' $glanceRoot
         if ([AvenTestDesktop]::VisibleChromiumChildren($glance).Count -ne 0) {
@@ -2658,7 +2658,7 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($fixture.RequestCount('/glance-draft') -ne 1) { throw 'Glance reloaded after veto.' }
         Glance-Key $glance '^w'
         $leave = Wait-For 'native Glance Leave Page button' {
-            Find-Named $glanceRoot 'Leave Page' $buttonType
+            Find-Named -Parent $glanceRoot -Name 'Leave Page' -Type $buttonType
         }
         $leave.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         Wait-For 'Glance closed and original owner regained foreground' {
@@ -2732,17 +2732,17 @@ public sealed class AvenTestDesktop : IDisposable {
             [AvenTestDesktop]::ChromiumHasFocus($hwnd)
         } | Out-Null
         Reopen-Key $hwnd
-        Confirm-DirectRestore 'Keyboard archive fixture' '/archive-reopen-key' $keyboardRecord $keyboardTab
+        Confirm-DirectRestore -Name 'Keyboard archive fixture' -Request '/archive-reopen-key' -Record $keyboardRecord -FormerTab $keyboardTab
         if ($fixture.RequestCount('/archive-reopen-menu') -ne 0) { throw 'Reopen did not select only the newest entry.' }
 
         $report.checks.Add('Physical Ctrl+Shift+T from the focused Chromium page restored the newest saved Work record.')
-        Click-Element (Find-Named $window 'Aven Menu' $button)
+        Click-Element (Find-Named -Parent $window -Name 'Aven Menu' -Type $button)
         $reopenItem = Wait-For 'visible native Reopen Last Closed Tab menu item' {
             Find-AvenElement 'Reopen Last Closed Tab' $menuItem
         }
         Save-Capture 'reopen-aven-menu'
         Click-Element $reopenItem
-        Confirm-DirectRestore 'Menu archive fixture' '/archive-reopen-menu' $menuRecord $menuTab
+        Confirm-DirectRestore -Name 'Menu archive fixture' -Request '/archive-reopen-menu' -Record $menuRecord -FormerTab $menuTab
         $report.checks.Add('The native Aven menu restored the next record in the same Work profile.')
 
         Invoke-Button 'Space Personal'
@@ -2770,7 +2770,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Open-FooterMenu
         Invoke-MenuItem 'Archived Tabs'
         Invoke-AvenButton 'Restore Archived Work fixture'
-        Confirm-DirectRestore 'Archived Work fixture' '/archive-seed?archivemark=work' $recover $previous
+        Confirm-DirectRestore -Name 'Archived Work fixture' -Request '/archive-seed?archivemark=work' -Record $recover -FormerTab $previous
         $saved = Read-Workspace
         if ($saved.archivedTabs.Count -ne 1 -or $saved.archivedTabs[0].id -ne $denied -or
             $fixture.RequestCount('/archive-denied') -ne 0) {
@@ -3247,7 +3247,7 @@ public sealed class AvenTestDesktop : IDisposable {
             $owner = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
             $candidates = @($desktop.FindAll($children, $owner))
-            $child = Find-Named $window 'Aven Settings' ([Windows.Automation.ControlType]::Window)
+            $child = Find-Named -Parent $window -Name 'Aven Settings' -Type ([Windows.Automation.ControlType]::Window)
             if ($child) { $candidates += $child }
             foreach ($candidate in $candidates) {
                 $handle = [IntPtr]$candidate.Current.NativeWindowHandle
@@ -3259,12 +3259,12 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         function Select-Setting($Settings, [string]$Label) {
             if ($Label -in @('Left', 'Right')) {
-                $picker = Find-Named $Settings 'Sidebar position' ([Windows.Automation.ControlType]::ComboBox)
+                $picker = Find-Named -Parent $Settings -Name 'Sidebar position' -Type ([Windows.Automation.ControlType]::ComboBox)
                 $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             }
             $choice = Wait-For "Settings selection $Label" {
                 $type = [Windows.Automation.ControlType]::ListItem
-                $candidate = Find-Named $Settings $Label $type
+                $candidate = Find-Named -Parent $Settings -Name $Label -Type $type
                 if ($candidate -and !$candidate.Current.IsOffscreen) { $candidate }
             }
             $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -3287,7 +3287,7 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($TitleBarOnly) {
             function Title-Control([string]$Label) {
                 Wait-For "title control $Label" {
-                    $control = Find-Named $window $Label $buttonType
+                    $control = Find-Named -Parent $window -Name $Label -Type $buttonType
                     if ($control -and !$control.Current.IsOffscreen) { $control }
                 }
             }
@@ -3387,7 +3387,7 @@ public sealed class AvenTestDesktop : IDisposable {
             function Find-WebsiteControl([string]$Label, $Type = $null) {
                 $active = Find-SettingsWindow
                 if (!$active) { return }
-                $found = Find-Named $active $Label $Type
+                $found = Find-Named -Parent $active -Name $Label -Type $Type
                 if ($found -and !$found.Current.IsOffscreen) { return $found }
                 $handle = [IntPtr]$active.Current.NativeWindowHandle
                 $owner = [Windows.Automation.PropertyCondition]::new(
@@ -3395,7 +3395,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 foreach ($candidate in $desktop.FindAll($children, $owner)) {
                     $aux = [IntPtr]$candidate.Current.NativeWindowHandle
                     if ($aux -eq $handle -or ($aux -ne [IntPtr]::Zero -and [AvenTestDesktop]::GetWindow($aux, 4) -eq $handle)) {
-                        $found = Find-Named $candidate $Label $Type
+                        $found = Find-Named -Parent $candidate -Name $Label -Type $Type
                         if ($found -and !$found.Current.IsOffscreen) { return $found }
                     }
                 }
@@ -3417,7 +3417,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 $combo = Wait-For $Picker { Find-WebsiteControl $Picker $comboType }
                 $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
                 $option = Wait-For "$Name profile option" {
-                    $item = Find-Named $combo $Name ([Windows.Automation.ControlType]::ListItem)
+                    $item = Find-Named -Parent $combo -Name $Name -Type ([Windows.Automation.ControlType]::ListItem)
                     if ($item -and !$item.Current.IsOffscreen) { return $item }
                     Find-WebsiteControl $Name ([Windows.Automation.ControlType]::ListItem)
                 }
@@ -3577,24 +3577,24 @@ public sealed class AvenTestDesktop : IDisposable {
         $initialSidebar = Find-Named $window 'Sidebar'
         if (!$initialSidebar) { throw 'Could not locate original sidebar.' }
         $initialSidebarX = $initialSidebar.Current.BoundingRectangle.X
-        if (!(Find-Named $window 'Not secure, 127.0.0.1' $buttonType)) { throw 'Default address does not show the hostname.' }
+        if (!(Find-Named -Parent $window -Name 'Not secure, 127.0.0.1' -Type $buttonType)) { throw 'Default address does not show the hostname.' }
         $settings = Wait-For 'owned Settings window' { Find-SettingsWindow }
         if (!$SettingsAutomationOnly) { Save-Capture 'settings-general' $settings }
-        Test-Switch $settings 'Show full URL in the address bar' $false
-        Test-Switch $settings 'Show full URL in the address bar' $true -Change
+        Test-Switch -Settings $settings -Label 'Show full URL in the address bar' -Enabled $false
+        Test-Switch -Settings $settings -Label 'Show full URL in the address bar' -Enabled $true -Change
         Select-Setting $settings 'Right'
         Wait-For 'sidebar docked to the right' {
             $sidebar = Find-Named $window 'Sidebar'
             $sidebar -and $sidebar.Current.BoundingRectangle.X -gt ($initialSidebarX + 100)
         } | Out-Null
         Wait-For 'address bar showing complete live URL' {
-            Find-Named $window "Not secure, $origin/first" $buttonType
+            Find-Named -Parent $window -Name "Not secure, $origin/first" -Type $buttonType
         } | Out-Null
         $entry = if ($SettingsAutomationOnly) { 'Create New' } else { 'Ctrl+comma from Chromium' }
         $report.checks.Add("$entry opened the owner-bound Settings window. General changed the live sidebar and full address.")
         Select-Setting $settings 'Links'
-        Test-Switch $settings 'Shift-click opens Quick View' $true
-        Test-Switch $settings 'Shift-click opens Quick View' $false -Change
+        Test-Switch -Settings $settings -Label 'Shift-click opens Quick View' -Enabled $true
+        Test-Switch -Settings $settings -Label 'Shift-click opens Quick View' -Enabled $false -Change
         if ($SettingsAutomationOnly) {
             $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         } else {
@@ -3631,17 +3631,17 @@ public sealed class AvenTestDesktop : IDisposable {
         $process = Start-WorkspaceBrowser @()
         $window = Wait-BrowserWindow $process 'Aven window after Settings relaunch'
         if (!$SettingsAutomationOnly) { $hwnd = Focus-AvenWindow $window }
-        Wait-For 'full address restored after relaunch' { Find-Named $window "Not secure, $origin/first" $buttonType } | Out-Null
+        Wait-For 'full address restored after relaunch' { Find-Named -Parent $window -Name "Not secure, $origin/first" -Type $buttonType } | Out-Null
         if ($SettingsAutomationOnly) { Open-SettingsMenu } else { Press '^,' }
         $settings = Wait-For 'owned Settings after relaunch' { Find-SettingsWindow }
-        Test-Switch $settings 'Show full URL in the address bar' $true
-        $picker = Find-Named $settings 'Sidebar position' ([Windows.Automation.ControlType]::ComboBox)
+        Test-Switch -Settings $settings -Label 'Show full URL in the address bar' -Enabled $true
+        $picker = Find-Named -Parent $settings -Name 'Sidebar position' -Type ([Windows.Automation.ControlType]::ComboBox)
         $selection = $picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         if ($selection.Count -ne 1 -or $selection[0].Current.Name -cne 'Right') {
             throw 'Settings did not restore right dock.'
         }
         Select-Setting $settings 'Links'
-        Test-Switch $settings 'Shift-click opens Quick View' $false
+        Test-Switch -Settings $settings -Label 'Shift-click opens Quick View' -Enabled $false
         Request-WindowClose
         Wait-ForExit 'the relaunched Settings session'
         $report.checks.Add('All three Settings values survived relaunch, and parent shutdown also closed the Settings window.')
@@ -3688,8 +3688,8 @@ public sealed class AvenTestDesktop : IDisposable {
             }
         }
         if ([AvenTestDesktop]::WindowClass($hwnd) -cne 'AvenPrimaryIslandWindow') { throw 'Expected the actual primary Island.' }
-        $menu = Wait-For 'native Aven Menu' { Find-Named $window 'Aven Menu' $button }
-        $address = Wait-For 'native current address button' { Find-Named $window $addressName $button }
+        $menu = Wait-For 'native Aven Menu' { Find-Named -Parent $window -Name 'Aven Menu' -Type $button }
+        $address = Wait-For 'native current address button' { Find-Named -Parent $window -Name $addressName -Type $button }
         $menuIdentity = Focus-Seed $menu
         $tabTrace = foreach ($direction in @('{TAB}', '{TAB}', '{TAB}', '+{TAB}', '+{TAB}', '+{TAB}')) {
             $beforeFocus = [Windows.Automation.AutomationElement]::FocusedElement
@@ -3715,7 +3715,7 @@ public sealed class AvenTestDesktop : IDisposable {
             !(Find-AvenElement 'Close Window' $menuItem) -and (Focused-Control $menuIdentity)
         } | Out-Null
         $report.checks.Add('Entering the WinUI app flyout and pressing Escape restores the exact Fold button.')
-        $heading = Wait-For 'native Personal Space heading' { Find-Named $window 'Personal' $button }
+        $heading = Wait-For 'native Personal Space heading' { Find-Named -Parent $window -Name 'Personal' -Type $button }
         $headingIdentity = Focus-Seed $heading
         Focus-Key '+{F10}'
         Wait-For 'Space heading context menu by Shift+F10' {
@@ -3896,18 +3896,18 @@ public sealed class AvenTestDesktop : IDisposable {
             [IO.File]::WriteAllText($workspacePath, ($Workspace | ConvertTo-Json -Depth 24),
                 [Text.UTF8Encoding]::new($false))
         }
-        Assert-Frame $firstVisible.frame $seedFrame 'First visible native'
+        Assert-Frame -Actual $firstVisible.frame -Expected $seedFrame -Phase 'First visible native'
         if ($firstVisible.dpi -eq 0 -or $firstVisible.work.Count -ne 4) { throw 'Could not read actual monitor geometry.' }
         $report.initial_placement = @{ frame = $firstVisible.frame; dpi = $firstVisible.dpi;
             work = $firstVisible.work; first_visible_ms = $firstVisible.observed_ms }
         Save-Capture 'placement-first-visible'
         $report.checks.Add('The first observed visible primary Island used its saved native frame at the actual monitor DPI.')
 
-        $moved = @(Native-Drag 2 52 35)
+        $moved = @(Native-Drag -Hit 2 -DX 52 -DY 35)
         if ($moved[2] -ne $seedFrame[2] -or $moved[3] -ne $seedFrame[3]) {
             throw 'Dragging the title changed the native size.'
         }
-        $resized = @(Native-Drag 17 132 108)
+        $resized = @(Native-Drag -Hit 17 -DX 132 -DY 108)
         if ($resized[2] - $moved[2] -lt 100 -or $resized[3] - $moved[3] -lt 80) {
             throw 'The bottom-right native resize did not grow by at least 100 by 80 physical pixels.'
         }
@@ -3929,7 +3929,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'the different regular Island closed' {
             [AvenTestDesktop]::VisibleWindow($process.Id, 'AvenRegularChildIslandWindow') -eq [IntPtr]::Zero
         } | Out-Null
-        Assert-Frame @(Stored-Frame) $resized 'Primary record after moving and closing the child'
+        Assert-Frame -Actual @(Stored-Frame) -Expected $resized -Phase 'Primary record after moving and closing the child'
         Wait-For 'the original root is foreground after closing the child' {
             [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
         } | Out-Null
@@ -3951,8 +3951,8 @@ public sealed class AvenTestDesktop : IDisposable {
             $current = Find-PageElement 'Draft' $edit
             $current -and $current.GetCurrentPattern($placementValuePattern).Current.Value -ceq 'preserve this draft'
         } | Out-Null
-        Assert-Frame @(Stored-Frame) $resized 'Last saved frame after quit veto'
-        Assert-Frame ([AvenTestDesktop]::WindowFrame($hwnd)) $lastNormal 'Current normal frame after quit veto'
+        Assert-Frame -Actual @(Stored-Frame) -Expected $resized -Phase 'Last saved frame after quit veto'
+        Assert-Frame -Actual ([AvenTestDesktop]::WindowFrame($hwnd)) -Expected $lastNormal -Phase 'Current normal frame after quit veto'
         if ($fixture.RequestCount('/protected') -ne 1) { throw 'The protected document reloaded.' }
         $report.checks.Add('A real Chromium beforeunload veto kept the newer live frame, the previous durable frame, and the original draft.')
 
@@ -3963,10 +3963,10 @@ public sealed class AvenTestDesktop : IDisposable {
         Request-WindowClose
         Invoke-AvenButton 'Leave'
         Wait-ForExit 'the approved maximized primary quit'
-        Assert-Frame @(Stored-Frame) $lastNormal 'Primary frame saved on approved quit'
+        Assert-Frame -Actual @(Stored-Frame) -Expected $lastNormal -Phase 'Primary frame saved on approved quit'
         $relaunch = Placement-Launch
         $process = $relaunch.process; $window = $relaunch.window; $hwnd = $relaunch.seen.hwnd
-        Assert-Frame $relaunch.seen.frame $lastNormal 'First visible frame at relaunch'
+        Assert-Frame -Actual $relaunch.seen.frame -Expected $lastNormal -Phase 'First visible frame at relaunch'
         if ([AvenTestDesktop]::IsZoomed($hwnd)) { throw 'The transient maximized state was restored.' }
         $report.relaunch_geometry = @{ last_normal = $lastNormal; maximized = $maximized; first_visible = $relaunch.seen.frame }
         Placement-Close 'the relaunched normal primary'
@@ -4052,14 +4052,14 @@ public sealed class AvenTestDesktop : IDisposable {
             $null = [Windows.UI.ViewManagement.AccessibilitySettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]
             $contrast = (New-Object Windows.UI.ViewManagement.AccessibilitySettings).HighContrast
             $bounds = $window.Current.BoundingRectangle
-            $toggleBounds = (Find-Named $window 'Hide Sidebar' $button).Current.BoundingRectangle
+            $toggleBounds = (Find-Named -Parent $window -Name 'Hide Sidebar' -Type $button).Current.BoundingRectangle
             $pageBounds = [AvenTestDesktop]::WindowFrame($renderer)
             $samples = [ordered]@{}
             $report.space_backdrop = [ordered]@{ dpi=$dpi; high_contrast=$contrast; samples=$samples }
             function Sample-SpaceBackdrop([string]$Name) {
                 if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
                     $window.Current.BoundingRectangle -ne $bounds -or
-                    (Find-Named $window 'Hide Sidebar' $button).Current.BoundingRectangle -ne $toggleBounds -or
+                    (Find-Named -Parent $window -Name 'Hide Sidebar' -Type $button).Current.BoundingRectangle -ne $toggleBounds -or
                     ([AvenTestDesktop]::WindowFrame($renderer) -join ',') -cne ($pageBounds -join ',') -or
                     !([AvenTestDesktop]::VisibleChromiumChildren($hwnd) -contains $renderer) -or
                     $fixture.RequestCount('/overlay') -ne 1) {
@@ -4209,7 +4209,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $burst.Stop()
         $report.space_edit_burst_ms = [Math]::Round($burst.Elapsed.TotalMilliseconds, 3)
         Wait-SpaceName 'Design Space'
-        if (!(Find-AvenElement 'Edit Space') -or !(Find-Named $window 'Design Space' $button)) {
+        if (!(Find-AvenElement 'Edit Space') -or !(Find-Named -Parent $window -Name 'Design Space' -Type $button)) {
             throw 'The debounced save did not update the active Space while its editor stayed open.'
         }
         Invoke-AvenButton 'Theme'
@@ -4292,8 +4292,8 @@ public sealed class AvenTestDesktop : IDisposable {
             )
             $paint = foreach ($patch in $patches) {
                 @{ name = $patch.name;
-                    covered_max = Measure-SpacePagePatch $beforeFrame $coveredFrame $patch.x $patch.y;
-                    final_max = Measure-SpacePagePatch $beforeFrame $afterFrame $patch.x $patch.y }
+                    covered_max = Measure-SpacePagePatch -Reference $beforeFrame -Sample $coveredFrame -X $patch.x -Y $patch.y;
+                    final_max = Measure-SpacePagePatch -Reference $beforeFrame -Sample $afterFrame -X $patch.x -Y $patch.y }
             }
             $report.space_barrier_paint = @{ alpha = $alpha; patches = $paint }
             if ($paint | Where-Object { $_.covered_max -gt 1 -or $_.final_max -ne 0 }) {
@@ -4363,7 +4363,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-SpaceName 'Recovered Space'
         $report.checks.Add('A filesystem-rejected save kept the previous bytes and the recoverable draft. The native Retry Save committed that draft.')
 
-        $workButton = Wait-For 'Work Space button' { Find-Named $window 'Space Work' $button }
+        $workButton = Wait-For 'Work Space button' { Find-Named -Parent $window -Name 'Space Work' -Type $button }
         $field = Open-SpaceEditor 'Recovered Space'
         Set-SpaceDraftName $field 'Before Switch'
         $workButton.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -4443,7 +4443,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Open-TabMenu 'Hide Sidebar'
         Invoke-MenuItem 'Move Sidebar Right'
         $heading = Wait-For 'right-docked edited Space' {
-            $heading = Find-Named $window 'Before Quit' $button
+            $heading = Find-Named -Parent $window -Name 'Before Quit' -Type $button
             if ($heading -and $heading.Current.BoundingRectangle.Left -gt
                 $window.Current.BoundingRectangle.Left + $window.Current.BoundingRectangle.Width / 2) { $heading }
         }
@@ -4479,7 +4479,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         if ($value.Current.Value -cne 'Personal') { throw 'The editor did not load the saved name.' }
         $leftDockPanel = (Find-AvenElement 'Edit Space' ([Windows.Automation.ControlType]::Group)).Current.BoundingRectangle
-        $leftDockHeading = (Find-Named $window 'Personal' ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+        $leftDockHeading = (Find-Named -Parent $window -Name 'Personal' -Type ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
         if ($leftDockPanel.Left -lt $leftDockHeading.Right) {
             throw 'The editor was not beside the left sidebar.'
         }
@@ -4577,12 +4577,12 @@ public sealed class AvenTestDesktop : IDisposable {
         Open-TabMenu 'Hide Sidebar'
         Invoke-MenuItem 'Move Sidebar Right'
         Wait-For 'right dock moved' {
-            $heading = Find-Named $window 'Design Space' ([Windows.Automation.ControlType]::Button)
+            $heading = Find-Named -Parent $window -Name 'Design Space' -Type ([Windows.Automation.ControlType]::Button)
             $heading -and $heading.Current.BoundingRectangle.Left -gt ($window.Current.BoundingRectangle.X + $window.Current.BoundingRectangle.Width / 2)
         } | Out-Null
         $field = Open-SpaceEditor 'Design Space'
         $rightDockPanel = (Find-AvenElement 'Edit Space' ([Windows.Automation.ControlType]::Group)).Current.BoundingRectangle
-        $rightDockHeading = (Find-Named $window 'Design Space' ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+        $rightDockHeading = (Find-Named -Parent $window -Name 'Design Space' -Type ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
         if ($rightDockPanel.Right -gt $rightDockHeading.Left) {
             throw 'The editor was not beside the right sidebar.'
         }
@@ -4623,7 +4623,7 @@ public sealed class AvenTestDesktop : IDisposable {
             Wait-CommandInput | Out-Null
             Press '{ESC}'
             Wait-For 'command closed before draft input' {
-                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+                !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
             } | Out-Null
             Press '{TAB}'
         }
@@ -4792,7 +4792,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 (Test-Path -LiteralPath $database) -and (@(Capture-Rows $personal) -join '') -ceq $personalLine
             } | Out-Null
             if (@(Capture-Rows $work).Count) { throw 'Personal completion leaked into Work.' }
-            Check-CompletedFile $personal $personalPath 'state=0 status=0 reveal=1'
+            Check-CompletedFile -ProfileID $personal -Path $personalPath -Expected 'state=0 status=0 reveal=1'
             $report.checks.Add('One real Personal completion was recorded under its original GUID, profile and native file identity.')
 
             if ($TestDownloadLibrary) {
@@ -4831,7 +4831,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 Wait-For 'accent-insensitive completed download match' { Find-AvenElement $name } | Out-Null
                 Save-Capture 'download-library-personal-search'
                 Press '{ESC}'
-                Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                Assert-DownloadsLibraryReturn -Renderer $personalRenderer -Expected 'draft before switching' -Path '/downloads' -Requests $personalRequests
                 $report.download_library_personal_document_requests = $personalRequests
                 $report.checks.Add('Keyboard entry focused the Library search. Empty and matching queries hid live Chromium and Escape returned to the same draft without another request.')
                 if ($TestLibraryRail) {
@@ -4855,7 +4855,7 @@ public sealed class AvenTestDesktop : IDisposable {
                         Find-AvenElement 'Archived Tabs' ([Windows.Automation.ControlType]::ToolTip)
                     } | Out-Null
                     Save-Capture 'library-rail-archive'
-                    $downloadsSearch = Switch-LibrarySection 'Downloads' $personalRoot $true
+                    $downloadsSearch = Switch-LibrarySection -Name 'Downloads' -Renderer $personalRoot -Pointer $true
                     $value = $downloadsSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
                     if ($value.Current.Value -ne '') { throw 'A new Library visit reused the earlier Downloads search.' }
                     $value.SetValue('cafe')
@@ -4874,7 +4874,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     } | Out-Null
                     Save-Capture 'library-rail-downloads'
                     Invoke-AvenButton 'Back to Browser'
-                    Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                    Assert-DownloadsLibraryReturn -Renderer $personalRenderer -Expected 'draft before switching' -Path '/downloads' -Requests $personalRequests
                     $report.checks.Add('Pointer and keyboard rail switching retained the suspended Chromium window, focused the selected search and preserved only the Downloads query within the same visit.')
 
                     Open-FooterMenu
@@ -4933,7 +4933,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     }
                     $archiveSearch.SetFocus()
                     Press '{ESC}'
-                    Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                    Assert-DownloadsLibraryReturn -Renderer $personalRenderer -Expected 'draft before switching' -Path '/downloads' -Requests $personalRequests
                     $staleInvoke = 'returned'
                     try { $oldRestore.Invoke() }
                     catch [Windows.Automation.ElementNotAvailableException] { $staleInvoke = 'retired' }
@@ -5042,7 +5042,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 Move-DownloadsLibraryPointer (Find-AvenElement $downloadSearchName ([Windows.Automation.ControlType]::Edit))
                 Save-Capture 'download-library-work-newest-query'
                 Invoke-AvenButton 'Back to Browser'
-                Assert-DownloadsLibraryReturn $workRenderer 'work draft during capture' $workPage $workRequests
+                Assert-DownloadsLibraryReturn -Renderer $workRenderer -Expected 'work draft during capture' -Path $workPage -Requests $workRequests
                 $report.download_library_work_document_requests = $workRequests
                 $change = if ($TestLibraryRail) { 'switched sections' } else { 'closed and reopened' }
                 $report.checks.Add("A real database delay left the old Work query pending when the Library $change. The newest result alone appeared, and Back restored the same Work renderer and draft.")
@@ -5243,7 +5243,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     if ($selection.window.HWND -notin $oldShellHandles) { $selection.window.Quit() }
                     Focus-AvenWindow $window | Out-Null
                     if (Find-AvenElement $downloadSearchName) { Press '{ESC}' }
-                    Assert-DownloadsLibraryReturn $renderer 'grouped downloads draft' $workPage $requests
+                    Assert-DownloadsLibraryReturn -Renderer $renderer -Expected 'grouped downloads draft' -Path $workPage -Requests $requests
                     $report.checks.Add('The paginated row refused a temporary share denial, retained its action focus, then selected exactly the same verified fixture file in native Explorer. The same Chromium draft resumed.')
 
                     $calendarType = [Type]::GetType('Windows.Globalization.Calendar, Windows, ContentType=WindowsRuntime', $true)
@@ -5270,7 +5270,7 @@ public sealed class AvenTestDesktop : IDisposable {
                             $search.Current.HasKeyboardFocus
                     } | Out-Null
                     Invoke-AvenButton 'Back to Browser'
-                    Assert-DownloadsLibraryReturn $renderer 'grouped downloads draft' $workPage $requests
+                    Assert-DownloadsLibraryReturn -Renderer $renderer -Expected 'grouped downloads draft' -Path $workPage -Requests $requests
                     if ([DateTime]::Now.Date -ne $groupDate) {
                         throw 'The grouping fixture crossed local midnight.'
                     }
@@ -5335,7 +5335,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     $checking = 'Checking download' + [char]0x2026
                     Wait-For 'queued reveal status while the worker is occupied' { Find-AvenElement $checking } | Out-Null
                     if ($TestLibraryRail) {
-                        Switch-LibrarySection 'Archived Tabs' $revealRoot $true | Out-Null
+                        Switch-LibrarySection -Name 'Archived Tabs' -Renderer $revealRoot -Pointer $true | Out-Null
                     } else {
                         Press '{ESC}'
                         Wait-For 'closed Library during the queued reveal' { !(Find-AvenElement $downloadSearchName) } | Out-Null
@@ -5362,7 +5362,7 @@ public sealed class AvenTestDesktop : IDisposable {
                         (Find-AvenElement $workName) -and (Find-AvenElement 'reveal-queued.txt') -and !(Find-AvenElement $checking)
                     } | Out-Null
                     Press '{ESC}'
-                    Assert-DownloadsLibraryReturn $revealOriginal $revealDraft $workPage $revealOriginalRequests
+                    Assert-DownloadsLibraryReturn -Renderer $revealOriginal -Expected $revealDraft -Path $workPage -Requests $revealOriginalRequests
                     $report.checks.Add('The occupied worker completed after a rail switch without opening Explorer or leaving a stale Downloads status. Escape restored the original Work page.')
                 } else {
                     $report.checks.Add('A genuine capture-worker delay and a profile switch cancelled the queued Explorer action without changing foreground.')
@@ -5392,7 +5392,7 @@ public sealed class AvenTestDesktop : IDisposable {
                         Save-Capture 'downloads-library-explorer-refused'
                     } finally { [IO.Directory]::Delete($directory) }
                 } finally { [IO.Directory]::Move($original, $directory) }
-                Check-CompletedFile $personal $workPath 'state=0 status=1 reveal=0'
+                Check-CompletedFile -ProfileID $personal -Path $workPath -Expected 'state=0 status=1 reveal=0'
                 $report.checks.Add('The accessible row action refused a real share denial and an ancestor junction to the original file. The other profile could not authorize the row.')
 
                 $viewsBefore = $shell.Windows()
@@ -5485,25 +5485,25 @@ public sealed class AvenTestDesktop : IDisposable {
             Wait-ForExit 'the relaunched durable capture run'
             $report.checks.Add('The same regular-profile rows survived a clean browser process reopen and shutdown.')
 
-            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
-            Check-CompletedFile $personal $workPath 'state=0 status=1 reveal=0'
+            Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=0 status=0 reveal=1'
+            Check-CompletedFile -ProfileID $personal -Path $workPath -Expected 'state=0 status=1 reveal=0'
             $exclusive = [IO.File]::Open($workPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-            try { Check-CompletedFile $work $workPath 'state=3 status=0 reveal=0' } finally { $exclusive.Dispose() }
-            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
+            try { Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=3 status=0 reveal=0' } finally { $exclusive.Dispose() }
+            Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=0 status=0 reveal=1'
             $directory = Split-Path -Parent $workPath
             $original = "$directory-original"
             [IO.Directory]::Move($directory, $original)
             try {
                 New-Item -ItemType Junction -Path $directory -Target $original | Out-Null
-                try { Check-CompletedFile $work $workPath 'state=2 status=0 reveal=0' }
+                try { Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=2 status=0 reveal=0' }
                 finally { [IO.Directory]::Delete($directory) }
             } finally { [IO.Directory]::Move($original, $directory) }
-            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
+            Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=0 status=0 reveal=1'
             [IO.File]::Move($workPath, "$workPath.original")
             [IO.File]::Copy("$workPath.original", $workPath)
-            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=0'
+            Check-CompletedFile -ProfileID $work -Path $workPath -Expected 'state=0 status=0 reveal=0'
             [IO.File]::Move($personalPath, "$personalPath.original")
-            Check-CompletedFile $personal $personalPath 'state=1 status=0 reveal=0'
+            Check-CompletedFile -ProfileID $personal -Path $personalPath -Expected 'state=1 status=0 reveal=0'
             if (@(Capture-Rows $work).Count -or @(Capture-Rows $personal).Count -or
                 [IO.File]::ReadAllText("$workPath.original") -cne "Aven downloads fixture`n" -or
                 [IO.File]::ReadAllText("$personalPath.original") -cne "Aven downloads fixture`n") {
@@ -5798,7 +5798,7 @@ public sealed class AvenTestDesktop : IDisposable {
     if ($FindOnly) {
         Press '^f'
         $find = Wait-For 'focused native Find field' {
-            $input = Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit)
+            $input = Find-Named -Parent $window -Name 'Find in page' -Type ([Windows.Automation.ControlType]::Edit)
             if ($input -and $input.Current.HasKeyboardFocus) { $input }
         }
         $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Juniper')
@@ -5814,18 +5814,18 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'next match wraps to the first' { Find-Named $window '1 of 3' } | Out-Null
         $report.checks.Add('Find queried the real Chromium page and advanced or wrapped through three matches using keys and buttons.')
 
-        $find = Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit)
+        $find = Find-Named -Parent $window -Name 'Find in page' -Type ([Windows.Automation.ControlType]::Edit)
         $find.SetFocus()
         $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('absent zyx')
         Wait-For 'zero matches for an absent term' { Find-Named $window '0 of 0' } | Out-Null
         $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
         Wait-For 'Find navigation disabled on empty query' {
-            $next = Find-Named $window 'Find Next' ([Windows.Automation.ControlType]::Button)
+            $next = Find-Named -Parent $window -Name 'Find Next' -Type ([Windows.Automation.ControlType]::Button)
             $next -and !$next.Current.IsEnabled
         } | Out-Null
         Press '{ESC}'
         Wait-For 'Find dismissed' {
-            !(Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Find in page' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         $draft = Wait-For 'retained draft and restored Chromium page' {
             Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
@@ -5905,7 +5905,7 @@ public sealed class AvenTestDesktop : IDisposable {
                     $element = [Windows.Automation.AutomationElement]::FocusedElement
                     (!$element -or $element.Current.ProcessId -ne $process.Id -or
                         $element.Current.Name -ne 'Search or Enter URL') -and
-                        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+                        !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
                 } | Out-Null
                 Wait-For 'keyboard focus returned to the live Chromium window' {
                     [AvenTestDesktop]::ChromiumHasFocus($hwnd)
@@ -5963,7 +5963,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Move-Pointer ($draftBounds.X + $draftBounds.Width / 2) ($draftBounds.Y + $draftBounds.Height / 2)
         [AvenTestDesktop]::Click()
         Wait-For 'outside-click scrim dismissal' {
-            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         $edit = Wait-For 'draft remains live after overlay' { Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit) }
         if ($edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'draft before switching') {
@@ -5981,7 +5981,7 @@ public sealed class AvenTestDesktop : IDisposable {
             throw 'Could not move and resize the Aven window under its command overlay.'
         }
         Wait-For 'command panel follows the moved and resized window' {
-            $field = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+            $field = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
             if ($field -and $field.Current.HasKeyboardFocus) {
                 $bounds = $field.Current.BoundingRectangle
                 $bounds.Width -lt $commandBefore.Width -and
@@ -5991,14 +5991,14 @@ public sealed class AvenTestDesktop : IDisposable {
         Capture-LiveOverlay 'command-overlay-moved'
         Press '{ESC}'
         Wait-For 'moved command overlay dismissed by Escape' {
-            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         $report.checks.Add('The WinUI command overlay followed a moved and resized window, kept keyboard focus, and dismissed on Escape.')
     }
 
     Press '^t'
     $command = Wait-For 'focused new-tab command field' {
-        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
         if ($edit -and $edit.Current.HasKeyboardFocus) { $edit }
     }
     Save-Capture 'command'
@@ -6010,7 +6010,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
     if ($TestNavigationShortcuts -or $ShortcutsOnly) {
         Wait-For 'new-tab command overlay dismissed before testing browser shortcuts' {
-            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         Wait-For 'Chromium page field focused before keyboard shortcuts' {
             $field = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
@@ -6064,11 +6064,11 @@ public sealed class AvenTestDesktop : IDisposable {
         $rankedInput = Wait-CommandInput
         $rankedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('First fixture')
         $switch = Wait-For 'ranked open tab' {
-            Find-Named $window 'First fixture, Switch to Tab' ([Windows.Automation.ControlType]::Button)
+            Find-Named -Parent $window -Name 'First fixture, Switch to Tab' -Type ([Windows.Automation.ControlType]::Button)
         }
         if ($switch.Current.ItemStatus -ne 'Selected') { Press '{DOWN}' }
         Wait-For 'selected ranked open tab' {
-            $button = Find-Named $window 'First fixture, Switch to Tab' ([Windows.Automation.ControlType]::Button)
+            $button = Find-Named -Parent $window -Name 'First fixture, Switch to Tab' -Type ([Windows.Automation.ControlType]::Button)
             $button -and $button.Current.ItemStatus -eq 'Selected'
         } | Out-Null
         Save-Capture 'ranked-open-tab'
@@ -6092,7 +6092,7 @@ public sealed class AvenTestDesktop : IDisposable {
     $report.checks.Add('Switching through the sidebar preserved the live form draft.')
 
     $toggle = Wait-For 'sidebar toggle' {
-        Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+        Find-Named -Parent $window -Name 'Hide Sidebar' -Type ([Windows.Automation.ControlType]::Button)
     }
     $toggleBounds = $toggle.Current.BoundingRectangle
     Move-Pointer ($toggleBounds.X + $toggleBounds.Width / 2) ($toggleBounds.Y + $toggleBounds.Height / 2)
@@ -6142,21 +6142,21 @@ public sealed class AvenTestDesktop : IDisposable {
 
     Press '^l'
     Wait-For 'focused location field' {
-        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
         $edit -and $edit.Current.HasKeyboardFocus -and
             $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$origin/first"
     } | Out-Null
     Press '{ESC}'
-    Wait-For 'dismissed command bar' { !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)) } | Out-Null
+    Wait-For 'dismissed command bar' { !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)) } | Out-Null
     $report.checks.Add('Ctrl+L showed the active URL and Escape dismissed the command bar.')
 
     Press '^t'
     Wait-For 'command bar before Ctrl+W' {
-        Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
     } | Out-Null
     Press '^w'
     Wait-For 'command bar dismissed before tab close' {
-        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)) -and
+        !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)) -and
             (Find-Named $window 'First fixture, selected')
     } | Out-Null
     $report.checks.Add('Ctrl+W dismissed the command bar before closing a tab.')
@@ -6179,14 +6179,14 @@ public sealed class AvenTestDesktop : IDisposable {
         $rankedInput = Wait-CommandInput
         $rankedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
         Wait-For 'ranked closed tab' {
-            Find-Named $window 'Second fixture, Closed Tab' ([Windows.Automation.ControlType]::Button)
+            Find-Named -Parent $window -Name 'Second fixture, Closed Tab' -Type ([Windows.Automation.ControlType]::Button)
         } | Out-Null
         Save-Capture 'ranked-closed-tab'
         Invoke-Button 'Second fixture, Closed Tab'
         Wait-For 'closed-tab command restored the live page' {
             (Find-Named $window 'Second fixture, selected') -and
                 (Find-PageElement 'Second fixture' ([Windows.Automation.ControlType]::Document)) -and
-                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+                !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
         } | Out-Null
         Press '^w'
         Wait-For 'first selected after closing the recovered tab' { Find-Named $window 'First fixture, selected' } | Out-Null
@@ -6194,7 +6194,7 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     Invoke-Button 'New Tab'
-    Wait-For 'new tab command bar' { Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit) } | Out-Null
+    Wait-For 'new tab command bar' { Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit) } | Out-Null
     Press "$origin/second"
     Press '{ENTER}'
     Wait-For 'second live page before testing pointer close' {
@@ -6202,12 +6202,12 @@ public sealed class AvenTestDesktop : IDisposable {
     } | Out-Null
     if ($TestHoverClose) {
         $close = Wait-For 'second tab close control' {
-            Find-Named $window 'Close Second fixture' ([Windows.Automation.ControlType]::Button)
+            Find-Named -Parent $window -Name 'Close Second fixture' -Type ([Windows.Automation.ControlType]::Button)
         }
         Move-Pointer ($window.Current.BoundingRectangle.Right - 80) ($window.Current.BoundingRectangle.Bottom - 80)
         Start-Sleep -Milliseconds 120
         $target = $close.Current.BoundingRectangle
-        $selected = Find-Named $window 'Second fixture, selected' ([Windows.Automation.ControlType]::Button)
+        $selected = Find-Named -Parent $window -Name 'Second fixture, selected' -Type ([Windows.Automation.ControlType]::Button)
         $row = $selected.Current.BoundingRectangle
         Move-Pointer ($row.X + $row.Width / 2) ($row.Y + $row.Height / 2)
         Start-Sleep -Milliseconds 250
@@ -6227,12 +6227,12 @@ public sealed class AvenTestDesktop : IDisposable {
 
     Press '^t'
     $protectedInput = Wait-For 'command bar before opening unsaved fixture' {
-        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
         if ($edit -and $edit.Current.HasKeyboardFocus) { $edit }
     }
     $protectedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/protected")
     Wait-For 'complete protected fixture URL' {
-        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit = Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
         $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$origin/protected"
     } | Out-Null
     Invoke-Button 'Open URL'
@@ -6255,11 +6255,11 @@ public sealed class AvenTestDesktop : IDisposable {
     } | Out-Null
     Press '^l'
     Wait-For 'normal browsing command after veto' {
-        Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit)
     } | Out-Null
     Press '{ESC}'
     Wait-For 'command bar dismissed before closing again' {
-        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        !(Find-Named -Parent $window -Name 'Search or Enter URL' -Type ([Windows.Automation.ControlType]::Edit))
     } | Out-Null
     $report.checks.Add('Vetoing the first unload prompt retained both live tabs and the protected draft, and restored command routing.')
 

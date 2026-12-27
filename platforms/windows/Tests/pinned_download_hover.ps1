@@ -20,7 +20,7 @@ $Python='C:\Users\nick\AppData\Local\vpython-root.0\store\cpython-mi7dcjml3vvcqg
 $main=Join-Path $repo 'platforms\windows\Tests\pinned_smoke.ps1'
 $inputSource=Join-Path $repo 'platforms\windows\Tests\pinned_input.cs'
 $fixtureModule=Join-Path $repo 'platforms\linux\Tests\pinned_smoke.py'
-foreach($pair in @(@($main,'92B843256DEB8786856D0224ADDEA65E0FF28F7AC2CCB48C6A2D660BAEBC6EA7'),
+foreach($pair in @(@($main,'1A1F5F8B5ED7A4DECD55CEE5B1BDF6EAB4F6A3388DC12A89B51A6B7F76E21D62'),
  @($inputSource,'4CAF47387ED9974D81CCDE33D18868FFE0E95045B1C07C018A6BB7BAADD801D3'),
  @($fixtureModule,'8CE653C65E59E1DA6DE3A07029DBE88170E5AC48852A85931D67C524165F389D'),
  @($Python,'5F7B89A612C9B8AF1D6456CDFCD1DBE5CA630849E79AEBCED9BEE9A6694952EC'),
@@ -41,7 +41,7 @@ $privateNative=Join-Path $repo 'platforms\windows\Tests\pinned_private_native.cs
 if((Get-FileHash -LiteralPath $privateNative).Hash -cne 'E461E540982E14CDE6FEE95A49BDF0E43100233BDEF4B93319A5CECD6D13A162'){throw 'Existing physical-client/caption helper changed.'}
 Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll') -TypeDefinition ([IO.File]::ReadAllText($privateNative))
 $featureSource=Join-Path $repo 'platforms\windows\Tests\pinned_features.ps1'
-if((Get-FileHash -LiteralPath $featureSource).Hash -cne 'F81A7A0067997FA83242F9D1A03C242E730C4722AEA15F5E0E3D91FAC1F84E8E'){throw 'Exact canonical feature helpers changed.'}
+if((Get-FileHash -LiteralPath $featureSource).Hash -cne 'C657020C60AF828E2C76774909173C11D7859EF0230D88739B8EDAF010B6E818'){throw 'Exact canonical feature helpers changed.'}
 foreach($sourceSet in @(@($main,@('Wait-For','Stop-OwnedFixtureProcesses','Property','Find-Named','Field-Value','Fixture-State','Saved-Workspace','Placement-SeedFrame','Workspace-Placement','Pin-PixelDigest')), @($featureSource,@('Feature-Require','Feature-Roots','Feature-Controls','Feature-One','Feature-Focus','Feature-OwnedFailureCapture','Feature-Key','Feature-Click','Feature-Button','Feature-Page','Feature-Retained','Feature-Command','Feature-Type','Feature-Navigate')))){
  $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($sourceSet[0],[ref]$tokens,[ref]$errors)
  if($errors.Count){throw ($errors.Message -join '; ')}
@@ -58,7 +58,7 @@ $script:captureEvidencePending=$false
 
 $report=[ordered]@{status='starting';scope='Owned empty recent-download hover regular Light/Dark and forced-dark private; one regular footer Library/Escape retention';current_route='setup';captures=[Collections.Generic.List[object]]::new()}
 $commandSource=Join-Path $repo 'platforms\windows\Tests\pinned_command_bar.ps1'
-if((Get-FileHash -LiteralPath $commandSource).Hash -cne 'B4543F44BAEA0BA836FCE4AC28E4B5AC7D8BC474239FD05A243EB5CD1DBFAA95'){throw 'Existing exact private ownership guard changed.'}
+if((Get-FileHash -LiteralPath $commandSource).Hash -cne 'CAA1D77D3AD3A24B0DD67C266352833EF367D5DA0B049389E14DC19A0DD9F5E0'){throw 'Existing exact private ownership guard changed.'}
 $t=$null;$e=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($commandSource,[ref]$t,[ref]$e);if($e.Count){throw 'Private guard source parse failed.'}
 foreach($name in @('Assert-PrivateTitleFixture')){$defs=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true));if($defs.Count -ne 1){throw 'One existing private ownership guard required.'};. ([scriptblock]::Create($defs[0].Extent.Text))}
 function Read-HoverContent {

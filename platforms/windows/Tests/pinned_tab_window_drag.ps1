@@ -313,14 +313,14 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
     $case.outside_admission=@{window=$outside.Window.ToInt64();pid=$outside.Pid;point=$outside.Point.ToString();frame=$outside.Frame.ToString()}
     $case.phase='outside-cancel';$feature.phase='tab-window-outside-cancel'
     $sourceRow=Wait-For 'the exact original drag row' {TWD-Row $sourceTab}
-    TWD-Drag $source $sourceRow $outside $true 'cancel'
+    TWD-Drag -Page $source -Row $sourceRow -Destination $outside -Cancel $true -Label 'cancel'
     $source=Wait-For 'the retained original after Escape' {TWD-Page primary $sourceBefore.token};TWD-Retained $source $sourceBefore -SameEndpoint
     $case.checks.Add('direct-first-exit-unclipped-preview-Escape-source-restoration-no-save-no-load')
 
     $case.phase='outside-detach';$feature.phase='tab-window-outside-detach'
     $before=@([AvenPinnedInput]::VisibleRegularChildren($featurePid));$savedBefore=@((Saved-Workspace).regularWindowStates.id)
     $sourceRow=Wait-For 'the same original row before genuine outside release' {TWD-Row $sourceTab}
-    TWD-Drag $source $sourceRow $outside $false 'detach'
+    TWD-Drag -Page $source -Row $sourceRow -Destination $outside -Cancel $false -Label 'detach'
     $detached=Wait-For 'one actual nonprivate detached owner' {TWD-NewOwner $before}
     $case.owners.detached=$detached;$featureOwner=$detached
     $detachedRecord=Wait-For 'one detached saved identity selecting the exact tab' {TWD-Record $savedBefore $sourceTab}
@@ -339,7 +339,7 @@ function Invoke-PinnedTabWindowDragWitness($Original, $Admission) {
     $destination=[AvenPinnedInput]::TabWindowDragTarget($target,$featurePid,
         [AvenPinnedInput]::TabWindowDragFrame($target,$featurePid),[int]($box.Left+$box.Width/2),[int]($box.Top+$box.Height*0.75))
     $sourceRow=Wait-For 'the sole detached ordinary row' {TWD-Row $sourceTab}
-    TWD-Drag $source $sourceRow $destination $false 'return'
+    TWD-Drag -Page $source -Row $sourceRow -Destination $destination -Cancel $false -Label 'return'
     Wait-For 'the emptied detached source HWND retires' {![AvenPinnedInput]::IsWindow($detached)}|Out-Null
     $case.owners.Remove('detached');$featureOwner=$target
     $source=Wait-For 'the retained original in the receiving owner' {TWD-Page primary $sourceBefore.token}

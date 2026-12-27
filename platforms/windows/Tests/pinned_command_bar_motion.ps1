@@ -286,13 +286,13 @@ function Command-Cycle([ValidateSet('regular','private')][string]$Kind,[switch]$
  $report.current_route=$stem
  $clip=Record-CommandMotion $stem -Clips $report.motion -Action {
   Feature-Key ControlT
-  if(!$Rapid){$openTrace=Command-TraceAlpha open $before $bounds}
+  if(!$Rapid){$openTrace=Command-TraceAlpha -Phase open -Page $before -Bounds $bounds}
   $edit=Feature-Command;$id=$edit.GetRuntimeId()-join ','
   Feature-Require ((Field-Value $edit) -ceq '') 'Motion entry must be the empty focused native command.'
   Require-MountedCommandPage $before $bounds
   if(!$Rapid){$scrim=Command-Scrim;$full=Command-ReadAlpha $scrim}
   Feature-Key Escape $id
-  if(!$Rapid){$closeTrace=Command-TraceAlpha close $before $bounds $scrim;Command-VerifyAlpha $openTrace $closeTrace $full}
+  if(!$Rapid){$closeTrace=Command-TraceAlpha -Phase close -Page $before -Bounds $bounds -Expected $scrim;Command-VerifyAlpha -Open $openTrace -Close $closeTrace -Full $full}
   if($Rapid){
    # No added settle delay between Escape and the guarded reopen action.
    Feature-Key ControlT
@@ -386,18 +386,18 @@ function Capture-CommandPair([ValidateSet('regular','private')][string]$Kind) {
  Feature-Type $field $query -Replace
  $report.current_route=$Kind+'-query';Capture-CommandComposite $id ($Kind+'-query');Require-MountedCommandPage $before $bounds
  $restoreHolder=[ordered]@{first_recorded=$false;last_focus=$null};$restoreWaitFailure=$null
- $null=Observe-CommandRestore $Kind 'before-Escape' $before (Feature-Focus)
+ $null=Observe-CommandRestore -ContextName $Kind -SamplePhase 'before-Escape' -PageSnapshot $before -FocusSample (Feature-Focus)
  Feature-Key Escape $id
  try{
   $null=Wait-For 'command retires and restores the same original page field focus' {
    $focus=Feature-Focus
    $restoreHolder.last_focus=[ordered]@{utc=[DateTime]::UtcNow.ToString('o');id=$(if($focus){$focus.id}else{$null});native=$(if($focus){$focus.native.ToInt64()}else{$null});front=$(if($focus){$focus.front.ToInt64()}else{$null})}
-   if(!$restoreHolder.first_recorded){$restoreHolder.first_recorded=$true;$null=Observe-CommandRestore $Kind 'first-post-Escape-poll' $before $focus}
+   if(!$restoreHolder.first_recorded){$restoreHolder.first_recorded=$true;$null=Observe-CommandRestore -ContextName $Kind -SamplePhase 'first-post-Escape-poll' -PageSnapshot $before -FocusSample $focus}
    !(Feature-One 'Search or Enter URL' $featureEdit) -and $focus -and $focus.front -eq $featureOwner -and $focus.id -ceq $before.id
   }
  }catch{$restoreWaitFailure=$_;throw $restoreWaitFailure}
  finally{
-  try{$endSample=Observe-CommandRestore $Kind 'after-restore-wait' $before (Feature-Focus);if($endSample){$endSample.last_wait_focus=$restoreHolder.last_focus;$endSample.original_wait_failed=[bool]$restoreWaitFailure}}catch{$report.restore_observation_error=$_.Exception.GetBaseException().GetType().Name}
+  try{$endSample=Observe-CommandRestore -ContextName $Kind -SamplePhase 'after-restore-wait' -PageSnapshot $before -FocusSample (Feature-Focus);if($endSample){$endSample.last_wait_focus=$restoreHolder.last_focus;$endSample.original_wait_failed=[bool]$restoreWaitFailure}}catch{$report.restore_observation_error=$_.Exception.GetBaseException().GetType().Name}
  }
  $null=Feature-Retained $before
  if($Kind -ceq 'private'){Assert-PrivateTitleFixture}

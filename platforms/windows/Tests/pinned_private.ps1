@@ -615,24 +615,24 @@ function Invoke-PinnedPrivateWitness {
             observations=$samples; enter_sent=$false }
         $report.private_submit.Add($trace)
         try {
-            PrivateSubmitSnapshot $Target $samples 'before_new_tab_click' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'before_new_tab_click' -PageRoute $PageRoute
             Click-PrivateSidebar $Target 'New Tab'
-            PrivateSubmitSnapshot $Target $samples 'after_new_tab_click' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'after_new_tab_click' -PageRoute $PageRoute
             Wait-Result 'owned private New Tab command' {
                 $field = CommandField $Target
                 $field -and $field.Current.HasKeyboardFocus -and $field.Current.ProcessId -eq $process.Id -and (OwnsForeground $Target)
             } | Out-Null
-            PrivateSubmitSnapshot $Target $samples 'native_new_tab_opened' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'native_new_tab_opened' -PageRoute $PageRoute
             $input = Wait-Result 'exact owned focused private command Edit' {
                 $field = CommandField $Target
                 if ($field -and $field.Current.HasKeyboardFocus -and $field.Current.IsEnabled -and
                     $field.Current.ProcessId -eq $process.Id -and (OwnsForeground $Target)) { $field }
             }
             $editId = $input.GetRuntimeId() -join ','
-            PrivateSubmitSnapshot $Target $samples 'focused_before_value' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'focused_before_value' -PageRoute $PageRoute
             $address = "http://127.0.0.1:$($fixture.Port)$PageRoute"
             $input.GetCurrentPattern($vp).SetValue($address)
-            PrivateSubmitSnapshot $Target $samples 'after_set_value' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'after_set_value' -PageRoute $PageRoute
             $resolved = Wait-Result 'same focused Edit value and enabled private Open URL action' {
                 $field = CommandField $Target
                 if (!$field -or !$field.Current.HasKeyboardFocus -or
@@ -648,25 +648,25 @@ function Invoke-PinnedPrivateWitness {
             }
             $trace.command_edit_runtime_id = $editId
             $trace.enabled_result_runtime_id = $resolved.GetRuntimeId() -join ','
-            PrivateSubmitSnapshot $Target $samples 'ready_before_enter' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'ready_before_enter' -PageRoute $PageRoute
             Send-OwnedKeys $Target '{ENTER}'
             $trace.enter_sent = $true
-            PrivateSubmitSnapshot $Target $samples 'after_enter' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'after_enter' -PageRoute $PageRoute
             $elapsed = [Diagnostics.Stopwatch]::StartNew()
             $markers = [Collections.Generic.Queue[int]]::new()
             $markers.Enqueue(400)
             $markers.Enqueue(2000)
             $child = Wait-Result 'live private Chromium child HWND' {
                 if ($markers.Count -and $elapsed.ElapsedMilliseconds -ge $markers.Peek()) {
-                    PrivateSubmitSnapshot $Target $samples ("waiting_child_" + $markers.Dequeue() + "ms") $PageRoute
+                    PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase ("waiting_child_" + $markers.Dequeue() + "ms") -PageRoute $PageRoute
                 }
                 BrowserChild $Target
             }
-            PrivateSubmitSnapshot $Target $samples 'live_native_child' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'live_native_child' -PageRoute $PageRoute
             return $child
         } catch {
             $submitFailure=$_
-            PrivateSubmitSnapshot $Target $samples 'submit_failure_or_timeout' $PageRoute
+            PrivateSubmitSnapshot -Target $Target -Rows $samples -Phase 'submit_failure_or_timeout' -PageRoute $PageRoute
             try { $trace.failure_capture=Save-PrivateSubmitFailureCapture $Target }
             catch { $trace.capture_error=$_.Exception.GetBaseException().GetType().Name }
             throw $submitFailure
@@ -759,7 +759,7 @@ function Invoke-PinnedPrivateWitness {
     function Click-PrivateSidebar([IntPtr]$Target,[string]$ButtonLabel) {
         $button = Wait-Result 'exact visible private sidebar Button' { Read-PrivateSidebarButton $Target $ButtonLabel }
         $settling = [ordered]@{ previous=$null }
-        $laidOut = Wait-Result 'same private sidebar Button at two consistent owned hit points' {
+        $laidOut = Wait-Result -Name 'same private sidebar Button at two consistent owned hit points' -Read {
             if ([PrivateNative]::GetForegroundWindow() -ne $Target -or ![AvenPinnedInput]::IsDefaultInputDesktop()) {
                 throw "The private sidebar lost foreground while waiting for layout: $ButtonLabel"
             }
@@ -770,16 +770,16 @@ function Invoke-PinnedPrivateWitness {
             }
             $sampleX = [int][Math]::Floor($sample.bounds.Left + $sample.bounds.Width / 4)
             $sampleY = [int][Math]::Floor($sample.bounds.Top + $sample.bounds.Height / 2)
-            $sampleSite = Read-FixtureIslandHit $Target $sampleX $sampleY
+            $sampleSite = Read-FixtureIslandHit -Target $Target -X $sampleX -Y $sampleY
             $samplePage = [AvenPinnedInput]::PageHit($Target,$process.Id,$sampleX,$sampleY)
             $sampleProof = if ($sampleSite -ne [IntPtr]::Zero -and [PrivateNative]::GetParent($sampleSite) -eq $Target -and
-                $samplePage -eq [IntPtr]::Zero) { Test-SidebarPoint $Target $ButtonLabel $sample $sampleX $sampleY $sampleSite }
+                $samplePage -eq [IntPtr]::Zero) { Test-SidebarPoint -Target $Target -ButtonLabel $ButtonLabel -Button $sample -X $sampleX -Y $sampleY -Site $sampleSite }
             if (!$sampleProof) { $settling.previous=$null; return }
             $previous=$settling.previous
             $settling.previous=[pscustomobject]@{button=$sample;site=$sampleSite;proof=$sampleProof}
             if ($previous -and $previous.button.id -ceq $sample.id -and $previous.button.bounds.Equals($sample.bounds) -and
                 $previous.site -eq $sampleSite -and $previous.proof -ceq $sampleProof) { $settling.previous }
-        } 2
+        } -Seconds 2
         $button=$laidOut.button
         if ([PrivateNative]::GetForegroundWindow() -ne $Target -or ![AvenPinnedInput]::IsDefaultInputDesktop() -or
             $button.bounds.Width -lt 16 -or $button.bounds.Height -lt 10) {
@@ -787,17 +787,17 @@ function Invoke-PinnedPrivateWitness {
         }
         $x = [int][Math]::Floor($button.bounds.Left + $button.bounds.Width / 4)
         $y = [int][Math]::Floor($button.bounds.Top + $button.bounds.Height / 2)
-        $site = (Read-FixtureIslandHit $Target $x $y)
+        $site = (Read-FixtureIslandHit -Target $Target -X $x -Y $y)
         $pageHit = [AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y)
         $witness = [ordered]@{ label=$ButtonLabel; hwnd=$Target.ToInt64(); site=$site.ToInt64()
             x=$x; y=$y; runtime_id=$button.id; sent=$false }
         $report.multi_tab.pointer.Add($witness)
-        $witness.point_readback = Read-SidebarHitPoint $Target $button $x $y $site $pageHit
+        $witness.point_readback = Read-SidebarHitPoint -Target $Target -Button $button -X $x -Y $y -Site $site -PageHit $pageHit
         if ($site -eq [IntPtr]::Zero -or [PrivateNative]::GetParent($site) -ne $Target -or
             $pageHit -ne [IntPtr]::Zero) {
             throw "The private sidebar point did not hit its exact WinUI SiteBridge: $ButtonLabel"
         }
-        $witness.proof = Test-SidebarPoint $Target $ButtonLabel $button $x $y $site
+        $witness.proof = Test-SidebarPoint -Target $Target -ButtonLabel $ButtonLabel -Button $button -X $x -Y $y -Site $site
         if (!$witness.proof) { throw "UIA did not establish the exact private sidebar hit: $ButtonLabel" }
         if ($ButtonLabel -ceq 'New Tab') {
             $hoverRetirement = [ordered]@{ route='same-point preposition and hover retirement experiment'
@@ -806,19 +806,19 @@ function Invoke-PinnedPrivateWitness {
             [AvenPinnedInput]::MoveOwnedPointer($Target,$process.Id,$x,$y,$false)
             $hoverRetirement.move_calls=1
             $hoverClock = [Diagnostics.Stopwatch]::StartNew()
-            Wait-Result 'same New Tab point and no owned Downloads peek for 300 ms' {
+            Wait-Result -Name 'same New Tab point and no owned Downloads peek for 300 ms' -Read {
                 $stableSince=$hoverRetirement.stable_since_ms
                 $hoverRetirement.stable_since_ms=$null
                 $hoverRetirement.attempts++
                 $sample=Read-PrivateSidebarButton $Target $ButtonLabel
-                $sampleSite=Read-FixtureIslandHit $Target $x $y
+                $sampleSite=Read-FixtureIslandHit -Target $Target -X $x -Y $y
                 $samplePage=[AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y)
                 $cursor=[PrivateNative]::PhysicalCursor()
                 if (!$sample -or $sample.id -cne $button.id -or !$sample.bounds.Equals($button.bounds) -or
                     [PrivateNative]::GetForegroundWindow() -ne $Target -or ![AvenPinnedInput]::IsDefaultInputDesktop() -or
                     $sampleSite -ne $site -or [PrivateNative]::GetParent($sampleSite) -ne $Target -or
                     $samplePage.ToInt64() -ne 0 -or !$cursor -or $cursor[0] -ne $x -or $cursor[1] -ne $y -or
-                    !(Test-SidebarPoint $Target $ButtonLabel $sample $x $y $site)) {
+                    !(Test-SidebarPoint -Target $Target -ButtonLabel $ButtonLabel -Button $sample -X $x -Y $y -Site $site)) {
                     throw 'The same private New Tab point changed during the preposition experiment.'
                 }
                 $popups=@([PrivateNative]::OwnedWindows($process.Id) | Where-Object {
@@ -839,7 +839,7 @@ function Invoke-PinnedPrivateWitness {
                 $hoverRetirement.stable_since_ms=$stableSince
                 $hoverRetirement.stable_ms=$hoverClock.Elapsed.TotalMilliseconds-$stableSince
                 if ($hoverRetirement.stable_ms -ge 300) { $true }
-            } 2 | Out-Null
+            } -Seconds 2 | Out-Null
         }
         $current = Read-PrivateSidebarButton $Target $ButtonLabel
         $finalGuard = [ordered]@{ sample_timing='original_final_guard_before_input'; first_failed_clause=$null
@@ -857,13 +857,13 @@ function Invoke-PinnedPrivateWitness {
             if (!$finalBounds.Equals($button.bounds)) { $finalGuard.first_failed_clause='bounds_changed'; break }
             $finalGuard.default_input_desktop = [AvenPinnedInput]::IsDefaultInputDesktop()
             if (!$finalGuard.default_input_desktop) { $finalGuard.first_failed_clause='default_input_desktop'; break }
-            $finalSite = Read-FixtureIslandHit $Target $x $y
+            $finalSite = Read-FixtureIslandHit -Target $Target -X $x -Y $y
             $finalGuard.site = $finalSite.ToInt64()
             if ($finalSite -ne $site) { $finalGuard.first_failed_clause='site_changed'; break }
             $finalPage = [AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y)
             $finalGuard.page_hit = $finalPage.ToInt64()
             if ($finalPage -ne [IntPtr]::Zero) { $finalGuard.first_failed_clause='page_hit'; break }
-            $finalGuard.proof = Test-SidebarPoint $Target $ButtonLabel $current $x $y $site
+            $finalGuard.proof = Test-SidebarPoint -Target $Target -ButtonLabel $ButtonLabel -Button $current -X $x -Y $y -Site $site
             if (!$finalGuard.proof) { $finalGuard.first_failed_clause='point_proof'; break }
         } while ($false)
         if ($finalGuard.first_failed_clause) {
@@ -875,18 +875,18 @@ function Invoke-PinnedPrivateWitness {
                 $guard.bounds_match=[bool]($current -and $current.bounds.Equals($button.bounds))
                 if($current){$guard.current_id=$current.id;$guard.current_bounds=@($current.bounds.X,$current.bounds.Y,$current.bounds.Width,$current.bounds.Height)}
                 $guard.default_input_desktop=[AvenPinnedInput]::IsDefaultInputDesktop()
-                $actualSite=Read-FixtureIslandHit $Target $x $y
+                $actualSite=Read-FixtureIslandHit -Target $Target -X $x -Y $y
                 $actualPage=[AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y)
                 $guard.site_matches=($actualSite -eq $site);$guard.site=Read-SidebarHitWindow $actualSite
                 $guard.page_hit_clear=($actualPage -eq [IntPtr]::Zero);$guard.page_hit=Read-SidebarHitWindow $actualPage
-                $guard.proof=if($current){Test-SidebarPoint $Target $ButtonLabel $current $x $y $site}else{$null}
+                $guard.proof=if($current){Test-SidebarPoint -Target $Target -ButtonLabel $ButtonLabel -Button $current -X $x -Y $y -Site $site}else{$null}
                 $guard.proof_present=[bool]$guard.proof
                 $guard.foreground=Read-SidebarHitWindow ([PrivateNative]::GetForegroundWindow())
                 $guard.native_focus=Read-SidebarHitWindow ([PrivateNative]::Focus($Target))
             } catch {$witness.second_guard_observation_error=$_.Exception.GetBaseException().GetType().Name}
             throw "The private sidebar Button changed before physical input: $ButtonLabel"
         }
-        Click-FixtureIsland $Target $site $x $y
+        Click-FixtureIsland -Target $Target -Site $site -X $x -Y $y
         $witness.sent = $true
     }
     function Read-PrivateDocument([IntPtr]$Target,$Route) {
@@ -964,13 +964,13 @@ function Invoke-PinnedPrivateWitness {
             samples=[Collections.Generic.List[object]]::new() }
         $report.multi_tab.submit_keyboard_handoffs.Add($witness)
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        Add-PrivatePageFocusSample $Target $Expected $Route $witness 'before_private_page_input' 0
+        Add-PrivatePageFocusSample -Target $Target -Expected $Expected -Route $Route -Witness $witness -Phase 'before_private_page_input' -Elapsed 0
         try {
             $handoff = Wait-Result 'automatic focus on the committed selected private renderer' {
                 $current = Read-PrivateDocument $Target $Route
                 if (!$current -or !$current.renderer_focus -or $current.viewport -ne $Expected.viewport -or
                     $current.token -cne $Expected.token -or $current.id -cne $Expected.id -or
-                    $current.value -cne $Expected.value -or !(Verify-PrivateRow $Target $Route $true) -or
+                    $current.value -cne $Expected.value -or !(Verify-PrivateRow -Target $Target -Route $Route -Selected $true) -or
                     [PrivateNative]::GetParent($current.focus) -ne $Expected.viewport -or
                     ![PrivateNative]::IsWindowVisible($current.focus) -or ![PrivateNative]::IsWindowEnabled($current.focus)) { return }
                 $openPopup = @([PrivateNative]::OwnedWindows($process.Id) | Where-Object {
@@ -983,7 +983,7 @@ function Invoke-PinnedPrivateWitness {
                     throw 'The private renderer received pointer input before the measured keyboard handoff.'
                 }
             }
-            Add-PrivatePageFocusSample $Target $Expected $Route $witness 'automatic_renderer_before_any_page_input' $clock.ElapsedMilliseconds
+            Add-PrivatePageFocusSample -Target $Target -Expected $Expected -Route $Route -Witness $witness -Phase 'automatic_renderer_before_any_page_input' -Elapsed $clock.ElapsedMilliseconds
             $witness.native_handoff = $true
             $witness.renderer_hwnd = $handoff.focus.ToInt64()
             $witness.row_runtime_id = $Route.row_id
@@ -999,14 +999,14 @@ function Invoke-PinnedPrivateWitness {
                 if ($current -and $current.viewport -eq $Expected.viewport -and
                     $current.token -ceq $Expected.token -and $current.id -ceq $Expected.id -and
                     $current.value -ceq $Expected.value -and $current.focus -eq $handoff.focus -and
-                    $current.renderer_focus -and $current.global_edit -and (Verify-PrivateRow $Target $Route $true) -and
+                    $current.renderer_focus -and $current.global_edit -and (Verify-PrivateRow -Target $Target -Route $Route -Selected $true) -and
                     $fixture.Data("/state/$($Route.key)-focus-probe-focusin") -ceq "$($Expected.token)|true|true|true|true") { $current }
             }
             $witness.trusted_edit_focus = $true
-            Add-PrivatePageFocusSample $Target $Expected $Route $witness 'after_trusted_first_tab' $clock.ElapsedMilliseconds
+            Add-PrivatePageFocusSample -Target $Target -Expected $Expected -Route $Route -Witness $witness -Phase 'after_trusted_first_tab' -Elapsed $clock.ElapsedMilliseconds
             return $field
         } catch {
-            Add-PrivatePageFocusSample $Target $Expected $Route $witness 'submit_keyboard_handoff_failed' $clock.ElapsedMilliseconds
+            Add-PrivatePageFocusSample -Target $Target -Expected $Expected -Route $Route -Witness $witness -Phase 'submit_keyboard_handoff_failed' -Elapsed $clock.ElapsedMilliseconds
             throw
         }
     }
@@ -1018,7 +1018,7 @@ function Invoke-PinnedPrivateWitness {
             (($Selected -and $row.status -ceq 'Selected') -or (!$Selected -and !$row.status))) { $row }
     }
     function Read-RetainedPrivateDraft([IntPtr]$Target,$Route) {
-        $row = Verify-PrivateRow $Target $Route $true
+        $row = Verify-PrivateRow -Target $Target -Route $Route -Selected $true
         $page = Read-PrivateDocument $Target $Route
         if ($row -and $page -and $page.token -ceq $Route.token -and $page.value -ceq $Route.letter) { $page }
     }
@@ -1133,26 +1133,26 @@ function Invoke-PinnedPrivateWitness {
     }
 
     function Select-PrivateTab([IntPtr]$Target,$Route) {
-        if (!(Verify-PrivateRow $Target $Route $false)) { throw "The exact unselected private row is absent: $($Route.title)" }
+        if (!(Verify-PrivateRow -Target $Target -Route $Route -Selected $false)) { throw "The exact unselected private row is absent: $($Route.title)" }
         $rowWitness = [ordered]@{ requested=$Route.title; expected_row_id=$Route.row_id; expected_token=$Route.token
             expected_draft=$Route.letter; pointer_index=$report.multi_tab.pointer.Count
             prior_new_tab_clicks=@($report.multi_tab.pointer | Where-Object { $_.label -ceq 'New Tab' -and $_.sent }).Count
             samples=[Collections.Generic.List[object]]::new() }
         $report.multi_tab.row_selection_observations.Add($rowWitness)
         $rowClock = [Diagnostics.Stopwatch]::StartNew()
-        Add-PrivateRowObservation $Target $rowWitness 'before_click' $rowClock.ElapsedMilliseconds
+        Add-PrivateRowObservation -Target $Target -Witness $rowWitness -Phase 'before_click' -Elapsed $rowClock.ElapsedMilliseconds
         Click-PrivateSidebar $Target $Route.title
-        Add-PrivateRowObservation $Target $rowWitness 'after_click' $rowClock.ElapsedMilliseconds
+        Add-PrivateRowObservation -Target $Target -Witness $rowWitness -Phase 'after_click' -Elapsed $rowClock.ElapsedMilliseconds
         try {
             $page = Wait-Result 'same private document and native renderer focus after physical row selection' {
                 $found = Read-RetainedPrivateDraft $Target $Route
                 if ($found -and $found.renderer_focus) { $found }
             }
         } catch {
-            Add-PrivateRowObservation $Target $rowWitness 'strict_gate_failed' $rowClock.ElapsedMilliseconds
+            Add-PrivateRowObservation -Target $Target -Witness $rowWitness -Phase 'strict_gate_failed' -Elapsed $rowClock.ElapsedMilliseconds
             throw
         }
-        Add-PrivateRowObservation $Target $rowWitness 'strict_gate_passed' $rowClock.ElapsedMilliseconds
+        Add-PrivateRowObservation -Target $Target -Witness $rowWitness -Phase 'strict_gate_passed' -Elapsed $rowClock.ElapsedMilliseconds
         $report.multi_tab.selections.Add([ordered]@{ title=$Route.title; row_runtime_id=$Route.row_id
             token=$page.token; draft=$page.value; request_count=$fixture.Count($Route.path)
             viewport=$page.viewport.ToInt64(); renderer_focus=$page.focus.ToInt64()
@@ -1416,7 +1416,7 @@ function Invoke-PinnedPrivateWitness {
     }
 
     function Click-DownloadLink([IntPtr]$Target,[IntPtr]$Viewport,[string]$Label) {
-        $link = Wait-Result "live Chromium fixture hyperlink $Label" { Read-DownloadLink $Target $Viewport $Label }
+        $link = Wait-Result "live Chromium fixture hyperlink $Label" { Read-DownloadLink -Target $Target -Viewport $Viewport -Label $Label }
         $x = [int][Math]::Floor($link.bounds.Left+$link.bounds.Width/2)
         $y = [int][Math]::Floor($link.bounds.Top+$link.bounds.Height/2)
         $privatePoint=$null
@@ -1433,7 +1433,7 @@ function Invoke-PinnedPrivateWitness {
             $Target -eq $session.target -and $Viewport -eq $session.viewport
         if ($observePrivateLink) { Start-PrivateLinkPointerObservation $session $link $x $y }
         $hit = [PrivateNative]::PhysicalHit($x,$y)
-        $fresh = Read-DownloadLink $Target $Viewport $Label
+        $fresh = Read-DownloadLink -Target $Target -Viewport $Viewport -Label $Label
         if (!(OwnsProcess $Target) -or ![AvenPinnedInput]::IsDefaultInputDesktop() -or !$fresh -or !$link.id -or
             $link.bounds.IsEmpty -or $fresh.id -cne $link.id -or !$link.bounds.Equals($fresh.bounds) -or
             [AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y) -ne $Viewport -or
@@ -1472,12 +1472,12 @@ function Invoke-PinnedPrivateWitness {
         }
     }
 
-    $main = Wait-Result 'original owned ordinary Aven HWND' {
+    $main = Wait-Result -Name 'original owned ordinary Aven HWND' -Read {
         foreach ($handle in [PrivateNative]::OwnedWindows($process.Id)) {
             if ([PrivateNative]::GetWindow($handle,4) -eq [IntPtr]::Zero -and [PrivateNative]::IsWindowVisible($handle) -and
                 [PrivateNative]::Title($handle) -ceq 'Aven' -and (OwnsProcess $handle)) { return $handle }
         }
-    } $StartupSeconds
+    } -Seconds $StartupSeconds
     Wait-Result 'exact primary foreground' { [PrivateNative]::GetForegroundWindow() -eq $main } | Out-Null
     $regularChild = Wait-Result 'live primary Chromium viewport' { BrowserChild $main }
     $ordinary = Wait-Result 'exact live regular fixture Edit' { Element $regularChild 'Regular fixture draft' -TextInput }
@@ -1496,7 +1496,7 @@ function Invoke-PinnedPrivateWitness {
     Close-DownloadPanel
 
     $downloads.phase = 'completed'
-    Click-DownloadLink $main $regularChild 'Download complete fixture'
+    Click-DownloadLink -Target $main -Viewport $regularChild -Label 'Download complete fixture'
     $file = Wait-Result 'genuine completed loopback file' {
         if ($fixture.Count('/attachment-complete') -eq 1 -and $fixture.Data('/state/download-complete') -ceq 'true') {
             Read-DownloadFiles | Where-Object Name -ceq 'aven-complete.txt'
@@ -1823,12 +1823,12 @@ function Invoke-PinnedPrivateWitness {
                 $diagnostic.open_label=$buttons[0].label
                 Click-PrivateSidebar $Session.target $buttons[0].label
                 $diagnostic.input_sent_after_guard=$true
-                $back = Wait-Result 'post-failure exact private Downloads Library for observation only' {
+                $back = Wait-Result -Name 'post-failure exact private Downloads Library for observation only' -Read {
                     $currentBack = Read-PrivateDownloadControl $Session.target 'Back to Browser' -Button -WaitForNativeProvider
                     $currentSearch = Read-PrivateDownloadControl $Session.target 'Search Downloads' -WaitForNativeProvider
                     if ($currentBack -and $currentSearch -and $currentBack.owner -eq $Session.target -and
                         $currentSearch.owner -eq $Session.target) { $currentBack }
-                } 5
+                } -Seconds 5
             }
             $search = Read-PrivateDownloadControl $Session.target 'Search Downloads' -WaitForNativeProvider
             if (!$back -or !$search -or $back.owner -ne $Session.target -or $search.owner -ne $Session.target -or
@@ -2082,7 +2082,7 @@ function Invoke-PinnedPrivateWitness {
             $directory = Join-Path (Join-Path $profile 'Private Save') $kind
             New-Item -ItemType Directory -Path $directory | Out-Null
             $label = if ($kind -ceq 'png') { 'Private image download fixture' } else { 'Private audio download fixture' }
-            Click-DownloadLink $Session.target $Session.viewport $label
+            Click-DownloadLink -Target $Session.target -Viewport $Session.viewport -Label $label
             Wait-Result 'one trusted media attachment from the same private document' {
                 $fixture.Data('/state'+$Session.route+'-'+$kind+'-download') -ceq ($Session.token+'|true') -and
                     $fixture.Count('/attachment-private-'+$kind) -eq 1 -and
@@ -2154,7 +2154,7 @@ function Invoke-PinnedPrivateWitness {
         $downloads.private_hover_focus = $hoverFocus
         $field.SetFocus()
         try {
-            Wait-Result 'the same original private Edit and native renderer focus before hover' {
+            Wait-Result -Name 'the same original private Edit and native renderer focus before hover' -Read {
                 ++$hoverFocus.samples
                 $current = Element $Session.viewport $Session.label -TextInput
                 $focused = [Windows.Automation.AutomationElement]::FocusedElement
@@ -2171,7 +2171,7 @@ function Invoke-PinnedPrivateWitness {
                     !$focused.Current.IsOffscreen -and ($focused.GetRuntimeId() -join ',') -ceq $Session.edit_id -and
                     [PrivateNative]::Owned($native,$process.Id) -and [PrivateNative]::GetParent($native) -eq $Session.viewport -and
                     [PrivateNative]::ClassName($native) -ceq 'Chrome_RenderWidgetHostHWND') { $true }
-            } 2 | Out-Null
+            } -Seconds 2 | Out-Null
         } catch {
             if ($_.Exception.Message -cne 'Timed out waiting for the same original private Edit and native renderer focus before hover.') { throw }
             throw 'The original private draft did not retain keyboard focus before hover.'
@@ -2204,7 +2204,7 @@ function Invoke-PinnedPrivateWitness {
             } | Select-Object -First 8 | ForEach-Object {Read-PrivatePointerWindow $_})
             [AvenPinnedInput]::MoveOwnedPointer($Session.target,$process.Id,$px,$py,$false)
             $hoverEntry.page_move_returned=$true;$hoverClock=[Diagnostics.Stopwatch]::StartNew()
-            Wait-Result 'the same page point outside Downloads and no owned peek for 300 ms' {
+            Wait-Result -Name 'the same page point outside Downloads and no owned peek for 300 ms' -Read {
                 $cursor=[PrivateNative]::PhysicalCursor()
                 $current=Element $Session.viewport $Session.label -TextInput
                 if(!(OwnsProcess $Session.target) -or (BrowserChild $Session.target) -ne $Session.viewport -or
@@ -2225,7 +2225,7 @@ function Invoke-PinnedPrivateWitness {
                 if($null -eq $hoverEntry.stable_since_ms){$hoverEntry.stable_since_ms=$hoverClock.ElapsedMilliseconds}
                 $hoverEntry.stable_ms=$hoverClock.ElapsedMilliseconds-$hoverEntry.stable_since_ms
                 if($hoverEntry.stable_ms -ge 300){$true}
-            } 2 | Out-Null
+            } -Seconds 2 | Out-Null
             $currentButton=Read-PrivateSidebarButton $Session.target 'Downloads'
             if(!$currentButton -or $currentButton.id -cne $button.id -or !$currentButton.bounds.Equals($button.bounds)){
                 throw 'The original private Downloads hover entry target changed.'
@@ -2283,7 +2283,7 @@ function Invoke-PinnedPrivateWitness {
     $report.title_footer.private_a_ready=Wait-Result 'full owned private title and footer after the first private page is ready' {
         TitleFooter-PrivateLayout $session.target $true 'private_a_ready'
     }
-    Click-DownloadLink $session.target $session.viewport 'Private download fixture'
+    Click-DownloadLink -Target $session.target -Viewport $session.viewport -Label 'Private download fixture'
     try {
         Wait-Result 'trusted private completed attachment source' {
             Observe-PrivateLinkPointerWait $session
@@ -2300,7 +2300,7 @@ function Invoke-PinnedPrivateWitness {
     try {
         Wait-Result 'actual private saved file' { Test-Path -LiteralPath $completedFile } | Out-Null
     } catch {
-        $downloads.private_save_timeout = Read-PrivateSaveTimeoutDiagnostic $session $completeDirectory $completedFile
+        $downloads.private_save_timeout = Read-PrivateSaveTimeoutDiagnostic -Session $session -CompleteDirectory $completeDirectory -ExpectedFile $completedFile
         throw
     }
     $privateBytes = [Text.Encoding]::ASCII.GetBytes(('Aven private download witness'+[char]10))
@@ -2325,7 +2325,7 @@ function Invoke-PinnedPrivateWitness {
 
     # All original regular transfer controls remain required after the scoped private Media proof.
     $downloads.phase = 'pending_pause_resume_cancel'
-    Click-DownloadLink $main $regularChild 'Download slow fixture'
+    Click-DownloadLink -Target $main -Viewport $regularChild -Label 'Download slow fixture'
     Wait-Result 'one trusted slow attachment request' {
         $fixture.Count('/attachment-slow') -eq 1 -and $fixture.Data('/state/download-slow') -ceq 'true' -and $fixture.SlowBytes -gt 0
     } | Out-Null
@@ -2381,7 +2381,7 @@ function Invoke-PinnedPrivateWitness {
 
     $downloads.phase = 'private_pause_resume_cancel'
     $session = Open-PrivateDownloadSession '/private-b' 'Private Bravo draft'
-    Click-DownloadLink $session.target $session.viewport 'Private slow download fixture'
+    Click-DownloadLink -Target $session.target -Viewport $session.viewport -Label 'Private slow download fixture'
     Wait-Result 'trusted slow private source' {
         $fixture.Data('/state/private-b-slow-download') -ceq ($session.token+'|true') -and
             $fixture.Count('/attachment-private-slow') -eq 1 -and (Test-PrivateDownloadPointerTarget $session 'attachmentSlow')
@@ -2422,7 +2422,7 @@ function Invoke-PinnedPrivateWitness {
     )) {
         $session = Open-PrivateDownloadSession $case.route $case.label
         $requestsBefore = $fixture.Count('/attachment-private')
-        Click-DownloadLink $session.target $session.viewport 'Private download fixture'
+        Click-DownloadLink -Target $session.target -Viewport $session.viewport -Label 'Private download fixture'
         Wait-Result 'trusted private chooser cancellation source' {
             $fixture.Data('/state' + $case.route + '-download') -ceq ($session.token+'|true') -and
                 $fixture.Count('/attachment-private') -eq ($requestsBefore+1) -and (Test-PrivateDownloadPointerTarget $session 'attachment')
@@ -2479,13 +2479,13 @@ function Invoke-PinnedPrivateWitness {
             '--vmodule=download_file_picker=1,pinned_downloads=1,window=1',('--log-file="'+$privateRelaunchLog+'"'),
             ('--user-data-dir="' + $profile + '"')) -PassThru
     $script:browser = $process
-    $main = Wait-Result 'fresh owned Aven process after private drawer session ends' {
+    $main = Wait-Result -Name 'fresh owned Aven process after private drawer session ends' -Read {
         foreach ($handle in [PrivateNative]::OwnedWindows($process.Id)) {
             if ([PrivateNative]::GetWindow($handle,4) -eq [IntPtr]::Zero -and
                 [PrivateNative]::IsWindowVisible($handle) -and [PrivateNative]::Title($handle) -ceq 'Aven' -and
                 (OwnsProcess $handle)) { return $handle }
         }
-    } $StartupSeconds
+    } -Seconds $StartupSeconds
     Wait-Result 'relaunch primary foreground' { [PrivateNative]::GetForegroundWindow() -eq $main } | Out-Null
     $regularChild = Wait-Result 'relaunch regular Chromium viewport' { BrowserChild $main }
     Open-DownloadPanel 'Downloads'

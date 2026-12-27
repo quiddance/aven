@@ -405,7 +405,7 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
     $unloaded=@((RJ-State).sources|Where-Object{$_.role -ceq 'row-join-b'}).Count -eq 0
     $join.initial_target_unloaded=$unloaded
     if(!$unloaded){RJ-Warm 'b';Feature-Click (RJ-Row 'a');$join.pending.Add('restored-unloaded target was already loaded by ordinary restoration')}
-    RJ-Drag 'standalone-left' 'a' 'b' 'join' 0 -ExpectUnloadedB:$unloaded
+    RJ-Drag -Label 'standalone-left' -Source 'a' -Target 'b' -Mode 'join' -Slot 0 -ExpectUnloadedB:$unloaded
     $first=RJ-AssertGroup @('a','b') 'a'
     Feature-Require (@((RJ-State).sources|Where-Object{$_.role -ceq 'row-join-b'}).Count -eq 1) 'The first joined target must have exactly one initial request.'
     if(!$pages.ContainsKey('b')){RJ-Warm 'b'}
@@ -420,7 +420,7 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
         foreach($id in $before.tabs.id){if($id -cne $seed.tabs.i.id){$expected.Add($id)}}
         $index=$expected.IndexOf($anchor);Feature-Require ($index -ge 0) 'The real Split root anchor is absent.'
         if($Mode -ceq 'after'){$index++};$expected.Insert($index,$seed.tabs.i.id)
-        RJ-Drag $Label 'i' 'a' $Mode
+        RJ-Drag -Label $Label -Source 'i' -Target 'a' -Mode $Mode
         Wait-For 'ordinary edge reorder targets the real Split anchor and preserves selection' {
             $space=RJ-Space
             (Feature-JsonEqual @($space.tabs.id) @($expected.ToArray())) -and $space.selectedTabID -ceq $before.selectedTabID -and
@@ -432,25 +432,25 @@ function Invoke-PinnedSidebarSplitJoinWitness($Original) {
     }
     RJ-ReorderAroundSplit 'split-root-bottom' 'after'
     RJ-ReorderAroundSplit 'split-root-top' 'before'
-    RJ-Drag 'ordinary-loose-restore' 'i' 'j' 'before'
+    RJ-Drag -Label 'ordinary-loose-restore' -Source 'i' -Target 'j' -Mode 'before'
     Wait-For 'ordinary reorder restores the original exact tab order' {Feature-JsonEqual @((RJ-Space).tabs.id) $originalOrder}|Out-Null
-    RJ-Drag 'adjacent-equivalent-noop' 'i' 'j' 'equivalent'
-    RJ-Drag 'self-noop' 'j' 'j' 'self'
-    RJ-Drag 'escape-valid-join' 'i' 'j' 'escape' 0
-    RJ-Drag 'outside-drop-rail' 'i' 'j' 'outside'
-    RJ-Drag 'standalone-right' 'c' 'd' 'join' 1
+    RJ-Drag -Label 'adjacent-equivalent-noop' -Source 'i' -Target 'j' -Mode 'equivalent'
+    RJ-Drag -Label 'self-noop' -Source 'j' -Target 'j' -Mode 'self'
+    RJ-Drag -Label 'escape-valid-join' -Source 'i' -Target 'j' -Mode 'escape' -Slot 0
+    RJ-Drag -Label 'outside-drop-rail' -Source 'i' -Target 'j' -Mode 'outside'
+    RJ-Drag -Label 'standalone-right' -Source 'c' -Target 'd' -Mode 'join' -Slot 1
     $second=RJ-AssertGroup @('d','c') 'c'
-    RJ-Drag 'two-pane-middle' 'e' 'a' 'join' 1
+    RJ-Drag -Label 'two-pane-middle' -Source 'e' -Target 'a' -Mode 'join' -Slot 1
     $grownFirst=RJ-AssertGroup @('a','e','b') 'e'
     Feature-Require ($grownFirst.id -ceq $first.id -and $grownFirst.anchor -ceq $first.anchor) 'Insertion replaced the original group identity or anchor.'
-    RJ-Drag 'two-pane-before' 'f' 'd' 'join' 0
+    RJ-Drag -Label 'two-pane-before' -Source 'f' -Target 'd' -Mode 'join' -Slot 0
     $grownSecond=RJ-AssertGroup @('f','d','c') 'f'
     Feature-Require ($grownSecond.id -ceq $second.id -and $grownSecond.anchor -ceq $second.anchor) 'Insertion replaced the second group identity or anchor.'
-    RJ-Drag 'three-pane-after-to-four' 'g' 'a' 'join' 3
+    RJ-Drag -Label 'three-pane-after-to-four' -Source 'g' -Target 'a' -Mode 'join' -Slot 3
     $four=RJ-AssertGroup @('a','e','b','g') 'g'
     Feature-Require ($four.id -ceq $first.id -and $four.anchor -ceq $first.anchor) 'The four-pane result replaced the original group.'
-    RJ-Drag 'full-four-refusal' 'j' 'a' 'full' 2
-    RJ-Drag 'three-pane-middle-to-four' 'h' 'd' 'join' 2
+    RJ-Drag -Label 'full-four-refusal' -Source 'j' -Target 'a' -Mode 'full' -Slot 2
+    RJ-Drag -Label 'three-pane-middle-to-four' -Source 'h' -Target 'd' -Mode 'join' -Slot 2
     $last=RJ-AssertGroup @('f','d','h','c') 'h'
     Feature-Require ($last.id -ceq $second.id -and $last.anchor -ceq $second.anchor) 'The second four-pane result replaced its original group.'
     Feature-Require (Feature-JsonEqual @((RJ-State).sources) $requests) 'A committed join loaded or cloned a page.'

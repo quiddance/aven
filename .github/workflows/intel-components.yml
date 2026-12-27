@@ -1,0 +1,131 @@
+name: Intel component tests
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: intel-components-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  AVEN_DISABLE_DIAGNOSTICS: '1'
+jobs:
+  native:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - name: Check Intel hardware
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - id: sdk
+        run: python3 aven/tools/folio_build.py --custos >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: quiddance/custos
+          ref: ${{ steps.sdk.outputs.custos }}
+          path: custos
+          persist-credentials: false
+      - name: Check WebAuthn sheet and cancellation
+        working-directory: aven
+        run: python3 platforms/macos/Tests/webauthn_sheet_test.py
+      - name: Build and test Custos
+        working-directory: custos
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release
+      - name: Build UI and guardian without Chromium
+        working-directory: aven
+        run: |
+          swift build -c release --product AvenUI
+          swift build -c release --product CustosGuardian
+          lipo .build/release/libAvenUI.dylib -verify_arch x86_64
+          lipo .build/release/CustosGuardian -verify_arch x86_64
+
+  adblock:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - name: Check Intel hardware
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - name: Test ad blocking
+        working-directory: aven/chromium/adblock
+        run: cargo test --locked
+
+  vpn:
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    env:
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Check Intel hardware
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Test browser fixtures, media configuration and YouTube player
+        working-directory: aven
+        run: |
+          PYTHONPATH=tools python3 -m unittest tools.tests.test_vpn_smoke tools.tests.test_smoke tools.tests.test_platform_media
+          node --test tools/tests/youtube_player.test.mjs
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: aven/network/vpn/go.mod
+          cache: false
+      - name: Install Intel OpenConnect SDK
+        run: |
+          # The Intel image already supplies GnuTLS. Upgrading it pulls in
+          # a source build of CMake. Use the four missing runtime bottles.
+          for package in libtommath libtomcrypt stoken openconnect; do
+            if ! brew list --versions "$package" >/dev/null; then
+              brew install --formula --ignore-dependencies --force-bottle "$package"
+            fi
+            brew linkage --test "$package"
+          done
+          test "$(pkg-config --modversion openconnect)" = 9.21
+      - name: Verify encrypted tunnel, broker, DNS and cancellation on Intel
+        working-directory: aven/network/vpn
+        env:
+          GOMAXPROCS: '4'
+        run: |
+          prefix=$(brew --prefix)
+          export CGO_CPPFLAGS="-I$prefix/include"
+          export CGO_LDFLAGS="-L$prefix/lib"
+          go test -p 1 -race -tags vpnfixtures ./...
+          go vet -tags vpnfixtures ./...
+          go build -o "$RUNNER_TEMP/aven-vpn" ./cmd/aven-vpn
+          lipo "$RUNNER_TEMP/aven-vpn" -verify_arch x86_64
+          if "$RUNNER_TEMP/aven-vpn" --fixture-version; then
+            echo 'Production helper unexpectedly enabled the fixture entry point'
+            exit 1
+          fi

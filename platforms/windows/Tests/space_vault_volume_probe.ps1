@@ -231,7 +231,7 @@ try {
     if ([IO.File]::ReadAllText((Join-Path $mount 'probe.txt')) -ne 'Disposable Aven encrypted storage probe') { throw 'Mounted read/write failed.' }
     Command ('--unmount="'+$mount+'"') $false
     $mounted=$false
-    Command '--exit' $false $true
+    Command -Arguments '--exit' -NeedsSecret $false -MayExit $true
     if (-not $main.WaitForExit(10000) -or $main.ExitCode -ne 0) { throw 'The empty provider did not exit normally.' }
     $record.provider_normal_exit=$true
     $record.retired_alias=[AvenVolumeProbe]::RetireAlias($mount,$record.mounted.nt.value,$record.placeholder.file.serial,$record.placeholder.file.index_high,$record.placeholder.file.index_low)
@@ -247,7 +247,7 @@ try {
         try { Command ('--unmount="'+$mount+'"') $false; $mounted=$false } catch { $record.cleanup_error=$_.Exception.Message }
     }
     if (-not $mounted -and $main -and -not $main.HasExited) {
-        try { Command '--exit' $false $true; $main.WaitForExit(10000) | Out-Null } catch { $record.exit_error=$_.Exception.Message }
+        try { Command -Arguments '--exit' -NeedsSecret $false -MayExit $true; $main.WaitForExit(10000) | Out-Null } catch { $record.exit_error=$_.Exception.Message }
     }
     $secret=$null
     [AvenVolumeProbe]::CloseHandle($job) | Out-Null
