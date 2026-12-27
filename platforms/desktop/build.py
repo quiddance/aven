@@ -165,6 +165,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
+        apply_patch_series(chromium, [DESKTOP / "chromium/pdf_viewer.patch"])
         # Share the trusted web anchor target and forward the actual PiP
         # source. The host's floating-widget changes are gated by IS_MAC.
         apply_patch_series(

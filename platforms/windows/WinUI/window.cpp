@@ -3540,6 +3540,17 @@ class AvenWindow {
            !primary_close_queued_ && view_->SetReader(data, blocks);
   }
 
+  bool SetPinnedPdf(HWND owner,
+                    void* context,
+                    const PdfDisplay* display,
+                    PdfCommand command) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_)
+      return false;
+    view_->SetPdfToolbar(context, display, command);
+    return true;
+  }
+
   bool SetPinnedPageTools(HWND owner,
                           void* context,
                           const PageToolBinding* binding) {
@@ -9208,6 +9219,22 @@ extern "C" __declspec(dllexport) bool AvenWindowPlayback1(
   } catch (...) {
     return false;
   }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPdf1(
+    HWND owner,
+    void* context,
+    const aven::PdfDisplay* display,
+    aven::PdfCommand command) {
+  try {
+    if (display && (!command || !display->document || display->page <= 0 ||
+                    display->page > display->count || display->zoom <= 0))
+      return false;
+    if (auto target = aven::FindPinnedRegularOwner(owner, context))
+      return target->SetPinnedPdf(owner, context, display, command);
+  } catch (const winrt::hresult_error&) {
+  }
+  return false;
 }
 
 extern "C" __declspec(dllexport) bool AvenWindowPageTools2(

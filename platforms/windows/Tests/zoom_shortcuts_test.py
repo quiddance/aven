@@ -18,6 +18,7 @@ def main():
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <string>
 using HWND=int;
 constexpr int WM_KEYDOWN=256,VK_CONTROL=17,VK_SHIFT=16,VK_MENU=18,
   VK_LWIN=91,VK_RWIN=92,VK_OEM_PLUS=187,VK_ADD=107,VK_OEM_MINUS=189,
@@ -48,7 +49,17 @@ struct ZoomController {enum {ZOOM_MODE_DEFAULT,ZOOM_MODE_ISOLATED,ZOOM_MODE_DISA
   int zoom_mode(){return mode;}void SetShowsNotificationBubble(bool b){assert(!b);}};
 struct PageZoom {static void Zoom(Page*p,content::PageZoom action){++calls;target=p;last=action;}};
 }
+namespace windows {
+Page* pdf=nullptr;
+std::string command;
+bool ActivePdf(Page* page){return page==pdf;}
+bool PerformShortcutPageAction(Page& page,const char* action){
+  assert(&page==pdf);command=action;return true;
+}
+}
 struct Window {
+  bool pdf_available=true;
+  bool SelectedPdf(){return pdf_available&&selected==windows::pdf;}
   HWND host_=1;bool shortcut_regular_bound_=false,command_open_=false;
   bool composing=false,space=true,regular=true,available=true,focusable=true,mounted=true;
   Page page,other;Page*selected=&page;int updates=0;
@@ -101,6 +112,13 @@ int main(){
   reset();Window x;zoom::ZoomController::exists=false;assert(x.PreTranslateZoom(MSG{}));
   reset();zoom::ZoomController::mode=1;assert(x.PreTranslateZoom(MSG{}));
   MSG child;child.hwnd=2;assert(x.PreTranslateZoom(child));
+  reset();Window pdf;windows::pdf=&pdf.other;pdf.selected=&pdf.other;
+  MSG key;assert(pdf.PreTranslateZoom(key));assert(windows::command=="zoomIn");
+  key.wParam=VK_OEM_MINUS;assert(pdf.PreTranslateZoom(key));assert(windows::command=="zoomOut");
+  key.wParam='0';assert(pdf.PreTranslateZoom(key));assert(windows::command=="resetZoom");
+  pdf.pdf_available=false;windows::command.clear();
+  assert(!pdf.PreTranslateZoom(key)&&windows::command.empty()&&!zoom::calls);
+  pdf.selected=&pdf.page;assert(pdf.PreTranslateZoom(key)&&zoom::target==&pdf.page);
 }
 """.replace("ACTUAL", actual)
     with tempfile.TemporaryDirectory(prefix="aven-zoom-shortcuts-") as tmp:

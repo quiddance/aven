@@ -10,6 +10,12 @@ For a quicker local build using prebuilt Chromium, see the [desktop prototype in
 
 The prototype's [end-to-end runner](Tests/prototype_e2e.ps1) verifies the native sidebar, tab and window lifecycle in the Windows guest. Add `-TestHoverClose` to exercise pointer-close after a divider resize. That sequence is intermittent and remains a separate diagnostic; the default run checks the accessible close action.
 
+## Inline PDF qualification
+
+Stage the matching Windows engine and WinUI shell together. [Desktop staging](../desktop/build.py) applies [the shared PDF patch](../desktop/chromium/pdf_viewer.patch) separately from playback, copies the shared command header and installs the Windows PDF adapter in `aven_desktop`. The native toolbar needs the `AvenWindowPdf1` export. Refresh Chromium and its bundled viewer resources before testing. A shell-only update cannot exercise this path.
+
+Use an isolated guest profile and a synthetic multipage PDF. Check an extensionless PDF, a redirect, an attachment, a corrupt response, an embedded document and the external-PDF preference. Confirm the address, no unsolicited download and a single file on explicit Save. Exercise valid and invalid page edits, fit, rapid pinch reversal, rotate, zoom shortcuts, resizing and switching split panes. Check the focused stream, painted edges during pinch, sharp content after release and Back during an open menu. Test print and save cancellation and completion, keyboard and pointer use, Narrator, high contrast and reduced motion. Record the guest and candidate identities with the results on QUI-108.
+
 ## Release qualification
 
 Track [QUI-159](https://linear.app/quiddance/issue/QUI-159) separately for each

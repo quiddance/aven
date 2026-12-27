@@ -3187,6 +3187,9 @@ class WindowsWindow final : public Desktop,
         // An older preview exported the Reader and PageTool functions
         // with a different PageAction enum. Require the new tools API too.
         if (update_page_tools_) {
+          set_pdf_ = reinterpret_cast<SetPdf>(
+              base::GetFunctionPointerFromNativeLibrary(library,
+                                                        "AvenWindowPdf1"));
           set_playback_ = reinterpret_cast<SetPlayback>(
               base::GetFunctionPointerFromNativeLibrary(library,
                                                         "AvenWindowPlayback1"));
@@ -4455,6 +4458,9 @@ class WindowsWindow final : public Desktop,
             if (auto* window = CallbackWindow<Context>(context))
               window->RunPinnedPageAction(action);
           });
+      if (set_pdf_ && pinned_page_actions_bound_ && can_use_page_history_ &&
+          active())
+        BindPdf(active());
       if (pinned_page_actions_bound_ && set_pinned_page_action_copy_ &&
           can_use_page_history_)
         set_pinned_page_action_copy_(host_, callback_context, false);
@@ -8620,6 +8626,10 @@ class WindowsWindow final : public Desktop,
       return;
     EnsureSiteStyles();
     if (!accessible) {
+      // Auxiliary and preview WebContents supply their own access callback.
+      // Keep Chromium's own toolbar for those surfaces and older shells.
+      if (set_pdf_ && pinned_page_actions_bound_ && can_use_page_history_)
+        BindPdf(page);
       accessible = base::BindRepeating(
           [](base::WeakPtr<WindowsWindow> window,
              base::WeakPtr<content::WebContents> page) {
@@ -12433,6 +12443,8 @@ class WindowsWindow final : public Desktop,
       EndDeveloperCapture();
     if (!window)
       return;
+    if (pdf_shown_ || windows::ActivePdf(active()))
+      QueuePdf();
     LayoutReader();
     if (!window || resizing || pinned_split_resize_)
       return;
@@ -16279,6 +16291,7 @@ class WindowsWindow final : public Desktop,
 #include "aven_desktop/reader_native.h"
 #include "aven_desktop/page_tools_native.h"
 #include "aven_desktop/playback_native.h"
+#include "aven_desktop/pdf_native.h"
 
   struct PinnedInspectorTarget {
     PinnedPageActionTarget inspected;
@@ -20820,12 +20833,14 @@ class WindowsWindow final : public Desktop,
             ? std::wstring(L"file://")
             : base::UTF8ToWide(frame->GetLastCommittedOrigin().Serialize());
     const auto security = base::UTF16ToWide(presentation->security);
-    const PageActionDisplay display{origin.c_str(),
-                                    security.c_str(),
-                                    presentation->zoom_percent,
-                                    presentation->insecure,
-                                    !internal && chrome::CanZoomOut(page),
-                                    !internal && chrome::CanZoomIn(page)};
+    const auto* pdf = windows::ActivePdf(page);
+    const PageActionDisplay display{
+        origin.c_str(),
+        security.c_str(),
+        pdf ? pdf->display().zoom : presentation->zoom_percent,
+        presentation->insecure,
+        !internal && (pdf || chrome::CanZoomOut(page)),
+        !internal && (pdf || chrome::CanZoomIn(page))};
     if (!update_page_actions_)
       return !internal &&
              pinned_page_actions_->update(owner, context, &display);
@@ -21571,6 +21586,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void UpdatePinnedPageActions() {
+    if (pdf_shown_ || windows::ActivePdf(active()))
+      QueuePdf();
     ReconcileDock(false);
     const auto window = weak_factory_.GetWeakPtr();
     if (pinned_page_actions_bound_ && set_pinned_page_action_copy_)
@@ -21742,6 +21759,14 @@ class WindowsWindow final : public Desktop,
     };
     if (!current() || !can_use_page_history_(owner) || !window || !current())
       return false;
+    if (windows::ActivePdf(selected.get())) {
+      if (!SelectedPdf())
+        return false;
+      return windows::PerformShortcutPageAction(
+          *selected.get(), action == content::PAGE_ZOOM_IN    ? "zoomIn"
+                           : action == content::PAGE_ZOOM_OUT ? "zoomOut"
+                                                              : "resetZoom");
+    }
     auto* controller = zoom::ZoomController::FromWebContents(selected.get());
     if (!controller) {
       controller = zoom::ZoomController::CreateForWebContents(selected.get());
@@ -22008,6 +22033,15 @@ class WindowsWindow final : public Desktop,
     }
 
     auto* page = target->page.get();
+    if (windows::ActivePdf(page) &&
+        (action == PageAction::kZoomIn || action == PageAction::kZoomOut ||
+         action == PageAction::kResetZoom)) {
+      windows::PerformShortcutPageAction(
+          *page, action == PageAction::kZoomIn    ? "zoomIn"
+                 : action == PageAction::kZoomOut ? "zoomOut"
+                                                  : "resetZoom");
+      return;
+    }
     auto* controller = zoom::ZoomController::FromWebContents(page);
     if (!controller ||
         (controller->zoom_mode() != zoom::ZoomController::ZOOM_MODE_DEFAULT &&

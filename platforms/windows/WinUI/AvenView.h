@@ -33,6 +33,7 @@
 #include "LibraryView.h"
 #include "PageActions.h"
 #include "PageFindBar.h"
+#include "PdfToolbar.h"
 #include "QuickView.h"
 #include "RecentTabs.h"
 #include "SidebarMotion.h"
@@ -211,6 +212,10 @@ class AvenView {
     empty_.Children().Append(empty_search_);
     browsing_.Children().Append(split_board_.Root());
     browsing_.Children().Append(empty_);
+    pdf_host_.VerticalAlignment(VerticalAlignment::Top);
+    pdf_host_.Height(kPdfHeight);
+    pdf_host_.Visibility(Visibility::Collapsed);
+    browsing_.Children().Append(pdf_host_);
 
     sidebar_.HorizontalAlignment(HorizontalAlignment::Left);
     sidebar_.Background(style.clear());
@@ -1165,6 +1170,27 @@ class AvenView {
     title_bar_.menu_opening = [this] { page_actions_.Retire(); };
   }
 
+  void SetPdfToolbar(void* context,
+                     const PdfDisplay* display,
+                     PdfCommand command) {
+    if (display && pdf_ && pdf_->document() == display->document) {
+      pdf_->Update(*display);
+      return;
+    }
+    if (!pdf_ && !display)
+      return;
+    pdf_.reset();
+    pdf_host_.Children().Clear();
+    if (display) {
+      auto toolbar = std::make_shared<PdfToolbar>(context, command);
+      auto controls = toolbar->Build();
+      toolbar->Update(*display);
+      pdf_host_.Children().Append(controls);
+      pdf_ = std::move(toolbar);
+    }
+    LayoutPage();
+  }
+
   void BindPinnedPageActions(void* context, PageActionCallback action) {
     const auto anchor = page_actions_.Anchor();
     if (action) {
@@ -1184,6 +1210,7 @@ class AvenView {
       page_actions_.Bind(nullptr, nullptr);
       page_actions_.Update(nullptr);
       anchor.Visibility(Visibility::Collapsed);
+      SetPdfToolbar(nullptr, nullptr, nullptr);
     }
   }
 
@@ -4718,6 +4745,7 @@ class AvenView {
 
   void LayoutPage(bool same_source = true) {
     if (website) {
+      pdf_host_.Visibility(Visibility::Collapsed);
       const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
       website.Resize();
       if (life.expired() || !website)
@@ -4797,13 +4825,21 @@ class AvenView {
         (!command_bar_.presented() || command_bar_.covers_page()) &&
         !unload_prompt_presented_ && !naming_presented_ &&
         (!editing_presented_ || editing_covers_page_);
+    const bool show_pdf = pdf_ && page_visible && height_ > top + kPdfHeight;
+    pdf_host_.Visibility(show_pdf ? Visibility::Visible
+                                  : Visibility::Collapsed);
+    if (show_pdf) {
+      pdf_host_.Margin({left_inset, top, right_inset, 0});
+      pdf_->Layout(width_ - left_inset - right_inset);
+    }
+    const double page_top = top + (show_pdf ? kPdfHeight : 0);
     const double hidden_edge =
         native_ && !library_.MediaPresented() ? frame.clip : 0;
     const double left_clip =
         std::max(left ? hidden_edge : 0, drawer_width_ - left_inset);
     const double right_clip = left ? 0 : hidden_edge;
     if (HoldCaptureLayout(
-            {width_, height_, left_inset, right_inset, top, left_clip,
+            {width_, height_, left_inset, right_inset, page_top, left_clip,
              right_clip, native_ ? GetDpiForWindow(native_) : 96u},
             page_visible && !application_quit_key_ && !library_.open() &&
                 !command_bar_.presented(),
@@ -4821,11 +4857,11 @@ class AvenView {
       callbacks_.clip_page(callbacks_.context, left_clip, right_clip);
     // Match the integer-DIP layout callback before its native scale.
     const int page_x = static_cast<int>(std::round(left_inset));
-    const int page_y = static_cast<int>(std::round(top));
+    const int page_y = static_cast<int>(std::round(page_top));
     const int page_width = static_cast<int>(
         std::round(std::max(0.0, width_ - left_inset - right_inset)));
     const int page_height =
-        static_cast<int>(std::round(std::max(0.0, height_ - top)));
+        static_cast<int>(std::round(std::max(0.0, height_ - page_top)));
     const double scale = native_ ? GetDpiForWindow(native_) / 96.0 : 1;
     const auto pixels = [scale](int value) {
       return static_cast<LONG>(std::lround(value * scale));
@@ -5040,6 +5076,9 @@ class AvenView {
   RecentTabsActionCallback recent_action_ = nullptr;
   CommandBar command_bar_;
   PageFindBar find_bar_;
+  static constexpr double kPdfHeight = 44;
+  Grid pdf_host_;
+  std::shared_ptr<PdfToolbar> pdf_;
   Button sidebar_toggle_{nullptr}, back_{nullptr}, forward_{nullptr},
       reload_{nullptr};
   ScaleTransform sidebar_icon_scale_;

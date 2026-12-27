@@ -1,5 +1,7 @@
 #import "aven_embedder/aven_pdf.h"
 
+#include "aven_embedder/pdf_commands.h"
+
 #include "base/apple/foundation_util.h"
 #include "base/functional/bind.h"
 #include "base/strings/sys_string_conversions.h"
@@ -17,10 +19,6 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "extensions/browser/event_router.h"
-#include "extensions/browser/extension_event_histogram_value.h"
-#include "extensions/browser/extension_registry.h"
-#include "extensions/common/constants.h"
 #include "pdf/pdf_features.h"
 #include "services/network/public/cpp/wrapper_shared_url_loader_factory.h"
 #include "storage/browser/blob/blob_url_loader_factory.h"
@@ -64,11 +62,6 @@ class PreviewDelegate final : public content::WebContentsDelegate,
   void (^failed_)(void);
 };
 
-bool HasViewer(Profile* profile) {
-  return extensions::ExtensionRegistry::Get(profile)
-      ->enabled_extensions()
-      .Contains(extension_misc::kPdfExtensionId);
-}
 }  // namespace
 
 bool AvenUsePDFViewer(content::WebContents* contents) {
@@ -77,7 +70,7 @@ bool AvenUsePDFViewer(content::WebContents* contents) {
           (AvenOwnsWebContents(contents) &&
            !profile->GetPrefs()->GetBoolean(
                prefs::kPluginsAlwaysOpenPdfExternally))) &&
-         HasViewer(profile);
+         aven::pdf_viewer::Available(profile);
 }
 
 std::string AvenPDFDownloadName(content::WebContents* contents) {
@@ -122,29 +115,11 @@ std::string AvenPDFDownloadName(content::WebContents* contents) {
     return;
   }
 
-  // The component extension receives events for the entire profile. Its
-  // listener filters by the unique, browser-issued stream URL before acting.
-  const bool save = [command isEqual:@"download"];
-  if (save && GetPreview(contents.get()))
+  if ([command isEqual:@"download"] && GetPreview(contents.get()))
     return;
-  auto* context = contents->GetBrowserContext();
-  auto args = base::MakeRefCounted<extensions::EventArgs>();
-  args->data.Append(stream);
-  if (!save) {
-    args->data.Append("");
-    args->data.Append(base::SysNSStringToUTF8(command));
-    args->data.Append(static_cast<int>(value));
-  }
-  auto event = std::make_unique<extensions::Event>(
-      save ? extensions::events::PDF_VIEWER_PRIVATE_ON_SAVE
-           : extensions::events::PDF_VIEWER_PRIVATE_ON_SHOULD_UPDATE_VIEWPORT,
-      save ? "pdfViewerPrivate.onSave"
-           : "pdfViewerPrivate.onShouldUpdateViewport",
-      std::move(args), context);
-  if (save)
-    event->user_gesture = extensions::EventRouter::UserGestureState::kEnabled;
-  extensions::EventRouter::Get(context)->DispatchEventToExtension(
-      extension_misc::kPdfExtensionId, std::move(event));
+  aven::pdf_viewer::Send(*contents.get(), stream,
+                         base::SysNSStringToUTF8(command),
+                         static_cast<int>(value));
 }
 @end
 
@@ -211,7 +186,7 @@ void AvenClearPDFController(content::WebContents* contents) {
                            name:(NSString*)name
                          reveal:(void (^)(void))reveal
                          failed:(void (^)(void))failed {
-  if (!(self = [super init]) || !HasViewer(profile) ||
+  if (!(self = [super init]) || !aven::pdf_viewer::Available(profile) ||
       !chrome_pdf::features::IsOopifPdfEnabled())
     return nil;
   _profileID = [identifier copy];
