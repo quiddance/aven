@@ -144,6 +144,20 @@ class LocalHeadlessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 smoke.run_cli(["Aven.app", "version", "--history-only", "--virtual-media"])
 
+    def test_explicit_virtual_media_requires_macos_virtualization(self):
+        args = ["Aven.app", "version", "--headed", "--virtual-media"]
+        with (
+            patch.object(smoke.sys, "platform", "darwin"),
+            patch.object(smoke.subprocess, "check_output", return_value="0\n") as probe,
+            patch.object(smoke, "main") as local,
+        ):
+            with self.assertRaisesRegex(ValueError, "disposable guest"):
+                smoke.run_cli(args)
+            local.assert_not_called()
+            probe.return_value = "1\n"
+            smoke.run_cli(args)
+            self.assertTrue(local.call_args.kwargs["virtual_media"])
+
     def test_only_hidden_history_enables_fake_media_permission_and_loopback(self):
         device = "--use-fake-device-for-media-stream"
         self.assertEqual(

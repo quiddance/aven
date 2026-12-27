@@ -1348,7 +1348,11 @@ def run_cli(args):
     headed = "--headed" in args[2:]
     requested_headless = "--headless" in args[2:]
     virtual_media = "--virtual-media" in args[2:]
-    if virtual_media and args[2:] != ["--headed", "--virtual-media"]:
+    if virtual_media and (
+        args[2:] != ["--headed", "--virtual-media"]
+        or sys.platform != "darwin"
+        or subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.hv_vmm_present"], text=True).strip() != "1"
+    ):
         raise ValueError("Virtual media is only available for the full desktop suite in a disposable guest")
     if headed and requested_headless:
         raise ValueError("Choose --headless or --headed, not both")

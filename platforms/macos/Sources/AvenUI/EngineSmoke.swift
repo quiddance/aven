@@ -2172,6 +2172,8 @@ final class EngineSmoke {
         do {
             _ = try await denied.receive()
             finish(error: "A denied debugger received a protocol message"); return false
+        } catch let error as URLError where error.code == .timedOut {
+            finish(error: "The debugger timed out waiting for a denial"); return false
         } catch {}
         guard await waitFor({ self.window.attachedSheet == nil }) else {
             finish(error: "The denial sheet did not close"); return false
