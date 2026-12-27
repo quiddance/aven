@@ -4674,6 +4674,8 @@ class WindowsWindow final : public Desktop,
       return true;
     if (PreTranslateCopyURL(message))
       return true;
+    if (!prompt_visible && HandleCaptureButtonEnter(message))
+      return true;
     const UINT event = message.message;
     if (event == WM_ACTIVATE && media_panel_api_)
       PollNativeMedia();

@@ -515,6 +515,225 @@ int main(){
         )
         links_settings_test.LinksSettingsTests.compile_run(self, source.replace("@METHODS@", actual))
 
+    def test_capture_enter_requires_native_and_views_focus(self):
+        source = r"""
+#include <array>
+#include <cassert>
+#include <memory>
+using std::size_t;
+enum {WM_KEYDOWN=1,VK_RETURN,VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN};
+struct MSG {int message=WM_KEYDOWN,wParam=VK_RETURN,hwnd=17;long lParam=0;};
+int focus=17,modifier=0;
+int GetFocus(){return focus;}
+int GetKeyState(int key){return key==modifier ? 0x8000 : 0;}
+namespace views {
+struct View {
+  bool enabled=true;
+  bool IsDrawn(){return true;}
+  bool GetEnabled(){return enabled;}
+};
+struct Widget {
+  View* focused=nullptr;
+  bool IsClosed(){return false;}
+  Widget* GetFocusManager(){return this;}
+  View* GetFocusedView(){return focused;}
+};
+int HWNDForWidget(Widget*){return 17;}
+}
+struct Owner {
+  @ACTIONS@;
+  @INDEX@
+  std::unique_ptr<views::Widget> renderer_=std::make_unique<views::Widget>();
+  struct Pane {
+    struct {
+      bool enabled=true;
+      int ticket=13;
+      std::array<std::unique_ptr<views::View>,10> buttons;
+    } developer;
+  };
+  std::array<Pane,2> panes_;
+  bool available=true;
+  int calls=0;
+  bool DeveloperActionsAvailable(){return available;}
+  void QueueDeveloperAction(size_t index,int ticket,DeveloperAction action){
+    assert(index==1 && ticket==13 && action==DeveloperAction::kFullPage);
+    ++calls;
+  }
+  @ENTER@
+};
+int main(){
+  Owner w;
+  auto& strip=w.panes_[1].developer;
+  auto& button=strip.buttons[3];
+  button=std::make_unique<views::View>();
+  MSG key;
+  auto handle=[&]{return w.HandleCaptureButtonEnter(key);};
+  assert(!handle());
+  views::View unrelated;
+  w.renderer_->focused=&unrelated;
+  assert(!handle());
+  w.renderer_->focused=button.get();
+  for(int k : {VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN}){
+    modifier=k;
+    assert(!handle());
+  }
+  modifier=0;
+  focus=18;
+  assert(!handle());
+  focus=17;
+  key.hwnd=18;
+  assert(!handle());
+  key.hwnd=17;
+  key.wParam=0;
+  assert(!handle());
+  key.wParam=VK_RETURN;
+  w.available=false;
+  assert(!handle());
+  w.available=true;
+  button->enabled=false;
+  assert(!handle());
+  button->enabled=true;
+  key.lParam=1L<<30;
+  assert(handle() && !w.calls);
+  key.lParam=0;
+  assert(handle() && w.calls==1);
+}
+"""
+        source = source.replace("@ACTIONS@", method(TOOLBAR, "enum class DeveloperAction"))
+        source = source.replace("@INDEX@", method(TOOLBAR, "static constexpr size_t CaptureButton("))
+        actual = method(NATIVE, "bool HandleCaptureButtonEnter(")
+        links_settings_test.LinksSettingsTests.compile_run(self, source.replace("@ENTER@", actual))
+
+    def test_native_focus_returns_before_requesting_capture_button(self):
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+namespace views {
+struct View {
+  bool drawn=true, tracked=true;
+  int requests=0;
+  bool IsDrawn()const{return drawn;}
+  std::function<void()> on_request;
+  void RequestFocus(){++requests;on_request();}
+};
+struct ViewTracker {
+  View* target;
+  explicit ViewTracker(View* v):target(v){}
+  View* view()const{return target->tracked ? target : nullptr;}
+};
+}
+namespace tools {
+int moves=0;
+bool allowed=true;
+std::function<void()> on_focus;
+bool FocusDockViewport(views::View& v){
+  assert(!v.requests);
+  ++moves;
+  if(on_focus) on_focus();
+  return allowed;
+}
+}
+struct Page {
+  Page* GetPrimaryMainFrame(){return this;}
+  Page* web_contents(){return this;}
+};
+struct DeveloperCaptureState {
+  std::shared_ptr<Page> page=std::make_shared<Page>();
+  uint64_t ticket=12, serial=7;
+  int index=0, action=3;
+};
+struct Dock {
+  bool focusing_capture_=false,host_=false,closing_=false,contains=true;
+  bool Contains(views::View*)const{return contains;}
+  Dock* GetDock(){return this;}
+  @DOCK@
+};
+struct Owner {
+  Dock dock;
+  Dock* extension_dock_=&dock;
+  DeveloperCaptureState old;
+  bool capture_=false, available=true;
+  uint64_t next_capture_=7, pinned_split_input_=5;
+  struct {bool GetWeakPtr(){return true;}} weak_factory_;
+  struct Pane {
+    Page* web=nullptr;
+    struct Strip {
+      struct Document {
+        Page* frame=nullptr;
+        Page* AsRenderFrameHostIfValid()const{return frame;}
+      } document;
+      uint64_t ticket=12;
+      bool enabled=true;
+      std::shared_ptr<views::View> buttons[4];
+    } developer;
+  } panes_[1];
+  Owner(){
+    panes_[0].web=panes_[0].developer.document.frame=old.page.get();
+    panes_[0].developer.buttons[3]=std::make_shared<views::View>();
+  }
+  int CaptureButton(int action){return action;}
+  Page* active(){return old.page.get();}
+  bool IsWorkspacePageAccessible(Page*){return true;}
+  bool DeveloperActionsAvailable(){return available;}
+  @METHOD@
+};
+int main(){
+  Owner w;
+  auto& strip=w.panes_[0].developer;
+  auto button=strip.buttons[3];
+  auto restore=[&]{w.RestoreCaptureButtonFocus(w.old,5);};
+  w.available=false;
+  restore();
+  w.available=true;
+  w.RestoreCaptureButtonFocus(w.old,4);
+  button->drawn=false;
+  restore();
+  button->drawn=true;
+  assert(!tools::moves);
+  tools::allowed=false;
+  restore();
+  tools::allowed=true;
+  tools::on_focus=[&]{button->tracked=false;};
+  restore();
+  button->tracked=true;
+  tools::on_focus=[&]{w.capture_=true;};
+  restore();
+  w.capture_=false;
+  tools::on_focus=[&]{++w.pinned_split_input_;};
+  restore();
+  w.pinned_split_input_=5;
+  tools::on_focus=[&]{strip.document.frame=nullptr;};
+  restore();
+  strip.document.frame=w.active();
+  tools::on_focus=[&]{strip.buttons[3]=std::make_shared<views::View>();};
+  restore();
+  assert(!button->requests && !strip.buttons[3]->requests);
+  tools::on_focus={};
+  w.dock.contains=false;
+  restore();
+  assert(!strip.buttons[3]->requests && !w.dock.CanFocusControls());
+  w.dock.contains=true;
+  strip.buttons[3]->on_request=[&]{
+    assert(w.dock.CanFocusControls());
+    w.dock.FocusCaptureButton(*strip.buttons[3]);
+  };
+  restore();
+  assert(tools::moves==8 && strip.buttons[3]->requests==1);
+  assert(!w.dock.CanFocusControls());
+  w.dock.host_=true;
+  assert(w.dock.CanFocusControls());
+  w.dock.closing_=true;
+  assert(!w.dock.CanFocusControls());
+}
+"""
+        dock = (WINDOWS / "chromium/extension_dock.h").read_text()
+        methods = "\n".join(method(dock, sig) for sig in ("bool CanFocusControls(", "void FocusCaptureButton("))
+        source = source.replace("@DOCK@", methods)
+        actual = method(NATIVE, "void RestoreCaptureButtonFocus(")
+        links_settings_test.LinksSettingsTests.compile_run(self, source.replace("@METHOD@", actual))
+
     def test_late_action_cannot_export_or_dismiss_a_replacement(self):
         source = r"""
 #include <cassert>

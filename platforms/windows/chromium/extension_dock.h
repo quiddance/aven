@@ -431,7 +431,21 @@ class ExtensionDock final : public views::View,
     return endpoint_(*host_->host_contents(), viewport);
   }
 
-  bool HostingPanel() const { return host_ && !closing_; }
+  bool CanFocusControls() const {
+    return (host_ && !closing_) || focusing_capture_;
+  }
+
+  void FocusCaptureButton(views::View& button) {
+    if (focusing_capture_ || !Contains(&button))
+      return;
+    // The WinUI owner remains active. Allow this synchronous focus request
+    // without enabling inactive focus for general page controls.
+    auto alive = GetDock();
+    focusing_capture_ = true;
+    button.RequestFocus();
+    if (alive)
+      focusing_capture_ = false;
+  }
 
   bool HandleResizeKey(const MSG& message) {
     if (!divider_ || closing_ || !divider_->HasFocus() ||
@@ -551,6 +565,7 @@ class ExtensionDock final : public views::View,
 
   int side_ = 340;
   int bottom_ = 280;
+  bool focusing_capture_ = false;
   bool closing_ = false;
   Endpoint endpoint_ = nullptr;
   Current current_;
@@ -659,8 +674,8 @@ BEGIN_METADATA(ExtensionDock)
 END_METADATA
 
 // The WinUI owner stays active when it gives its embedded Chromium child
-// the keyboard. Only the currently focused viewport with a live panel may
-// accept Views focus without independently activating a top-level window.
+// the keyboard. Only a focused viewport with a live panel or a pending
+// capture button request can accept Views focus without activation.
 class PageViewportWidget final : public views::Widget {
  public:
   PageViewportWidget();
@@ -680,7 +695,7 @@ inline PageViewportWidget::PageViewportWidget() = default;
 inline PageViewportWidget::~PageViewportWidget() = default;
 
 inline bool PageViewportWidget::CanFocusViewsWithoutActivation() const {
-  if (!dock_ || !dock_->HostingPanel() || IsClosed())
+  if (!dock_ || !dock_->CanFocusControls() || IsClosed())
     return false;
   HWND viewport = views::HWNDForWidget(this);
   HWND owner = viewport ? GetParent(viewport) : nullptr;
