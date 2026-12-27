@@ -73,11 +73,15 @@ jobs:
           persist-credentials: false
 
       # Keep Custos beside the Swift package, as in ci.yml.
+      - name: Read the pinned Custos revision
+        if: matrix.language == 'swift'
+        id: sdk
+        run: python3 aven/tools/folio_build.py --custos >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: matrix.language == 'swift'
         with:
           repository: quiddance/custos
-          ref: e4c07523c95209affa03a9efa967522a9564f591
+          ref: ${{ steps.sdk.outputs.custos }}
           path: custos
           persist-credentials: false
       - name: Build Custos before tracing Swift
