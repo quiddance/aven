@@ -80,7 +80,40 @@ Keep the reader offline until restored objects and withdrawals agree.
    Eidos and toolbar crates lacked license metadata. Registry entries reported
    licenses. This inventory excludes Chromium and is not distribution clearance.
    The rehearsal added no third-party artwork, branding or dependencies.
-5. Decide explicitly whether to launch local Folios alone or to qualify a
-   sharing-enabled candidate. The latter needs an isolated hosted viewer,
+5. Qualify the sharing-enabled candidate with an isolated hosted viewer,
    owner service and storage rehearsal with release configuration and Orbit
-   excluded. Obtain launch approval before enabling or publishing either path.
+   excluded. Obtain launch approval before enabling or publishing.
+
+## Sharing guidance and notice review, 27 December 2026
+
+The [Mac sharing guide](FOLIO_SHARING.md) covers the optional sharing build.
+The release target includes sharing without Orbit. That decision does not enable
+sharing in the standard build. The panel gates same-Mac preview instructions and
+local service errors separately from distribution copy. Check the strings in the
+signed artifact and verify the media disclosure reaches viewers before launch.
+
+Source inventory for Aven `a8771d3e`, the [current pins](../tools/folio-eidos/pins.json),
+the native owner adapter and the web viewer used Rust 1.96.0. Count distinct
+package name and version pairs from locked Cargo trees with normal and build
+edges, excluding development dependencies. These are inputs, not evidence that
+every crate ships.
+
+| Inputs | Distinct pairs | Without package license metadata |
+| --- | ---: | ---: |
+| Apple silicon Canvas native, toolbar and Custos | 235 | 6 |
+| Same set with the native owner adapter | 313 | 9 |
+| Canvas renderer with the viewer feature for wasm32 | 184 | 2 |
+
+The local entries to check are canvas-engine, canvas-render-native, eidos,
+eidos-state, eidos-canvas and folio-toolbar, plus aven-folio-owner, tessera
+and tessera-wire for sharing. The viewer entries are canvas-engine and
+canvas-render. Confirm first-party ownership and redistribution terms directly.
+Missing package metadata alone does not determine rights.
+
+Before packaging, reconcile these inputs with the exact linked binaries and
+served bundle. Collect applicable license texts, attribution and notices,
+including transitive native sources and generated Wasm bindings. Check the
+browser and viewer artwork, icon licensing, provider names and playback terms.
+Review Chromium, codecs, signing inputs and entitlements separately against
+the [source and release record](PROVENANCE.md). The counts exclude those checks,
+the site, server and non-Cargo dependencies. No distribution clearance is implied.
