@@ -3,10 +3,15 @@ import Foundation
 
 // Capture a value on the workspace thread. Only the detached snapshot crosses
 // to the file worker, which uses the same portable export policy as macOS.
-private final class DesktopWorkspaceExport {
+final class DesktopWorkspaceExport {
     let snapshot: Workspace
 
-    init(_ snapshot: Workspace) {
+    // Restore uses the original workspace's lock, never a selected profile
+    // path. Ordinary exports can still outlive the workspace.
+    weak var file: WorkspaceFile?
+
+    init(_ snapshot: Workspace, file: WorkspaceFile) {
+        self.file = file
         self.snapshot = snapshot
     }
 }
@@ -16,7 +21,7 @@ public func desktopWorkspaceExportCapture(_ workspace: UnsafeMutableRawPointer?)
     guard let workspace else { return nil }
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
     guard !owner.visiting, let snapshot = owner.rawSnapshot else { return nil }
-    return Unmanaged.passRetained(DesktopWorkspaceExport(snapshot)).toOpaque()
+    return Unmanaged.passRetained(DesktopWorkspaceExport(snapshot, file: owner.file)).toOpaque()
 }
 
 public typealias DesktopWorkspaceExportBytes =

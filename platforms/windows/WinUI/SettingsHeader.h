@@ -402,7 +402,7 @@ class SettingsHeader {
           L"site permissions languages");
     if (c.workspace_export || c.browser_import)
       add(Section::kAdvanced, L"Workspace data",
-          L"import export backup recovery");
+          L"import export backup restore recovery");
 
     // Prefer direct name matches over synonyms and parent section names.
     std::stable_partition(

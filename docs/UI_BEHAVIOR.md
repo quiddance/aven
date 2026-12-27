@@ -6902,6 +6902,53 @@ Narrator, overwrite confirmation, Windows x64 and the full WinUI suite
 remain unverified. Local evidence is in `.local/windows-workspace-export/`
 and `.local/windows-e2e/windows-workspace-export/`.
 
+## Windows workspace restore — 27 December 2026
+
+In a regular window, **Settings → Advanced → Workspace data → Restore
+Aven Backup…** opens an owned Windows picker for a local Aven JSON
+export. Older builds without the restore API keep the unavailable
+placeholder. The button wraps below its label at narrow widths.
+Aven reads up to 64 MiB on a worker. Invalid, unreadable and oversized
+files leave the workspace untouched and show a retry message.
+
+The native confirmation lists Space, profile, tab and archived-link counts,
+including saved Glances, up to five sample Space names and the number of
+profiles matching local IDs. It explains replacement, local browsing data
+reuse and the recovery copy. **Cancel** is the default. Escape or Cancel
+in the picker or confirmation returns to Settings. **Restore on Next
+Launch** stages the reviewed data only after checking the current owner
+and profile IDs again. Windows rejects backups containing private Spaces
+and refuses to replace a workspace that contains them.
+
+Export and restore controls disable during file work. A polite live region
+announces progress, errors and scheduled status. Focus returns to the
+restore action in active Settings. Standard Windows keyboard, pointer,
+theme and dialog motion behavior applies, with no new shortcut or custom
+animation under either motion preference. An idle Advanced page refreshes
+restore status when reactivated. **Cancel Restore** removes only the plan
+that window last saw. If another window changes the plan, Aven refreshes
+its status and requires a fresh action. Scheduling, cancelling and refusing
+to quit leave the open workspace in place.
+
+The next launch validates the staged backup and saves the latest workspace
+to **Workspace Backups** before consuming the pending file and replacing
+the workspace in one rename. Restored tabs stay unloaded. Saved Glances
+become archived links. If the recovery copy would exceed the 64 MiB import
+limit, replacement stops. A failed restore keeps the original workspace and
+offers cancellation or retry on restart. **Show in Explorer** opens the
+recovery folder when available.
+
+[QUI-148](https://linear.app/quiddance/issue/QUI-148), Aven at `7c029ea4`,
+reviewed 27 December 2026. The Windows adapter in
+[WorkspaceRestore.h](../platforms/windows/WinUI/WorkspaceRestore.h)
+uses [DesktopWorkspaceRestore](../core/Sources/AvenCoreDesktopBridge/DesktopWorkspaceRestore.swift),
+AvenCore’s `RestorePreview`, `WorkspaceRestorePolicy` and
+[WorkspaceFileMigration](../core/Sources/AvenCore/WorkspaceFileMigration.swift).
+[DesktopWorkspaceRestoreTests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopWorkspaceRestoreTests.swift)
+exercise cancellation, delayed restart, one-time replacement, failure and
+protected-data refusal with synthetic workspaces. Windows UI, Narrator,
+reduced motion and native file replacement still need guest verification.
+
 ## Windows recovery backups — 15 December 2026
 
 In a regular window, **Settings → Advanced → Workspace data** shows a
@@ -6909,7 +6956,7 @@ In a regular window, **Settings → Advanced → Workspace data** shows a
 recovery folder exists. Missing folders, files in place of folders and
 reparse points leave the row hidden. There is no placeholder for this
 conditional action. Choosing a file in **Export Aven Data…** does not
-create a recovery folder. Restore remains deferred to Windows onboarding.
+create a recovery folder. A scheduled restore creates one at startup.
 
 The native button has the accessible name **Show Recovery Backups in
 Explorer** and accepts normal keyboard activation. Windows handles focus

@@ -24,7 +24,7 @@ enum WorkspaceStatus: Int32, Error {
 }
 
 final class WorkspaceFile {
-    private let url: URL
+    let url: URL
     #if AVEN_DESKTOP_FOLIO
         @MainActor private(set) lazy var folios = DesktopFolios(workspace: url)
     #endif
@@ -32,6 +32,7 @@ final class WorkspaceFile {
     var diagnosticsDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("Aven Local Diagnostics") }
     var vpnURL: URL { url.deletingLastPathComponent().appendingPathComponent("space-vpn.json") }
     var recoveryDirectory: URL { WorkspaceRestorePolicy.recoveryDirectory(for: url) }
+    let restore = DesktopRestoreQueue()
     private let supportsProtection: Bool
     #if os(Linux) || os(Windows)
         let encryptedStorage: DesktopEncryptedStorage?
@@ -117,12 +118,14 @@ final class WorkspaceFile {
     private(set) var created = false
 
     #if os(Windows)
-        private static let defaultOnboarding = true
+        private static let windowsStartup = true
     #else
-        private static let defaultOnboarding = false
+        private static let windowsStartup = false
     #endif
 
-    func load(onboarding: Bool = WorkspaceFile.defaultOnboarding) throws -> Workspace {
+    func load(
+        onboarding: Bool = WorkspaceFile.windowsStartup, applyPendingRestore: Bool = WorkspaceFile.windowsStartup
+    ) throws -> Workspace {
         guard try regularFileExists() else {
             var workspace = Workspace()
             if onboarding { workspace.onboardingPending = true }
@@ -158,6 +161,9 @@ final class WorkspaceFile {
         // Clients without a protection flow must not open or rewrite protected data.
         guard supportsProtection || snapshot.workspace.spaces.allSatisfy({ $0.protection == nil }) else {
             throw WorkspaceStatus.unsupported
+        }
+        if applyPendingRestore, let restored = restore.consume(file: url, current: snapshot.workspace) {
+            return restored
         }
         if snapshot.removedCredentials {
             if supportsProtection && snapshot.workspace.spaces.contains(where: { $0.protection != nil }) {
