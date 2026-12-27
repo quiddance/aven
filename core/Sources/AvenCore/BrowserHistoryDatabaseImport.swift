@@ -1,20 +1,47 @@
 extension BrowserHistoryImport {
-    // Keep the eligible visit types, hidden-page filter and overflow sentinel identical on all clients.
-    package static func databaseQuery(gecko: Bool, newestFirst: Bool) -> String {
-        let query =
-            gecko
+    // Keep eligible visits and the overflow sentinel identical on all clients.
+    private static func databaseSource(gecko: Bool) -> String {
+        gecko
             ? """
-            SELECT p.url, p.title, v.visit_date FROM moz_historyvisits v
-            JOIN moz_places p ON p.id = v.place_id
+            FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
             WHERE v.visit_date > 0 AND v.visit_type IN (1, 2, 3, 5, 6, 9)
             """
             : """
-            SELECT u.url, u.title, v.visit_time FROM visits v
-            JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
+            FROM visits v JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
             """
+    }
+
+    package static func databaseQuery(gecko: Bool, newestFirst: Bool) -> String {
+        let columns = gecko ? "p.url, p.title, v.visit_date" : "u.url, u.title, v.visit_time"
         // The mobile preview keeps the newest visit itself and can consume wide rows without sorting them.
         let order = newestFirst ? " ORDER BY \(gecko ? "v.visit_date" : "v.visit_time") DESC" : ""
-        return query + order + " LIMIT \(maximumRows + 1)"
+        return "SELECT \(columns) \(databaseSource(gecko: gecko))\(order) LIMIT \(maximumRows + 1)"
+    }
+
+    // Rank only integer keys. Sorting a repeated page's URL and title with every
+    // visit could exhaust memory before the reader can apply its byte budget.
+    // Only integer timestamps can identify a visit. Order directly on the
+    // timestamp so a date index can supply the newest keys without a full scan.
+    // The reader checks each ordinal before accepting a prefix.
+    package static func recentDatabaseQuery(gecko: Bool) -> String {
+        let page = gecko ? "p" : "u"
+        let table = gecko ? "moz_places" : "urls"
+        let time = gecko ? "v.visit_date" : "v.visit_time"
+        // Limit before ranking. An unindexed input can be much larger than
+        // the review window and the Windows SQLite reader sorts in memory.
+        let order = "ORDER BY stamp DESC, visit DESC, page DESC"
+        return """
+            SELECT data.url, data.title, hit.stamp, hit.position
+            FROM (
+                SELECT page, stamp, row_number() OVER (\(order)) AS position
+                FROM (
+                    SELECT \(page).rowid AS page, \(time) AS stamp, v.rowid AS visit
+                    \(databaseSource(gecko: gecko))
+                    AND typeof(\(time)) = 'integer'
+                    \(order) LIMIT \(maximumRows + 1)
+                )
+            ) hit CROSS JOIN \(table) data WHERE data.rowid = hit.page
+            """
     }
 }
 

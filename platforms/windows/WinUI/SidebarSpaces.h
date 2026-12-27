@@ -6847,7 +6847,8 @@ class SidebarSpaces {
           !drag_->split_source &&
           (row.kind == SidebarRowKind::kRegular ||
            row.kind == SidebarRowKind::kSplit ||
-           (alt && row.kind == SidebarRowKind::kPin)) &&
+           (alt && (row.kind == SidebarRowKind::kPin ||
+                    row.kind == SidebarRowKind::kFolderTab))) &&
           point.Y > frame.Y + edge && point.Y < frame.Y + frame.Height - edge) {
         const auto source = DragSourceRow();
         drop.split_join = source ? SidebarSplitJoinPosition(row, *source,

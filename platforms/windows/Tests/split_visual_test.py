@@ -256,6 +256,21 @@ int main(){
  assert(s.ResolveDrop({10,38},true)->split_join==0);
  assert(s.ResolveDrop({200,38},true)->split_join==1);
  s.folders.available=false;assert(!resolve(10,38));s.folders.available=true;
+ // A visible folder pin is indented. Alt uses the actual pin bounds for
+ // both slots. Ordinary drops and outer edges remain insertion targets.
+ s.last_[0].kind=Kind::kFolderTab;
+ s.last_[0].parent="folder";s.last_[0].depth=1;
+ s.drag_->targets[0]={32,20,260,37};
+ assert(!resolve(40,38)->split_join);
+ assert(s.ResolveDrop({161,38},true)->split_join==0);
+ assert(s.ResolveDrop({162,38},true)->split_join==1);
+ assert(!s.ResolveDrop({161,21},true)->split_join);
+ assert(!s.ResolveDrop({162,56},true)->split_join);
+ s.drag_->batch_epoch=42;
+ assert(!s.ResolveDrop({162,38},true)->split_join);
+ s.drag_->batch_epoch=0;
+ s.drag_->targets[0]={0,20,300,37};
+ s.last_[0].kind=Kind::kPin;s.last_[0].parent.clear();s.last_[0].depth=0;
  assert(s.FollowerDelay(0)==0&&s.FollowerDelay(2)==40&&s.FollowerDelay(7)==140&&s.FollowerDelay(11)==140);
  s.captured=false;s.UpdateDragAlt(true);assert(!s.drag_->pending_input);s.captured=true;
  auto heldInput=[&]{auto input=*s.drag_->pending_input;return s.ResolveDrop(input.point,input.alt);};

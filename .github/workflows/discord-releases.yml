@@ -1,0 +1,27 @@
+name: Announce Aven releases
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    if: >-
+      github.repository == 'quiddance/aven' &&
+      !github.event.repository.private &&
+      !github.event.release.draft &&
+      ((!github.event.release.prerelease && startsWith(github.ref, 'refs/tags/macos/v')) ||
+       (github.event.release.prerelease && startsWith(github.ref, 'refs/tags/macos-nightly/v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: discord-releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Send release link to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 tools/release_discord.py

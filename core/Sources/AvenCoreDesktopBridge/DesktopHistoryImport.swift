@@ -12,7 +12,7 @@ public func desktopHistoryImportQuery(
     _ gecko: Int32, _ sink: UnsafeMutableRawPointer?, _ visit: DesktopHistoryQuery?
 ) -> Int32 {
     guard gecko == 0 || gecko == 1, let visit else { return 0 }
-    BrowserHistoryImport.databaseQuery(gecko: gecko == 1, newestFirst: false).withCString { visit(sink, $0) }
+    BrowserHistoryImport.recentDatabaseQuery(gecko: gecko == 1).withCString { visit(sink, $0) }
     return 1
 }
 

@@ -554,7 +554,9 @@ class LibraryView {
       uint32_t index = 0;
       if (preview_.Children().IndexOf(preview_scroll_, index))
         preview_.Children().RemoveAt(index);
-      if (!media_panel_.ShowPreview(token, name, preview_scroll_))
+      if (!media_panel_.ShowPreview(
+              token, name, preview_scroll_,
+              state == MediaPreviewState::kFile && stream))
         return false;
       if (state != MediaPreviewState::kFile) {
         ShowPreviewMessage(state == MediaPreviewState::kLoading

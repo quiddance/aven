@@ -146,3 +146,27 @@ The new desktop integer bridge keeps exact Unix microseconds. Existing
 seconds-based clients preserve their original timestamp conversion so an
 earlier import still matches on repeat. Exact URL and time define
 duplicates. Windows tests use authored local fixtures only.
+
+**Large Windows histories.** [QUI-335](https://linear.app/quiddance/issue/QUI-335),
+27 December 2026. The source at Aven `0810f441` rejected the 100,001st
+matching visit and discarded a later profile's history if it overfilled the
+selection. The audit in QUI-311 supplied the boundary cases. AvenCore's
+`recentDatabaseQuery` selects records with integer timestamps using the
+existing Chromium and Gecko filters. It sorts by timestamp, visit row ID
+and page row ID descending and limits integer keys before ranking. It
+reads page text only for the resulting window. The desktop bridge returns
+one additional row to signal omissions. The SQLite reader checks consecutive
+ranks, cancellation and source validity before accepting a partial result.
+An older bridge without ranks cannot supply a partial result.
+
+The opt-in review applies a shared selection budget in display order.
+`HistorySources.h` bounds decoded visit text. `BrowserProfileSources.h` charges
+examined rows and decoded bytes when each database read succeeds, even if
+the profile has no importable data. Invalid and duplicate matches consume
+review positions. Retained normalized output has a separate 64 MiB limit.
+Chromium still decides expiration and checks existing visits at save time.
+The file size, SQLite work and field limits still apply. A database that
+exceeds the SQLite work limit can remain unavailable. No new source files
+are opened and no source data is logged. Other clients retain their own
+import entry points and overflow behavior. Mac and Linux parity are tracked
+independently in QUI-311 and QUI-336.

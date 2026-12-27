@@ -8,6 +8,8 @@ extern "C" {
 
 // Worker-safe. Each successful call returns 1 and synchronously visits borrowed
 // UTF-8 strings once. gecko is 0 for Chromium and 1 for Firefox-family stores.
+// The query returns URL, title, source timestamp and a one-based newest-first
+// rank. Older bridges omit the rank and cannot guarantee a recent prefix.
 typedef void (*AvenHistoryQuery)(void*, const char* sql);
 typedef void (*AvenHistoryVisit)(void*,
                                  const char* url,

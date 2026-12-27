@@ -214,7 +214,12 @@ class PrivateSplitBoard final : public views::View {
   bool Preview(std::span<content::WebContents* const> pages,
                SplitLayout layout,
                content::WebContents* moving) {
-    const auto frames = SplitFrames(GetLocalBounds(), layout);
+    // Reordering preserves divider positions. Adding a pane or changing
+    // layout resets them, just as the committed group does.
+    const auto sizing = layout_ == layout && order_.size() == pages.size()
+                            ? sizing_
+                            : SplitSizing::Defaults(layout);
+    const auto frames = ResizedSplitFrames(GetLocalBounds(), layout, sizing);
     if (pages.size() != frames.size() || pages.size() < 2 ||
         pages.size() > kSplitLimit || !moving)
       return false;

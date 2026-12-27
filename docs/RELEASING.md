@@ -76,3 +76,17 @@ The release controller can take one daily snapshot of passing main. Nightly uses
 Nightly uses numeric UTC year.month.day versions and immutable macos-nightly/v<version> prereleases. Its releases, updater feed, key and change-note baseline are independent of stable. A separate channel still requires distribution approval, signing, notarization, install and update checks before publication. The normal macos/v tags and the stable release planner remain unchanged.
 
 Source basis, 26 December 2026. Maintainer request for daily main builds using existing artifacts without cold builds, Aven 7f944447, the macOS distribution controller and the Chromium ProductDirNameForBundle behavior in chrome/common/chrome_paths_mac.mm at local revision 6449d9f9a6a906edff724b7b220199b3fde4615c. BrowserDistribution.swift, BrowserUpdater.swift and updater/main.go handle app identity and storage. The profile_cookie_link.inc delimiter check uses a bounded string view for the existing character set following a compiler failure on main. The browser preserves Chromium’s existing system Safe Storage service name. Channel-specific profiles do not create a separate OS account or system security boundary. No proprietary third-party implementation research was used.
+
+## Discord announcements
+
+[Announce Aven releases](../.github/workflows/discord-releases.yml) runs when a public macOS release is published from a tag containing the workflow. Stable releases and dated Nightly prereleases share one channel. Each post names the build type and version. Drafts, edits, other prereleases and unrelated tags stay quiet. The [sender](../tools/release_discord.py) uses the numeric version to link to the public release notes and includes the Apple silicon installer link when that asset is uploaded. It disables mentions and omits free-form release text. Delivery is independent of publication and feed promotion.
+
+To set up or rotate delivery, create an incoming webhook in the read-only releases channel. Restrict the GitHub environment `discord-releases` to the tag patterns `macos/v*` and `macos-nightly/v*` and set its Actions secret `DISCORD_WEBHOOK_URL` to the copied URL using the hidden prompt below. Retire the old webhook after verifying the replacement.
+
+```sh
+gh secret set DISCORD_WEBHOOK_URL --env discord-releases --repo quiddance/aven
+```
+
+Run the [offline tests](../tools/tests/test_release_discord.py) with the release checks above. After publication, check the channel for the linked version. If delivery fails, check the channel before rerunning the job. A timeout can occur after Discord accepts the message, and rerunning sends another copy.
+
+Sources reviewed 27 December 2026 include the maintainer's request, Aven 7c029ea4 release planning, the public macos/v1.0.1 and macos-nightly/v2026.12.26 assets, [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) and [Discord webhook execution](https://docs.discord.com/developers/resources/webhook#execute-webhook).

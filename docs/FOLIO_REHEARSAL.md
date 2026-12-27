@@ -1,13 +1,47 @@
 # Folios 1.0 on macOS
 
-## Decision on 26 December 2026
+## Decision on 27 December 2026
 
-**Hold release.** The local editor and the separate sharing lab passed the
-checks below. The signed browser, its upgrade path and its rollback still need
-a rehearsal. Sharing remains a Debug feature. Keep production routes, release
-flags, Orbit and the update feed unchanged pending an explicit launch decision.
+**Hold release.** The optional optimized sharing library passed local checks.
+The default release still excludes sharing. The complete signed application,
+upgrade and rollback still need verification. Keep release settings, public
+routes, Orbit and the update feed unchanged pending an explicit launch decision.
 
-## Tested inputs
+## Local distribution rehearsal on 27 December 2026
+
+[QUI-214](https://linear.app/quiddance/issue/QUI-214) used Aven `7c029ea4`
+plus the new test and required-test list below. The Apple silicon build
+used the [pinned sources](../tools/folio-eidos/pins.json), macOS 26.5,
+Swift 6.3.3 and Rust 1.96.0. Follow the
+[isolated sharing build](../tools/folio-eidos/README.md#isolated-sharing-build)
+with synthetic HTTPS origins and the matching owner adapter. No browser
+installation or service deployment was involved.
+
+* Optimized AvenUI and CustosGuardian built. The arm64 AvenUI library
+  SHA-256 was `2bde9e68dfda21056a72992ccf0cda04160013c0d24eaabf7046a6c9b7edbba3`.
+  Checked the Swift defines, origin-pair marker, owner and viewer accessors,
+  request entry point and linked libraries. The adapter test returned zero
+  optional capabilities. No dynamic Tessera dependency or account management,
+  pairing or sync exports appeared. Repeat these checks on the signed bundle.
+* With the distribution configuration and synthetic fixtures, 148 windowless
+  Folio tests passed in Debug, including local playback and account exclusion.
+  Use the filter below with a separate scratch directory for each configuration.
+  The local-only editor also passed all 13 required cases. These sets overlap.
+  All 78 build, smoke-runner, release-plan and CI-planner tests passed.
+* The new [rollback test](../platforms/macos/Tests/AvenUITests/FolioRollbackTests.swift)
+  copies a synthetic workspace together with its sibling Folio directory.
+  It creates stable object IDs, adds a note, exports a portable copy and
+  reopens the edited library. A separate restore of the original verifies
+  the drawing, image bytes, trash and previous revision after simulated
+  damage. The edited library and portable export remain readable. The test
+  uses the same library version on both sides. It does not run a previous
+  browser or establish binary downgrade compatibility.
+
+The matching Chromium 159 build was unavailable during this check. The
+signed app, hidden browser smoke, physical input, guest accessibility and
+hosted checks below remain open.
+
+## Tested inputs on 26 December 2026
 
 This run used Apple silicon, macOS 26.5, Swift 6.3.3 and Rust 1.96.0.
 Aven was at `7365c22d` with the [standalone pins](../tools/folio-eidos/pins.json)

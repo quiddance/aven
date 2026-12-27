@@ -4,6 +4,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace aven::windows {
 
@@ -481,6 +482,13 @@ int wmain(int argc, wchar_t** argv) {
   auto file = scan.files[0];
   file.token = NextMediaToken();
   auto exports = std::make_shared<MediaExports>();
+  MediaRecord paragraph;
+  paragraph.text = L"Copied paragraph";
+  auto text_drag = CreateMediaDrag(paragraph, [] { return true; }, exports);
+  assert(text_drag);
+  const auto pasted_text = ReadMediaClipboard(*text_drag.Get());
+  assert(pasted_text.size() == 1 && pasted_text.front().text == paragraph.text);
+
   auto drag = CreateMediaDrag(file, [] { return true; }, exports);
   assert(drag);
   auto pasted_files = ReadMediaClipboard(*drag.Get());
@@ -513,8 +521,45 @@ int wmain(int argc, wchar_t** argv) {
   image.expires = MediaNow() + 120;
   const auto path = exports->Image(image, MediaNow());
   assert(!path.empty() && std::filesystem::exists(path));
-  exports->Cleanup({}, MediaNow());
+  assert(!DeleteFileW(path.c_str()));
+  auto image_drag = CreateMediaDrag(image, [] { return true; }, exports);
+  assert(image_drag);
+  const auto pasted_image = ReadMediaClipboard(*image_drag.Get());
+  assert(pasted_image.size() == 1 && pasted_image.front().path == path);
+  {
+    std::ifstream file_in(path, std::ios::binary);
+    const std::vector<uint8_t> received(std::istreambuf_iterator<char>(file_in),
+                                        {});
+    assert(received == png);
+  }
+  auto drop_source = Make<MediaDropSource>();
+  assert(drop_source->QueryContinueDrag(TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+  drop_source->available = [] { return false; };
+  assert(drop_source->QueryContinueDrag(FALSE, 0) == DRAGDROP_S_CANCEL);
+  image_drag.Reset();
+  exports->Finish(image.token, false);
   assert(!std::filesystem::exists(path));
+
+  assert(exports->Image(image, MediaNow()) == path);
+  exports->Finish(image.token, true);
+  exports->Finish(image.token, false);
+  assert(std::filesystem::exists(path));
+  exports->Cleanup({image}, image.expires);
+  assert(!std::filesystem::exists(path));
+
+  // Delay cleanup with a real receiver handle. Never reuse or remove a
+  // replacement that appeared under the old name before the next sweep.
+  assert(exports->Image(image, MediaNow()) == path);
+  auto held = InspectDownloadPath(path, false);
+  assert(held.state == DownloadFileState::kPresent);
+  exports->Finish(image.token, false);
+  assert(exports->Image(image, MediaNow()).empty());
+  held = {};
+  assert(DeleteFileW(path.c_str()));
+  Write(path, png);
+  exports->Cleanup({}, MediaNow());
+  assert(std::filesystem::exists(path));
+  assert(DeleteFileW(path.c_str()));
   image.expires = MediaNow() - 1;
   assert(exports->Image(image, MediaNow()).empty());
 

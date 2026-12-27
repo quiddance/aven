@@ -24,6 +24,13 @@ struct BrowserProfileSource {
   bool has_history = false, has_bookmarks = false;
 };
 
+// Dia can also have a directory, but it supplies profile labels only.
+inline bool HistoryProfileFolder(const BrowserProfileSource& row) {
+  return !row.directory.empty() &&
+         (row.format == AVEN_BROWSER_CHROMIUM ||
+          row.format == AVEN_BROWSER_OPERA || row.format == AVEN_BROWSER_ZEN);
+}
+
 struct BrowserSources {
   std::vector<BrowserProfileSource> rows;
   std::wstring error;
@@ -171,6 +178,8 @@ struct SourceVisits {
   std::set<std::pair<std::string, int64_t>> seen;
   int32_t duplicates = 0;
   size_t bytes = 0;
+  size_t output_capacity = HistoryReview::kTextLimit;
+  HistoryReview review;
 
   static void Collect(void* sink,
                       const char* url,
@@ -181,9 +190,13 @@ struct SourceVisits {
       ++batch.duplicates;
       return;
     }
+    const auto size = std::strlen(url) + std::strlen(title);
+    if (size > batch.output_capacity - batch.bytes) {
+      batch.review.limited = true;
+      return;
+    }
     batch.rows.push_back({url, title, time});
-    batch.bytes +=
-        batch.rows.back().url.size() + batch.rows.back().title.size();
+    batch.bytes += size;
   }
 
   static void Emit(void* handle, void* sink, AvenHistoryVisit add) {
@@ -195,7 +208,43 @@ struct SourceVisits {
 struct BrowserExtras {
   std::vector<SourceVisits> history;
   int32_t visits = 0, skipped = 0, duplicates = 0, icons = 0;
+  int32_t examined = 0;
+  size_t decoded_bytes = 0;
   size_t history_bytes = 0;
+
+  bool ReadHistory(const std::wstring& database,
+                   bool zen,
+                   decltype(&aven_core_history_import_query) query,
+                   decltype(&aven_core_history_import_visit) validate,
+                   SourceVisits& source,
+                   const std::shared_ptr<std::atomic_bool>& cancelled) {
+    auto& review = source.review;
+    review.remaining -= examined;
+    review.capacity -= decoded_bytes;
+    source.output_capacity -= history_bytes;
+    if (!review.remaining || !review.capacity || !source.output_capacity) {
+      review.limited = true;
+      return true;
+    }
+    const auto invalid =
+        ReadHistoryDatabase(database, zen, query, validate, review, &source,
+                            SourceVisits::Collect, cancelled);
+    if (invalid < 0)
+      return false;
+    // Charge review work even if no usable visits survive or the profile
+    // cannot be added. Normalized rows have a separate storage allowance.
+    examined += review.examined;
+    decoded_bytes += review.decoded;
+    skipped += invalid;
+    duplicates += source.duplicates;
+    return true;
+  }
+
+  void KeepHistory(SourceVisits&& source) {
+    visits += static_cast<int32_t>(source.rows.size());
+    history_bytes += source.bytes;
+    history.push_back(std::move(source));
+  }
 };
 
 inline BookmarkRead ReadBrowserProfiles(
@@ -205,7 +254,7 @@ inline BookmarkRead ReadBrowserProfiles(
     BookmarkImportCallbacks callbacks,
     const std::shared_ptr<std::atomic_bool>& cancelled) {
   std::shared_ptr<void> draft;
-  std::wstring failures;
+  std::wstring failures, limits;
   for (const auto& row : sources) {
     if (cancelled->load())
       return {};
@@ -236,17 +285,28 @@ inline BookmarkRead ReadBrowserProfiles(
         failures += L"\n" + row.name + L" — Zen bookmarks unavailable";
     }
     SourceVisits visits;
-    int32_t skipped = 0;
+    if (history && !row.has_history && HistoryProfileFolder(row))
+      failures += L"\n" + row.name + L" — no local history database found";
     if (history && row.has_history && !cancelled->load()) {
       visits.source = row.name;
-      skipped = ReadHistoryDatabase(database, zen, callbacks.query,
-                                    callbacks.validate, &visits,
-                                    SourceVisits::Collect, cancelled);
-      if (skipped < 0 || extras.visits + visits.rows.size() > 100000 ||
-          extras.history_bytes + visits.bytes > 64 * 1024 * 1024) {
+      const bool read =
+          extras.ReadHistory(database, zen, callbacks.query, callbacks.validate,
+                             visits, cancelled);
+      if (cancelled->load())
+        return {};
+      const auto& review = visits.review;
+      if (!read) {
         failures += L"\n" + row.name + L" — history unavailable or too large";
         visits = {};
-        skipped = 0;
+      } else if (review.limited) {
+        limits += L"\n" + row.name +
+                  (review.examined
+                       ? L" — reviewed the newest " +
+                             std::to_wstring(review.examined) +
+                             (review.examined == 1 ? L" matching visit."
+                                                   : L" matching visits.") +
+                             L" Some visits left out."
+                       : L" — history left out.");
       }
       visits.seen.clear();
     }
@@ -343,16 +403,12 @@ inline BookmarkRead ReadBrowserProfiles(
               callbacks.favicons))
         failures += L"\n" + row.name + L" — some site icons unavailable";
     }
-    extras.skipped += skipped;
-    extras.duplicates += visits.duplicates;
     if (!visits.rows.empty()) {
       if (targets.profile.empty()) {
         failures += L"\n" + row.name + L" — no history destination";
       } else {
         visits.profile = targets.profile;
-        extras.visits += static_cast<int32_t>(visits.rows.size());
-        extras.history_bytes += visits.bytes;
-        extras.history.push_back(std::move(visits));
+        extras.KeepHistory(std::move(visits));
       }
     }
   }
@@ -360,6 +416,13 @@ inline BookmarkRead ReadBrowserProfiles(
     failures = L"Excluded" + failures +
                L"\nClose the source browser, choose a smaller export or retry "
                L"these profiles separately.";
+  if (!limits.empty()) {
+    if (!failures.empty())
+      failures += L"\n\n";
+    failures += L"History limit reached (100,000 visits or 64 MiB)" + limits;
+    if (sources.size() > 1)
+      failures += L"\nReview fewer profiles at a time to give each more room.";
+  }
   return {std::move(draft), std::move(failures)};
 }
 
