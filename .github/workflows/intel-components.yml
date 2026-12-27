@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Check Intel hardware
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
           test "$RUNNER_ARCH" = X64
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
@@ -54,6 +56,8 @@ jobs:
     steps:
       - name: Check Intel hardware
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
           test "$RUNNER_ARCH" = X64
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
@@ -76,6 +80,8 @@ jobs:
     steps:
       - name: Check Intel hardware
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
           test "$RUNNER_ARCH" = X64
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
