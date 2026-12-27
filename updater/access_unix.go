@@ -14,3 +14,7 @@ func createCandidate(path string) error {
 func candidateVerifier(context.Context, string, archiveContents) (verifyCandidate, error) {
 	return func(string) error { return nil }, nil
 }
+
+func moveInstallation(from, to string) error {
+	return os.Rename(from, to)
+}

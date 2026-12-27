@@ -85,3 +85,30 @@ func TestWindowsCandidateAccess(t *testing.T) {
 		t.Fatal("parent ACL changed")
 	}
 }
+
+func TestWindowsInstallationMoves(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) < 270 {
+		dir = filepath.Join(dir, "long-installation-path")
+	}
+	root := filepath.Join(dir, "app")
+	previous := filepath.Join(dir, "previous")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(previous, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveInstallation(root, previous); err == nil {
+		t.Fatal("overwrote occupied backup path")
+	}
+	if data, err := os.ReadFile(previous); err != nil || string(data) != "occupied" {
+		t.Fatalf("backup changed: %q, %v", data, err)
+	}
+	if err := os.Remove(previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveInstallation(root, previous); err != nil {
+		t.Fatal(err)
+	}
+}

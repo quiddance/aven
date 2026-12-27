@@ -212,18 +212,18 @@ func install(root, staging, next string, installed os.FileInfo, config configura
 }
 
 func replace(root, next, previous string, launch func(string) error) (bool, error) {
-	if err := os.Rename(root, previous); err != nil {
+	if err := moveInstallation(root, previous); err != nil {
 		return false, fmt.Errorf("preserving the current installation: %w", err)
 	}
-	if err := os.Rename(next, root); err != nil {
-		restoreErr := os.Rename(previous, root)
+	if err := moveInstallation(next, root); err != nil {
+		restoreErr := moveInstallation(previous, root)
 		return restoreErr != nil, errors.Join(fmt.Errorf("installing the update: %w", err), restoreErr)
 	}
 	if err := launch(root); err != nil {
-		if moveErr := os.Rename(root, next); moveErr != nil {
+		if moveErr := moveInstallation(root, next); moveErr != nil {
 			return true, errors.Join(err, moveErr)
 		}
-		restoreErr := os.Rename(previous, root)
+		restoreErr := moveInstallation(previous, root)
 		return restoreErr != nil, errors.Join(fmt.Errorf("relaunching Aven: %w", err), restoreErr)
 	}
 	return false, nil

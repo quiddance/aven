@@ -139,7 +139,10 @@ func TestRecoveryCopySurvivesBlockedRollback(t *testing.T) {
 		return errors.New("failed final verification")
 	})
 	if !preserve || err == nil {
-		t.Fatal("blocked rollback must preserve the recovery directory")
+		t.Errorf("blocked rollback must preserve the recovery directory, got preserve=%v, err=%v", preserve, err)
+	}
+	if data, readErr := os.ReadFile(next); readErr != nil || string(data) != "occupied" {
+		t.Errorf("rollback overwrote the occupied path: %q, %v", data, readErr)
 	}
 	if backup, err := os.Stat(previous); err != nil || !os.SameFile(original, backup) {
 		t.Fatalf("previous installation was lost: %v", err)
