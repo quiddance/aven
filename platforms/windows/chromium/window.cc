@@ -214,6 +214,7 @@
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "base/task/thread_pool.h"
 #include "net/base/mime_util.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/transform.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/navigation_controller.h"
@@ -13439,7 +13440,12 @@ class WindowsWindow final : public Desktop,
     }
     saved->focus = PinnedSplitDragFocusTarget(*page);
     saved->cursor = gfx::Point(cursor.x, cursor.y);
-    saved->size = saved->size_from = saved->size_to = size;
+    saved->size_to = size;
+    // Lift once per attached page. Further pointer samples retain the
+    // current size while the layout animation moves to the next slot.
+    saved->size_from = saved->size = gfx::Animation::ShouldRenderRichAnimation()
+                                         ? gfx::ScaleToRoundedSize(size, 0.96f)
+                                         : size;
     saved->busy = true;
     pinned_split_preview_ = saved;
     const auto current = [&] {
@@ -13529,7 +13535,7 @@ class WindowsWindow final : public Desktop,
     if (!AttachPinnedSplitDragPage(saved, ticket))
       return fail();
     saved->busy = false;
-    return PositionPinnedSplitDragPreview(size);
+    return PositionPinnedSplitDragPreview(saved->size);
   }
 
   std::optional<PinnedDragTarget> CurrentPinnedSplitSidebarSource(
@@ -14401,7 +14407,7 @@ class WindowsWindow final : public Desktop,
     if (slot && pinned_split_slot_) {
       pinned_split_slot_from_ = pinned_split_slot_->bounds();
       pinned_split_slot_to_ = *slot;
-      changed = pinned_split_slot_from_ != *slot;
+      changed |= pinned_split_slot_from_ != *slot;
     }
     for (size_t index = 0; index < panes_.size(); ++index) {
       pinned_split_motion_from_[index] =
@@ -14623,19 +14629,15 @@ class WindowsWindow final : public Desktop,
     // A revealed sidebar clips the native page without resizing the board.
     // Follow that clip through dismissal and use the normal off-board handoff.
     // Reject outside physical pixels before rounding to logical coordinates.
+    const int x = base::ClampFloor(screen.x / scale);
+    const int y = base::ClampFloor(screen.y / scale);
     const bool covered =
         !PtInRect(&client, screen) ||
-        (sidebar_page_shape_ &&
-         !sidebar_page_shape_->Contains(base::ClampFloor(screen.x / scale),
-                                        base::ClampFloor(screen.y / scale)));
-    const auto plan =
-        covered
-            ? std::nullopt
-            : PreviewSplitDrop(*tab,
-                               gfx::Point(base::ClampRound(screen.x / scale),
-                                          base::ClampRound(screen.y / scale)),
-                               board_->GetLocalBounds(), ids, split_layout_,
-                               split_sizing_);
+        (sidebar_page_shape_ && !sidebar_page_shape_->Contains(x, y));
+    const auto plan = covered ? std::nullopt
+                              : PreviewSplitDrop(*tab, gfx::Point(x, y),
+                                                 board_->GetLocalBounds(), ids,
+                                                 split_layout_, split_sizing_);
     if (!plan) {
       if (!row_ticket && pinned_split_drop_ &&
           pinned_split_drop_->serial == serial) {

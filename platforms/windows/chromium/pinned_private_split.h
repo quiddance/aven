@@ -3,6 +3,8 @@
 
 #include <array>
 
+#include "base/numerics/safe_conversions.h"
+
 namespace aven {
 
 inline bool PinnedPrivatePage::SplitAvailable(bool resize) const {
@@ -553,19 +555,26 @@ inline uint64_t PinnedPrivatePage::PreviewSplit(const char* text,
     ids.push_back(tabs_->selected_id()->AsLowercaseString());
   const auto viewport = views::HWNDForWidget(widget_.get());
   const auto dpi = GetDpiForWindow(key_.window);
+  RECT client{};
   if (!dpi || GetDpiForWindow(viewport) != dpi ||
-      GetParent(viewport) != key_.window || !ScreenToClient(viewport, &screen))
+      GetParent(viewport) != key_.window || !IsWindowVisible(viewport) ||
+      !GetClientRect(viewport, &client) || !ScreenToClient(viewport, &screen))
     return refuse();
-  const auto plan = PreviewSplitDrop(
-      id.AsLowercaseString(),
-      gfx::Point(MulDiv(screen.x, 96, dpi), MulDiv(screen.y, 96, dpi)),
-      split_board_->GetLocalBounds(), ids,
-      group == groups->end() ? std::nullopt : std::optional(group->layout));
+  std::optional<SplitDropPlan> plan;
+  if (PtInRect(&client, screen)) {
+    const double scale = dpi / 96.0;
+    const gfx::Point point(base::ClampFloor(screen.x / scale),
+                           base::ClampFloor(screen.y / scale));
+    plan = PreviewSplitDrop(
+        id.AsLowercaseString(), point, split_board_->GetLocalBounds(), ids,
+        group == groups->end() ? std::nullopt : std::optional(group->layout),
+        group == groups->end() ? std::nullopt : std::optional(group->sizing));
+  }
   if (!plan) {
     // Keep a grip's affinity while the same captured Sidebar loop resolves its
     // row destination.
-    tabs_->RestoreSplit();
     split_gesture_->ticket = 0;
+    tabs_->RestoreSplit();
     return 0;
   }
   const auto name = SplitLayoutName(plan->layout);
