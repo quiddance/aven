@@ -6,7 +6,7 @@ Each root agent owns one task at a time. Each task has its own worktree, branch 
 
 1. Verify the preceding task’s PR has merged into `main` before picking up the next task. Other agents’ unrelated PRs do not block this check.
 2. For each request for changes, identify the primary platform. When you have Linear access, verify any supplied issue or search by feature, symptom and platform before creating a branch. Check the scope of matches, including completed work and follow-ups. A similar ticket for another platform may cover a different change.
-3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Track the task on the primary issue. When adding a macOS feature, also create or reuse [platform parity issues](#macos-feature-parity).
+3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Track the task on the primary issue. For a new macOS feature, create or reuse [platform parity issues](#macos-feature-parity). For every fix request, check [bug fix parity](#bug-fix-parity).
 4. Fetch `origin/main` and create a clean task worktree from that commit. Preserve existing worktrees, local changes and published history.
 5. Name the branch `<platform>/<TICKET>-<short-description>`. Use the lowercase primary platform or `shared`, the complete uppercase Linear identifier and a short lowercase description with hyphenated words. Omit the `codex/` prefix. If Linear is unavailable, use an ID supplied with the request. Without a known ID, use `<platform>/<short-description>` and flag the missing link in the handoff. Never guess an ID.
 6. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
@@ -38,6 +38,15 @@ For every new macOS feature, the task owner maintains one related Linear issue i
 - **Verification.** Give reproducible steps, expected outcomes and acceptance criteria for the target. Separate macOS evidence from target results and list outstanding checks.
 
 If Linear access or isolated capture is unavailable, record the missing issue, update or screenshot and the blocker in the handoff. Complete the missing work when access returns.
+
+## Bug fix parity
+
+At the start of every fix request, check each other Aven client, regardless of the reporting platform. Inspect the shared code and client integrations to see whether each client implements the specific functionality involved. Check Linear for matching fix and feature parity issues. A partially ported feature counts wherever the affected behavior exists.
+
+- **Functionality present.** Create a fix issue in that client's project or reuse an exact match. Link it to the primary issue. Apply the fix to all matching clients in one worktree and one PR. Implement shared changes once, update any affected adapters and verify each client. Record the regression check and result per client, including evidence if a client already behaves correctly.
+- **Functionality absent.** If a parity issue exists, update its description with the triggering steps, corrected behavior, edge cases and regression checks. Link it to the primary fix and use `Refs` in the PR so the parity work stays open. If there is no parity issue, record the gap on the primary issue.
+
+Before merge, account for every client in the PR. If a matching client still needs the fix, keep the PR open until it is included. Record any blocked verification separately from a confirmed absence of functionality.
 
 ## Sharing Aven work across platforms
 
@@ -117,6 +126,8 @@ If cleanup cannot be completed safely, record the exact path or unavailable gues
 Include one line per volume in the task notes or PR, for example `Ubuntu / · 21 GiB free before → 24 GiB after · removed disposable test runtime · preview and recovery verified · no pending cleanup`. If a VM was offline, report that explicitly and record the pending check instead of estimating.
 
 ## Provenance
+
+On 27 December 2026 the maintainer required checking every fix across clients, tracking and fixing all existing implementations together and updating existing parity issues for missing functionality.
 
 On 26 December 2026 the maintainer authorized Aven screenshot uploads to Linear and cross-platform sharing between Aven and its companion repositories.
 

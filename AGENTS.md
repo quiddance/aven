@@ -38,6 +38,8 @@ Use the [Linear linking rules](docs/PLATFORM_DEVELOPMENT.md#link-the-pull-reques
 
 Whenever a task adds a macOS feature, [track parity in Linear](docs/PLATFORM_DEVELOPMENT.md#macos-feature-parity) from the start. Create or reuse one linked issue per feature in every other Aven client project. Cover Windows and Linux now and add mobile as those projects open. Update each description throughout implementation and review with final decisions, current Aven screenshots and a complete written specification for implementation, design, behavior, animations, transitions and testing. Keep each platform's completion independent of the macOS merge.
 
+For every bug fix request, [check all other Aven clients](docs/PLATFORM_DEVELOPMENT.md#bug-fix-parity) regardless of where the bug was reported. For each client that implements the affected functionality, create or reuse a linked fix issue in its project. Fix all matching clients together in the same worktree and PR. Where the functionality is missing, update any existing parity issue with the corrected behavior and regression checks.
+
 Cross-platform work is allowed in the task worktree. Include all affected clients, shared libraries, tests and documentation together. Leave other agents' checkouts and unrelated changes untouched. Resolve overlapping edits during PR integration and rerun the affected checks.
 
 For product features, obtain user confirmation before committing and pushing the feature. Documentation-only changes can proceed directly to review.
