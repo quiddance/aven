@@ -20890,6 +20890,15 @@ class WindowsWindow final : public Desktop,
     const auto weak = weak_factory_.GetWeakPtr();
     const auto key = private_key_;
     auto target = CurrentPrivatePageActionTarget();
+    if (!target && private_toolbar_.token && !private_toolbar_.target &&
+        !private_page_action_target_ && !private_reader_ &&
+        EmptyPrivateExtensionOwner())
+      return;
+    if (!target || !target->url.SchemeIsHTTPOrHTTPS()) {
+      ClearToolbarTools(true);
+      if (!weak || key != private_key_)
+        return;
+    }
     if (private_reader_ && (!target || !MatchesReader(*target, true))) {
       ResetReader(true);
       if (!weak || key != private_key_ || !private_page_actions_bound_ ||
@@ -20915,6 +20924,11 @@ class WindowsWindow final : public Desktop,
     if (!target) {
       pinned_page_actions_->update(key.window, private_tab_context_.get(),
                                    nullptr);
+      if (weak && key == private_key_ && set_page_tools_ &&
+          !private_toolbar_.token && EmptyPrivateExtensionOwner()) {
+        private_toolbar_ = {NextToolToken(), std::nullopt, {}, {}};
+        PublishToolBinding(private_toolbar_.token, true, true);
+      }
       return;
     }
     if (!target->url.SchemeIsHTTPOrHTTPS()) {
@@ -20954,6 +20968,9 @@ class WindowsWindow final : public Desktop,
       set_pinned_page_action_certificate_(key.window,
                                           private_tab_context_.get(),
                                           !!PinnedPageCertificate(*target));
+    if (!weak || key != private_key_)
+      return;
+    BindPageTools(*current, true, true);
     if (!weak || key != private_key_)
       return;
     if (private_reader_ && private_reader_->showing)
@@ -21635,7 +21652,12 @@ class WindowsWindow final : public Desktop,
       return;
     const auto current = CurrentPinnedPanelTarget(/*allow_information=*/true);
     if (!current) {
+      if (toolbar_tools_.token && !toolbar_tools_.target &&
+          EmptyExtensionOwner(toolbar_tools_.space, toolbar_tools_.profile))
+        return;
       InvalidatePinnedPageActions();
+      if (window && !active() && !toolbar_tools_.token)
+        BindEmptyExtensions();
       return;
     }
     if (pinned_page_action_target_ &&
@@ -24939,6 +24961,10 @@ class WindowsWindow final : public Desktop,
     VLOG(1) << "Aven private lifecycle private_closed before_clear private_key="
             << !!private_key_.window;
     private_reader_.reset();
+    private_action_updates_.reset();
+    private_toolbar_ = {};
+    private_pins_.clear();
+    private_tools_ = {};
     private_key_ = {};
     VLOG(1) << "Aven private lifecycle private_closed after_clear private_key="
             << !!private_key_.window;

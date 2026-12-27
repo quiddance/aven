@@ -357,6 +357,12 @@ int main(){
   if(is_private){
     auto& shown=Media::VisualTreeHelper::shown;
     shown=split;
+    owner->mounted_=false;
+    assert(!owner->CanUsePageActions() && owner->CanUsePageActions(false,true));
+    owner->ready_=false;
+    assert(!owner->CanUsePageActions(false,true));
+    owner->ready_=true;
+    owner->mounted_=true;
     assert(owner->CanUsePageActions());
     shown.push_back({14,2,{41}});
     assert(owner->CanUsePageActions());

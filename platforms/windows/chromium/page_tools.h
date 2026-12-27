@@ -139,8 +139,10 @@ inline std::string Actions(content::WebContents* page, Snapshot& result) {
     if (!available.empty())
       available += ',';
     available += ext->id();
+    const auto title = action->GetTitle(tab);
     result.extensions.push_back(
-        {base::UTF8ToWide(ext->id()), base::UTF8ToWide(ext->name()),
+        {base::UTF8ToWide(ext->id()),
+         base::UTF8ToWide(title.empty() ? ext->name() : title),
          base::UTF8ToWide(action->GetDisplayBadgeText(tab)), false,
          action->GetIsVisible(tab), PageFavicon::Encode(image)});
   }
@@ -335,6 +337,28 @@ class ExtensionPanel final : public content::WebContentsObserver,
                        web_contents()->GetPrimaryMainFrame()
                ? web_contents()
                : nullptr;
+  }
+  bool Anchor(content::WebContents* page,
+              const std::string& id,
+              HWND viewport,
+              const POINT* center) {
+    if (Source(id) != page)
+      return false;
+    POINT origin{};
+    const auto dpi = GetDpiForWindow(viewport);
+    auto* widget = views::Widget::GetWidgetForNativeView(page->GetNativeView());
+    if (!center || !widget || !dpi || !ClientToScreen(viewport, &origin) ||
+        !ScreenToClient(GetParent(viewport), &origin)) {
+      Reset();
+      return false;
+    }
+    const auto bounds = widget->GetClientAreaBoundsInScreen();
+    const gfx::Rect target(bounds.x() + center->x - MulDiv(origin.x, 96, dpi),
+                           bounds.y() + center->y - MulDiv(origin.y, 96, dpi),
+                           1, 1);
+    if (delegate_->GetAnchorRect() != target)
+      delegate_->SetAnchorRect(target);
+    return true;
   }
   bool Run(content::WebContents* page,
            const std::string& id,

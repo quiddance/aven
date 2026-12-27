@@ -1169,8 +1169,14 @@ class AvenView {
   void BindPageActions(void* context, PageActionCallback action) {
     page_actions_.Bind(context, action);
     title_bar_.AttachPageActions(
-        page_actions_.CopyAnchor(), page_actions_.ExtensionPins(),
-        page_actions_.ReaderAnchor(), page_actions_.Anchor());
+        page_actions_.CopyAnchor(), page_actions_.ExtensionStrip(),
+        page_actions_.ReaderAnchor(), page_actions_.Anchor(),
+        [this](double width) { page_actions_.FitExtensions(width); });
+    page_actions_.can_use_extensions = [this] {
+      return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
+             BrowsingSurfaceAvailable(true, false, false, false, false, false,
+                                      true);
+    };
     title_bar_.menu_opening = [this] { page_actions_.Retire(); };
   }
 

@@ -194,11 +194,22 @@ class BrowserTitleBar {
   }
 
   void AttachPageActions(const Button& copy,
-                         const std::array<Button, 3>& pins,
+                         const StackPanel& strip,
                          const Button& reader,
-                         const Button& anchor) {
-    for (const auto& pin : pins)
-      AttachAddressAction(pin);
+                         const Button& anchor,
+                         std::function<void(double)> fit) {
+    ColumnDefinition slot;
+    slot.Width({1, GridUnitType::Auto});
+    Grid::SetColumn(strip, address_field_.ColumnDefinitions().Size());
+    address_field_.ColumnDefinitions().Append(slot);
+    address_field_.Children().Append(strip);
+    for (const auto& item : strip.Children()) {
+      auto button = item.as<Button>();
+      button.TabIndex(static_cast<int>(controls_.size()));
+      controls_.push_back(button);
+    }
+    fit_extensions_ = std::move(fit);
+    reader_button_ = reader;
     AttachAddressAction(reader);
     AttachCopy(copy);
     AttachAction(anchor);
@@ -274,6 +285,13 @@ class BrowserTitleBar {
     navigation_.Margin({navigation_x - left - leading, 0, 0, 0});
     address_column_.Width(
         {std::max(0.0, group_width - accessories), GridUnitType::Pixel});
+    if (fit_extensions_) {
+      const double reader = reader_button_.Visibility() == Visibility::Visible
+                                ? reader_button_.Width()
+                                : 0;
+      // Preserve the address and all trailing controls before admitting pins.
+      fit_extensions_(group_width - accessories - reader - 70);
+    }
     center_.Width(group_width);
     center_.Margin({group_x - left - leading, 0, 0, 0});
   }
@@ -327,6 +345,8 @@ class BrowserTitleBar {
 
  private:
   static constexpr double kMenuWidth = 36;
+  std::function<void(double)> fit_extensions_;
+  Button reader_button_{nullptr};
 
   MenuFlyoutItem Item(const wchar_t* title,
                       const std::function<void()>& action,

@@ -61,6 +61,8 @@
     <ClInclude Include="AvenPromptUi.h" />
     <ClInclude Include="PageActions.h" />
     <ClInclude Include="PageTools.h" />
+    <ClInclude Include="ExtensionToolbar.h" />
+    <ClInclude Include="ExtensionToolbarLayout.h" />
     <ClInclude Include="PopoverMotion.h" />
     <ClInclude Include="PopoverPolicy.h" />
     <ClInclude Include="ReaderView.h" />

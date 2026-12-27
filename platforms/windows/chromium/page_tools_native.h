@@ -258,8 +258,10 @@ struct ToolSession {
   std::optional<PinnedPageActionTarget> target;
   std::string space, profile;
 };
-ToolSession regular_tools_, private_tools_, toolbar_tools_;
+ToolSession regular_tools_, private_tools_, toolbar_tools_, private_toolbar_;
 std::unique_ptr<tools::ActionUpdates> action_updates_;
+std::unique_ptr<tools::ActionUpdates> private_action_updates_;
+std::string private_pins_;
 bool refresh_pins_queued_ = false;
 void QueuePinRefresh() {
   if (refresh_pins_queued_)
@@ -272,57 +274,190 @@ void QueuePinRefresh() {
 
 void RefreshPins() {
   refresh_pins_queued_ = false;
-  auto current = CurrentPinnedPanelTarget();
-  if (!current || !toolbar_tools_.target ||
-      !SamePinnedPageActionTarget(*current, *toolbar_tools_.target))
-    return;
-  BindPageTools(*current, false, true, true);
+  auto weak = weak_factory_.GetWeakPtr();
+  for (bool priv : {false, true}) {
+    if (!weak)
+      return;
+    const auto& session = priv ? private_toolbar_ : toolbar_tools_;
+    auto current =
+        priv ? CurrentPrivatePageActionTarget() : CurrentPinnedPanelTarget();
+    if (current && session.target &&
+        SamePinnedPageActionTarget(*current, *session.target))
+      BindPageTools(*current, priv, true, true);
+  }
 }
 
-void ClearToolbarTools() {
-  if (!toolbar_tools_.token)
+void ClearToolbarTools(bool priv = false) {
+  auto& session = priv ? private_toolbar_ : toolbar_tools_;
+  if (!session.token)
     return;
-  toolbar_tools_ = {};
-  action_updates_.reset();
-  if (set_page_tools_ && pinned_page_actions_bound_)
-    set_page_tools_(host_, PresentationContext(), nullptr);
+  const auto source = std::exchange(session, ToolSession{});
+  (priv ? private_action_updates_ : action_updates_).reset();
+  auto weak = weak_factory_.GetWeakPtr();
+  if (source.target && source.target->page &&
+      extension_panel_.web_contents() == source.target->page.get())
+    extension_panel_.Reset();
+  if (weak && !session.token && set_page_tools_ &&
+      (priv ? private_page_actions_bound_ && private_tab_context_
+            : pinned_page_actions_bound_))
+    set_page_tools_(priv ? private_key_.window : host_,
+                    priv ? static_cast<void*>(private_tab_context_.get())
+                         : PresentationContext(),
+                    nullptr);
+}
+
+bool EmptyExtensionOwner(const std::string& space,
+                         const std::string& profile) const {
+  if (active() || !pinned_page_actions_bound_ ||
+      !HasRegularBrowsingContainer() || command_open_ || pinned_library_ ||
+      pinned_permission_ || pinned_password_ || ApplicationQuitPending() ||
+      space.empty() || profile.empty())
+    return false;
+  const auto current = Sidebar();
+  return current.selected_tab_id.empty() && current.space_id == space &&
+         ActiveSpaceProfileID() == profile &&
+         IsWorkspaceSpaceAccessible(space) &&
+         IsWorkspaceProfileAccessible(profile);
+}
+
+std::wstring ExtensionProfileName(const std::string& id) {
+  for (const auto& item : PinnedLibraryProfiles())
+    if (item.id == id)
+      return base::UTF16ToWide(item.title);
+  return L"Current profile";
+}
+
+bool EmptyExtensionCommand(uint64_t token,
+                           PageTool command,
+                           void* sink,
+                           PageToolVisitor visitor) {
+  const auto& session = toolbar_tools_;
+  if (!token || token != session.token || session.target ||
+      !EmptyExtensionOwner(session.space, session.profile))
+    return false;
+  if (command == PageTool::kReadPins && visitor) {
+    tools::Snapshot data;
+    data.host = base::UTF16ToWide(Sidebar().space_title);
+    data.profile = ExtensionProfileName(session.profile);
+    data.status = L"Open a tab to see extension actions.";
+    data.Visit(sink, visitor);
+    return true;
+  }
+  if (GetForegroundWindow() != host_ || !IsWindowEnabled(host_) || GetCapture())
+    return false;
+  if (command == PageTool::kAdd)
+    return Submit(GURL("https://chromewebstore.google.com/"), true);
+  if (command != PageTool::kExtensions)
+    return false;
+  const auto weak = weak_factory_.GetWeakPtr();
+  OpenProfileSettingsPage(
+      session.profile, AVEN_PROFILE_PAGE_EXTENSIONS,
+      base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> owner, uint64_t token,
+             std::string space, std::string profile) {
+            return owner && owner->toolbar_tools_.token == token &&
+                   owner->EmptyExtensionOwner(space, profile);
+          },
+          weak, token, session.space, session.profile),
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner, std::u16string error) {
+            if (owner && !error.empty())
+              owner->ShowRegularWindowWarning(u"Extensions", std::move(error));
+          },
+          weak));
+  return true;
+}
+
+uint64_t NextToolToken() {
+  static uint64_t sequence = 0;
+  return ++sequence;
+}
+
+bool EmptyPrivateExtensionOwner() const {
+  return private_page_actions_bound_ && private_tab_context_ && private_page_ &&
+         !ApplicationQuitPending() && private_page_->EmptyExtensionWindow();
+}
+
+bool ReadEmptyPrivateExtensions(uint64_t token,
+                                PageTool command,
+                                void* sink,
+                                PageToolVisitor visitor) {
+  if (!token || token != private_toolbar_.token || private_toolbar_.target ||
+      command != PageTool::kReadPins || !visitor ||
+      !EmptyPrivateExtensionOwner())
+    return false;
+  tools::Snapshot data;
+  data.state.private_page = true;
+  data.status = L"Open a tab to see extension actions.";
+  data.Visit(sink, visitor);
+  return true;
+}
+
+void BindEmptyExtensions() {
+  const auto space = Sidebar().space_id;
+  const auto profile = ActiveSpaceProfileID();
+  if (!set_page_tools_ || !EmptyExtensionOwner(space, profile))
+    return;
+  toolbar_tools_ = {NextToolToken(), std::nullopt, space, profile};
+  PublishToolBinding(toolbar_tools_.token, false, true);
 }
 
 void BindPageTools(const PinnedPageActionTarget& target,
                    bool off_record,
                    bool toolbar = false,
                    bool refresh = false) {
-  if (toolbar && (pinned_permission_ || pinned_password_)) {
+  if (toolbar && !off_record && (pinned_permission_ || pinned_password_)) {
     ClearToolbarTools();
     return;
   }
   if (!set_page_tools_ || !target.url.SchemeIsHTTPOrHTTPS())
     return;
-  static uint64_t sequence = 0;
-  auto& session = toolbar      ? toolbar_tools_
+  auto& session = toolbar ? (off_record ? private_toolbar_ : toolbar_tools_)
                   : off_record ? private_tools_
                                : regular_tools_;
   const auto space = off_record ? std::string() : Sidebar().space_id;
   const auto* id =
       off_record || !target.page ? nullptr : ProfileID(target.page.get());
   const auto profile = id ? *id : std::string();
-  if (toolbar && !refresh && session.target && session.space == space &&
+  // Refreshing badge text must not invalidate a focused or open launcher.
+  if (toolbar && session.target && session.space == space &&
       session.profile == profile &&
-      SamePinnedPageActionTarget(*session.target, target))
+      SamePinnedPageActionTarget(*session.target, target)) {
+    if (refresh)
+      PublishToolBinding(session.token, off_record, true);
     return;
-  if (toolbar && !refresh && target.page) {
-    action_updates_ = std::make_unique<tools::ActionUpdates>(
-        target.page.get(), base::BindRepeating(&WindowsWindow::QueuePinRefresh,
-                                               weak_factory_.GetWeakPtr()));
   }
-  session = {++sequence, target, space, profile};
+  if (toolbar && target.page) {
+    auto weak = weak_factory_.GetWeakPtr();
+    ClearToolbarTools(off_record);
+    if (!weak || session.token || !target.page)
+      return;
+    (off_record ? private_action_updates_ : action_updates_) =
+        std::make_unique<tools::ActionUpdates>(
+            target.page.get(),
+            base::BindRepeating(&WindowsWindow::QueuePinRefresh,
+                                weak_factory_.GetWeakPtr()));
+  }
+  session = {NextToolToken(), target, space, profile};
+  PublishToolBinding(session.token, off_record, toolbar);
+}
+
+void PublishToolBinding(uint64_t generation, bool off_record, bool toolbar) {
   const PageToolBinding binding{
-      this, session.token,
+      this, generation,
       [](void* opaque, uint64_t token, PageTool command, const wchar_t* value,
          bool enabled, void* sink, PageToolVisitor visitor) {
         auto found = LegacyCallbacks().find(opaque);
         if (found == LegacyCallbacks().end() || !found->second)
           return false;
+        if (token && token == found->second->private_toolbar_.token &&
+            !found->second->private_toolbar_.target)
+          return found->second->ReadEmptyPrivateExtensions(token, command, sink,
+                                                           visitor);
+        if (token && token == found->second->toolbar_tools_.token &&
+            !found->second->toolbar_tools_.target)
+          return found->second->EmptyExtensionCommand(token, command, sink,
+                                                      visitor);
         if (command == PageTool::kCanShare) {
           const auto owner = found->second;
           const auto target = owner->CurrentPinnedPanelTarget();
@@ -400,12 +535,20 @@ bool PerformPageTool(uint64_t token,
                      void* sink,
                      PageToolVisitor visitor) {
   auto weak = weak_factory_.GetWeakPtr();
-  const bool priv = token == private_tools_.token;
-  const bool toolbar = token == toolbar_tools_.token;
-  if (toolbar != (command == PageTool::kReadPins ||
-                  command == PageTool::kToolbarExtension))
+  const bool priv =
+      token == private_tools_.token || token == private_toolbar_.token;
+  const bool toolbar =
+      token == toolbar_tools_.token || token == private_toolbar_.token;
+  const bool toolbar_only = command == PageTool::kReadPins ||
+                            command == PageTool::kToolbarExtension ||
+                            command == PageTool::kExtensionAnchor;
+  if (!toolbar && toolbar_only)
     return false;
-  const auto& session = toolbar ? toolbar_tools_
+  if (toolbar && !toolbar_only && command != PageTool::kPin &&
+      command != PageTool::kRunExtension &&
+      (priv || (command != PageTool::kExtensions && command != PageTool::kAdd)))
+    return false;
+  const auto& session = toolbar ? (priv ? private_toolbar_ : toolbar_tools_)
                         : priv  ? private_tools_
                                 : regular_tools_;
   if (!token || session.token != token || !session.target ||
@@ -432,10 +575,15 @@ bool PerformPageTool(uint64_t token,
   const bool in_reader = !priv && reader && reader->showing;
   if (command == PageTool::kReadStreaming && (priv || in_reader))
     return false;
-  if (command == PageTool::kToolbarExtension) {
-    if (GetForegroundWindow() != host_ || pinned_page_action_target_ ||
-        pinned_permission_ || pinned_password_ || !can_use_page_history_ ||
-        (!in_reader && !can_use_page_history_(host_)) || !weak)
+  if (toolbar && command != PageTool::kReadPins &&
+      command != PageTool::kExtensionAnchor) {
+    if (GetForegroundWindow() != owner ||
+        (priv && private_reader_ && private_reader_->showing &&
+         command != PageTool::kPin) ||
+        (priv ? private_page_action_target_ : pinned_page_action_target_) ||
+        (!priv && (!can_use_page_history_ ||
+                   (!in_reader && !can_use_page_history_(host_)))) ||
+        !weak || GetForegroundWindow() != owner)
       return false;
   } else if (!toolbar && command != PageTool::kRead &&
              command != PageTool::kReadAppearance &&
@@ -480,10 +628,13 @@ bool PerformPageTool(uint64_t token,
       return true;
     }
   }
-  if (priv && command != PageTool::kRead && command != PageTool::kPicture &&
-      command != PageTool::kRunExtension)
+  if (priv && !toolbar && command != PageTool::kRead &&
+      command != PageTool::kPicture && command != PageTool::kRunExtension)
     return false;
   switch (command) {
+    case PageTool::kExtensionAnchor:
+      return extension_panel_.Anchor(page, text, current->viewport,
+                                     static_cast<const POINT*>(sink));
     case PageTool::kReadStreaming: {
       if (!visitor)
         return false;
@@ -547,21 +698,24 @@ bool PerformPageTool(uint64_t token,
         return false;
       if (command != PageTool::kPicture && in_reader &&
           (reader_ != reader ||
-           !RetireReaderForExtension(*current, false, token, owner)))
+           !RetireReaderForExtension(*current, toolbar, token, owner)))
         return false;
-      if (priv && command == PageTool::kRunExtension &&
+      if (priv && !toolbar && command == PageTool::kRunExtension &&
           (!RetirePanelReader(*current, true) || !weak ||
            private_tools_.token != token))
         return false;
-      if (priv)
-        ClosePrivatePageActions(false);
-      else
-        ClosePinnedPageActions(false);
+      if (!toolbar) {
+        if (priv)
+          ClosePrivatePageActions(false);
+        else
+          ClosePinnedPageActions(false);
+      }
       if (!weak)
         return false;
       auto check =
           priv ? CurrentPrivatePageActionTarget() : CurrentPinnedPanelTarget();
       if (!check || !SamePinnedPageActionTarget(*current, *check) ||
+          (toolbar && session.token != token) ||
           GetForegroundWindow() != owner || ApplicationQuitPending() ||
           !matches_profile() ||
           (!priv && (pinned_permission_ || pinned_password_ ||
@@ -676,7 +830,9 @@ bool PerformPageTool(uint64_t token,
   const auto& host = preferences.style_host;
   auto module = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
   if (command == PageTool::kRead || command == PageTool::kPin || toolbar) {
-    data.host = base::UTF8ToWide(url.host());
+    data.host = toolbar ? (priv ? L"Private window"
+                                : base::UTF16ToWide(Sidebar().space_title))
+                        : base::UTF8ToWide(url.host());
     state.security = static_cast<int>(PageActionSecurity(page));
     state.private_page = priv;
     if (!toolbar) {
@@ -684,16 +840,40 @@ bool PerformPageTool(uint64_t token,
         data.favicon = PageFavicon::Encode(entry->GetFavicon().image);
     }
     auto available = tools::Actions(page, data);
-    if (toolbar && available.empty())
+    if (!weak || !matches_profile() || session.token != token)
       return false;
-    data.profile = priv ? L"Private" : L"Current profile";
-    if (!priv) {
-      if (!weak || !matches_profile() || session.token != token)
-        return false;
-      if (!toolbar)
-        for (const auto& item : PinnedLibraryProfiles())
-          if (item.id == profile_id)
-            data.profile = base::UTF16ToWide(item.title);
+    data.profile = priv ? L"Private" : ExtensionProfileName(profile_id);
+    if (!weak || !matches_profile() || session.token != token)
+      return false;
+    if (priv && toolbar) {
+      // The private window never consults regular profile preferences.
+      data.order_pins = true;
+      if (command == PageTool::kPin) {
+        auto toggle =
+            module
+                ? reinterpret_cast<decltype(&aven_core_session_extension_pins)>(
+                      GetProcAddress(module,
+                                     "aven_core_session_extension_pins"))
+                : nullptr;
+        std::string next;
+        if (!toggle ||
+            !toggle(private_pins_.c_str(), available.c_str(), text.c_str(),
+                    &next, [](void* ctx, const char* key) {
+                      auto& pins = *static_cast<std::string*>(ctx);
+                      if (!pins.empty())
+                        pins += ',';
+                      pins += key;
+                    }))
+          return false;
+        private_pins_ = std::move(next);
+        QueuePinRefresh();
+        return true;
+      }
+      for (const auto& id :
+           base::SplitString(private_pins_, ",", base::KEEP_WHITESPACE,
+                             base::SPLIT_WANT_NONEMPTY))
+        data.SelectPin(base::UTF8ToWide(id));
+    } else if (!priv) {
       using Pins =
           int32_t (*)(void*, const char*, const char*, const char*, const char*,
                       void*, void (*)(void*, const char*));
@@ -743,10 +923,11 @@ bool PerformPageTool(uint64_t token,
               (reader_ != reader ||
                !RetireReaderForExtension(*current, true, token, owner)))
             return false;
-          auto check = CurrentPinnedPanelTarget();
+          auto check = priv ? CurrentPrivatePageActionTarget()
+                            : CurrentPinnedPanelTarget();
           return check && SamePinnedPageActionTarget(*current, *check) &&
-                 RunExtension(check->page.get(), text, false, space,
-                              profile_id);
+                 session.token == token && matches_profile() &&
+                 RunExtension(check->page.get(), text, priv, space, profile_id);
         }
       }
       return false;

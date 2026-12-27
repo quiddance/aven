@@ -286,7 +286,7 @@ int main() {
 #include <string>
 #include <cstdint>
 enum class PageTool { kRead, kReadAppearance, kReadStreaming, kReadPins, kToolbarExtension, kCSS,
-                      kRunExtension, kPicture };
+                      kRunExtension, kPicture, kPin, kExtensionAnchor, kAdd, kExtensions };
 using HWND=int;
 struct PinnedPageActionTarget {
   int document;
@@ -302,7 +302,7 @@ struct Window {
   std::string profile="mapped";
   const std::string* ProfileID(int){return &profile;}
   auto CurrentPinnedPanelTarget(){return page;}
-  auto CurrentPrivatePageActionTarget(){return private_page_action_target_;}
+  auto CurrentPrivatePageActionTarget(){return std::optional<PinnedPageActionTarget>{2};}
   bool SamePinnedPageActionTarget(PinnedPageActionTarget a,PinnedPageActionTarget b){return a.document==b.document;}
   struct {std::string space_id="work";} sidebar;
   auto Sidebar(){return sidebar;}
@@ -317,7 +317,7 @@ struct Window {
   Actions* pinned_page_actions_=&actions;
   bool pinned_page_actions_bound_=true;
   struct Reader {int document=1;bool showing=true;};
-  std::shared_ptr<Reader> reader_;
+  std::shared_ptr<Reader> reader_, private_reader_;
   bool MatchesReader(PinnedPageActionTarget target){return reader_ && reader_->document==target.document;}
   int exits=0;
   std::function<void()> on_exit=[]{};
@@ -337,7 +337,8 @@ struct Window {
   struct {Item extensions[1];} data;
   struct {int runs=0; bool Run(int,int){++runs;return true;}} extension_panel_;
   bool RunExtension(int page,int text,bool priv,const std::string& space,const std::string& id){
-    assert(!priv && space==sidebar.space_id && id==profile);
+    if(priv) return space.empty() && id.empty();
+    assert(space==sidebar.space_id && id==profile);
     return extension_panel_.Run(page,text);
   }
   bool Admit(uint64_t token,PageTool command){
@@ -378,6 +379,21 @@ int main(){
   assert(!w.Admit(6,PageTool::kCSS));
   assert(!w.Admit(4,PageTool::kToolbarExtension));
   assert(!w.Admit(5,PageTool::kReadPins));
+  w.private_toolbar_={7,2,"",""};
+  assert(w.Admit(7,PageTool::kReadPins));
+  assert(!w.Admit(7,PageTool::kExtensions));
+  assert(!w.Admit(7,PageTool::kAdd));
+  assert(!w.Admit(7,PageTool::kCSS));
+  assert(!w.Admit(7,PageTool::kPin));
+  assert(!w.Admit(7,PageTool::kRunExtension));
+  w.private_page_action_target_.reset();
+  w.foreground=2;
+  assert(w.Admit(7,PageTool::kPin));
+  assert(w.Admit(7,PageTool::kToolbarExtension));
+  w.private_reader_=std::make_shared<Window::Reader>();
+  assert(!w.Admit(7,PageTool::kToolbarExtension));
+  w.private_reader_.reset(); w.foreground=1;
+  assert(!w.Admit(6,PageTool::kExtensions));
   assert(!w.Admit(6,PageTool::kToolbarExtension));
   w.pinned_password_=true; assert(!w.Admit(4,PageTool::kCSS)); w.pinned_password_=false;
   w.pinned_permission_=true; assert(!w.Admit(4,PageTool::kCSS)); w.pinned_permission_=false;
@@ -394,6 +410,9 @@ int main(){
   w.actions.can_act=[&](int,void*) {w.regular_tools_.token=9;return true;};
   assert(!w.Admit(4,PageTool::kCSS));
   w.pinned_page_action_target_.reset();
+  assert(w.Admit(6,PageTool::kAdd));
+  assert(w.Admit(6,PageTool::kExtensions));
+  assert(w.Admit(6,PageTool::kPin));
   assert(w.Admit(6,PageTool::kToolbarExtension));
   w.can_use_page_history_=[&](int){w.page.reset();return true;};
   assert(!w.Admit(6,PageTool::kToolbarExtension));

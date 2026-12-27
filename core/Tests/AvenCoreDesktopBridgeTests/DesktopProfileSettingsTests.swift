@@ -5,6 +5,30 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopProfileSettingsTests: XCTestCase {
+    func testPrivatePinsAreSessionLocalAndUseTheAvailablePinLimit() {
+        let items = ["a", "b", "c", "d"].map { String(repeating: $0, count: 32) }
+        func toggle(_ current: [String], _ available: [String], _ id: String) -> [String]? {
+            var result: [String] = []
+            let ok = withUnsafeMutablePointer(to: &result) { context in
+                desktopSessionExtensionPins(
+                    current.joined(separator: ","), available.joined(separator: ","), id, context
+                ) { output, pin in
+                    if let output, let pin {
+                        output.assumingMemoryBound(to: [String].self).pointee.append(String(cString: pin))
+                    }
+                }
+            }
+            return ok == 1 ? result : nil
+        }
+        XCTAssertEqual(toggle([], items, items[0]), [items[0]])
+        XCTAssertEqual(toggle([items[0]], items, items[0]), [])
+        XCTAssertNil(toggle(Array(items.prefix(3)), items, items[3]))
+        XCTAssertEqual(toggle(Array(items.prefix(3)), Array(items.dropFirst()), items[3]), Array(items.dropFirst()))
+        XCTAssertNil(toggle([], [items[1]], items[0]))
+        XCTAssertNil(toggle(["invalid"], items, items[0]))
+        XCTAssertEqual(toggle([], items, items[2]), [items[2]])
+    }
+
     func testPinsRequireEnabledActionsAndStayInTheirSpace() throws {
         var seed = Workspace()
         let space = seed.spaces[0]
@@ -62,6 +86,69 @@ final class DesktopProfileSettingsTests: XCTestCase {
             XCTAssertEqual(status, 1)
             let prefs = owner.snapshot?.profiles.first(where: { $0.id == mapped.id })?.preferences
             XCTAssertEqual(prefs?.extensionPins(in: seed.spaces[0].id), [pin])
+        }
+    }
+
+    func testEmptyExtensionLauncherChecksDefaultProfileAndSelectionAtDispatch() throws {
+        var seed = Workspace()
+        let other = try XCTUnwrap(seed.addProfile(name: "Other", icon: nil, isPrivate: false))
+        let source = seed.spaces[0]
+        try withWorkspace(seed) { owner, path in
+            func manage(_ profile: UUID, space: UUID) -> UUID? {
+                let result = openDesktopProfileSettingsPage(
+                    handle(owner), nil, space.uuidString, nil, profile.uuidString,
+                    DesktopProfileSettingsPage.extensions.rawValue, nil, nil)
+                defer { disposeString(result) }
+                return result.flatMap { UUID(uuidString: String(cString: $0)) }
+            }
+            let before = try Data(contentsOf: path)
+            XCTAssertNil(manage(other.id, space: source.id))
+            XCTAssertNil(manage(source.profileID, space: UUID()))
+            XCTAssertEqual(try Data(contentsOf: path), before)
+            let created = try XCTUnwrap(manage(source.profileID, space: source.id))
+            let state = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(state.selectedSpaceID, source.id)
+            XCTAssertEqual(state.spaces[0].selectedTabID, created)
+            XCTAssertEqual(state.profile(forTab: created), source.profileID)
+            XCTAssertEqual(state.spaces[0].tabs.last?.url.absoluteString, "chrome://extensions/")
+            let selected = try Data(contentsOf: path)
+            XCTAssertNil(manage(source.profileID, space: source.id))
+            XCTAssertEqual(try Data(contentsOf: path), selected)
+        }
+    }
+
+    func testManageExtensionsAfterColdLaunchWithRestoreSessionOff() throws {
+        var seed = Workspace()
+        let mapped = try XCTUnwrap(seed.addProfile(name: "Mapped", icon: nil, isPrivate: false))
+        var saved = AvenTab(url: try XCTUnwrap(URL(string: "https://saved.test/")))
+        saved.profileID = mapped.id
+        seed.spaces[0].tabs = [saved]
+        seed.spaces[0].selectedTabID = saved.id
+        var preferences = BrowserPreferences()
+        preferences.restoreSession = false
+        seed.preferences = preferences
+        let source = seed.spaces[0]
+        try withWorkspace(seed) { owner, path in
+            XCTAssertNil(owner.snapshot?.spaces[0].selectedTabID)
+            XCTAssertEqual(owner.snapshot?.spaces[0].tabs, [saved])
+            func manage(_ profile: UUID) -> UUID? {
+                let result = openDesktopProfileSettingsPage(
+                    handle(owner), nil, source.id.uuidString, nil, profile.uuidString,
+                    DesktopProfileSettingsPage.extensions.rawValue, nil, nil)
+                defer { disposeString(result) }
+                return result.flatMap { UUID(uuidString: String(cString: $0)) }
+            }
+            let before = try Data(contentsOf: path)
+            XCTAssertNil(manage(mapped.id))
+            XCTAssertEqual(try Data(contentsOf: path), before)
+            let created = try XCTUnwrap(manage(source.profileID))
+            let state = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(state.selectedSpaceID, source.id)
+            XCTAssertEqual(state.spaces[0].selectedTabID, created)
+            XCTAssertEqual(state.profile(forTab: created), source.profileID)
+            XCTAssertEqual(state.spaces[0].tabs.last?.url.absoluteString, "chrome://extensions/")
+            XCTAssertEqual(state.spaces[0].tabs.first, saved)
+            XCTAssertNil(manage(source.profileID))
         }
     }
 
