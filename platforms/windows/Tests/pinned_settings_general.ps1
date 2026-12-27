@@ -44,7 +44,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         if ($native -and [AvenPinnedInput]::Owner($native) -eq $featurePid -and
             [AvenPinnedInput]::GetAncestor($native,2) -eq $SettingsHandle -and $focused -and
             $focused.Current.ProcessId -eq $featurePid -and $focused.Current.HasKeyboardFocus -and !$focused.Current.IsOffscreen) {
-            $local = SG-Control $SettingsHandle $focused.Current.Name $focused.Current.ControlType
+            $local = SG-Control -SettingsHandle $SettingsHandle -Name $focused.Current.Name -Type $focused.Current.ControlType
             if ($local -and ($local.GetRuntimeId() -join ',') -ceq ($focused.GetRuntimeId() -join ',')) {
                 [pscustomobject]@{native=$native;id=($local.GetRuntimeId() -join ',');item=$local}
             }
@@ -116,7 +116,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         for ($x=$frame.Left+4; $x -lt $frame.Right-4; $x+=8) {
             $gap = [Drawing.Rectangle]::new($x-1,$y-1,3,3)
             try{$captionProbe.scan_points++;if(!$captionProbe.first_point){$captionProbe.first_point=@($x,$y)};$captionProbe.last_point=@($x,$y)}catch{}
-            $guard = [Func[bool]]{ SG-EmptyGap $Owner $frame $gap $x $y }
+            $guard = [Func[bool]]{ SG-EmptyGap -Owner $Owner -Frame $frame -Gap $gap -X $x -Y $y }
             if ($guard.Invoke()) {
                 try{$captionProbe.native_calls++}catch{}
                 $hit = [AvenPinnedInput]::ObserveOwnedBrowserCaptionHit($Owner,$featurePid,$front,$frontOwner,$frame,$gap,$x,$y,$guard,$observed)
@@ -339,7 +339,7 @@ function Invoke-PinnedSettingsGeneralWitness {
                 bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height);id=$id;
                 owner=$Owner.ToInt64();settings=$SettingsHandle.ToInt64();pid=$featurePid}} catch {}
             if(!$pointAvailable) {
-                try {SG-ObserveMissingTogglePoint $Owner $SettingsHandle $Control $togglePattern $id $bounds} catch {}
+                try {SG-ObserveMissingTogglePoint -Owner $Owner -SettingsHandle $SettingsHandle -Control $Control -Pattern $togglePattern -Id $id -Bounds $bounds} catch {}
             }
             Feature-Require ($pointAvailable -and $bounds.Width -gt 0 -and $bounds.Height -gt 0 -and
                 ![double]::IsNaN($point.X) -and ![double]::IsInfinity($point.X) -and
@@ -352,7 +352,7 @@ function Invoke-PinnedSettingsGeneralWitness {
             $x=[int][Math]::Floor($bounds.Left+$bounds.Width/2);$y=[int][Math]::Floor($bounds.Top+$bounds.Height/2)
         }
         $hit=[AvenPinnedInput]::SettingsHit($Owner,$SettingsHandle,$featurePid,$x,$y)
-        $again=SG-Control $SettingsHandle $Control.Current.Name $Control.Current.ControlType
+        $again=SG-Control -SettingsHandle $SettingsHandle -Name $Control.Current.Name -Type $Control.Current.ControlType
         Feature-Require ($hit -and $again -and ($again.GetRuntimeId() -join ',') -ceq $id -and
             $again.Current.BoundingRectangle.Equals($bounds)) 'The exact owned Settings click target changed.'
         if($isToggle) {
@@ -365,14 +365,14 @@ function Invoke-PinnedSettingsGeneralWitness {
         [AvenPinnedInput]::ClickSettings($Owner,$SettingsHandle,$featurePid,$hit,$x,$y)
     }
     function SG-Toggle([IntPtr]$SettingsHandle) {
-        $control = SG-Control $SettingsHandle $sgFullName $featureButton
+        $control = SG-Control -SettingsHandle $SettingsHandle -Name $sgFullName -Type $featureButton
         Feature-Require ($control -and $control.Current.IsEnabled) 'The supported full-URL toggle is missing.'
         $pattern=$null
         Feature-Require ($control.TryGetCurrentPattern($sgToggle,[ref]$pattern)) 'The full-URL control has no native Toggle pattern.'
         [pscustomobject]@{item=$control;on=($pattern.Current.ToggleState -eq [Windows.Automation.ToggleState]::On)}
     }
     function SG-PrimaryDock {
-        $picker=SG-Control $sg.windows.primary 'Sidebar position' ([Windows.Automation.ControlType]::ComboBox)
+        $picker=SG-Control -SettingsHandle $sg.windows.primary -Name 'Sidebar position' -Type ([Windows.Automation.ControlType]::ComboBox)
         if(!$picker -or !$picker.Current.IsEnabled){return $false}
         $selected=$picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $(if($Dock -ceq 'right'){'Right'}else{'Left'})
@@ -550,7 +550,7 @@ function Invoke-PinnedSettingsGeneralWitness {
                     role=$item.Current.ControlType.ProgrammaticName;enabled=$item.Current.IsEnabled;offscreen=$item.Current.IsOffscreen;
                     bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)}
             } catch {$entry.errors.toggle=$_.Exception.GetBaseException().GetType().Name}
-            try {$entry.inline_error=[bool](SG-Control $handle $sgError $sgText)}
+            try {$entry.inline_error=[bool](SG-Control -SettingsHandle $handle -Name $sgError -Type $sgText)}
             catch {$entry.errors.inline_error=$_.Exception.GetBaseException().GetType().Name}
             if($key -ceq 'primary') {
                 try {$entry.selected_dock=[bool](SG-PrimaryDock)}
@@ -594,7 +594,7 @@ function Invoke-PinnedSettingsGeneralWitness {
             $focus=SG-SettingFocus $owner $settingsHandle
             Feature-Require ($focus -and $focus.id -ceq ($current.item.GetRuntimeId() -join ',')) 'The exact toggle must already own focus for one Space activation.'
             [AvenPinnedInput]::PressSpace($settingsHandle,$featurePid,$focus.native)
-        } else {SG-Click $owner $settingsHandle $current.item}
+        } else {SG-Click -Owner $owner -SettingsHandle $settingsHandle -Control $current.item}
         SG-Observe $Enabled $settingsHandle
         $focus=SG-SettingFocus $owner $settingsHandle
         Feature-Require ($focus -and $focus.item.Current.Name -ceq $sgFullName) 'A cross-owner refresh moved the initiating toggle focus.'
@@ -691,9 +691,9 @@ function Invoke-PinnedSettingsGeneralWitness {
     SG-EditAddress child
     SG-EditAddress primary
     $sg.windows.primary=SG-Open $sg.primary
-    Feature-Require ([bool](SG-Control $sg.windows.primary 'Sidebar position' ([Windows.Automation.ControlType]::Group)) -and (SG-PrimaryDock)) 'The primary lost its working selected dock control.'
+    Feature-Require ([bool](SG-Control -SettingsHandle $sg.windows.primary -Name 'Sidebar position' -Type ([Windows.Automation.ControlType]::Group)) -and (SG-PrimaryDock)) 'The primary lost its working selected dock control.'
     foreach($unsupported in @('Links','Shift-click opens Quick View')) {
-        Feature-Require (!(SG-Control $sg.windows.primary $unsupported $null)) 'Unsupported pinned settings were exposed.'
+        Feature-Require (!(SG-Control -SettingsHandle $sg.windows.primary -Name $unsupported -Type $null)) 'Unsupported pinned settings were exposed.'
     }
     if ($SettingsCapability -ceq 'NativeSearch') {
         Invoke-PinnedSettingsNativeSearchWitness
@@ -709,7 +709,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         return
     }
     if ($SettingsCapability -ceq 'Legacy') {
-        Feature-Require (!(SG-Control $sg.windows.primary $sgFullName $null)) 'The legacy62-absent control exposed a nonfunctional full-URL switch.'
+        Feature-Require (!(SG-Control -SettingsHandle $sg.windows.primary -Name $sgFullName -Type $null)) 'The legacy62-absent control exposed a nonfunctional full-URL switch.'
         SG-Close primary Escape
         SG-Activate $sg.child;$featureOwner=$sg.child
         Feature-Button 'Aven Menu'
@@ -720,7 +720,7 @@ function Invoke-PinnedSettingsGeneralWitness {
     } else {
         Feature-Require (!(SG-Toggle $sg.windows.primary).on) 'The default full-URL switch was on.'
         $sg.windows.child=SG-Open $sg.child -FromMenu
-        Feature-Require (!(SG-Control $sg.windows.child 'Sidebar position' $null) -and !(SG-Toggle $sg.windows.child).on) 'Child General exposed unsupported dock or lost default false.'
+        Feature-Require (!(SG-Control -SettingsHandle $sg.windows.child -Name 'Sidebar position' -Type $null) -and !(SG-Toggle $sg.windows.child).on) 'Child General exposed unsupported dock or lost default false.'
         SG-Observe $false $sg.windows.child
         SG-CaptureSettings child default
         SG-Change child $true
@@ -729,9 +729,9 @@ function Invoke-PinnedSettingsGeneralWitness {
         $denial=[IO.File]::Open($workspace,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
         try {
             $toggle=SG-Toggle $sg.windows.primary
-            SG-Click $sg.primary $sg.windows.primary $toggle.item
+            SG-Click -Owner $sg.primary -SettingsHandle $sg.windows.primary -Control $toggle.item
             Wait-For 'refused full-URL replacement restores both controls with a polite inline error' {
-                $errorText=SG-Control $sg.windows.primary $sgError $sgText
+                $errorText=SG-Control -SettingsHandle $sg.windows.primary -Name $sgError -Type $sgText
                 $errorText -and [int]($errorText.GetCurrentPropertyValue([Windows.Automation.AutomationElementIdentifiers]::LiveSettingProperty)) -eq 1 -and
                     !(SG-Toggle $sg.windows.primary).on -and !(SG-Toggle $sg.windows.child).on
             } | Out-Null
@@ -741,7 +741,7 @@ function Invoke-PinnedSettingsGeneralWitness {
         } finally { $denial.Dispose() }
         SG-Change primary $true -Keyboard
         SG-CaptureSettings primary enabled
-        Feature-Require (!(SG-Control $sg.windows.primary $sgError $sgText)) 'Successful retry did not clear the inline error.'
+        Feature-Require (!(SG-Control -SettingsHandle $sg.windows.primary -Name $sgError -Type $sgText)) 'Successful retry did not clear the inline error.'
         SG-Close child Escape
         $sg.windows.child=SG-Open $sg.child;SG-Close child ControlW
         $sg.windows.child=SG-Open $sg.child;SG-Close child Caption

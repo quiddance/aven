@@ -8,8 +8,8 @@ function Read-PrivateNavigation([IntPtr]$Target,[ValidateSet('Reload','Stop Load
     if ($box.IsEmpty) { return }
     $inside = { param($b) $b.Left -ge $frame.Left -and $b.Top -ge $frame.Top -and $b.Bottom -le $box.Top }
     $other = if ($Label -ceq 'Reload') { 'Stop Loading' } else { 'Reload' }
-    $button = TitleFooter-Button $Target $Label $inside
-    if ($button -and $button.enabled -and $button.id -and !(TitleFooter-Button $Target $other $inside)) { $button }
+    $button = TitleFooter-Button -Target $Target -Label $Label -Admission $inside
+    if ($button -and $button.enabled -and $button.id -and !(TitleFooter-Button -Target $Target -Label $other -Admission $inside)) { $button }
 }
 
 function Click-PrivateNavigation([IntPtr]$Target,[ValidateSet('Reload','Stop Loading')][string]$Label) {
@@ -19,7 +19,7 @@ function Click-PrivateNavigation([IntPtr]$Target,[ValidateSet('Reload','Stop Loa
     $box = [AvenPinnedInput]::ViewportBounds($Target,$process.Id,$viewport)
     if ($box.IsEmpty) { throw 'The private navigation viewport changed before input.' }
     $inside = { param($b) $b.Left -ge $frame.Left -and $b.Top -ge $frame.Top -and $b.Bottom -le $box.Top }
-    TitleFooter-Click $Target $Label $inside -RequireTitleSite
+    TitleFooter-Click -Target $Target -Label $Label -Admission $inside -RequireTitleSite
 }
 
 function Read-PrivateLoadingDocument([IntPtr]$Target,$Route,[int]$Requests) {
@@ -36,13 +36,13 @@ function Read-PrivateLoadingDocument([IntPtr]$Target,$Route,[int]$Requests) {
 }
 
 function Focus-PrivateLoadingDraft([IntPtr]$Target,$Route,[int]$Requests) {
-    $page = Wait-Result 'exact selected loading-test document' { Read-PrivateLoadingDocument $Target $Route $Requests }
+    $page = Wait-Result 'exact selected loading-test document' { Read-PrivateLoadingDocument -Target $Target -Route $Route -Requests $Requests }
     $bounds = $page.edit.Current.BoundingRectangle
     if ($bounds.IsEmpty -or $bounds.Width -lt 12 -or $bounds.Height -lt 8) { throw 'The exact draft has no safe page point.' }
     $x = [int][Math]::Floor($bounds.Left + $bounds.Width / 2)
     $y = [int][Math]::Floor($bounds.Top + $bounds.Height / 2)
     $hit = [PrivateNative]::PhysicalHit($x,$y)
-    $current = Read-PrivateLoadingDocument $Target $Route $Requests
+    $current = Read-PrivateLoadingDocument -Target $Target -Route $Route -Requests $Requests
     if (!$current -or $current.token -cne $page.token -or $current.id -cne $page.id -or
         !$current.edit.Current.BoundingRectangle.Equals($bounds) -or ![AvenPinnedInput]::IsDefaultInputDesktop() -or
         ![PrivateNative]::Owned($hit,$process.Id) -or [PrivateNative]::GetParent($hit) -ne $page.viewport -or
@@ -50,7 +50,7 @@ function Focus-PrivateLoadingDraft([IntPtr]$Target,$Route,[int]$Requests) {
         [PrivateNative]::PhysicalHit($x,$y) -ne $hit) { throw 'The exact private draft point changed before input.' }
     [AvenPinnedInput]::ClickPage($Target,$process.Id,$page.viewport,$x,$y)
     Wait-Result 'trusted focus in the original private draft' {
-        $current = Read-PrivateLoadingDocument $Target $Route $Requests
+        $current = Read-PrivateLoadingDocument -Target $Target -Route $Route -Requests $Requests
         $focused = [Windows.Automation.AutomationElement]::FocusedElement
         if ($current -and $current.token -ceq $page.token -and $current.id -ceq $page.id -and $focused -and
             $focused.Current.ProcessId -eq $process.Id -and $focused.Current.HasKeyboardFocus -and
@@ -68,32 +68,32 @@ function Invoke-PrivateLoadingControls {
         $fixture.HoldLoading($alpha.path)
         $target = Open-Private $true
         $viewport = Load-Private $target $alpha.path
-        $first = Focus-PrivateLoadingDraft $target $alpha 1
+        $first = Focus-PrivateLoadingDraft -Target $target -Route $alpha -Requests 1
         Send-OwnedKeys $target 's'
         Wait-Result 'trusted protected draft while the response is held' {
-            $page = Read-PrivateLoadingDocument $target $alpha 1
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 1
             $page -and $page.token -ceq $first.token -and $page.value -ceq 's' -and
                 $fixture.Data('/state' + $alpha.path + '-input') -ceq ($first.token+'|s|true')
         } | Out-Null
         Click-PrivateNavigation $target 'Stop Loading'
         Wait-Result 'Stop retains the exact private document and draft without another request' {
-            $page = Read-PrivateLoadingDocument $target $alpha 1
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 1
             $page -and $page.token -ceq $first.token -and $page.id -ceq $first.id -and $page.value -ceq 's' -and
                 (Read-PrivateNavigation $target 'Reload')
         } | Out-Null
         $fixture.ReleaseLoading($alpha.path)
-        $page = Focus-PrivateLoadingDraft $target $alpha 1
+        $page = Focus-PrivateLoadingDraft -Target $target -Route $alpha -Requests 1
         if ($page.token -cne $first.token -or $page.id -cne $first.id -or $page.value -cne 's') {
             throw 'Releasing the stopped response replaced the original draft.'
         }
         Send-OwnedKeys $target '^a{BACKSPACE}'
         Wait-Result 'cleared draft no longer protects the reload' {
-            $page = Read-PrivateLoadingDocument $target $alpha 1
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 1
             $page -and $page.value -ceq '' -and $fixture.Data('/state' + $alpha.path + '-input') -ceq ($first.token+'||true')
         } | Out-Null
         Click-PrivateNavigation $target 'Reload'
         $second = Wait-Result 'idle Reload requests exactly one fresh private document' {
-            $page = Read-PrivateLoadingDocument $target $alpha 2
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 2
             if ($page -and $page.token -cne $first.token -and $page.value -ceq '' -and
                 (Read-PrivateNavigation $target 'Reload')) { $page }
         }
@@ -102,47 +102,47 @@ function Invoke-PrivateLoadingControls {
         $fixture.HoldLoading($alpha.path)
         Click-PrivateNavigation $target 'Reload'
         $third = Wait-Result 'fresh held Alpha response' {
-            $page = Read-PrivateLoadingDocument $target $alpha 3
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 3
             if ($page -and $page.token -cne $second.token -and $page.value -ceq '' -and
                 (Read-PrivateNavigation $target 'Stop Loading')) { $page }
         }
         $fixture.HoldLoading($bravo.path)
         $null = Load-Private $target $bravo.path
         $background = Wait-Result 'held Bravo response in the same private window' {
-            $page = Read-PrivateLoadingDocument $target $bravo 1
+            $page = Read-PrivateLoadingDocument -Target $target -Route $bravo -Requests 1
             if ($page -and $page.value -ceq '' -and (Read-PrivateNavigation $target 'Stop Loading')) { $page }
         }
         Click-PrivateSidebar $target $alpha.title
         Wait-Result 'Alpha selection recomputes its held loading state' {
-            $page = Read-PrivateLoadingDocument $target $alpha 3
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 3
             $page -and $page.token -ceq $third.token -and (Read-PrivateNavigation $target 'Stop Loading')
         } | Out-Null
         $fixture.ReleaseLoading($bravo.path)
         Wait-Result 'background Bravo load completes without changing selected Alpha Stop' {
-            $page = Read-PrivateLoadingDocument $target $alpha 3
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 3
             $page -and $page.token -ceq $third.token -and
                 $fixture.Data('/state' + $bravo.path + '-loaded') -ceq $background.token -and
                 (Read-PrivateNavigation $target 'Stop Loading')
         } | Out-Null
         Click-PrivateSidebar $target $bravo.title
         Wait-Result 'background Bravo completion presents Reload when selected' {
-            $page = Read-PrivateLoadingDocument $target $bravo 1
+            $page = Read-PrivateLoadingDocument -Target $target -Route $bravo -Requests 1
             $page -and $page.token -ceq $background.token -and (Read-PrivateNavigation $target 'Reload')
         } | Out-Null
         Click-PrivateSidebar $target $alpha.title
-        $page = Focus-PrivateLoadingDraft $target $alpha 3
+        $page = Focus-PrivateLoadingDraft -Target $target -Route $alpha -Requests 3
         if ($page.token -cne $third.token -or !(Read-PrivateNavigation $target 'Stop Loading')) {
             throw 'Background completion changed the selected Alpha loading action.'
         }
         Send-OwnedKeys $target '^r'
         $fourth = Wait-Result 'renderer Ctrl+R reloads the selected held Alpha into exactly one fresh document' {
-            $page = Read-PrivateLoadingDocument $target $alpha 4
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 4
             if ($page -and $page.token -cne $third.token -and $page.value -ceq '' -and
                 $fixture.Count($bravo.path) -eq 1 -and (Read-PrivateNavigation $target 'Stop Loading')) { $page }
         }
         $fixture.ReleaseLoading($alpha.path)
         Wait-Result 'the explicit reload response completes with the fresh document retained' {
-            $page = Read-PrivateLoadingDocument $target $alpha 4
+            $page = Read-PrivateLoadingDocument -Target $target -Route $alpha -Requests 4
             $page -and $page.token -ceq $fourth.token -and $page.id -ceq $fourth.id -and
                 $fixture.Data('/state' + $alpha.path + '-loaded') -ceq $fourth.token -and
                 (Read-PrivateNavigation $target 'Reload')
@@ -150,7 +150,7 @@ function Invoke-PrivateLoadingControls {
         $proof.observations.Add([ordered]@{ action='background_completion_selection_and_renderer_CtrlR_Reload'
             previous_token=$third.token; fresh_token=$fourth.token; background_token=$background.token
             alpha_requests=4; bravo_requests=1; stopped_draft_retained=$true })
-        Invoke-PrivateRecentTabsControls $target $alpha 4 $bravo 1
+        Invoke-PrivateRecentTabsControls -Target $target -Source $alpha -SourceCount 4 -Other $bravo -OtherCount 1
         PrivateClose $target
         Wait-Result 'loading-test private window retires normally' {
             ![PrivateNative]::IsWindow($target) -and [PrivateNative]::GetForegroundWindow() -eq $main
@@ -225,13 +225,13 @@ function Read-TitleFooterControlHit([IntPtr]$Target,$Button,[string]$Role) {
 
 function TitleFooter-Click([IntPtr]$Target,[string]$Label,$Admission,[switch]$RequireTitleSite) {
     $frame = TitleFooter-Frame $Target
-    $item = Wait-Result "one owned $Label in the required geometry" { TitleFooter-Button $Target $Label $Admission }
+    $item = Wait-Result "one owned $Label in the required geometry" { TitleFooter-Button -Target $Target -Label $Label -Admission $Admission }
     if (!$item.enabled -or !$item.id) { throw 'The selected exact native Button is unavailable.' }
     $x = [int][Math]::Floor($item.bounds.Left + $item.bounds.Width / 2)
     $y = [int][Math]::Floor($item.bounds.Top + $item.bounds.Height / 2)
     $site = (Read-FixtureIslandHit $Target $x $y)
     $hit = [PrivateNative]::NonClientHit($Target,$x,$y)
-    $fresh = TitleFooter-Button $Target $Label $Admission
+    $fresh = TitleFooter-Button -Target $Target -Label $Label -Admission $Admission
     $proof = Test-SidebarPoint $Target $Label $item $x $y $site
     if ($site -eq [IntPtr]::Zero -or [PrivateNative]::GetParent($site) -ne $Target -or
         [AvenPinnedInput]::PageHit($Target,$process.Id,$x,$y) -ne [IntPtr]::Zero -or !$proof -or
@@ -244,7 +244,7 @@ function TitleFooter-Click([IntPtr]$Target,[string]$Label,$Admission,[switch]$Re
         native_site=$site.ToInt64(); proof=$proof; sent=$false }
     $report.title_footer.input.Add($step)
     if ($RequireTitleSite) {
-        $step.title_hit = Read-TitleFooterControlHit $Target $fresh $Label
+        $step.title_hit = Read-TitleFooterControlHit -Target $Target -Button $fresh -Role $Label
         if (!$step.title_hit.safe_client -or $step.title_hit.site -ne $site.ToInt64() -or
             !(TitleFooter-Frame $Target).Equals($frame)) {
             throw "The exact title Button has no proven owned client site: $Label"
@@ -306,14 +306,14 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
     $gates.viewport_bounds = !$box.IsEmpty
     if (!$gates.viewport_bounds) { return }
     $insideTitle = { param($b) $b.Left -ge $frame.Left -and $b.Top -ge $frame.Top -and $b.Bottom -le $box.Top }
-    $logo = TitleFooter-Button $Target 'Aven Menu' $insideTitle
-    $toggle = TitleFooter-Button $Target 'Toggle Sidebar' $insideTitle
-    $back = TitleFooter-Button $Target 'Back' $insideTitle
-    $forward = TitleFooter-Button $Target 'Forward' $insideTitle
-    $reload = TitleFooter-Button $Target 'Reload' $insideTitle
-    $copy = TitleFooter-Button $Target 'Copy Link' $insideTitle
-    $address = TitleFooter-Button $Target 'Not secure, 127.0.0.1' $insideTitle
-    $actions = TitleFooter-Button $Target 'Page Actions' $insideTitle
+    $logo = TitleFooter-Button -Target $Target -Label 'Aven Menu' -Admission $insideTitle
+    $toggle = TitleFooter-Button -Target $Target -Label 'Toggle Sidebar' -Admission $insideTitle
+    $back = TitleFooter-Button -Target $Target -Label 'Back' -Admission $insideTitle
+    $forward = TitleFooter-Button -Target $Target -Label 'Forward' -Admission $insideTitle
+    $reload = TitleFooter-Button -Target $Target -Label 'Reload' -Admission $insideTitle
+    $copy = TitleFooter-Button -Target $Target -Label 'Copy Link' -Admission $insideTitle
+    $address = TitleFooter-Button -Target $Target -Label 'Not secure, 127.0.0.1' -Admission $insideTitle
+    $actions = TitleFooter-Button -Target $Target -Label 'Page Actions' -Admission $insideTitle
     $root = [Windows.Automation.AutomationElement]::FromHandle($Target)
     $named = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty,'Private Browsing')
@@ -333,7 +333,7 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
     $gates.title_controls = $true
     $caption = [ordered]@{}
     foreach ($name in 'Minimize','Maximize','Close') {
-        $button = TitleFooter-Button $Target $name $insideTitle
+        $button = TitleFooter-Button -Target $Target -Label $name -Admission $insideTitle
         if (!$button) { return }
         $x = [int][Math]::Floor($button.bounds.Left + $button.bounds.Width / 2)
         $y = [int][Math]::Floor($button.bounds.Top + $button.bounds.Height / 2)
@@ -353,7 +353,7 @@ function TitleFooter-PrivateLayout([IntPtr]$Target,[bool]$SidebarShown,[string]$
     $controls = @($logo,$toggle,$back,$forward,$reload,$address)
     $roles = @('logo','sidebar_toggle','back','forward','reload','address')
     $probe.title_hits = @(for ($i=0; $i -lt $controls.Count; $i++) {
-        Read-TitleFooterControlHit $Target $controls[$i] $roles[$i]
+        Read-TitleFooterControlHit -Target $Target -Button $controls[$i] -Role $roles[$i]
     })
     $client_hits = @($probe.title_hits | ForEach-Object { $_.root_hit })
     $gates.client_controls = @($probe.title_hits | Where-Object { $_.root_hit -ne 1 }).Count -eq 0
@@ -717,7 +717,7 @@ function Initialize-PrivateSaveAsStandardProxies([IntPtr]$Target, [IntPtr]$Viewp
                 if ($readiness.attempts -eq 1) { $readiness.first_status=$readiness.last_status }
                 throw 'The admitted private Save As owner or chooser retired before initialization.'
             }
-            $snapshot = Read-PrivateSaveAsNativeLedger $Target $Viewport $Dialog
+            $snapshot = Read-PrivateSaveAsNativeLedger -Target $Target -Viewport $Viewport -Dialog $Dialog
             $initialization.before = $snapshot
             if ($readiness.attempts -eq 1) { $readiness.first_status = $snapshot.status }
             $readiness.last_status = $snapshot.status
@@ -773,11 +773,11 @@ function Initialize-PrivateSaveAsStandardProxies([IntPtr]$Target, [IntPtr]$Viewp
         $initialization.status='standard_provider_initialization_failed'
         $initialization.failure_type=$_.Exception.GetType().Name
         if ($_.Exception.InnerException) { $initialization.inner_failure_type=$_.Exception.InnerException.GetType().Name }
-        $initialization.after = Read-PrivateSaveAsNativeLedger $Target $Viewport $Dialog
+        $initialization.after = Read-PrivateSaveAsNativeLedger -Target $Target -Viewport $Viewport -Dialog $Dialog
         $initialization.after_typed = Read-PrivateSaveAsTypedProof $initialization.after
         throw 'Process-local standard Win32 UIA provider initialization failed; no chooser input attempted.'
     }
-    $initialization.after = Read-PrivateSaveAsNativeLedger $Target $Viewport $Dialog
+    $initialization.after = Read-PrivateSaveAsNativeLedger -Target $Target -Viewport $Viewport -Dialog $Dialog
     $initialization.after_typed = Read-PrivateSaveAsTypedProof $initialization.after
     if (!$initialization.after_typed.qualified) {
         $initialization.status='standard_provider_typed_control_proof_failed'
@@ -818,7 +818,7 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
     }
     $observation.admitted = [ordered]@{ chooser=$dialog.hwnd.ToInt64(); utility_process=$dialog.pid
         owner=$Target.ToInt64(); viewport=$Viewport.ToInt64(); private_disabled=$true }
-    Initialize-PrivateSaveAsStandardProxies $Target $Viewport $dialog $observation
+    Initialize-PrivateSaveAsStandardProxies -Target $Target -Viewport $Viewport -Dialog $dialog -Observation $observation
     if ($Action -ceq 'Save') {
         $dir = Get-Item -LiteralPath $OwnedDirectory -Force
         $profileDir = Get-Item -LiteralPath $profile -Force
@@ -832,7 +832,7 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
         $destination = Join-Path $dir.FullName $filename
         $observation.owned_destination = $destination
         $observation.owned_directory_empty_before = $true
-        $observation.controls_before = Read-PrivateSaveAsControlLedger $Target $Viewport $dialog
+        $observation.controls_before = Read-PrivateSaveAsControlLedger -Target $Target -Viewport $Viewport -Dialog $dialog
         try {
             $firstField = Wait-Result 'exact owned native File name Edit' {
                 $current = Read-PrivateSaveAs $Target $Viewport
@@ -841,9 +841,9 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
                 }
             }
         } catch {
-            $observation.controls_timeout = Read-PrivateSaveAsControlLedger $Target $Viewport $dialog
+            $observation.controls_timeout = Read-PrivateSaveAsControlLedger -Target $Target -Viewport $Viewport -Dialog $dialog
             $observation.timeout = Read-PrivateSaveAsDiagnostic $Target $Viewport
-            $observation.native_controls_timeout = Read-PrivateSaveAsNativeLedger $Target $Viewport $dialog
+            $observation.native_controls_timeout = Read-PrivateSaveAsNativeLedger -Target $Target -Viewport $Viewport -Dialog $dialog
             throw
         }
         $current = Read-PrivateSaveAs $Target $Viewport
@@ -869,7 +869,7 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
         $literalDestination=[regex]::Replace($destination,$keyEscapes,'{$&}')
         $entry = [ordered]@{ method='owned SendKeys select-all and escaped literal filename (route experiment)'; runtime_id=$edit.id
             native_edit=$nativeEdit.ToInt64(); characters=$destination.Length; set_value_calls=0; send_wait_calls=0
-            semantic_before=(Read-PrivateSaveAsSemanticParent $dialog $nativeEdit $destination)
+            semantic_before=(Read-PrivateSaveAsSemanticParent -Dialog $dialog -Edit $nativeEdit -Expected $destination)
             started_utc=[DateTime]::UtcNow.ToString('o'); started_ticks=[Diagnostics.Stopwatch]::GetTimestamp() }
         $observation.filename_value_entry=$entry
         foreach ($filenameKeys in @('^a',$literalDestination)) {
@@ -919,7 +919,7 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
                 $Target,$process.Id,$Viewport)
             $entry.native_readback=[ordered]@{status=$nativeValue[0];matches_expected=($nativeValue[0] -ceq 'observed' -and $nativeValue[2] -ceq $destination)}
             if (!$entry.native_readback.matches_expected) { return }
-            $entry.semantic_after=Read-PrivateSaveAsSemanticParent $current $nativeEdit $destination
+            $entry.semantic_after=Read-PrivateSaveAsSemanticParent -Dialog $current -Edit $nativeEdit -Expected $destination
             if ($entry.semantic_after.available -and $entry.semantic_after.matches_expected) { return $true }
         }
         } catch {
@@ -935,7 +935,7 @@ function Use-PrivateSaveAs([IntPtr]$Target, [IntPtr]$Viewport,
                     $nativeTextHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($nativeText[2]))).Replace('-','') }
                 finally { $nativeTextHash.Dispose() }
             }
-            $entry.controls_after_value_timeout = Read-PrivateSaveAsControlLedger $Target $Viewport $dialog
+            $entry.controls_after_value_timeout = Read-PrivateSaveAsControlLedger -Target $Target -Viewport $Viewport -Dialog $dialog
             throw
         }
     }
@@ -1105,7 +1105,7 @@ function Save-PrivateCompletedCapture($Session) {
             ![AvenPinnedInput]::IsDefaultInputDesktop()) { throw 'Exact private capture state unavailable.' }
         if (Test-Path -LiteralPath $png) { throw 'Capture path was not fresh.' }
         $capture.owned_png_path_was_absent = $true
-        TitleFooter-Capture $Session.target $Session.viewport 'private'
+        TitleFooter-Capture -Target $Session.target -Viewport $Session.viewport -Kind 'private'
         $image = $report.title_footer.screenshot
         if (!$image -or !$image.paint_verified) { throw 'Owned private frame paint was not verified.' }
         Assert-PrivateDownloadDocument $Session
@@ -1232,7 +1232,7 @@ function Save-PrivateLinkPointerCapture($Session,[ValidateSet('before','failure'
             !$bmpWasAbsent) { throw 'Exact private capture admission unavailable.' }
         New-Item -ItemType Directory -Path $run | Out-Null
         $record.fresh_owned_paths=$true
-        TitleFooter-Capture $Session.target $Session.viewport 'private'
+        TitleFooter-Capture -Target $Session.target -Viewport $Session.viewport -Kind 'private'
         Assert-PrivateDownloadDocument $Session
         $image=$report.title_footer.screenshot
         if (!$image -or !$image.paint_verified) { throw 'Exact live private frame was not verified.' }
@@ -1387,16 +1387,16 @@ function Invoke-PrivateRecentTabsControls([IntPtr]$Target,$Source,[int]$SourceCo
             ($focus.GetRuntimeId()-join ',') -cne ($selected[0].GetRuntimeId()-join ',') -or ![PrivateNative]::Owned($native,$process.Id)){return}
         [pscustomobject]@{names=@($buttons|ForEach-Object {$_.Current.Name});selected=$selected[0].Current.Name;front=$front;native=$native}
     }
-    $page=Focus-PrivateLoadingDraft $Target $Source $SourceCount
+    $page=Focus-PrivateLoadingDraft -Target $Target -Route $Source -Requests $SourceCount
     Send-OwnedKeys $Target 't'
-    $original=Wait-Result 'the trusted retained private draft before Recent' {$p=Read-PrivateLoadingDocument $Target $Source $SourceCount;if($p -and $p.value -ceq 't'){$p}}
+    $original=Wait-Result 'the trusted retained private draft before Recent' {$p=Read-PrivateLoadingDocument -Target $Target -Route $Source -Requests $SourceCount;if($p -and $p.value -ceq 't'){$p}}
     $regularDigest=(Get-FileHash -LiteralPath $workspace).Hash
     foreach($finish in @('cancel','release')) {
         try {
             $entryFocus=[AvenPinnedInput]::FocusedWindow($Target)
             if([PrivateNative]::GetParent($entryFocus) -ne $original.viewport -or
                 [PrivateNative]::ClassName($entryFocus) -cne 'Chrome_RenderWidgetHostHWND'){throw 'Private Recent entry lost its exact renderer focus.'}
-            [AvenPinnedInput]::BeginRecentTabs($Target,$process.Id,$entryFocus,$false,[Func[bool]]{(Read-PrivateLoadingDocument $Target $Source $SourceCount).id -ceq $original.id -and (OwnsForeground $Target)})
+            [AvenPinnedInput]::BeginRecentTabs($Target,$process.Id,$entryFocus,$false,[Func[bool]]{(Read-PrivateLoadingDocument -Target $Target -Route $Source -Requests $SourceCount).id -ceq $original.id -and (OwnsForeground $Target)})
             $first=Wait-Result 'two private-only Recent choices with owned native/AX focus' {Read-PrivateRecentPanel}
             [AvenPinnedInput]::AdvanceRecentTabs($Target,$process.Id,$first.front,$first.native,$true,[Func[bool]]{[bool](Read-PrivateRecentPanel)})
             $back=Wait-Result 'private reverse highlights the same source without selecting another document' {$p=Read-PrivateRecentPanel;if($p -and $p.selected -ceq ($Source.title+', Private Browsing')){$p}}
@@ -1404,7 +1404,7 @@ function Invoke-PrivateRecentTabsControls([IntPtr]$Target,$Source,[int]$SourceCo
             if($finish -ceq 'cancel'){[AvenPinnedInput]::CancelRecentTabs($Target,$process.Id,$back.front,$back.native,[Func[bool]]{[bool](Read-PrivateRecentPanel)})}
         } finally {[AvenPinnedInput]::ReleaseRecentTabsControl()}
         $after=Wait-Result 'private Recent returns to the exact retained document, Edit and trusted draft' {
-            $p=Read-PrivateLoadingDocument $Target $Source $SourceCount
+            $p=Read-PrivateLoadingDocument -Target $Target -Route $Source -Requests $SourceCount
             $native=[AvenPinnedInput]::FocusedWindow($Target);$focused=[Windows.Automation.AutomationElement]::FocusedElement
             if($p -and $focused -and $focused.Current.ProcessId -eq $process.Id -and $focused.Current.HasKeyboardFocus -and
                 $p.token -ceq $original.token -and $p.id -ceq $original.id -and $p.value -ceq 't' -and
@@ -1418,6 +1418,6 @@ function Invoke-PrivateRecentTabsControls([IntPtr]$Target,$Source,[int]$SourceCo
         $proof.observations.Add(@{finish=$finish;token=$after.token;edit_id=$after.id;private_choices_only=$true;regular_bytes_unchanged=$true})
     }
     Send-OwnedKeys $Target '^a{BACKSPACE}'
-    Wait-Result 'private Recent disposable draft is cleared before the existing close phase' {$p=Read-PrivateLoadingDocument $Target $Source $SourceCount;$p -and $p.token -ceq $original.token -and $p.value -ceq ''}|Out-Null
+    Wait-Result 'private Recent disposable draft is cleared before the existing close phase' {$p=Read-PrivateLoadingDocument -Target $Target -Route $Source -Requests $SourceCount;$p -and $p.token -ceq $original.token -and $p.value -ceq ''}|Out-Null
     $proof.status='browser_private_held_reverse_escape_and_release_same_document_verified'
 }

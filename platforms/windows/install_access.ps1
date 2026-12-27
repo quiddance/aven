@@ -113,7 +113,7 @@ try {
         $acl = Get-Acl -LiteralPath $path
         if ($path -ine $root -and $acl.AreAccessRulesProtected) {
             foreach ($sid in $capabilities) {
-                if (!(Test-InstallGrant $acl $sid $directory)) {
+                if (!(Test-InstallGrant -Acl $acl -Sid $sid -Directory $directory)) {
                     throw "Protected child ACL cannot inherit installation access: $path"
                 }
             }
@@ -138,7 +138,7 @@ try {
     $originalAccess = $acl.GetSecurityDescriptorSddlForm($access)
     $changed = $false
     foreach ($sid in $capabilities) {
-        if (!(Test-InstallGrant $acl $sid $true)) {
+        if (!(Test-InstallGrant -Acl $acl -Sid $sid -Directory $true)) {
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
                 [Security.Principal.SecurityIdentifier]::new($sid), $rights, $inheritance,
                 [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
@@ -157,7 +157,7 @@ try {
             if ($after.Owner -cne $entry.acl.Owner -or $after.Group -cne $entry.acl.Group) { throw 'Installation ownership changed.' }
             if ($after.AreAccessRulesProtected -ne $entry.acl.AreAccessRulesProtected) { throw 'Installation ACL protection changed.' }
             foreach ($sid in $capabilities) {
-                if (!(Test-InstallGrant $after $sid $entry.directory)) { throw "Installation access did not propagate: $($entry.path)" }
+                if (!(Test-InstallGrant -Acl $after -Sid $sid -Directory $entry.directory)) { throw "Installation access did not propagate: $($entry.path)" }
             }
         }
     } catch {

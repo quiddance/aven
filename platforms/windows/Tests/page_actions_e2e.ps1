@@ -423,7 +423,7 @@ public static class PageActionsNative {
     Wait-Result 'Swift HTTP connection wording' {
         Element $main 'Connection is not secure'
     } | Out-Null
-    Capture $main 'page-actions-open' 0x286ba1
+    Capture -Target $main -Phase 'page-actions-open' -Marker 0x286ba1
     Invoke-Owned $main 'Zoom In'
     $up = Wait-Result 'Chromium viewport shrinks on zoom in' {
         $size = Viewport
@@ -487,7 +487,7 @@ public static class PageActionsNative {
         Close-DevToolsAndVerifyInput $tools 'z'
         $report.devtools.closed = $true
         $report.devtools.trusted_page_key = $fixture.Data('/state/draft-key')
-        Capture $main 'page-actions-after-devtools' 0x286ba1
+        Capture -Target $main -Phase 'page-actions-after-devtools' -Marker 0x286ba1
         $report.checks.Add('The Page Actions inspector closed and the original renderer received a trusted native key in its retained draft without another document request.')
         Send-OwnedKeys $main '{F12}'
         $tools = DevTools-Window
@@ -518,7 +518,7 @@ public static class PageActionsNative {
         }
     }
     Record-Popup 'page-actions-min-width'
-    Capture $main 'page-actions-min-width' 0x286ba1
+    Capture -Target $main -Phase 'page-actions-min-width' -Marker 0x286ba1
     Send-OwnedKeys $main '{ESC}'
     Wait-Result 'narrow dismissal returns to browser' { Browser-Focus $main $mainPage } | Out-Null
     if ((Value $draft) -cne 'draft survives page zoom' -or $fixture.DocumentRequests -ne 1) {

@@ -126,11 +126,11 @@ function Invoke-PinnedQuickViewWitness($Original) {
         if (!(QV-Owner $Owner)) { return }
         $rows=@((QV-State).sources | Where-Object {$_.owner -ceq $Key})
         Feature-Require ($rows.Count -le 1) 'The source document reloaded.'
-        if ($rows.Count -eq 1) { QV-Document $Owner 'Feature draft' $rows[0].token }
+        if ($rows.Count -eq 1) { QV-Document -RootOwner $Owner -Label 'Feature draft' -Token $rows[0].token }
     }
     function QV-Preview($Scene) {
         if ((QV-Shell $Scene.owner) -ne $Scene.shell) { return }
-        QV-Document $Scene.shell 'Quick View draft' $Scene.token -Preview
+        QV-Document -RootOwner $Scene.shell -Label 'Quick View draft' -Token $Scene.token -Preview
     }
     function QV-Control($Scene,[string]$Name) {
         if ((QV-Shell $Scene.owner) -ne $Scene.shell) { return }
@@ -246,7 +246,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
         $raw=[AvenPinnedInput]::QuickViewPageHit($Scene.owner,$Scene.shell,$featurePid,$page.viewport,$x,$y)
         Feature-Require ($raw -ne [IntPtr]::Zero) 'The known Quick View Widget/RWH does not own its draft point.'
         $focusAttempt=[ordered]@{owner=$Scene.owner.ToInt64();shell=$Scene.shell.ToInt64();expected_id=$page.id;
-            sample_cap=3;before=(QV-FocusSnapshot $Scene $page $raw 'before-click')}
+            sample_cap=3;before=(QV-FocusSnapshot -Scene $Scene -Page $page -Hit $raw -Phase 'before-click')}
         if(!$quick.Contains('focus_attempts')){$quick.focus_attempts=[Collections.Generic.List[object]]::new()}
         if($quick.focus_attempts.Count -lt 8){$quick.focus_attempts.Add($focusAttempt)}
         [AvenPinnedInput]::ClickQuickViewPage($Scene.owner,$Scene.shell,$featurePid,$page.viewport,$raw,$x,$y,[Func[bool]]{
@@ -254,7 +254,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
             $now -and $now.id -ceq $page.id -and $now.viewport -eq $page.viewport -and
                 $now.field.Current.BoundingRectangle.Equals($bounds)
         })
-        $focusAttempt.after=QV-FocusSnapshot $Scene $page $raw 'after-click'
+        $focusAttempt.after=QV-FocusSnapshot -Scene $Scene -Page $page -Hit $raw -Phase 'after-click'
         $featureOwner=$Scene.owner
         try {
             $null=Wait-For 'the exact Quick View Edit and renderer focus after its one click' {
@@ -265,12 +265,12 @@ function Invoke-PinnedQuickViewWitness($Original) {
             }
         } catch {
             $focusFailure=$_
-            $focusAttempt.failure=QV-FocusSnapshot $Scene $page $raw 'focus-wait-failed'
+            $focusAttempt.failure=QV-FocusSnapshot -Scene $Scene -Page $page -Hit $raw -Phase 'focus-wait-failed'
             $focusAttempt.script_stack=$focusFailure.ScriptStackTrace
             $quick.focus_failure=$focusAttempt
             try {
                 # Reuse the existing owned preview capture guard; do not repair focus for a screenshot.
-                if($CaptureHelper){QV-Capture $Scene.owner $Scene.shell ($Scene.key+'-draft-focus-timeout');$focusAttempt.capture='existing-guarded-preview-capture'}
+                if($CaptureHelper){QV-Capture -Owner $Scene.owner -Target $Scene.shell -Label ($Scene.key+'-draft-focus-timeout');$focusAttempt.capture='existing-guarded-preview-capture'}
                 else {$focusAttempt.capture='helper-unavailable'}
             } catch {$focusAttempt.capture_error=$_.Exception.GetBaseException().GetType().Name}
             throw $focusFailure
@@ -323,9 +323,9 @@ function Invoke-PinnedQuickViewWitness($Original) {
             $shell=Wait-For 'one real Quick View shell owned by that source window' { QV-Shell $Owner }
         } catch {
             $originalShellWaitFailure=$_
-            try { $quick.shell_wait_failure=QV-ShellWaitSnapshot $Owner $Key $Source }
+            try { $quick.shell_wait_failure=QV-ShellWaitSnapshot -Owner $Owner -Key $Key -Source $Source }
             catch { try { $quick.shell_wait_observation_error=$_.Exception.GetType().FullName } catch {} }
-            try { QV-Capture $Owner $Owner ($Key+'-shell-timeout') }
+            try { QV-Capture -Owner $Owner -Target $Owner -Label ($Key+'-shell-timeout') }
             catch { try { $quick.shell_wait_capture_error=$_.Exception.GetType().FullName } catch {} }
             throw $originalShellWaitFailure
         }
@@ -373,7 +373,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
                     $leave.Current.IsEnabled -and (Find-Named $root 'Leave site?' $textType)) { $front }
             }
         }
-        QV-Capture $Owner $prompt $Label -Prompt
+        QV-Capture -Owner $Owner -Target $prompt -Label $Label -Prompt
         $prompt
     }
     function QV-Returned($Scene,[string]$Label) {
@@ -393,7 +393,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
         $quick.returns.Add(@{label=$Label;owner=$Scene.owner.ToInt64();expected_id=$Scene.return_id;
             actual_id=$automatic.id;invoking_element=$Scene.return_element;native=$automatic.native.ToInt64();
             explicit_draft_click=($Scene.return_element -ceq 'qv')})
-        QV-Capture $Scene.owner $Scene.owner ($Label+'-automatic-return')
+        QV-Capture -Owner $Scene.owner -Target $Scene.owner -Label ($Label+'-automatic-return')
         if ($Scene.return_element -ceq 'qv') { Feature-Click $source.field $source.viewport }
         $focus=Wait-For 'the exact source Edit before its separately labelled typing check' {
             $now=Feature-Focus
@@ -419,7 +419,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
             if ($current -and $current.value -ceq $Scene.source.value -and
                 (Feature-DomWitness $current).trusted_input -ceq $Scene.source.value) { $current }
         }
-        QV-Capture $Scene.owner $Scene.owner ($Label+'-typing')
+        QV-Capture -Owner $Scene.owner -Target $Scene.owner -Label ($Label+'-typing')
         $restored
     }
     function QV-RefusalSample($Scene,[string]$Digest) {
@@ -488,16 +488,16 @@ function Invoke-PinnedQuickViewWitness($Original) {
             [AvenPinnedInput]::ClassName($source.native) -ceq 'Chrome_RenderWidgetHostHWND') 'The source has no exact native renderer witness.'
         $expectedProfileMarker=if($Key -ceq 'primary'){'personal'}else{'work'}
         Feature-Require ((QV-ReadOnly $source.root 'Quick View stored profile marker') -ceq $expectedProfileMarker) 'The actual source profile marker is not ready.'
-        QV-Capture $Owner $Owner ($Key+'-source')
+        QV-Capture -Owner $Owner -Target $Owner -Label ($Key+'-source')
         $saved=(Saved-Workspace).selectedSpaceID
-        $quick.phase=$Key+'-physical-close';$scene=QV-Open $Owner $Key $source
-        QV-Capture $Owner $scene.shell ($Key+'-empty-preview')
+        $quick.phase=$Key+'-physical-close';$scene=QV-Open -Owner $Owner -Key $Key -Source $source
+        QV-Capture -Owner $Owner -Target $scene.shell -Label ($Key+'-empty-preview')
         QV-ClickControl $scene 'Close Quick View'
         $null=QV-Returned $scene ($Key+'-source-after-physical-close')
         $quick.checks.Add($Key+'-physical-close-retained-source-exact-focus')
-        $quick.phase=$Key+'-close-and-veto';$scene=QV-Open $Owner $Key $source
+        $quick.phase=$Key+'-close-and-veto';$scene=QV-Open -Owner $Owner -Key $Key -Source $source
         QV-Type $scene ('Quick View '+$Key+' retained preview')
-        QV-Capture $Owner $scene.shell ($Key+'-preview')
+        QV-Capture -Owner $Owner -Target $scene.shell -Label ($Key+'-preview')
         Feature-Require ([AvenPinnedInput]::PostMessage($Owner,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) 'Could not request owner close through its real lifecycle.'
         $null=QV-Prompt $Owner ($Key+'-source-veto')
         Wait-For 'the source document itself observed the genuine owner-close preflight' {
@@ -513,13 +513,13 @@ function Invoke-PinnedQuickViewWitness($Original) {
             $retainedFailure=$_
             $quick.source_veto_timeout=[ordered]@{phase=($Key+'-source-veto-timeout');decision='Cancel';
                 scope='read-only after the original retained-preview wait failed'}
-            try {$quick.source_veto_timeout.shell=QV-ShellWaitSnapshot $Owner $Key $source}
+            try {$quick.source_veto_timeout.shell=QV-ShellWaitSnapshot -Owner $Owner -Key $Key -Source $source}
             catch {$quick.source_veto_timeout.shell_error=$_.Exception.GetType().FullName}
-            try {$quick.source_veto_timeout.focus=QV-FocusSnapshot $scene $scene.page ([IntPtr]::Zero) 'source-veto-timeout'}
+            try {$quick.source_veto_timeout.focus=QV-FocusSnapshot -Scene $scene -Page $scene.page -Hit ([IntPtr]::Zero) -Phase 'source-veto-timeout'}
             catch {$quick.source_veto_timeout.focus_error=$_.Exception.GetType().FullName}
             try {
                 $front=[AvenPinnedInput]::GetForegroundWindow()
-                QV-Capture $Owner $front ($Key+'-source-veto-timeout') -Prompt
+                QV-Capture -Owner $Owner -Target $front -Label ($Key+'-source-veto-timeout') -Prompt
             } catch {$quick.source_veto_timeout.capture_error=$_.Exception.GetType().FullName}
             throw $retainedFailure
         }
@@ -540,14 +540,14 @@ function Invoke-PinnedQuickViewWitness($Original) {
         $null=QV-Returned $scene ($Key+'-source-after-escape')
         Feature-Require ((Saved-Workspace).selectedSpaceID -ceq $saved) 'A transient preview changed primary Space selection.'
         $quick.checks.Add($Key+'-trusted-open-source-inert-owner-and-preview-veto-physical-close-escape-focus')
-        $quick.phase=$Key+'-control-w';$scene=QV-Open $Owner $Key $source
+        $quick.phase=$Key+'-control-w';$scene=QV-Open -Owner $Owner -Key $Key -Source $source
         QV-Type $scene ('Quick View '+$Key+' CtrlW preview')
         Feature-Key ControlW $scene.page.id
         $null=QV-Prompt $Owner ($Key+'-control-w-leave')
         Feature-UnloadDecision Leave
         $null=QV-Returned $scene ($Key+'-source-after-control-w')
         $quick.checks.Add($Key+'-renderer-control-w-retained-source-trusted-typing')
-        $quick.phase=$Key+'-promotion-save-refusal';$scene=QV-Open $Owner $Key $source
+        $quick.phase=$Key+'-promotion-save-refusal';$scene=QV-Open -Owner $Owner -Key $Key -Source $source
         QV-Type $scene ('Quick View '+$Key+' promoted draft')
         $digest=Saved-Workspace -Digest;$lease=$null
         $beforeSavedIds=@((Saved-Workspace).spaces.tabs.id)
@@ -585,7 +585,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
                 $refusalFailure=$_
                 $observation.failure=@{message=$refusalFailure.Exception.Message;script_stack=$refusalFailure.ScriptStackTrace}
                 try {
-                    if($CaptureHelper){QV-Capture $scene.owner $scene.shell ($Key+'-promotion-refusal-timeout');$observation.capture='existing-guarded-preview-capture'}
+                    if($CaptureHelper){QV-Capture -Owner $scene.owner -Target $scene.shell -Label ($Key+'-promotion-refusal-timeout');$observation.capture='existing-guarded-preview-capture'}
                     else {$observation.capture='helper-unavailable'}
                 } catch {try {$observation.capture_error=$_.Exception.GetType().FullName}catch {}}
                 try {
@@ -602,7 +602,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
         QV-ClickControl $scene 'Maximize Quick View'
         $promoted=Wait-For 'same JavaScript preview adopted with a qualified native renderer and no second load' {
             if ([AvenPinnedInput]::IsWindow($scene.shell)) { return }
-            $current=QV-Document $Owner 'Quick View draft' $scene.token -Preview
+            $current=QV-Document -RootOwner $Owner -Label 'Quick View draft' -Token $scene.token -Preview
             $focus=Feature-Focus
             if ($current -and $current.value -ceq $scene.page.value -and
                 (QV-ReadOnly $current.root 'Quick View live document state') -ceq $scene.live -and
@@ -622,7 +622,7 @@ function Invoke-PinnedQuickViewWitness($Original) {
             $snapshot.selectedSpaceID -ceq $saved) 'Promotion did not persist one real tab in its exact owner Space.'
         $profile=if($rows[0].profileID){$rows[0].profileID}else{$spaceRows[0].profileID}
         Feature-Require ($profile -ceq $spaceSeed.profileID) 'Promotion persisted a different effective profile.'
-        QV-Capture $Owner $Owner ($Key+'-promoted')
+        QV-Capture -Owner $Owner -Target $Owner -Label ($Key+'-promoted')
         $quick.checks.Add($Key+'-real-save-refusal-retry-same-js-document-draft-history-profile-one-load-one-tab')
         Feature-Require (@((Saved-Workspace).spaces.tabs | Where-Object {$_.url -ceq $scene.url -and $_.id -ceq $rows[0].id}).Count -eq 1) 'The adopted saved tab identity changed.'
         $promotedNative=[AvenPinnedInput]::FocusedWindow($Owner)

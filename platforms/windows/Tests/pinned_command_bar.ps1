@@ -386,8 +386,8 @@ function Observe-CommandHoverTimeout($Row,$Point,[string]$CommandId,[string]$Row
 }
 
 function Command-Hover($Row,[string]$CommandId,[string]$RowName) {
- $point=Command-Point $Row $CommandId hover-before
- $edit=Command-EditById $CommandId;$queryBefore=[string](Field-Value $edit);$origin=Command-Point $edit $CommandId hover-before
+ $point=Command-Point -Row $Row -CommandId $CommandId -Purpose hover-before
+ $edit=Command-EditById $CommandId;$queryBefore=[string](Field-Value $edit);$origin=Command-Point -Row $edit -CommandId $CommandId -Purpose hover-before
  $navigation=Feature-One 'Open URL' $featureButton
  Feature-Require ($navigation -and $navigation.Current.ItemStatus -ceq 'Selected' -and $Row.Current.ItemStatus -cne 'Selected') 'Hover needs the exact navigation row selected and target row unselected before arrangement.'
  $navigationId=$navigation.GetRuntimeId()-join ','
@@ -400,7 +400,7 @@ function Command-Hover($Row,[string]$CommandId,[string]$RowName) {
  $originCursor=[PrivateNative]::PhysicalCursor();$report.command_hover_entry.origin_observed=$originCursor
  Feature-Require ($originCursor -and $originCursor.Count -eq 2 -and $originCursor[0] -eq $origin.x -and
   $originCursor[1] -eq $origin.y) 'The hover origin was not physically reached.'
- $before=$point;$point=Command-Point $Row $CommandId hover-before
+ $before=$point;$point=Command-Point -Row $Row -CommandId $CommandId -Purpose hover-before
  Feature-Require ($point.id -ceq $before.id -and $point.popup -eq $before.popup -and
   $point.bounds.Equals($before.bounds) -and $point.native_focus -eq $before.native_focus) 'Arranging hover changed the exact row, popup or source focus.'
  $focusAfterOrigin=Feature-Focus;$navigationAfterOrigin=Feature-One 'Open URL' $featureButton
@@ -422,10 +422,10 @@ function Command-Hover($Row,[string]$CommandId,[string]$RowName) {
  $null=Wait-For 'native hover selects the same owned command row' {$Row.Current.ItemStatus -ceq 'Selected'}
  }catch{
   $hoverFailure=$_
-  try{Observe-CommandHoverTimeout $Row $point $CommandId $RowName}catch{$report.hover_observer_error=$_.Exception.GetBaseException().GetType().Name}
+  try{Observe-CommandHoverTimeout -Row $Row -Point $point -CommandId $CommandId -RowName $RowName}catch{$report.hover_observer_error=$_.Exception.GetBaseException().GetType().Name}
   throw $hoverFailure
  }
- $after=Command-Point $Row $CommandId hover-after
+ $after=Command-Point -Row $Row -CommandId $CommandId -Purpose hover-after
  Feature-Require ($after.id -ceq $point.id -and $after.popup -eq $point.popup -and
   $after.bounds.Equals($point.bounds) -and $after.native_focus -eq $point.native_focus) 'Hover changed the exact popup row or native source focus.'
 }
@@ -452,14 +452,14 @@ function Command-ReturnTab($Page,[ValidateSet('keyboard','click')][string]$Route
   Capture-CachedCommandArtwork $id row;$report.cached_row_captured=$true
  }
  if($Route -ceq 'keyboard'){
-  Command-Hover $row $id ('Command retained '+$Page.token+', Switch to Tab')
+  Command-Hover -Row $row -CommandId $id -RowName ('Command retained '+$Page.token+', Switch to Tab')
   Command-Up $id
   $null=Wait-For 'Up selects the direct navigation row' {(Command-Row 'Open URL').Current.ItemStatus -ceq 'Selected'}
   Feature-Key Down $id
   $null=Wait-For 'Down selects the only matching retained open tab' {$row.Current.ItemStatus -ceq 'Selected'}
   Feature-Key Enter $id
  }else{
-  $point=Command-Point $row $id click-before
+  $point=Command-Point -Row $row -CommandId $id -Purpose click-before
   [AvenPinnedInput]::ClickExactMenu($featureOwner,$featurePid,$point.popup,$point.x,$point.y)
  }
  $null=Wait-For 'accepted result returns the exact retained tab' {$page=Feature-Page;if($page -and $page.token -ceq $Page.token){$page}}
@@ -615,18 +615,18 @@ function Capture-CommandPair([ValidateSet('regular','private')][string]$Kind) {
  Feature-Type $field $query -Replace
  $report.current_route=$Kind+'-query';Capture-CommandComposite $id ($Kind+'-query');Require-MountedCommandPage $before $bounds
  $restoreHolder=[ordered]@{first_recorded=$false;last_focus=$null};$restoreWaitFailure=$null
- $null=Observe-CommandRestore $Kind 'before-Escape' $before (Feature-Focus)
+ $null=Observe-CommandRestore -ContextName $Kind -SamplePhase 'before-Escape' -PageSnapshot $before -FocusSample (Feature-Focus)
  Feature-Key Escape $id
  try{
   $null=Wait-For 'command retires and restores the same original page field focus' {
    $focus=Feature-Focus
    $restoreHolder.last_focus=[ordered]@{utc=[DateTime]::UtcNow.ToString('o');id=$(if($focus){$focus.id}else{$null});native=$(if($focus){$focus.native.ToInt64()}else{$null});front=$(if($focus){$focus.front.ToInt64()}else{$null})}
-   if(!$restoreHolder.first_recorded){$restoreHolder.first_recorded=$true;$null=Observe-CommandRestore $Kind 'first-post-Escape-poll' $before $focus}
+   if(!$restoreHolder.first_recorded){$restoreHolder.first_recorded=$true;$null=Observe-CommandRestore -ContextName $Kind -SamplePhase 'first-post-Escape-poll' -PageSnapshot $before -FocusSample $focus}
    !(Feature-One 'Search or Enter URL' $featureEdit) -and $focus -and $focus.front -eq $featureOwner -and $focus.id -ceq $before.id
   }
  }catch{$restoreWaitFailure=$_;throw $restoreWaitFailure}
  finally{
-  try{$endSample=Observe-CommandRestore $Kind 'after-restore-wait' $before (Feature-Focus);if($endSample){$endSample.last_wait_focus=$restoreHolder.last_focus;$endSample.original_wait_failed=[bool]$restoreWaitFailure}}catch{$report.restore_observation_error=$_.Exception.GetBaseException().GetType().Name}
+  try{$endSample=Observe-CommandRestore -ContextName $Kind -SamplePhase 'after-restore-wait' -PageSnapshot $before -FocusSample (Feature-Focus);if($endSample){$endSample.last_wait_focus=$restoreHolder.last_focus;$endSample.original_wait_failed=[bool]$restoreWaitFailure}}catch{$report.restore_observation_error=$_.Exception.GetBaseException().GetType().Name}
  }
  $null=Feature-Retained $before
  if($Kind -ceq 'private'){Assert-PrivateTitleFixture}
