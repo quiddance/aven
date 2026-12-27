@@ -2,7 +2,7 @@
 
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 
 class ArchiveFixture(BaseHTTPRequestHandler):
@@ -17,9 +17,10 @@ class ArchiveFixture(BaseHTTPRequestHandler):
         self.rfile.read(size)
         self.submissions[request.query] = self.submissions.get(request.query, 0) + 1
         print(f"POST {request.path} {request.query} body-size={size}", flush=True)
-        if "redirect" in parse_qs(request.query, keep_blank_values=True):
+        parameters = parse_qsl(request.query, keep_blank_values=True)
+        if any(key == "redirect" for key, _ in parameters):
             self.send_response(303)
-            self.send_header("Location", f"/destination?{request.query}")
+            self.send_header("Location", "/destination?" + urlencode(parameters))
             self.end_headers()
             return
         link = f'<a href="/destination?{escape(request.query)}">Continue to saved destination</a>'

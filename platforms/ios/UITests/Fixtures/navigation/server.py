@@ -5,7 +5,7 @@ import os
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 class NavigationFixture(BaseHTTPRequestHandler):
@@ -69,7 +69,9 @@ class NavigationFixture(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         if page in {"a", "redirect"} and (page == "redirect" or run in self.redirected):
-            target = f"http://localhost:{self.server.server_port}/{run}/escape" if page == "a" else "redirected"
+            target = "redirected"
+            if page == "a":
+                target = f"http://localhost:{self.server.server_port}/{quote(run, safe='')}/escape"
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Cache-Control", "no-store")

@@ -131,8 +131,8 @@ def unpack_openssl(cache: Path) -> None:
     archive = cache / "downloads/openssl-3.5.9.tar.gz"
     if digest(archive) != OPENSSL["sha256"]:
         raise ValueError("Pinned OpenSSL source hash mismatch")
-    destination = cache / "source"
-    if (destination / "openssl-3.5.9").exists():
+    destination = cache / "source/openssl-3.5.9"
+    if destination.exists():
         raise ValueError("OpenSSL source slot is already populated")
     with tarfile.open(archive, "r:gz") as source:
         members = source.getmembers()
@@ -144,7 +144,18 @@ def unpack_openssl(cache: Path) -> None:
                 raise ValueError("Unsafe OpenSSL source path")
             if not (member.isfile() or member.isdir()):
                 raise ValueError("OpenSSL source contains a link or special file")
-        source.extractall(destination)
+        # Copy regular files into a fresh tree. Keep executable bits for the build
+        # scripts without restoring archive ownership or special permissions.
+        destination.mkdir(parents=True)
+        for member in members:
+            target = destination.joinpath(*PurePosixPath(member.name).parts[1:])
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.extractfile(member) as stream, target.open("xb") as output:
+                shutil.copyfileobj(stream, output)
+            target.chmod(member.mode & 0o755)
 
 
 def replace(text: str, before: str, after: str, count: int = 1) -> str:

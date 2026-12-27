@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -115,7 +116,9 @@ void ElideRectangleString(const std::u16string& text,
                           int columns,
                           bool,
                           std::u16string* out) {
-  *out = text.substr(0, rows * columns);
+  assert(rows >= 0 && columns >= 0);
+  *out = text.substr(
+      0, static_cast<std::size_t>(rows) * static_cast<std::size_t>(columns));
 }
 }  // namespace gfx
 namespace url {

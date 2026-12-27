@@ -17,15 +17,15 @@ const results = Promise.all([
 ]);
 if (window === top) {
   const child = document.createElement("iframe");
-  const childURL = `http://127.0.0.1:${location.port}/frames`;
+  const childOrigin = "http://127.0.0.1:__PORT__";
   window.addEventListener("message", async event => {
-    if (event.source !== child.contentWindow || event.origin !== new URL(childURL).origin) return;
+    if (event.source !== child.contentWindow || event.origin !== childOrigin) return;
     document.title = `${(await results).join(" ")} | ${event.data.join(" ")}`;
   });
-  child.src = childURL;
+  child.src = childOrigin + "/frames";
   document.body.appendChild(child);
 } else {
-  results.then(state => window.parent.postMessage(state, "*"));
+  results.then(state => window.parent.postMessage(state, "http://localhost:__PORT__"));
 }
 </script>
 </body>

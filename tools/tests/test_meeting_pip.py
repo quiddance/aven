@@ -4,9 +4,30 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class FixtureScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.scripts = []
+        self.in_script = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.in_script = True
+            self.scripts.append("")
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.scripts[-1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_script = False
 
 
 class MeetingPictureInPictureTests(unittest.TestCase):
@@ -258,7 +279,10 @@ int main() {
     @unittest.skipUnless(shutil.which("node"), "Requires Node for the independently authored fixture")
     def test_compact_fixture_controls_closure_and_handler_removal(self):
         html = (ROOT / "tools/fixtures/pip.html").read_text()
-        script = re.search(r"<script>(.*?)</script>", html, re.DOTALL).group(1)
+        parser = FixtureScripts()
+        parser.feed(html)
+        parser.close()
+        (script,) = parser.scripts
         program = (
             r"""
 const assert = require('node:assert/strict');

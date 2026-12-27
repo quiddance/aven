@@ -74,6 +74,14 @@ def pdf_fixture():
 
 
 class Fixture(BaseHTTPRequestHandler):
+    html_pages = {
+        "/media-panel": "media-panel.html",
+        "/renderer-stability": "renderer-stability.html",
+        "/fullscreen": "fullscreen.html",
+        "/fullscreen-child": "fullscreen-child.html",
+        "/full-page": "full-page.html",
+    }
+
     def do_GET(self):
         if self.path in {"/inline-document", "/binary.PDF", "/attachment"}:
             body = pdf_fixture()
@@ -180,8 +188,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path in ("/media-panel", "/renderer-stability", "/fullscreen", "/fullscreen-child", "/full-page"):
-            body = (Path(__file__).resolve().parent / "fixtures" / (self.path[1:] + ".html")).read_bytes()
+        if self.path in self.html_pages:
+            body = (Path(__file__).resolve().parent / "fixtures" / self.html_pages[self.path]).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -716,7 +724,8 @@ def main(
             )
             tls_server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
             tls_server.requests = 0
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certificate, key)
             tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
             tls_worker = threading.Thread(target=tls_server.serve_forever, daemon=True)
