@@ -22,7 +22,7 @@ $inputSource=Join-Path $repo 'platforms\windows\Tests\pinned_input.cs'
 $fixtureModule=Join-Path $repo 'platforms\linux\Tests\pinned_smoke.py'
 foreach($pair in @(@($main,'92B843256DEB8786856D0224ADDEA65E0FF28F7AC2CCB48C6A2D660BAEBC6EA7'),
  @($inputSource,'4CAF47387ED9974D81CCDE33D18868FFE0E95045B1C07C018A6BB7BAADD801D3'),
- @($fixtureModule,'7C70B08A67E23DF04C9F0A663A4F4608D4452C833CE926EBEB367C6E83FCA13F'),
+ @($fixtureModule,'8CE653C65E59E1DA6DE3A07029DBE88170E5AC48852A85931D67C524165F389D'),
  @($Python,'5F7B89A612C9B8AF1D6456CDFCD1DBE5CA630849E79AEBCED9BEE9A6694952EC'),
  @($CaptureHelper,$CaptureHelperSha256))){if((Get-FileHash -LiteralPath $pair[0]).Hash -cne $pair[1]){throw 'Existing owned helper/source changed.'}}
 $productsPath=$binding.products_path
@@ -58,7 +58,7 @@ $script:captureEvidencePending=$false
 
 $report=[ordered]@{status='starting';scope='Owned empty recent-download hover regular Light/Dark and forced-dark private; one regular footer Library/Escape retention';current_route='setup';captures=[Collections.Generic.List[object]]::new()}
 $commandSource=Join-Path $repo 'platforms\windows\Tests\pinned_command_bar.ps1'
-if((Get-FileHash -LiteralPath $commandSource).Hash -cne '40A08DE1F0853D7C9C9DC701AA3E3B40F2A735CDDBB4C656E1D629DC621C9B34'){throw 'Existing exact private ownership guard changed.'}
+if((Get-FileHash -LiteralPath $commandSource).Hash -cne 'B4543F44BAEA0BA836FCE4AC28E4B5AC7D8BC474239FD05A243EB5CD1DBFAA95'){throw 'Existing exact private ownership guard changed.'}
 $t=$null;$e=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($commandSource,[ref]$t,[ref]$e);if($e.Count){throw 'Private guard source parse failed.'}
 foreach($name in @('Assert-PrivateTitleFixture')){$defs=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true));if($defs.Count -ne 1){throw 'One existing private ownership guard required.'};. ([scriptblock]::Create($defs[0].Extent.Text))}
 function Read-HoverContent {
@@ -150,7 +150,7 @@ try{
  $data=Join-Path $temp 'browser';$null=New-Item -ItemType Directory -Path $data;$workspace=Join-Path $data 'Default\Workspace.json'
  $caseServer=Join-Path $repo 'platforms\windows\Tests\pinned_library_fixture.py'
  $childFixture=Join-Path $repo 'platforms\windows\Tests\pinned_child_fixture.py'
- foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'1245E00CCD19CEDC6B28DFAC364F0F374CBA23B7106941471C17C9D184656803'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
+ foreach($pin in @(@($caseServer,'E4AC9998AC7F12EAB423FF8813B72C73F9AD45FBFE9FBB124F4715954B99BED1'),@($childFixture,'E8F924811886DCFECA15BD45E0154AE50BDDD00B3F9F20384B9342A7E06AB495'))){if((Get-FileHash -LiteralPath $pin[0]).Hash -cne $pin[1]){throw 'Canonical Library fixture changed.'}}
  $seedCode=@'
 import importlib.util,json,sys
 from pathlib import Path

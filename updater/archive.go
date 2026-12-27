@@ -86,7 +86,7 @@ func unpackFiles(ctx context.Context, archive, destination string, files archive
 		if err != nil {
 			return err
 		}
-		if count >= 50_000 || header.Size > (16<<30)-total {
+		if count >= 50_000 || header.Size < 0 || header.Size > (16<<30)-total {
 			return errors.New("update archive exceeds its extraction limit")
 		}
 		total += header.Size
@@ -111,16 +111,17 @@ func unpackFiles(ctx context.Context, archive, destination string, files archive
 			if err != nil {
 				return err
 			}
-			var copyErr error
+			var writer io.Writer = out
+			fileHash := sha256.New()
 			if files != nil {
-				hash := sha256.New()
-				_, copyErr = io.Copy(io.MultiWriter(out, hash), reader)
-				files[local] = [sha256.Size]byte(hash.Sum(nil))
-			} else {
-				_, copyErr = io.Copy(out, reader)
+				writer = io.MultiWriter(out, fileHash)
 			}
+			_, copyErr := io.CopyN(writer, reader, header.Size)
 			if err := errors.Join(copyErr, out.Close()); err != nil {
 				return err
+			}
+			if files != nil {
+				files[local] = [sha256.Size]byte(fileHash.Sum(nil))
 			}
 		case tar.TypeSymlink:
 			link := header.Linkname
@@ -135,7 +136,8 @@ func unpackFiles(ctx context.Context, archive, destination string, files archive
 		}
 	}
 	if item != nil {
-		if _, err := io.Copy(io.Discard, source); err != nil {
+		// The remaining budget includes one extra byte to detect oversized input.
+		if _, err := io.CopyN(io.Discard, source, limited.N); err != nil && err != io.EOF {
 			return err
 		}
 		if limited.N != 1 || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), item.SHA256) {

@@ -63,8 +63,23 @@ func relaunch(root string) error {
 	if runtime.GOOS == "darwin" {
 		return exec.Command("/usr/bin/open", "-n", root).Run()
 	}
-	command := exec.Command(executable(root))
+	// Resolve only a fixed application name inside the verified installation.
+	// An explicit relative path bypasses PATH lookup. Preserve the full argv[0].
+	if !filepath.IsAbs(root) {
+		return errors.New("relaunch requires an absolute installation directory")
+	}
+	target := executable(root)
+	if err := requireExecutable(target); err != nil {
+		return err
+	}
+	var command *exec.Cmd
+	if runtime.GOOS == "windows" {
+		command = exec.Command(".\\Aven.exe")
+	} else {
+		command = exec.Command("./aven")
+	}
 	command.Dir = root
+	command.Args[0] = target
 	if err := command.Start(); err != nil {
 		return err
 	}

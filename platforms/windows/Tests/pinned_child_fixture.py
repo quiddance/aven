@@ -3,9 +3,14 @@
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
 import socket
+import ssl
 import struct
+import subprocess
 import sys
+import tempfile
 from contextlib import ExitStack
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -762,6 +767,47 @@ def multi_window_page(token, role, initialize=True):
     )
 
 
+def expired_loopback_context():
+    """Create this test's expired certificate without installing it or persisting a shared key."""
+    openssl = os.environ.get("AVEN_TEST_OPENSSL") or shutil.which("openssl")
+    if not openssl or not Path(openssl).is_absolute():
+        raise RuntimeError("Set AVEN_TEST_OPENSSL to the absolute path of OpenSSL 3.5 or newer")
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    with tempfile.TemporaryDirectory(prefix="aven-expired-loopback-") as directory:
+        certificate = Path(directory) / "localhost.pem"
+        key = Path(directory) / "localhost.key"
+        subprocess.run(
+            [
+                openssl,
+                "req",
+                "-x509",
+                "-batch",
+                "-newkey",
+                "rsa:2048",
+                "-noenc",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-not_before",
+                "20200101000000Z",
+                "-not_after",
+                "20200102000000Z",
+                "-keyout",
+                str(key),
+                "-out",
+                str(certificate),
+            ],
+            check=True,
+            timeout=20,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        context.load_cert_chain(certificate, key)
+    return context
+
+
 def serve_features(module, root, dock, case):
     sidebar_split_join = case == "SidebarSplitJoin"
     if sidebar_split_join:
@@ -1132,15 +1178,9 @@ def serve_features(module, root, dock, case):
         workspace.write_text(json.dumps(saved), encoding="utf-8")
         expired = None
         if case == "Security":
-            import ssl
             import threading
 
-            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(
-                Path(__file__).with_name("fixtures") / "expired-loopback.pem",
-                Path(__file__).with_name("fixtures") / "expired-loopback-key.pem",
-            )
+            context = expired_loopback_context()
             tls = stack.enter_context(fixture.ThreadingHTTPServer(("127.0.0.1", 0), Handler))
             tls.socket = context.wrap_socket(tls.socket, server_side=True)
             tls.requests, tls.events, tls.loads = server.requests, server.events, server.loads

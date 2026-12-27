@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1213,15 +1212,15 @@ def rollback():
 
 
 def candidate(version, destination):
-    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version):
-        raise ValueError("Expected a four-component Chromium release version")
-    url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{version}?format=JSON"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        release = json.loads(response.read().decode().removeprefix(")]}'\n"))
+    if __package__:
+        from . import chromium_metadata
+    else:
+        import chromium_metadata
+
+    if version is None:
+        version = chromium_metadata.latest_mac_version()
     lock = read_lock(ROOT / MAC_CHROMIUM / "lock.json")
-    lock.update(version=version, commit=release["commit"])
-    if not re.fullmatch(r"[0-9a-f]{40}", lock["commit"]):
-        raise ValueError("Upstream did not return a valid commit")
+    lock.update(version=version, commit=chromium_metadata.release_commit(version))
     if destination.resolve() == (ROOT / MAC_CHROMIUM / "lock.json").resolve():
         raise ValueError("Candidates cannot overwrite the accepted lock; use accept after verification")
     atomic_json(destination, lock)
@@ -1251,12 +1250,9 @@ def main():
             if args.latest:
                 if version:
                     raise ValueError("Choose --latest or --version")
-                with urllib.request.urlopen(
-                    "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1",
-                    timeout=60,
-                ) as response:
-                    version = json.load(response)["versions"][0]["version"]
-            candidate(version or "", args.lock or LOCAL / "candidate.lock.json")
+            elif not version:
+                parser.error("Choose --latest or --version")
+            candidate(version, args.lock or LOCAL / "candidate.lock.json")
         elif args.action == "rollback":
             rollback()
         elif args.action == "run":

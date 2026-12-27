@@ -9,6 +9,18 @@ from tools import vpn_smoke
 
 
 class VPNHeadlessTests(unittest.TestCase):
+    def test_server_routes_and_counts_use_the_fixture_listener(self):
+        config = {"public": "http://127.0.0.1:32123"}
+        with patch.object(vpn_smoke, "HTTPConnection") as connect:
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 204
+            vpn_smoke.server_request(config, "/routing/split")
+            connect.assert_called_with("127.0.0.1", 32123, timeout=3)
+            connect.return_value.request.assert_called_with("GET", "/routing/split")
+            response.status = 200
+            response.read.return_value = b'{"public:/probe":1}'
+            self.assertEqual(vpn_smoke.server_request(config, "/counts"), {"public:/probe": 1})
+
     def test_full_and_split_origin_counts_prove_the_selected_route(self):
         before = {"public:/probe": 12, "private:/probe": 4, "direct-public:/probe": 8}
         for routing, direct in [("full", 8), ("split", 12)]:

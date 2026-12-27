@@ -12,9 +12,17 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.request import urlopen
 
-from pinned_smoke import BLOCKED_PATH, PAGES, browser_driver, check_session, origin_for, page_fixtures, seed_workspace
+from pinned_smoke import (
+    BLOCKED_PATH,
+    PAGES,
+    browser_driver,
+    check_session,
+    fixture_request,
+    origin_for,
+    page_fixtures,
+    seed_workspace,
+)
 
 PRIMARY = "Aven"
 CHILD = "Aven — New Window"
@@ -497,8 +505,7 @@ def self_test():
         parent = durable_tab(state, origin + "/personal", spaces["personal"]["id"])
         assert parent["id"] == spaces["personal"]["selectedTabID"]
         for key in DRAFTS:
-            with urlopen(origin + "/" + key, timeout=3) as response:
-                assert PAGES[key][0].encode() in response.read()
+            assert PAGES[key][0].encode() in fixture_request(origin + "/" + key)
         assert all(len(server.loads[key]) == 1 for key in DRAFTS)
         assert workspace_witness(path) == identity
     print("Pinned regular-window seed, stable file witness and loopback pages passed. Chromium was not launched.")

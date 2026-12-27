@@ -191,7 +191,8 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
         expected = {
             # Includes the QUI-171 address checks from c1679a47.
             "pinned_features.ps1": "F81A7A0067997FA83242F9D1A03C242E730C4722AEA15F5E0E3D91FAC1F84E8E",
-            "pinned_child_fixture.py": "AB1D19F97A8A38080DBFEEF4FA2A0080487AF82DB4B50DFDC5C0345EAC30E1AB",
+            # QUI-339 updated the TLS context and QUI-341 made the certificate disposable.
+            "pinned_child_fixture.py": "E8F924811886DCFECA15BD45E0154AE50BDDD00B3F9F20384B9342A7E06AB495",
         }
         for name, digest in expected.items():
             with self.subTest(name=name):
