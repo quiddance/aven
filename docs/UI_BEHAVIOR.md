@@ -977,7 +977,7 @@ Renderer-stop diagnostics — macOS, 2 December 2026: the existing reload messag
 
 **Windows sidebar and Manage Spaces, 24 December 2026.** Dropping one ordinary tab or pin (including a folder member) on the middle of a loose pin creates an expanded **New Folder** at the pin’s root position. The original pin comes first. After the save the name field receives focus with its text selected. Enter or blur saves a trimmed nonblank name. Escape keeps the folder and default name. Composition retains editing keys. An unavailable editor prevents grouping. A failed save, managed membership conflict, stale target or denied cross-profile unload creates no folder and opens no editor. Manage Spaces checks the pair again at release and waits for any required page approval before saving. A hidden or changed column cannot receive deferred focus.
 
-In the regular sidebar hold **Alt** over the pin’s center to preview a split instead. Horizontal position chooses the side. Pressing or releasing Alt updates the cue even while the pointer is stationary. The final pointer release retains its modifier state through deferred layout. An unavailable split does not fall through to placement. The row menu offers **New Folder With** for another loose pin alongside existing placement, reorder and split commands where available. A selected set moves in visual order and cannot form a new pair. Drag a folder member to move it or its selection. Whole folders are destinations only.
+In the regular sidebar hold **Alt** over the center of a loose pin or a visible pin inside a folder to preview a split. The pointer’s position within the visible pin row chooses the side. The folder indent lies outside the target. Without Alt, dropping on a folder member retains ordinary insertion. Pressing or releasing Alt updates the cue even while the pointer is stationary. The final pointer release retains its modifier state through deferred layout. An unavailable split does not fall through to placement. The row menu offers **New Folder With** for another loose pin alongside existing placement, reorder and split commands where available. A selected set moves in visual order and cannot form a new pair. Drag a folder member to move it or its selection. Whole folders are destinations only.
 
 A single insertion line or highlight follows the valid target. Pin edges insert before or after. The sidebar uses a 7 DIP band capped at one quarter of row height. A highlighted folder header inserts before the first saved child outside the moving set, including hidden pins. Its upper edge targets the root before the folder. Its lower edge shows a 16 DIP indent before visible children or a full-width line after an empty block. Crossing the last child’s outer boundary returns to root depth. **End of Pins** appends after the final root item, even for an existing pin or a managed folder at the end. Inserting beside a managed folder does not grant membership. Local files and browser settings stay in ordinary tabs. In Manage Spaces, an insertion line leaves the adjacent pin in place. A revealed sidebar on either dock excludes the covered page from split preview and release, including during dismissal.
 
@@ -4152,6 +4152,10 @@ Behavior sources reviewed on 23 December 2026 include [QUI-114](https://linear.a
 
 Media previews reuse the existing guarded image, audio/video, PDF and text stream decoders in a window-local modal overlay. Media images fit and center in both axes with 16-DIP padding and no image scrolling; PDF and text retain their existing scrolling behavior. The popup uses Aven's Quick View 75%/95% sizing, 8% origin scale and 240 ms cubic (0.22, 1, 0.36, 1); the retained page uses its native 96% scale/60% opacity presentation. Owner move and resize refresh the open popup and dimmer placement without reopening the preview or restarting its motion. Playback does not start automatically. Close/Escape/Close Tab retires the preview before the panel; repeated close commands during its outgoing presentation are consumed without restarting that exit or extending page modality. Available files offer Open in Default App and no promote-to-tab action. The page remains eligible for rendering under this exact preview and its outgoing popup; input/focus eligibility keeps its separate modal guards, and unrelated popups retain their existing restrictions. The page is blocked for input/accessibility only while preview is presented. Ordinary closure sends one retirement notification after the popup, content and preview state are cleared; the native owner then requests its existing guarded queued page-focus return. Reopening, rebinding or immediate privacy/shutdown invalidation cancels that pending return. Reduced-motion ordinary closure follows the same completed-state notification without a delay timer. Expiry, history removal, replaced files, profile-access loss and shutdown immediately clear preview content, including an outgoing presentation; ordinary closure retains only its exit decoration. Reduced motion skips coordinated transforms. [Media UI](../platforms/windows/WinUI/MediaPanel.h) · [Library host and decoder](../platforms/windows/WinUI/LibraryView.h) · [Native service adapter](../platforms/windows/chromium/media_panel_native.h) · [Shared contract](../platforms/windows/chromium/media_panel_bridge.h)
 
+**Windows Media delivery, 27 December 2026 · [QUI-116](https://linear.app/quiddance/issue/QUI-116).** A fresh Return press on a Media row activates it once. WinUI consumes Return before the button can produce a second click and ignores repeats while the key is held. A text request from Return, double-click or the accessible action focuses the retained page. Before inserting, Aven checks the original page, committed URL, accessible profile, clipboard entry and focused frame document. Switching tabs or navigating a focused iframe during that delay cancels insertion. With no editable target, a notice asks the user to click an input and retry. No paste through the system clipboard is involved. In the preview header, **Close** remains available while a file loads or is unavailable. **Open in Default App** appears only for a file with a verified stream. The existing popup placement, focus return and reduced-motion behavior apply.
+
+An ordinary copied-image drag supplies an owner-restricted PNG through OLE. Aven pins the file against changes between drags. On cancellation or failed delivery, it releases an unused PNG immediately where possible and retries locked files on the existing sweep. A canceled retry preserves a prior successful drop until the entry is removed, loses access or reaches its deadline. Cleanup checks the original file identity before deleting. Protected exports keep their existing separate lifetime. See [native drag](../platforms/windows/chromium/media_drag.h) and [delivery checks](MEDIA_PANEL.md#delivery-checks).
+
 Windows ARM64 [Ctrl+W](../.local/windows-e2e/windows-native-user-media-completion-v18-dark-ctrlw/result.json), [Escape](../.local/windows-e2e/windows-native-user-media-completion-v18b-dark-escape/result.json) and the [Close button action](../.local/windows-e2e/windows-native-user-media-completion-v18b-dark-button/result.json) passed decoded-image preview retirement, automatic return to the exact retained page field without a click, and normal exit 0 on UI `3A4E`/native `2870`. The later [regular replay](../.local/windows-e2e/windows-native-user-media-regular-v19-dark/result.json) passed entry, held divider resizing, preview owner move/resize and nominal focus return, but its OLE drop remained empty; clipboard checks then stopped at the existing held-Backspace guard. The corrected UI drag initiation compiled as `E281` from source `3198576D…`; actual OLE and text double-click proof remain pending. The native private-popup topology/sequence regression [passed](../.local/windows-e2e/windows-native-user-media-service-test-v5/result.json) on service/helper sources `B38C`/`39DD`. Its [native successor compiled](../.local/windows-e2e/windows-native-user-media-native-v7-compile/terminal.json) as `DD21D50A…` with unchanged imports, exports and manifest, and [stage 8](../.local/windows-e2e/windows-native-user-media-stage-v8/stage-result.json) paired it with UI `E281`/Core `E9` in the independent test slot. No successor GUI, OLE, clipboard, user-input cancellation or private-popup acceptance is claimed: those replays remain pending while the physical Backspace state is held. The separate ARM64 [shared Core/privacy ABI run](../.local/windows-e2e/windows-native-user-media-clipboard-core143-abi-arm64-v3/result.json) passes 18 cases with actual exit 0 and unchanged global clipboard sequence. The [existing Library fixture](../platforms/windows/Tests/pinned_library.ps1) uses owned synthetic folders and an IDataObject-backed provider without reading or modifying the global clipboard or real user folders. Its prepared checks include trusted Chromium OLE PNG bytes, canceled-drag AX recovery, real text double-click, pause/resume, search/clear, shared-editor handoff and private suppression. The drop digest requires the actual loopback secure context and WebCrypto. [Task notes](MEDIA_PANEL.md) retain the native parser/export scope. Final Media acceptance, complete visual/reduced-motion/assistive-technology coverage, minimum Windows and x86-64 remain unverified.
 
 **Windows Archive, 23 December 2026 · [QUI-36](https://linear.app/quiddance/issue/QUI-36).** In a regular window, **Aven Menu → Archived Tabs** opens the searchable Library. Search the saved title or address. Rows appear newest first with title, host, relative age, restore arrow and a site icon. WinUI uses the saved custom icon or favicon, falling back to a globe. The first 128 matches share a 64 MiB image budget, with at most 1 MiB of saved data per icon. No website request is made for decoration. The restore button exposes host, age and availability to assistive technology. The results list announces the count or a status message. A pending restore survives an Aven popup that hands focus directly back to its owner. Switching to another window cancels the pending restore, even on a quick return or when the popup passes focus to that window. Returning refreshes the current search with changes made in other windows and asks the user to select the tab again if a restore was canceled. A refresh keeps focus on the same available row or returns it to search if the row disappears. Back to Browser and Escape use the normal drawer return. A profile lock retires an open cross-profile archive even in a background window. Private windows have no Archive section.
@@ -4684,6 +4688,64 @@ The [current populated lifecycle](../.local/windows-crypto/sdk2-full-lifecycle-p
 Earlier startup 0x7E, filename-selector, watcher-publication and copied-history failures remain failed predecessor evidence. Matching FoundationNetworking/FoundationXML runtime staging, process-local standard Win32 UIA proxies, removal of the diagnostic watcher and the receipt-bound index correction address those respective paths; no debugger coverage is claimed by the current watchless run. The [runtime-only delivery](../.local/windows-crypto/actual-sdk2-install.json), BDF607CC, verifies the same E904/Core4BB/WinUIF1 tuple installed and left running in Aven Dev after one normal prior-app close. The installer did not read or write user-profile data; an independent rollback remains. Windows 10, x64 browser execution, clean driver installation, full power-loss/crash recovery and the auxiliary private-window matrix remain unqualified. This is scoped Windows encryption lifecycle evidence, not full feature parity, release clearance or a security audit. [Core receipt](../.local/windows-crypto/core-test-verification.json) · [Pinned DLL receipt](../.local/windows-crypto/auth-rust-verification.json). [Bridge storage](../core/Sources/AvenCoreDesktopBridge/DesktopEncryptedStorage.swift) · [Enrollment transactions](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceTransactions.swift) · [Protection](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceProtection.swift) · [Workspace files](../core/Sources/AvenCoreDesktopBridge/WorkspaceFile.swift) · [Windows UI](../platforms/windows/chromium/spaces_manager_native.h) · [Windows tests](../core/Tests/AvenCoreDesktopBridgeTests/WindowsEncryptedStorageTests.swift).
 
 
+### Windows Private Space authentication eligibility, 27 December 2026 (QUI-74)
+
+This decision supersedes the enrollment choices in the November draft below.
+In **New Space**, select **Private Space**, or choose **Make Space Private**
+for an existing Space. The Windows client offers one setup method, an Aven
+password or passcode plus this PC’s TPM. The two named password fields,
+confirmation and length guidance replace the method picker and fallback option
+in the existing dialog. The form explains the device requirement before
+submission. Keep the recovery key and an independent backup of the encrypted
+profile. A password alone cannot replace the original device key.
+
+When the bundled provider cannot report TPM support, setup explains how to
+check Windows Security and retry after restarting Aven. The secret fields are
+cleared and hidden, and submission is disabled. Restored capability requires
+fresh input. The native host checks the requested method and the vault worker
+checks current capabilities again before creating storage. Aven never enrolls
+a portable vault, Windows Hello or a weaker replacement in this flow.
+
+**Unlock** and **Remove Protection** use the existing Space’s SDK policy.
+A recognized portable vault keeps its password route. Each hardware-bound
+route needs its own original key. Loss of the password provider does not
+disable an independently available enrolled presence key. When Hello becomes unavailable for a Space with
+an enrolled fallback, select **Use Aven password instead** to enable the
+password route. A required password after SDK lockout remains required.
+Missing hardware, a presence-only Space without a usable provider, or missing
+retry state can leave the Space locked. The UI explains the recovery materials
+needed. It does not replace keys or change enrollments. Existing unlock and
+fresh proof still require the SDK to verify the selected credential.
+
+Use Tab and the existing buttons or keyboard actions. Private creation moves
+focus to the first available password field. Cancel or Escape dismisses
+editable input where safe. Windows owns any verification prompt and its
+motion. A refusal returns to the foreground form or locked surface with
+status, without an automatic retry. Password focus restoration checks that
+the field is still current and visible. The locked surface can focus the
+fallback checkbox when Unlock is disabled. Existing status announcements,
+theme, high contrast and reduced-motion handling apply. No animation was added.
+
+**Implementation and evidence.** Reviewed QUI-74, Aven `074412a3` and Custos
+`b0bd3993` (`docs/platforms.md`, `windows/src/custos_windows_hardware.cc`).
+The Windows-specific adapter in `chromium/space_protection_routes.h` drives
+`WinUI/SpacesManager.h`, `chromium/spaces_manager_native.h` and
+`chromium/vault.h` under `platforms/windows`. On 27 December a read-only
+Windows 11 ARM64 build 26300 probe reported
+[consent verification available](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier.checkavailabilityasync).
+[Provider flags](https://learn.microsoft.com/en-us/windows/win32/seccng/key-storage-property-identifiers)
+were 1 for Platform and 3 for Passport. Only Platform met the SDK’s
+hardware-only provider check. PnP reported a TPM. Readiness was unknown.
+No credential or prompt was requested. General availability does not establish
+successful enrollment, Hello support or fresh proof.
+
+`Tests/space_protection_routes_test.py` checks policy, delays and messages
+with synthetic host peers. `Tests/sidebar_spaces_test.cpp` covers mounted
+forms and changes in availability. The current Windows build, live cancellation,
+rejection, restart, actual hardware loss, a supported device, pointer, keyboard,
+Narrator and reduced motion still need verification. The earlier observations
+below apply only to their recorded builds.
+
 ### Windows Hello through the bundled SDK — source draft, 30 November 2026
 
 This source draft extends the Windows private-Space setup and unlock surfaces; it has not replaced the installed E904 ARM64 password build described above. New protection offers Windows Hello or an Aven password/passcode. Hello has an “Allow password fallback” option: enabled requires a confirmed Aven secret, disabled hides and clears both secret fields. Password protection remains bound to device hardware. Setup refuses unavailable required hardware or Hello support without creating weaker protection. The recovery-file chooser still runs before SDK preparation, and every mode requires exclusive save, flush and readback of the recovery kit. Cancelling the chooser creates no SDK vault or private Workspace publication.
@@ -4983,6 +5045,16 @@ Linux owns its native measurements: 268-DIP cards, 16-DIP gaps and corner radii,
 Sources/provenance: explicit user request and two supplied Aven screenshots (`codex-clipboard-8d161da9-5473-48ae-ab35-7360185b2cd8.png`, `codex-clipboard-f28efa66-ff6f-41ff-a24a-e0f185c49322.png`), inspected 1 December 2026 as optional visual context. Implementation requirements came from Aven’s own [macOS SpacesManager](../platforms/macos/Sources/AvenUI/SpacesManager.swift), [Windows SpacesManager](../platforms/windows/WinUI/SpacesManager.h), [Essentials layout](../core/Sources/AvenCore/EssentialsLayout.swift), and [shared manager projection](../core/Sources/AvenCoreDesktopBridge/DesktopSpacesManager.swift). Linux implementation: [spaces_manager.h](../platforms/linux/chromium/spaces_manager.h), [window.cc](../platforms/linux/chromium/window.cc); portable favicon lookup retains the existing access checks in [desktop.cc](../platforms/desktop/chromium/desktop.cc). No third-party implementation research was used. Verification: the Ubuntu ARM64 VM build (`chrome` SHA-256 `1dd0803b5c78bdc1cb00e349b13baea413502c95d10e30c6410a3366983d51c7`) passed eight checks in [pinned_spaces_manager_smoke.py](../platforms/linux/Tests/pinned_spaces_manager_smoke.py), including a six-tile grid with a partially filled second row, disclosure, live light/dark appearance changes, background-Space editing/creation, keyboard context menus, reorder, cancellation, profile choice and retained page input. [Result](../.local/linux-e2e/space-manager/result.json), [dark capture](../.local/linux-e2e/space-manager/spaces-manager-dark.png), [light capture](../.local/linux-e2e/space-manager/spaces-manager-light.png). Both captures were visually inspected. The existing [Space menu regression](../platforms/linux/Tests/pinned_spaces_menu_smoke.py) also passed all 11 checks on this build ([result](../.local/linux-e2e/space-menus/result.json)). Scoped lint and new-header/test formatting checks passed; the shared window/desktop files retain unrelated existing formatting findings and only this task’s new regions were formatted.
 
 Current limitations: this is a manager presentation/action pass, not complete Windows behavioral parity. Manager row drag-and-drop, row context actions and unload-aware Clear remain absent. Linux Library retains its existing fallback palette rather than per-card Space theme backdrops. Forced contrast, narrow-window geometry, reduced-motion replay and x86 runtime were not exercised in this pass. The locked-card check is capability-gated and was skipped: this VM has no `/dev/tpmrm0`, while the current `LinuxVault::Available()` requires an accessible TPM device. Locked-card centering and disabled-content behavior are source-implemented but unverified live here; credential enrollment, unlock and sealing were not rerun. No security capability checks or encryption code were weakened.
+
+### Windows split drag placement — QUI-55, 27 December 2026
+
+In a regular window, drag a pane by its grip or drag a standalone sidebar tab onto the board. The floating live page enters at 96% of the proposed tile size and grows to the full tile over the existing 160 ms ease-out. Moving within the same slot keeps the animation running. With animations off, the page starts at its final size. One landing cue identifies the destination. Both the visible page boundary and the drop calculation use the same logical pixel, including the last visible pixel on scaled displays. A covered or off-board point cannot commit a page drop.
+
+In a private window, the existing mounted panes move in place. Reordering within a layout keeps the custom divider positions in the preview and the result. Adding a pane or changing layout uses the new layout’s default proportions. The same physical viewport bounds apply before converting the pointer to logical pixels. Moving off the board returns to sidebar placement. Private sidebar center joins, whole-group joins and multi-selection joins remain unavailable.
+
+In the regular sidebar, hold **Alt** over a visible pin inside a folder to split on the left or right half of its own row. The row edges still insert above or below. A refused join does not turn into a reorder. Escape or losing capture cancels the proposal. The existing pane menu and keyboard commands, focus handoff, accessible names and page ownership are unchanged.
+
+[QUI-55](https://linear.app/quiddance/issue/QUI-55) and Aven’s [shared drop geometry](../platforms/desktop/chromium/split_drop.h) and [group sizing](../core/Sources/AvenCore/SplitLayout.swift) at `7c029ea4` are the behavior sources. The [sidebar](../platforms/windows/WinUI/SidebarSpaces.h), [regular window](../platforms/windows/chromium/window.cc), [private gesture](../platforms/windows/chromium/pinned_private_split.h) and [private board](../platforms/windows/chromium/private_split_board.h) use Aven-owned code and the Chromium 159 `gfx::Size` API. Controlled host tests cover [row admission](../platforms/windows/Tests/split_visual_test.py), [scaled edges](../platforms/windows/Tests/split_drag_repeat_test.py), [motion and reduced motion](../platforms/windows/Tests/split_resize_native_test.py) and [private preview geometry](../platforms/windows/Tests/private_split_board_test.py). Live Windows pointer and Narrator verification remains separate.
 
 ### Windows main-Sidebar Split joins — 1 December 2026
 
@@ -6561,6 +6633,33 @@ the user to create a regular Space. New-profile import remains available.
 Checking or unchecking tiles with a pointer, keyboard or accessibility tool
 updates the review action and hides the existing-Space option for multiple
 profiles. See [formats and limits](MIGRATION.md#windows-bookmarks).
+
+The history checkbox in Advanced has wrapping text and accessibility
+help. It explains that review checks profiles in display order, newest visits
+first within each profile, up to 100,000 matching visits or 64 MiB total.
+A selected profile folder without an available database shows the local file
+requirement when no selected folder can supply history. With a mixed selection,
+review names any folder missing its database. Setup and existing-Space
+bookmark imports do not add history.
+
+A review that reaches a limit keeps the visits that fit. The polite summary
+names each affected profile, shows the number of newest matches checked or
+says its history was left out, and repeats this information after saving.
+An additional matching row signals incomplete history. No full count of
+older visits is attempted. Duplicates and skipped rows count separately
+inside the reviewed range. **Back** lets the user choose fewer profiles
+before saving. The hint and results use the existing wrapping Settings
+text, focus order, scrolling, theme and motion behavior. There is no new
+focus stop, shortcut or animation.
+
+[QUI-335](https://linear.app/quiddance/issue/QUI-335), 27 December 2026.
+[Core's query](../core/Sources/AvenCore/BrowserHistoryDatabaseImport.swift)
+feeds [the Windows reader](../platforms/windows/WinUI/HistorySources.h)
+and [profile review](../platforms/windows/WinUI/BrowserProfileSources.h).
+[SQLite boundary tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopHistoryWindowTests.swift)
+and the [Windows reader peer](../platforms/windows/Tests/history_import_window_test.py)
+use synthetic data. Live setup and Settings, keyboard focus, Narrator, narrow
+layouts, reduced motion and restart with a saved profile await target checks.
 
 **Review** runs file reads and parsing in the background with selection disabled
 and **Cancel** focused. The polite status region raises a live-region event

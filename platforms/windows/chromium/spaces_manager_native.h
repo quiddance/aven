@@ -2426,16 +2426,12 @@ bool BeginNativeSpacesAuthentication(const SpacesManagerRequest& request,
   }
   if (enrollment &&
       (!native_spaces_.storage ||
-       !(native_spaces_.storage->hardware_capabilities & 1) ||
-       (request.method == SpacesManagerProtectionMethod::kDeviceOwner &&
-        !(native_spaces_.storage->hardware_capabilities & 4)) ||
-       (request.method == SpacesManagerProtectionMethod::kPassword
-            ? request.protection_mode != 3 || request.credential != 1
-            : request.method != SpacesManagerProtectionMethod::kDeviceOwner ||
-                  request.protection_mode == 3 || request.credential != 2))) {
+       request.method != SpacesManagerProtectionMethod::kPassword ||
+       !WindowsSpaceEnrollment(native_spaces_.storage->hardware_capabilities,
+                               request.credential, request.protection_mode))) {
     native_spaces_.error =
-        L"The selected device-backed protection is unavailable. No weaker "
-        L"protection was used.";
+        L"Device protection is unavailable. Check the TPM in Windows "
+        L"Security and restart Aven. No weaker protection was used.";
     PublishNativeSpaces();
     return false;
   }

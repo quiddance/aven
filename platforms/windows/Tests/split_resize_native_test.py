@@ -102,7 +102,8 @@ struct WindowsWindow{
  void HidePinnedSplitControls(){++hidden;}
  void PublishPinnedSplitResize(){++published;}
  PaneFrames painted{};void ApplyPinnedSplitFrames(PaneFrames frames){painted=frames;++applied;}
- bool PositionPinnedSplitDragPreview(int){return true;}
+ int positioned=0;
+ bool PositionPinnedSplitDragPreview(int size){positioned=size;return true;}
  void CancelPinnedSplitDrop(int,bool){assert(false);}
  void AdvancePinnedSplitFrames(){}
  ACTUAL
@@ -139,6 +140,22 @@ int main(){
  group.pages[1]=&foreign;assert(!w.PreviousSplitFrames(&group));
  group.pages[1]=&b;w.pinned_split_drop_=true;assert(!w.PreviousSplitFrames(&group));
  w.pinned_split_drop_=false;views[1].drawn=false;assert(!w.PreviousSplitFrames(&group));
+ // An unchanged slot can still require motion when the live page is
+ // lifted at 96% of the destination size. Repeated moves keep one clock.
+ WindowsWindow::Preview preview{96,96,100,0};
+ w.pinned_split_preview_=&preview;
+ w.pinned_split_slot_=&views[0];
+ WindowsWindow::PaneFrames stationary{};
+ for(size_t i=0;i<views.size();++i)stationary[i]=views[i].box;
+ auto starts=w.pinned_split_motion_.starts;
+ w.AnimatePinnedSplitFrames(stationary,true,views[0].box);
+ assert(w.pinned_split_motion_.running&&w.pinned_split_motion_.starts==starts+1);
+ w.AnimatePinnedSplitFrames(stationary,true,views[0].box);
+ assert(w.pinned_split_motion_.starts==starts+1);
+ w.pinned_split_motion_.Stop();
+ gfx::Animation::enabled=false;
+ w.AnimatePinnedSplitFrames(stationary,true,views[0].box);
+ assert(!w.pinned_split_motion_.running&&w.positioned==100);
 }
 """.replace("ACTUAL", methods)
         PEER.BASE.LinksSettingsTests.compile_run(self, fixture, HEADERS)

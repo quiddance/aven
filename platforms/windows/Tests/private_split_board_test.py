@@ -126,12 +126,10 @@ struct WebView : View {
 }
 """
     harness += frames
+    resizing = (ROOT / "platforms/desktop/chromium/split_resizing.h").read_text()
+    harness += "\n#include <cmath>\nnamespace aven {\n"
+    harness += resizing[resizing.index("struct SplitSizing {") : resizing.index("struct SplitDivider {")]
     harness += r"""
-namespace aven {
-struct SplitSizing {double primary=.5;};
-auto ResizedSplitFrames(gfx::Rect bounds,SplitLayout layout,SplitSizing){
-  return SplitFrames(bounds,layout);
-}
 struct Board {
   bool website_fullscreen_=false;
   SplitSizing sizing_;
@@ -347,7 +345,17 @@ int main(){
   board.SetWebsiteFullscreen(false);
   assert(!first->ax_count && !board.slots_[1].web->ax_count);
   assert(!board.animated&&board.sizing_.primary==.42&&board.selected_view()==first);
-  assert(board.target[0]==SplitFrames(board.GetLocalBounds(),SplitLayout::kStacked)[1]);
+  const auto custom=ResizedSplitFrames(board.GetLocalBounds(),SplitLayout::kStacked,{.42});
+  assert(board.target[0]==custom[1]);
+  // A same-layout drag keeps the user's divider and moves the retained views.
+  assert(board.Preview(pair,SplitLayout::kStacked,&a));
+  assert(board.target[0]==custom[0] && board.target[1]==custom[1]);
+  const auto preview=board.target;
+  board.Arrange(false);
+  assert(board.target[0]==custom[1] && board.target[1]==custom[0]);
+  assert(board.Present(pair,SplitLayout::kStacked,&a,false,{.42}));
+  assert(board.target==preview);
+  assert(board.Present(reversed,SplitLayout::kStacked,&a,false,{.42}));
   assert(first->radius==6&&first->changes==changes&&board.slots_[0].selection->GetVisible());
   assert(board.slots_[1].frame->GetVisible()&&board.slots_[1].web->GetVisible());
   std::array<content::WebContents*,2> duplicate{&a,&a};
@@ -357,6 +365,9 @@ int main(){
   assert(board.selected_view()==first && first->changes==changes);
   std::array<content::WebContents*,3> incoming{&b,&c,&a};
   assert(board.Preview(incoming,SplitLayout::kColumns,&c));
+  const auto columns=ResizedSplitFrames(board.GetLocalBounds(),SplitLayout::kColumns,
+                                       SplitSizing::Defaults(SplitLayout::kColumns));
+  assert(board.target[0]==columns[2] && board.target[1]==columns[0]);
   assert(board.placeholder_->GetVisible());
   assert(board.slots_[0].web->web_contents()==&a && board.slots_[1].web->web_contents()==&b);
   assert(board.slots_[2].web->web_contents()==nullptr);

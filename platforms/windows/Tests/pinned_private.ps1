@@ -1,6 +1,13 @@
 # Full private storage, transfer, chooser and close workflow from the owned V5 case.
 function Invoke-PinnedPrivateWitness {
-    $fixtureProfileRoot = $data
+    # Match NativeMediaFixtureRoot on both launches. Never scan the guest's
+    # folders or observe the shared clipboard during this disposable case.
+    $mediaRoot = $data
+    $fixtureProfileRoot = Join-Path $mediaRoot 'profile'
+    foreach ($part in @('profile','Pictures','Videos','Music')) {
+        New-Item -ItemType Directory -Path (Join-Path $mediaRoot $part) | Out-Null
+    }
+    [IO.File]::WriteAllText((Join-Path $mediaRoot '.aven-media-fixture'),"aven-owned-media-fixture`n",[Text.Encoding]::ASCII)
     $StartupSeconds = $PinnedCaseStartupSeconds
     $report.status = 'failed'
     $report.architecture = $Architecture
@@ -162,6 +169,7 @@ function Invoke-PinnedPrivateWitness {
         -ArgumentList @('--aven-desktop','--aven-winui-island','--aven-desktop-swift',
             '--lang=en-US','--mute-audio','--enable-logging','--log-level=0',
             '--vmodule=download_file_picker=1,pinned_downloads=1,window=1',('--log-file="'+$privateDownloadLog+'"'),
+            ('--aven-media-fixture-root="' + $mediaRoot + '"'),
             ('--user-data-dir="' + $fixtureProfileRoot + '"')) -PassThru
     $script:browser = $process
     $report.pid = $process.Id
@@ -1761,8 +1769,10 @@ function Invoke-PinnedPrivateWitness {
             $profileInfo = Get-Item -LiteralPath $fixtureProfileRoot -Force
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
             if (!$profileInfo.PSIsContainer -or ($profileInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                $profileInfo.Parent.FullName.TrimEnd('\') -ine $tempRoot -or
-                $profileInfo.Name -cnotmatch '^aven-private-fixture-[a-f0-9]{32}$' -or
+                $profileInfo.Name -cne 'profile' -or $profileInfo.Parent.FullName -ine $mediaRoot -or
+                ($profileInfo.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $profileInfo.Parent.Parent.FullName.TrimEnd('\') -ine $tempRoot -or
+                $profileInfo.Parent.Name -cnotmatch '^aven-private-fixture-[a-f0-9]{32}$' -or
                 $CompleteDirectory -ine (Join-Path (Join-Path $fixtureProfileRoot 'Private Save') 'complete') -or
                 $ExpectedFile -ine (Join-Path $CompleteDirectory 'aven-private.txt') -or
                 $downloadDirectory -ine (Join-Path $fixtureProfileRoot 'Downloads')) { return $snapshot }
@@ -1889,7 +1899,34 @@ function Invoke-PinnedPrivateWitness {
 
 
 
-    function Save-PrivateMediaCapture($Session) {
+    function Read-PrivateMediaPopup($Session, [string]$Kind) {
+        $close = Read-PrivateDownloadControl $Session.target 'Close Media Preview' -Button
+        if (!$close -or [PrivateNative]::GetWindow($close.owner,4) -ne $Session.target -or
+            [PrivateNative]::ClassName($close.owner) -cne 'Microsoft.UI.Content.PopupWindowSiteBridge' -or
+            (BrowserChild $Session.target) -ne $Session.viewport -or
+            $fixture.Data('/state'+$Session.route+'-document') -cne $Session.token) { return }
+        $root = [Windows.Automation.AutomationElement]::FromHandle($close.owner)
+        $visible = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.Condition]::TrueCondition) | Where-Object {
+            $_.Current.ProcessId -eq $process.Id -and !$_.Current.IsOffscreen
+        })
+        $buttons = @($visible | Where-Object {
+            $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled
+        } | ForEach-Object { $_.Current.Name })
+        if ($buttons -cnotcontains 'Open in Default App' -or
+            @($visible | Where-Object { $_.Current.Name -ceq ('aven-private.'+$Kind) }).Count -ne 1) { return }
+        if ($Kind -ceq 'png') {
+            if (@($visible | Where-Object {
+                $_.Current.Name -ceq 'Media Preview' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Image
+            }).Count -ne 1) { return }
+        } else {
+            if ($buttons -ccontains 'Pause') { throw 'Private media unexpectedly started playback.' }
+            if ($buttons -cnotcontains 'Play') { return }
+        }
+        $close.owner
+    }
+
+    function Save-PrivateMediaCapture($Session, [IntPtr]$Popup) {
         if (!$CaptureHelper) { return }
         $binary=Get-Item -LiteralPath $CaptureHelper -Force
         if ($binary.PSIsContainer -or $binary.LinkType -or
@@ -1902,8 +1939,7 @@ function Invoke-PinnedPrivateWitness {
         if ([PrivateNative]::ClassName($Session.target) -cne 'WinUIDesktopWin32WindowClass' -or
             [PrivateNative]::GetWindow($Session.target,4) -ne $main -or
             (BrowserChild $Session.target) -ne $Session.viewport -or
-            [PrivateNative]::IsWindowVisible($Session.viewport) -or
-            !(Read-PrivateDownloadControl $Session.target 'Download Preview')) {
+            (Read-PrivateMediaPopup $Session 'png') -ne $Popup) {
             throw 'The exact decoded private Media drawer is unavailable before capture.'
         }
         $bmp=Join-Path $fixtureProfileRoot 'private-media-drawer.bmp'
@@ -1918,9 +1954,8 @@ function Invoke-PinnedPrivateWitness {
                 !(TitleFooter-Frame $Session.target).Equals($frame) -or
                 [PrivateNative]::Focus($Session.target) -ne $focus -or
                 (BrowserChild $Session.target) -ne $Session.viewport -or
-                [PrivateNative]::IsWindowVisible($Session.viewport) -or
-                !(Read-PrivateDownloadControl $Session.target 'Download Preview')) {
-                throw 'Private Media capture lost its exact owner, hidden source or decoded preview.'
+                (Read-PrivateMediaPopup $Session 'png') -ne $Popup) {
+                throw 'Private Media capture lost its exact owner, retained source or decoded preview.'
             }
         } finally { if (!$capture.HasExited) { $capture.Kill(); $null=$capture.WaitForExit(1000) }; $capture.Dispose() }
         $visual=Get-Item -LiteralPath $bmp -Force
@@ -1932,7 +1967,7 @@ function Invoke-PinnedPrivateWitness {
             try { $image.Save($stream,[Drawing.Imaging.ImageFormat]::Png) } finally { $stream.Dispose() }
             $downloads.private_media_capture=@{artifact=(Split-Path -Leaf $png);sha256=(Get-FileHash -LiteralPath $png).Hash;
                 hwnd=$Session.target.ToInt64();pid=$process.Id;width=$image.Width;height=$image.Height;
-                helper_sha256=$CaptureHelperSha256;viewport=$Session.viewport.ToInt64();viewport_hidden=$true;input_injected=$false}
+                helper_sha256=$CaptureHelperSha256;viewport=$Session.viewport.ToInt64();verified_popup=$Popup.ToInt64();input_injected=$false}
         } finally { $image.Dispose() }
     }
 
@@ -2073,9 +2108,9 @@ function Invoke-PinnedPrivateWitness {
         } | Out-Null
         Invoke-PrivateDownloadControl $Session.target 'Media'
         Wait-Result 'private Media has its own search and excludes the text file' {
-            (Read-PrivateDownloadControl $Session.target 'Search Media') -and
-                (Read-PrivateDownloadControl $Session.target 'No Downloads') -and
-                !(Read-PrivateDownloadControl $Session.target 'aven-private.txt')
+            (Read-PrivateDownloadControl $Session.target 'Search Media & Clipboard') -and
+                (Read-PrivateDownloadControl $Session.target 'No recent media') -and
+                !(Read-PrivateDownloadControl $Session.target 'Preview aven-private.txt' -Button)
         } | Out-Null
         Invoke-PrivateDownloadControl $Session.target 'Downloads'
         Wait-Result 'private Downloads returns to its own completed record' {
@@ -2103,23 +2138,15 @@ function Invoke-PinnedPrivateWitness {
             Open-PrivateDownloadPanel $Session.target
             Invoke-PrivateDownloadControl $Session.target 'Media'
             Wait-Result 'the private Media grid exposes the actual image or audio row' {
-                (Read-PrivateDownloadControl $Session.target 'Search Media') -and
-                    (Read-PrivateDownloadControl $Session.target ('aven-private.'+$kind))
+                (Read-PrivateDownloadControl $Session.target 'Search Media & Clipboard') -and
+                    (Read-PrivateDownloadControl $Session.target ('Preview aven-private.'+$kind) -Button)
             } | Out-Null
-            Invoke-PrivateDownloadControl $Session.target ('aven-private.'+$kind+', Completed')
-            if ($kind -ceq 'png') {
-                Wait-Result 'the verified private image stream is decoded in its native preview' {
-                    $image = Read-PrivateDownloadControl $Session.target 'Download Preview'
-                    $image -and $image.item.Current.ControlType -eq [Windows.Automation.ControlType]::Image
-                } | Out-Null
-                Save-PrivateMediaCapture $Session
-            } else {
-                Wait-Result 'the private audio stream reaches the native transport controls' {
-                    Read-PrivateDownloadControl $Session.target 'Media Preview'
-                } | Out-Null
-                if (Read-PrivateDownloadControl $Session.target 'Pause' -Button) { throw 'Private media unexpectedly started playback.' }
+            Invoke-PrivateDownloadControl $Session.target ('Preview aven-private.'+$kind)
+            $popup = Wait-Result 'owned private Media popup with decoded image or idle transport' {
+                Read-PrivateMediaPopup $Session $kind
             }
-            $previewRoot = [Windows.Automation.AutomationElement]::FromHandle($Session.target)
+            if ($kind -ceq 'png') { Save-PrivateMediaCapture $Session $popup }
+            $previewRoot = [Windows.Automation.AutomationElement]::FromHandle($popup)
             $speech = @($previewRoot.FindAll([Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.Condition]::TrueCondition) | Where-Object {
                 $_.Current.ProcessId -eq $process.Id -and !$_.Current.IsOffscreen -and
@@ -2128,7 +2155,13 @@ function Invoke-PinnedPrivateWitness {
             })
             if ($speech.Count) { throw 'The private media drawer exposed text-to-speech controls.' }
             $mediaRows += @{kind=$kind;sha256=(Get-FileHash -LiteralPath $path).Hash;requests=$fixture.Count('/attachment-private-'+$kind);
-                preview=$true;pause_control_absent=($kind -ceq 'wav');speech_controls_absent=$true}
+                preview=$true;popup=$popup.ToInt64();pause_control_absent=($kind -ceq 'wav');speech_controls_absent=$true}
+            Invoke-PrivateDownloadControl $Session.target 'Close Media Preview'
+            Wait-Result 'preview dismissed back to the same Media panel' {
+                ![PrivateNative]::IsWindowVisible($popup) -and
+                    (Read-PrivateDownloadControl $Session.target 'Search Media & Clipboard') -and
+                    (Read-PrivateDownloadControl $Session.target ('Preview aven-private.'+$kind) -Button)
+            } | Out-Null
             Close-PrivateDownloadPanel $Session.target
             Assert-PrivateDownloadDocument $Session
         }
@@ -2147,7 +2180,7 @@ function Invoke-PinnedPrivateWitness {
         } | Out-Null
         Invoke-PrivateDownloadControl $Session.target 'Media'
         Wait-Result 'private drawer callbacks still work after parent-close request' {
-            Read-PrivateDownloadControl $Session.target 'Search Media'
+            Read-PrivateDownloadControl $Session.target 'Search Media & Clipboard'
         } | Out-Null
         Invoke-PrivateDownloadControl $Session.target 'Downloads'
         Close-PrivateDownloadPanel $Session.target
@@ -2482,6 +2515,7 @@ function Invoke-PinnedPrivateWitness {
         -ArgumentList @('--aven-desktop','--aven-winui-island','--aven-desktop-swift',
             '--lang=en-US','--mute-audio','--enable-logging','--log-level=0',
             '--vmodule=download_file_picker=1,pinned_downloads=1,window=1',('--log-file="'+$privateRelaunchLog+'"'),
+            ('--aven-media-fixture-root="' + $mediaRoot + '"'),
             ('--user-data-dir="' + $fixtureProfileRoot + '"')) -PassThru
     $script:browser = $process
     $main = Wait-Result -Name 'fresh owned Aven process after private drawer session ends' -Read {

@@ -86,6 +86,7 @@ def configure(versions):
 
 EDITOR_TESTS = (
     "testPreviewFileSurvivesFirstEditAndRecovery",
+    "testWorkspaceRollbackKeepsMediaTrashAndLaterExport",
     "testNativeEditingAndReopenWithoutWindow",
     "testEditorMountsToRightOfLibraryWithoutWindow",
     "testTwoPalettesAndMenus",

@@ -13150,10 +13150,10 @@ struct SidebarSpacesTest {
                 creation ? "Private creation form did not mount"
                          : "Protection form did not mount");
       const auto body = manager.form_body_.get();
-      const auto method = manager.form_method_.get();
-      Check(method && SpacesManager::SelectedMethod(method) ==
-                          SpacesManagerProtectionMethod::kPassword,
-            "Unavailable device auth did not start with password identity");
+      Check(manager.form_secrets_.size() == 2 &&
+                !named(named, body, L"Allow password fallback") &&
+                !named(named, body, L"Protection"),
+            "A new Space offered an unqualified authentication choice");
       if (creation) {
         const auto toggle = named(named, body, L"Private Space").as<CheckBox>();
         const auto describe = [&](const char* phase) {
@@ -13194,7 +13194,7 @@ struct SidebarSpacesTest {
         const auto title = unbox_value<hstring>(current_dialog.Title());
         const auto width = card_bounds().Width;
         const auto enabled = current_dialog.IsPrimaryButtonEnabled();
-        const auto selected = SpacesManager::SelectedMethod(method);
+        const auto current_secret = manager.form_secrets_.front();
         const auto request = manager.active_request_;
         const auto submissions = provider.submissions;
         try {
@@ -13222,7 +13222,7 @@ struct SidebarSpacesTest {
                   unbox_value<hstring>(current_dialog.Title()) == title &&
                   card_bounds().Width == width &&
                   current_dialog.IsPrimaryButtonEnabled() == enabled &&
-                  SpacesManager::SelectedMethod(method) == selected &&
+                  manager.form_secrets_.front() == current_secret &&
                   manager.active_request_ == request && !manager.busy_ &&
                   !manager.form_result_busy_ &&
                   manager.form_secrets_.at(0).Password().empty() &&
@@ -13283,8 +13283,7 @@ struct SidebarSpacesTest {
             "Mismatched password enabled submit");
       access.supports_device_auth = true;
       publish();
-      Check(SpacesManager::SelectedMethod(method) ==
-                    SpacesManagerProtectionMethod::kPassword &&
+      Check(secret.Visibility() == Visibility::Visible &&
                 !manager.dialog_.IsPrimaryButtonEnabled(),
             "Availability gain silently switched password identity or bypassed "
             "confirmation");
@@ -13296,12 +13295,10 @@ struct SidebarSpacesTest {
       } catch (...) {
         const auto name = named(named, body, L"Name").try_as<TextBox>();
         std::printf(
-            "spaces_protection_validity creation=%d method=%u name_length=%u "
+            "spaces_protection_validity creation=%d name_length=%u "
             "secret_length=%u confirmation_length=%u validations_before=%u "
             "validations_after=%u busy=%d result_busy=%d primary=%d\n",
-            creation,
-            static_cast<unsigned>(SpacesManager::SelectedMethod(method)),
-            name ? name.Text().size() : 0, secret.Password().size(),
+            creation, name ? name.Text().size() : 0, secret.Password().size(),
             confirmation.Password().size(), validations_before_drain,
             provider.validations, manager.busy_, manager.form_result_busy_,
             manager.dialog_.IsPrimaryButtonEnabled());
@@ -13315,8 +13312,7 @@ struct SidebarSpacesTest {
           creation, provider.validations);
       access.supports_device_auth = false;
       publish();
-      Check(SpacesManager::SelectedMethod(method) ==
-                    SpacesManagerProtectionMethod::kPassword &&
+      Check(secret.Visibility() == Visibility::Visible &&
                 manager.dialog_.IsPrimaryButtonEnabled(),
             "Availability loss changed the existing password choice");
       const auto primary =
@@ -13330,75 +13326,46 @@ struct SidebarSpacesTest {
                 provider.credential == 1 && provider.protection_mode == 3,
             "Mounted password form submitted a different method after "
             "availability changed");
-      Check(!method.IsEnabled() && !secret.IsEnabled() &&
-                !confirmation.IsEnabled(),
+      Check(!secret.IsEnabled() && !confirmation.IsEnabled(),
             "Admitted request did not disable editing");
       result = {provider.request, false, false, L"Owned retry"};
       publish();
-      Check(method.IsEnabled() && secret.IsEnabled() &&
-                confirmation.IsEnabled() &&
+      Check(secret.IsEnabled() && confirmation.IsEnabled() &&
                 !manager.dialog_.IsPrimaryButtonEnabled(),
             "Failed completion did not restore editing with cleared secrets");
       secret.Password(L"owned-passcode");
       confirmation.Password(L"owned-passcode");
-      const auto fallback_after_retry =
-          named(named, body, L"Allow password fallback").as<CheckBox>();
-      Check(
-          method.Items().Size() == 2 &&
-              SpacesManager::SelectedMethod(method) ==
-                  SpacesManagerProtectionMethod::kPassword &&
-              SpacesManager::ProtectionMode(method, fallback_after_retry) ==
-                  3 &&
-              secret.Visibility() == Visibility::Visible,
-          "Password enrollment lost its selected device-backed password route");
       PumpUntil([&] { return manager.dialog_.IsPrimaryButtonEnabled(); },
                 "Confirmed retry password did not enable its SDK mode3 action");
-      Check(
-          manager.dialog_.IsPrimaryButtonEnabled(),
-          "Confirmed retry password remained disabled after validity delivery");
+      const auto submissions = provider.submissions;
       access.supports_device_auth = true;
       publish();
-      Check(method.Items().Size() == 2 &&
-                SpacesManager::SelectedMethod(method) ==
-                    SpacesManagerProtectionMethod::kPassword &&
-                manager.dialog_.IsPrimaryButtonEnabled(),
-            "Hello availability silently changed the chosen password route");
-      const auto before_hello_choices = provider.submissions;
-      const auto fallback =
-          named(named, body, L"Allow password fallback").as<CheckBox>();
-      method.SelectedIndex(0);
-      fallback.IsChecked(
-          box_value(false).as<Windows::Foundation::IReference<bool>>());
-      Check(SpacesManager::SelectedMethod(method) ==
-                    SpacesManagerProtectionMethod::kDeviceOwner &&
-                SpacesManager::ProtectionMode(method, fallback) == 2 &&
-                secret.Visibility() == Visibility::Collapsed &&
-                confirmation.Visibility() == Visibility::Collapsed &&
-                manager.dialog_.IsPrimaryButtonEnabled() &&
-                provider.submissions == before_hello_choices,
-            "Hello-only selection prompted automatically or retained password "
-            "requirements");
-      fallback.IsChecked(
-          box_value(true).as<Windows::Foundation::IReference<bool>>());
-      Check(SpacesManager::ProtectionMode(method, fallback) == 1 &&
+      Check(!named(named, body, L"Allow password fallback") &&
                 secret.Visibility() == Visibility::Visible &&
-                !manager.dialog_.IsPrimaryButtonEnabled(),
-            "Hello password fallback did not require a confirmed secret");
-      method.SelectedIndex(1);
-      secret.Password(L"owned-passcode");
-      confirmation.Password(L"owned-passcode");
+                manager.dialog_.IsPrimaryButtonEnabled(),
+            "Conditional presence support changed the enrollment route");
       access.supports_hardware_auth = false;
       publish();
-      Check(!manager.dialog_.IsPrimaryButtonEnabled(),
-            "Unavailable hardware enabled new portable enrollment");
+      Check(!manager.dialog_.IsPrimaryButtonEnabled() &&
+                secret.Visibility() == Visibility::Collapsed &&
+                confirmation.Visibility() == Visibility::Collapsed &&
+                secret.Password().empty() && confirmation.Password().empty(),
+            "Unavailable hardware retained secrets or enabled enrollment");
       access.supports_hardware_auth = true;
       publish();
+      Check(!manager.dialog_.IsPrimaryButtonEnabled() &&
+                secret.Visibility() == Visibility::Visible &&
+                provider.submissions == submissions,
+            "Restored hardware reused an earlier enrollment request");
+      secret.Password(L"owned-passcode");
+      confirmation.Password(L"owned-passcode");
+      PumpUntil([&] { return manager.dialog_.IsPrimaryButtonEnabled(); },
+                "Fresh confirmation could not restore password enrollment");
       std::printf("spaces_protection_phase=method_checks_passed creation=%d\n",
                   creation);
       manager.form_result_busy_ = true;
       manager.RefreshFormInputState();
-      Check(!method.IsEnabled() && !secret.IsEnabled() &&
-                !confirmation.IsEnabled() &&
+      Check(!secret.IsEnabled() && !confirmation.IsEnabled() &&
                 !manager.dialog_.IsPrimaryButtonEnabled(),
             "Busy protection form left fields editable");
       if (creation)
@@ -13413,8 +13380,7 @@ struct SidebarSpacesTest {
       Check(cancel && cancel.IsEnabled(), "Busy form disabled Cancel");
       manager.form_result_busy_ = false;
       manager.RefreshFormInputState();
-      Check(method.IsEnabled() && secret.IsEnabled() &&
-                confirmation.IsEnabled() &&
+      Check(secret.IsEnabled() && confirmation.IsEnabled() &&
                 manager.dialog_.IsPrimaryButtonEnabled(),
             "Completed form did not restore field state");
       for (const auto& [weak, enabled] : original_controls)
@@ -13651,8 +13617,7 @@ struct SidebarSpacesTest {
         named(named, manager.dialog_, L"Install storage support").as<Button>();
     Check(!manager.dialog_.IsPrimaryButtonEnabled() && install.IsEnabled() &&
               install.Visibility() == Visibility::Visible &&
-              SpacesManager::SelectedMethod(manager.form_method_.get()) ==
-                  SpacesManagerProtectionMethod::kPassword,
+              manager.form_secrets_.at(0).Visibility() == Visibility::Visible,
           "Missing storage enabled authentication-only setup or hid its "
           "installer");
     Automation::Peers::ButtonAutomationPeer(install)
@@ -13730,6 +13695,54 @@ struct SidebarSpacesTest {
         "Hello-only entry prompted automatically or required a nonexistent "
         "password");
     close_form("hello_only_unlock");
+    access.supports_device_auth = false;
+    publish();
+    Check(!manager.lock_unlock_.IsEnabled() &&
+              manager.lock_password_.Visibility() == Visibility::Collapsed &&
+              !manager.lock_error_.Text().empty(),
+          "Loss of Hello invented a password for a presence-only Space");
+    column.authentication = {true, true, 1, true, true, false};
+    publish();
+    Check(!manager.lock_unlock_.IsEnabled() &&
+              manager.lock_password_.Visibility() == Visibility::Visible,
+          "An enrolled fallback was selected without explicit consent");
+    manager.lock_password_.IsChecked(
+        box_value(true).as<Windows::Foundation::IReference<bool>>());
+    manager.UnlockSelected();
+    manager.lock_secret_.Password(L"owned-passcode");
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Visibility() == Visibility::Visible,
+          "Explicit fallback did not enable the enrolled password");
+    access.supports_hardware_auth = false;
+    publish();
+    Check(!manager.lock_unlock_.IsEnabled() &&
+              manager.lock_secret_.Password().empty() &&
+              manager.lock_secret_.Visibility() == Visibility::Collapsed &&
+              provider.submissions == hello_attempts,
+          "TPM loss retained a password or retried authentication");
+    manager.lock_password_.IsChecked(
+        box_value(false).as<Windows::Foundation::IReference<bool>>());
+    manager.ProtectionForm(column.id, false);
+    PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
+              "Removal without a device key did not mount");
+    Check(
+        !manager.dialog_.IsPrimaryButtonEnabled() &&
+            manager.form_secrets_.front().Visibility() == Visibility::Collapsed,
+        "Removal with no device key allowed a weaker proof");
+    close_form("unavailable_device_proof");
+    access.supports_device_auth = true;
+    publish();
+    Check(manager.lock_unlock_.IsEnabled() &&
+              manager.lock_password_.Visibility() == Visibility::Collapsed &&
+              provider.submissions == hello_attempts,
+          "Missing password provider blocked the independent presence key");
+    column.authentication = {true, false, 3, true, false, false};
+    publish();
+    Check(manager.lock_unlock_.IsEnabled() &&
+              provider.submissions == hello_attempts,
+          "A recognized portable vault lost its existing password route");
+    access.supports_hardware_auth = true;
+    access.supports_device_auth = true;
     const std::wstring recovery_message =
         L"Authentication retry information is unavailable. The Space remains "
         L"protected; its recovery key is required.";

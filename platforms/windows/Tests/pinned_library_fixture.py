@@ -74,8 +74,8 @@ def controls(profile):
 <a id=librarypdf download>Download Library PDF</a>
 <a id=librarywav download>Download Library Audio</a>
 <a id=librarymp4 download>Download Library Video</a></p>
-<button type=button tabindex=-1 id=mediaDrop aria-label="Media file drop zone"
- style="display:block;min-height:90px;width:100%">Drop the synthetic media file here</button>
+<input type=file tabindex=-1 id=mediaDrop aria-label="Media file drop zone"
+ style="display:block;min-height:90px;width:100%">
 <label>Media dropped file name<input id=mediaDropName readonly tabindex=-1 aria-label="Media dropped file name"></label>
 <label>Media dropped file type<input id=mediaDropType readonly tabindex=-1 aria-label="Media dropped file type"></label>
 <label>Media dropped file bytes<input id=mediaDropBytes readonly tabindex=-1 aria-label="Media dropped file bytes"></label>
@@ -100,17 +100,26 @@ def controls(profile):
  }
  const drop=document.getElementById('mediaDrop');
  document.getElementById('mediaDropSecure').value=String(window.isSecureContext&&Boolean(globalThis.crypto?.subtle));
- drop.addEventListener('dragover',event=>event.preventDefault());
- drop.addEventListener('drop',async event=>{
-  event.preventDefault();
-  document.getElementById('mediaDropTrusted').value=String(event.isTrusted);
-  if(!event.isTrusted||event.dataTransfer.files.length!==1)return;
-  const file=event.dataTransfer.files[0],bytes=await file.arrayBuffer();
+ // Let Chromium perform the native file-input drop. A drop event alone
+ // does not prove that the browser accepted a file into the control.
+ let trustedDrop=false;
+ drop.addEventListener('drop',event=>{
+  trustedDrop=event.isTrusted&&event.dataTransfer.files.length===1;
+  document.getElementById('mediaDropTrusted').value='false';
+ });
+ drop.addEventListener('change',async event=>{
+  const accepted=trustedDrop&&event.isTrusted&&drop.files.length===1;
+  trustedDrop=false;
+  if(!accepted)return;
+  const file=drop.files[0],bytes=await file.arrayBuffer();
   const hash=await crypto.subtle.digest('SHA-256',bytes);
+  if(drop.files[0]!==file)return;
   document.getElementById('mediaDropName').value=file.name;
   document.getElementById('mediaDropType').value=file.type;
   document.getElementById('mediaDropBytes').value=String(bytes.byteLength);
   document.getElementById('mediaDropHash').value=[...new Uint8Array(hash)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  document.getElementById('mediaDropTrusted').value='true';
+  drop.value='';
  });
 })();</script>""".replace("PROFILE", json.dumps(profile))
 

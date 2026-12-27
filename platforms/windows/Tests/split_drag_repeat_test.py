@@ -41,7 +41,7 @@ struct RECT {int left,top,right,bottom;};
 bool GetClientRect(HWND,RECT* rect){*rect={0,0,1500,1000};return true;}
 bool PtInRect(const RECT* r,POINT p){return p.x>=0&&p.x<r->right&&p.y>=0&&p.y<r->bottom;}
 namespace base{int ClampFloor(double value){return static_cast<int>(__builtin_floor(value));}
-int ClampRound(double v){return int(v);} }
+int ClampRound(double v){return static_cast<int>(__builtin_round(v));} }
 namespace gfx{
 struct Point{int x,y;Point(int a,int b):x(a),y(b){}};struct Size{int w=300,h=400;};
 struct Rect{int id=0;bool operator==(const Rect&)const=default;Size size()const{return {};}};
@@ -84,7 +84,7 @@ struct Owner{
  std::optional<std::string>PinnedSplitDropTab(const char*,uint64_t){return "a";}
  struct Group{std::vector<std::shared_ptr<Page>>pages;};std::optional<Group>GetActiveSplit(){return Group{{std::shared_ptr<Page>(&first,[](Page*){}),std::shared_ptr<Page>(&second,[](Page*){})}};}
  Page*active(){return &first;}std::string SidebarPageTabID(Page*p){return p->id;}
- std::optional<Plan>PreviewSplitDrop(const std::string&,gfx::Point,gfx::Rect,const std::vector<std::string>&,std::optional<SplitLayout>,int){return Plan{};}
+ gfx::Point sample{0,0};std::optional<Plan>PreviewSplitDrop(const std::string&,gfx::Point point,gfx::Rect,const std::vector<std::string>&,std::optional<SplitLayout>,int){sample=point;return Plan{};}
  std::optional<Intent>PrepareRegularSplitDrop(const std::string&,SplitLayout,const std::vector<std::string>&){return Intent{};}
  int restores=0;bool RestorePinnedSplitDragLayout(){++restores;return true;}
  bool CurrentPinnedSplitDragPreview(){auto saved=pinned_split_preview_;bool valid=saved&&saved->current&&saved->renderer==renderer_.get();if(on_current)on_current();return valid;}
@@ -122,6 +122,10 @@ int main(){
  }
  dpi = 240;
  {Owner o;
+  // At 250%, rounding the last physical pixel to nearest would miss the board.
+  assert(o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, {1499,999}, false));
+  assert(o.sample.x==599 && o.sample.y==399);
+  o.CancelPinnedSplitDrop(7,false);
   for(auto outside:{POINT{-1,2},POINT{2,-1},POINT{1500,2},POINT{2,1000}}) {
    assert(!o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, outside, false));
    assert(o.PreviewPinnedSplitDrop(o.host_, "a", 0, 7, {0,2}, false));

@@ -52,7 +52,14 @@ history verification fails, inspect the new profile before repeating the
 import. A repeat import creates more profiles with numbered names.
 
 The Windows reader accepts closed, local SQLite databases up to 512 MiB
-each with no pending transaction. Review at most 100,000 visits at once.
+each with no pending transaction. History review checks up to 100,000
+matching visits or 64 MiB of visit text across the selection. Aven checks
+profiles in display order, starting with the newest matches in each. A large
+history can fill the selection. Review shows where visits were left out.
+Use **Back** to review fewer profiles before saving. Repeating the same
+profile starts with its newest visits again. Duplicate visits and expired
+history may reduce the saved count.
+
 Use local bookmark files and session exports up to 16 MiB each. Network shares, linked or online-only
 files are unsupported. Review at most 256 profiles and Spaces and 20,000
 tabs or folders at once. If a source is excluded, close the source browser
