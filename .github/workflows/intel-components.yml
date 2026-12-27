@@ -22,13 +22,13 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
       - id: sdk
         run: python3 aven/tools/folio_build.py --custos >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: quiddance/custos
           ref: ${{ steps.sdk.outputs.custos }}
@@ -62,7 +62,7 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
@@ -86,7 +86,7 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           test "$(sysctl -in sysctl.proc_translated)" != 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: aven
           persist-credentials: false
