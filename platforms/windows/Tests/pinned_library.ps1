@@ -292,6 +292,8 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
         if($lines.Count -gt $dragReturnsBefore){$lines[-1]}
     }
     $media.canceled_drag_trace=$cancelReturned.Line
+    # DRAGDROP_S_CANCEL (0x40101) and DROPEFFECT_NONE.
+    Feature-Require ($cancelReturned.Line -match ' hr=262401 effect=0(?:\s|$)') 'OLE returned without confirming Escape cancellation.'
     Feature-Require (!(Feature-One 'Close Media Preview' $featureButton)) 'Canceling a Media drag opened its source preview.'
     $source.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     $close=Wait-For 'AX invocation works after canceled Media drag' {Feature-One 'Close Media Preview' $featureButton}
@@ -310,7 +312,7 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
     $png=Join-Path (Join-Path $FixtureRoot 'Pictures') 'media-image.png'
     $expectedHash=(Get-FileHash -LiteralPath $png).Hash.ToLowerInvariant()
     $expectedBytes=[string]([IO.FileInfo]::new($png).Length)
-    $received=Wait-For 'actual trusted Chromium OLE file drop with exact bytes' {
+    $received=Wait-For 'trusted Chromium file-input change after OLE drop with exact bytes' {
         $values=@{}
         foreach($fieldName in @('Media dropped file name','Media dropped file type','Media dropped file bytes','Media dropped file SHA256','Media trusted drop')) {
             $field=Find-Named $pageRoot $fieldName $featureEdit
@@ -352,19 +354,39 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
         Feature-Click $Original.field $Original.viewport
         Feature-Click $clip
         $null=Feature-Retained $Original
+        if (!('AvenFixture.AvenMediaSequence' -as [type])) {
+            Add-Type -Name AvenMediaSequence -Namespace AvenFixture -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern uint GetClipboardSequenceNumber();
+'@
+        }
+        function Assert-MediaInsertion([uint32]$Sequence) {
+            $expected = $Original.value+'aven media clipboard fixture'
+            $null = Wait-For 'one clipboard insertion into the retained page' {
+                $page = Feature-Page
+                if ($page -and $page.token -ceq $Original.token -and $page.id -ceq $Original.id -and $page.value -ceq $expected) { $page }
+            }
+            # A second delayed activation must not be hidden by resetting the input.
+            Start-Sleep -Milliseconds 250
+            $page = Feature-Page
+            Feature-Require ($page -and $page.token -ceq $Original.token -and $page.id -ceq $Original.id -and $page.value -ceq $expected) 'The retained input changed after insertion.'
+            Feature-Require ($Sequence -ne 0 -and [AvenFixture.AvenMediaSequence]::GetClipboardSequenceNumber() -eq $Sequence) 'The global clipboard sequence was unavailable or changed during insertion.'
+        }
+        $sequenceBefore = [AvenFixture.AvenMediaSequence]::GetClipboardSequenceNumber()
         Feature-Key Enter ($clip.GetRuntimeId()-join ',')
-        $null=Wait-For 'clipboard text inserted into retained page' {$page=Feature-Page;if($page -and $page.token -ceq $Original.token -and $page.id -ceq $Original.id -and $page.value.EndsWith('aven media clipboard fixture',[StringComparison]::Ordinal)){$page}}
+        Assert-MediaInsertion $sequenceBefore
         Feature-Type $Original.field $Original.value -Replace
         $clipBounds=$clip.Current.BoundingRectangle
         $clipX=[int]($clipBounds.Left+$clipBounds.Width/2);$clipY=[int]($clipBounds.Top+$clipBounds.Height/2)
         $clipSite=[AvenPinnedInput]::IslandHit($featureOwner,$featurePid,$clipX,$clipY)
         Feature-Require ([bool]$clipSite) 'Clipboard double-click point is outside its exact owned WinUI site.'
+        $sequenceBefore = [AvenFixture.AvenMediaSequence]::GetClipboardSequenceNumber()
         $doubleClick=[Diagnostics.Stopwatch]::StartNew()
         [AvenPinnedInput]::ClickIsland($featureOwner,$featurePid,$clipSite,$clipX,$clipY)
         [AvenPinnedInput]::ClickIsland($featureOwner,$featurePid,$clipSite,$clipX,$clipY)
         $media.clipboard_double_click_ms=$doubleClick.ElapsedMilliseconds
         Feature-Require ($doubleClick.ElapsedMilliseconds -lt [Windows.Forms.SystemInformation]::DoubleClickTime) 'Native clipboard clicks exceeded the system double-click interval.'
-        $null=Wait-For 'actual clipboard double-click inserts text exactly once' {$page=Feature-Page;if($page -and $page.token -ceq $Original.token -and $page.id -ceq $Original.id -and $page.value -ceq ($Original.value+'aven media clipboard fixture')){$page}}
+        Assert-MediaInsertion $sequenceBefore
         Feature-Type $Original.field $Original.value -Replace
         $media.checks.Add('native-clipboard-double-click-inserts-once-without-clipboard-write')
         Feature-Click (Feature-One 'Clipboard History Options' $featureButton)
@@ -385,14 +407,14 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
         $search=Feature-One 'Search Media & Clipboard' $featureEdit
         Feature-Click $search
         Feature-Type $search 'aven no media matches fixture' -Replace
-        $null=Wait-For 'empty filtered clipboard' {Feature-One 'No clipboard matches.' ([Windows.Automation.ControlType]::Text)}
+        $null=Wait-For 'empty filtered clipboard' {Feature-One 'No clipboard matches' ([Windows.Automation.ControlType]::Text)}
         Feature-Click (Feature-One 'Clipboard History Options' $featureButton)
         $clear=Wait-For 'Clear Clipboard History remains enabled with filtered-empty results' {Feature-One 'Clear Clipboard History' $featureMenuItem}
         Feature-Require $clear.Current.IsEnabled 'Filtered results disabled Clear for nonempty session history.'
         Feature-Click $clear
         Feature-Click $search
         Feature-Type $search '' -Replace
-        $null=Wait-For 'session history cleared' {Feature-One 'Copy text, images or files to see them here.' ([Windows.Automation.ControlType]::Text)}
+        $null=Wait-For 'session history cleared' {Feature-One 'Copy text, images or files' ([Windows.Automation.ControlType]::Text)}
         Feature-Require (($search.GetRuntimeId()-join ',') -ceq $searchId) 'Media refresh replaced the native search editor.'
         $media.checks.Add('native-text-insertion-pause-resume-query-and-unfiltered-clear')
 

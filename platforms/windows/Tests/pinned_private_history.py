@@ -19,10 +19,12 @@ def main():
     root = args.profile_root
     temp = Path(os.environ["TEMP"]).resolve(strict=True)
     if (
-        not re.fullmatch(r"aven-private-fixture-[a-f0-9]{32}", root.name)
+        root.name != "profile"
+        or not re.fullmatch(r"aven-private-fixture-[a-f0-9]{32}", root.parent.name)
         or not re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", args.profile_id)
         or root.resolve(strict=True) != root
-        or root.parent != temp
+        or root.parent.parent != temp
+        or root.parent.is_symlink()
         or not root.is_dir()
         or root.is_symlink()
     ):

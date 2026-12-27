@@ -1457,10 +1457,14 @@ bool RunNativeMedia(bool is_private,
     if (prepared && (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
                      GetForegroundWindow() != prepared->owner || !available()))
       return false;
-    auto data =
-        windows::CreateMediaDrag(*item, available, native_media_exports_,
-                                 prepared ? prepared->image : nullptr);
+    // OLE pumps messages and can destroy the owner before it returns.
+    const auto exports = native_media_exports_;
+    const bool temporary = !prepared && !item->image.empty();
+    auto data = windows::CreateMediaDrag(*item, available, exports,
+                                         prepared ? prepared->image : nullptr);
     if (!data) {
+      if (temporary)
+        exports->Finish(token, false);
       TraceNativeMediaDrag(4, is_private);
       NativeMediaError(is_private, L"This file is no longer available.");
       return false;
@@ -1471,6 +1475,10 @@ bool RunNativeMedia(bool is_private,
     TraceNativeMediaDrag(5, is_private);
     const HRESULT result =
         DoDragDrop(data.Get(), source.Get(), DROPEFFECT_COPY, &effect);
+    data.Reset();
+    if (temporary)
+      exports->Finish(token,
+                      result == DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY));
     if (owner)
       owner->TraceNativeMediaDrag(6, is_private, result, effect);
     return true;
@@ -1610,26 +1618,35 @@ bool InsertNativeMediaText(const windows::MediaRecord& item) {
       windows::MediaUTF8(item.text).size() > 262144 || page->IsLoading() ||
       command_open_ || native_media_.preview || GetCapture())
     return false;
+  const auto owner = weak_factory_.GetWeakPtr();
+  const auto token = item.token;
   const auto document = frame->GetWeakDocumentPtr();
+  // A focused iframe can navigate while the main page and URL stay intact.
+  auto* focused = page->GetFocusedFrame();
+  const auto target = focused ? focused->GetWeakDocumentPtr() : document;
   const auto selected = page->GetWeakPtr();
   const auto url = page->GetLastCommittedURL();
   const auto profile = PinnedLibraryProfileID();
   const auto generation = native_media_.generation;
   const auto text = base::WideToUTF16(item.text);
   page->Focus();
+  if (!owner || !selected)
+    return true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(
           [](base::WeakPtr<WindowsWindow> owner,
              base::WeakPtr<content::WebContents> page,
-             content::WeakDocumentPtr document, GURL url, std::string profile,
-             uint64_t generation, uint64_t token, std::u16string text) {
+             content::WeakDocumentPtr document, content::WeakDocumentPtr target,
+             GURL url, std::string profile, uint64_t generation, uint64_t token,
+             std::u16string text) {
             if (!owner || !page || !owner->NativeMediaCurrent(false) ||
                 owner->native_media_.generation != generation ||
                 owner->active() != page.get() ||
                 !owner->IsWorkspacePageAccessible(page.get()) ||
                 document.AsRenderFrameHostIfValid() !=
                     page->GetPrimaryMainFrame() ||
+                !target.AsRenderFrameHostIfValid() ||
                 page->GetLastCommittedURL() != url || page->IsLoading() ||
                 owner->PinnedLibraryProfileID() != profile ||
                 owner->command_open_ || owner->native_media_.preview ||
@@ -1638,7 +1655,8 @@ bool InsertNativeMediaText(const windows::MediaRecord& item) {
               return;
             auto* view = static_cast<content::RenderWidgetHostViewAura*>(
                 page->GetRenderWidgetHostView());
-            if (!view || !view->HasFocus() ||
+            auto* focused_frame = page->GetFocusedFrame();
+            if (!focused_frame || !view || !view->HasFocus() ||
                 view->GetTextInputType() == ui::TEXT_INPUT_TYPE_NONE) {
               if (owner->show_pinned_toast_)
                 owner->show_pinned_toast_(owner->host_,
@@ -1648,11 +1666,13 @@ bool InsertNativeMediaText(const windows::MediaRecord& item) {
                                           PinnedToastSymbol::kPage);
               return;
             }
+            if (target.AsRenderFrameHostIfValid() != focused_frame)
+              return;
             static_cast<content::WebContentsImpl*>(page.get())
                 ->ExecuteEditCommand("InsertText", text);
           },
-          weak_factory_.GetWeakPtr(), selected, document, url, profile,
-          generation, item.token, text),
+          owner, selected, document, target, url, profile, generation, token,
+          text),
       base::Milliseconds(30));
   return true;
 }

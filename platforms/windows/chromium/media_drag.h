@@ -131,21 +131,8 @@ inline PrivateMediaConsumer::~PrivateMediaConsumer() {
   SetEvent(image_->signal->released.get());
 }
 
-// Lives entirely on the blocking preparation worker. Its UI view owns no files.
-class PrivateMediaImage {
- public:
-  PrivateMediaImage();
-  ~PrivateMediaImage();
-  bool Prepare(const std::filesystem::path& profile,
-               InspectedDownloadPath admitted_root,
-               const MediaRecord& item,
-               const std::function<bool()>& validate,
-               const std::atomic_bool& canceled);
-  bool Retire();
-  void CloseWithdrawn();
-  const std::filesystem::path& path() const { return path_; }
-
- private:
+// Both export paths reopen by name only while verifying the same file ID.
+struct MediaExportIdentity {
   static bool Identity(HANDLE file, FILE_ID_INFO& id, bool directory) {
     FILE_ATTRIBUTE_TAG_INFO attributes{};
     return GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) &&
@@ -159,6 +146,23 @@ class PrivateMediaImage {
     return left.VolumeSerialNumber == right.VolumeSerialNumber &&
            std::ranges::equal(left.FileId.Identifier, right.FileId.Identifier);
   }
+};
+
+// Lives entirely on the blocking preparation worker. Its UI view owns no files.
+class PrivateMediaImage : private MediaExportIdentity {
+ public:
+  PrivateMediaImage();
+  ~PrivateMediaImage();
+  bool Prepare(const std::filesystem::path& profile,
+               InspectedDownloadPath admitted_root,
+               const MediaRecord& item,
+               const std::function<bool()>& validate,
+               const std::atomic_bool& canceled);
+  bool Retire();
+  void CloseWithdrawn();
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
   DownloadFileHandle root_, directory_, file_;
   InspectedDownloadPath root_proof_;
   FILE_ID_INFO root_id_{}, directory_id_{}, file_id_{};
@@ -345,11 +349,12 @@ inline bool PrivateMediaImage::Retire() {
   return true;
 }
 
-class MediaExports {
+class MediaExports : private MediaExportIdentity {
  public:
   MediaExports();
   ~MediaExports();
   void Cleanup(const std::vector<MediaRecord>& entries, double now);
+  void Finish(uint64_t token, bool delivered);
   std::filesystem::path Image(const MediaRecord& item, double now);
 
  private:
@@ -357,8 +362,15 @@ class MediaExports {
     uint64_t token;
     std::filesystem::path path;
     double deadline;
+    FILE_ID_INFO identity;
+    DownloadFileHandle reader;
+    bool delivered = false;
   };
-  std::filesystem::path directory_;
+  static bool Retire(const std::filesystem::path& path,
+                     const FILE_ID_INFO& identity,
+                     bool directory);
+  InspectedDownloadPath directory_;
+  FILE_ID_INFO directory_id_{};
   std::vector<Export> files_;
 };
 
@@ -370,8 +382,9 @@ class MediaDataObject final
   MediaDataObject();
   ~MediaDataObject() override;
   std::function<bool()> available;
-  InspectedDownloadPath file;
   std::shared_ptr<MediaExports> exports;
+  // Release the payload handle before the last export owner retires it.
+  InspectedDownloadPath file;
   std::shared_ptr<PreparedPrivateMediaFile> private_file;
   std::shared_ptr<PrivateMediaConsumer> private_consumer;
 
@@ -430,34 +443,79 @@ class MediaDropSource final
   HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override;
 };
 
+// Delete through the verified handle. A different file at the old path is
+// never part of this export. Retry sharing violations on the next sweep.
+inline bool MediaExports::Retire(const std::filesystem::path& path,
+                                 const FILE_ID_INFO& identity,
+                                 bool directory) {
+  auto raw = CreateFileW(
+      path.c_str(), DELETE | FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) {
+    const auto error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+  }
+  DownloadFileHandle handle(raw);
+  FILE_ID_INFO observed{};
+  if (!Identity(raw, observed, directory))
+    return false;
+  if (!Same(observed, identity))
+    return true;
+  FILE_DISPOSITION_INFO disposition{TRUE};
+  return SetFileInformationByHandle(raw, FileDispositionInfo, &disposition,
+                                    sizeof(disposition));
+}
+
 inline MediaExports::~MediaExports() {
-  for (const auto& item : files_)
-    DeleteFileW(item.path.c_str());
-  if (!directory_.empty())
-    RemoveDirectoryW(directory_.c_str());
+  Cleanup({}, 0);
+  if (directory_.state == DownloadFileState::kPresent) {
+    directory_.handles.pop_back();
+    Retire(directory_.canonical_path, directory_id_, true);
+  }
+}
+
+inline void MediaExports::Finish(uint64_t token, bool delivered) {
+  auto item = std::ranges::find(files_, token, &Export::token);
+  if (item == files_.end())
+    return;
+  // A canceled retry must not invalidate an earlier successful drop while
+  // the receiver can still be opening the same PNG.
+  item->delivered |= delivered;
+  if (!item->delivered) {
+    item->reader.reset();
+    if (Retire(item->path, item->identity, false))
+      files_.erase(item);
+  }
 }
 
 inline void MediaExports::Cleanup(const std::vector<MediaRecord>& entries,
                                   double now) {
-  std::erase_if(files_, [&](const auto& item) {
+  for (auto item = files_.begin(); item != files_.end();) {
     const bool retained = std::ranges::any_of(entries, [&](const auto& entry) {
-      return entry.token == item.token &&
+      return entry.token == item->token &&
              (!entry.expires || entry.expires > now);
     });
-    if (retained && item.deadline > now)
-      return false;
-    return DeleteFileW(item.path.c_str()) ||
-           GetLastError() == ERROR_FILE_NOT_FOUND;
-  });
+    if (!retained || item->deadline <= now)
+      item->reader.reset();
+    if (!item->reader && Retire(item->path, item->identity, false))
+      item = files_.erase(item);
+    else
+      ++item;
+  }
 }
 
 inline std::filesystem::path MediaExports::Image(const MediaRecord& item,
                                                  double now) {
-  if (item.image.empty() || (item.expires && item.expires <= now))
+  if (item.image.empty() || item.image.size() > MAXDWORD ||
+      (item.expires && item.expires <= now))
     return {};
   for (const auto& file : files_) {
-    if (file.token == item.token && file.deadline > now)
-      return file.path;
+    if (file.token == item.token) {
+      if (file.reader && file.deadline > now)
+        return file.path;
+      return {};
+    }
   }
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -465,7 +523,7 @@ inline std::filesystem::path MediaExports::Image(const MediaRecord& item,
           nullptr))
     return {};
   SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
-  if (directory_.empty()) {
+  if (directory_.state != DownloadFileState::kPresent) {
     std::wstring temporary(32768, L'\0');
     const DWORD count =
         GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
@@ -479,31 +537,62 @@ inline std::filesystem::path MediaExports::Image(const MediaRecord& item,
     temporary.resize(count);
     const auto directory = std::filesystem::path(temporary) /
                            (std::wstring(L"aven-media-") + name);
-    if (!CreateDirectoryW(directory.c_str(), &attributes)) {
+    // Reject redirected or unidentifiable temp roots before creating
+    // anything, and keep the checked ancestors pinned during creation.
+    const auto parent = InspectDownloadPath(directory.parent_path(), true);
+    FILE_ID_INFO parent_id{};
+    if (parent.state != DownloadFileState::kPresent ||
+        !Identity(parent.handles.back().get(), parent_id, true) ||
+        !CreateDirectoryW(directory.c_str(), &attributes)) {
       LocalFree(descriptor);
       return {};
     }
-    directory_ = directory;
+    auto checked = InspectDownloadPath(directory, true);
+    if (checked.state != DownloadFileState::kPresent ||
+        !Identity(checked.handles.back().get(), directory_id_, true)) {
+      LocalFree(descriptor);
+      return {};
+    }
+    directory_ = std::move(checked);
   }
-  const auto path = directory_ / (std::to_wstring(item.token) + L".png");
-  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &attributes,
-                            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  const auto path =
+      directory_.canonical_path / (std::to_wstring(item.token) + L".png");
+  HANDLE file = CreateFileW(
+      path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE, 0,
+      &attributes, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
   LocalFree(descriptor);
   if (file == INVALID_HANDLE_VALUE)
     return {};
+  DownloadFileHandle writer(file);
+  FILE_ID_INFO id{};
   DWORD written = 0;
-  const bool saved =
-      WriteFile(file, item.image.data(), static_cast<DWORD>(item.image.size()),
-                &written, nullptr) &&
-      written == item.image.size();
-  CloseHandle(file);
-  if (!saved) {
-    DeleteFileW(path.c_str());
+  if (!Identity(file, id, false) ||
+      !WriteFile(file, item.image.data(), static_cast<DWORD>(item.image.size()),
+                 &written, nullptr) ||
+      written != item.image.size()) {
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    SetFileInformationByHandle(file, FileDispositionInfo, &disposition,
+                               sizeof(disposition));
+    return {};
+  }
+  writer.reset();
+  // Pin the verified file between drags without requiring receivers to
+  // share write or delete access. The directory proof pins every ancestor.
+  auto raw = CreateFileW(path.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  DownloadFileHandle reader(raw == INVALID_HANDLE_VALUE ? nullptr : raw);
+  FILE_ID_INFO observed{};
+  if (!reader || !Identity(raw, observed, false) || !Same(id, observed)) {
+    reader.reset();
+    if (!Retire(path, id, false))
+      files_.push_back({item.token, path, 0, id, {}});
     return {};
   }
   files_.push_back(
       {item.token, path,
-       item.expires ? std::min(now + 120, item.expires) : now + 120});
+       item.expires ? std::min(now + 120, item.expires) : now + 120, id,
+       std::move(reader)});
   return path;
 }
 
