@@ -108,7 +108,18 @@ final class DesktopWorkspaceRestoreTests: XCTestCase {
 
     func testTwoSettingsSnapshotsCannotCancelAReplacementOrScheduleAStaleReview() throws {
         let destination = try file()
-        let owner = try DesktopWorkspace(path: destination.path)
+        // Windows runners may already use short names in their temporary
+        // path. Exercise an alias explicitly on hosts without that convention.
+        #if os(Windows)
+            let opened = destination
+        #else
+            let folder = destination.deletingLastPathComponent()
+            let alias = try file().deletingLastPathComponent().appendingPathComponent("alias")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+            let opened = alias.appendingPathComponent(destination.lastPathComponent)
+        #endif
+        let owner = try DesktopWorkspace(path: opened.path)
+        defer { withExtendedLifetime(owner) {} }
         let workspace = try XCTUnwrap(owner.rawSnapshot)
         let handle = Unmanaged.passUnretained(owner).toOpaque()
         let first = try XCTUnwrap(desktopWorkspaceExportCapture(handle))
@@ -119,10 +130,18 @@ final class DesktopWorkspaceRestoreTests: XCTestCase {
         var b: UInt64 = 0
         XCTAssertEqual(desktopRestore(first, 0, nil, &a), 1)
         XCTAssertEqual(desktopRestore(second, 0, nil, &b), 1)
-        let plan = try DesktopRestorePlan(
-            bytes: WorkspaceSnapshot.export(workspace), current: workspace, file: destination)
-        let raw = Unmanaged.passRetained(plan).toOpaque()
+        // Review through the Settings bridge so that staging uses the
+        // same workspace identity even when the caller used an alias.
+        let source = try WorkspaceSnapshot.export(workspace)
+        let raw = try XCTUnwrap(
+            source.withUnsafeBytes { bytes in
+                desktopRestorePreview(
+                    first, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count), nil
+                ) { _, _, _, _, _, _, _ in }
+            })
         defer { desktopRestoreClose(raw) }
+        let plan = Unmanaged<DesktopRestorePlan>.fromOpaque(raw).takeUnretainedValue()
+        XCTAssertEqual(plan.destination, owner.file.url)
         XCTAssertEqual(desktopRestore(first, 1, raw, &a), 2)
         XCTAssertEqual(desktopRestore(second, 1, raw, &b), 5)
         XCTAssertEqual(desktopRestore(second, 0, nil, &b), 2)
