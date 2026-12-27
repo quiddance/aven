@@ -380,6 +380,8 @@ class SettingsWindow {
     }
     if (integrations_ && integrations_->Dismiss())
       return true;
+    if (workspace_export_ && workspace_export_->DismissRestore())
+      return true;
     if (browser_import_ && browser_import_->Dismiss())
       return true;
     CloseFromControl()();
@@ -993,6 +995,8 @@ class SettingsWindow {
     if (area == ProfileSettingsArea::kExport) {
       return !editing_draft && active_section_ == Section::kAdvanced &&
              workspace_export_ && workspace_export_->Picking() &&
+             (!workspace_export_->Restoring() || !browser_import_ ||
+              !browser_import_->Open()) &&
              CanRoutePinnedInput(settings) && !search_remove_dialog_ &&
              !website_dialog_ &&
              (!site_styles_ || !site_styles_->dialog_open()) &&
@@ -1002,7 +1006,8 @@ class SettingsWindow {
         website_dialog_ || (site_styles_ && site_styles_->dialog_open()))
       return false;
     if (area == ProfileSettingsArea::kImport) {
-      return !editing_draft && active_section_ == Section::kAdvanced &&
+      return (!workspace_export_ || !workspace_export_->Restoring()) &&
+             !editing_draft && active_section_ == Section::kAdvanced &&
              browser_import_ && browser_import_->Reviewing(profile) &&
              (!profile_settings_ || !profile_settings_->has_draft());
     }
@@ -1362,6 +1367,13 @@ class SettingsWindow {
           if (!life.expired() && diagnostics_ &&
               active_section_ == Section::kPrivacy)
             diagnostics_->Refresh();
+          // Another Settings window may have changed the pending restore.
+          if (!life.expired() && active_section_ == Section::kAdvanced &&
+              workspace_export_ && workspace_export_->HasRestore() &&
+              (!browser_import_ || !browser_import_->Open()) &&
+              (!profile_settings_ || !profile_settings_->dialog_open()) &&
+              CanSelectCommandSection(pinned_owner_, context_))
+            workspace_export_->ShowRestore(true);
         });
       }
       settings_header_->Attach(window_, root_);
@@ -2534,6 +2546,8 @@ class SettingsWindow {
                                      : Visibility::Collapsed);
       }
     }
+    if (workspace_export_)
+      workspace_export_->ShowRestore(show);
     if (browser_import_ || workspace_export_ || recovery_row_) {
       if (!show && browser_import_)
         browser_import_->Dismiss(false);
@@ -2559,6 +2573,8 @@ class SettingsWindow {
     capabilities.chromium_settings = chromium_settings_ != nullptr;
     capabilities.browser_import = browser_import_ != nullptr;
     capabilities.workspace_export = workspace_export_ != nullptr;
+    capabilities.workspace_restore =
+        workspace_export_ && workspace_export_->HasRestore();
     capabilities.providers = SearchProvidersAvailable();
     capabilities.search = profile_search_ != nullptr;
     capabilities.downloads = profile_downloads_ != nullptr;
@@ -3144,6 +3160,8 @@ class SettingsWindow {
             return;
           }
           if (integrations_ && integrations_->Dismiss())
+            return;
+          if (workspace_export_ && workspace_export_->DismissRestore())
             return;
           if (browser_import_ && browser_import_->Dismiss())
             return;

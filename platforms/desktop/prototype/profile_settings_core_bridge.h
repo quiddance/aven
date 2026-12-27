@@ -224,6 +224,41 @@ int32_t aven_core_workspace_export_write(void* snapshot,
                                          AvenWorkspaceExportBytes sink);
 void aven_core_workspace_export_close(void* snapshot);
 
+// Restore operations use a fresh detached export capture. A preview owns
+// the reviewed bytes, and must be released even when the user cancels.
+enum AvenRestoreAction {
+  AVEN_RESTORE_QUERY = 0,
+  AVEN_RESTORE_SCHEDULE = 1,
+  AVEN_RESTORE_CANCEL = 2,
+};
+enum AvenRestoreStatus {
+  AVEN_RESTORE_UNAVAILABLE = 0,
+  AVEN_RESTORE_IDLE = 1,
+  AVEN_RESTORE_SCHEDULED = 2,
+  AVEN_RESTORE_FAILED = 3,
+  AVEN_RESTORE_PROTECTED = 4,
+  AVEN_RESTORE_STALE = 5,
+};
+typedef void (*AvenRestoreVisitor)(void*,
+                                   int32_t spaces,
+                                   int32_t profiles,
+                                   int32_t tabs,
+                                   int32_t archived,
+                                   int32_t matching,
+                                   const char* sample_spaces);
+void* aven_core_workspace_restore_preview(void* snapshot,
+                                          const uint8_t* bytes,
+                                          int32_t count,
+                                          void* context,
+                                          AvenRestoreVisitor visit);
+// Each Settings window carries its own generation from query through
+// schedule/cancel. On a stale result query again before another action.
+int32_t aven_core_workspace_restore(void* snapshot,
+                                    int32_t action,
+                                    void* plan,
+                                    uint64_t* generation);
+void aven_core_workspace_restore_close(void* plan);
+
 int32_t aven_core_workspace_recovery_directory(
     void* workspace,
     void* context,

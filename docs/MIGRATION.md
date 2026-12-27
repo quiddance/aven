@@ -70,8 +70,25 @@ The JSON contains regular Spaces, tabs, pins, folders, profile settings
 and other workspace data. Keep it private because it can include page
 addresses. It excludes private Spaces and their profiles, saved passwords,
 cookies, navigation trails and window placement. Export leaves the current
-workspace open. Restoring an Aven backup on Windows is deferred to the
-onboarding port.
+workspace open.
+
+Choose **Restore Aven Backup…** and select a local Aven JSON export of up
+to 64 MiB. Review the counts, sample Space names and number of profiles
+that will reuse browsing data on this device. Choose **Cancel** to leave
+everything unchanged, or **Restore on Next Launch** to schedule replacement.
+Keep using Aven until the scheduled message appears. **Cancel Restore**
+removes the pending backup before restart. If another window changes the
+scheduled restore, check the updated status before cancelling again.
+
+Quit and reopen Aven to restore the reviewed data. Aven first saves a
+recovery copy of the latest workspace, including changes since scheduling.
+If the copy exceeds the 64 MiB restore limit, Aven keeps the workspace
+unchanged.
+Tabs open unloaded, saved Glances move to Archived Tabs and automatic
+site style updates keep this device’s consent. Windows cannot replace a
+workspace containing private Spaces or import them from a backup. If the
+restore fails, the existing workspace remains active. Cancel the pending
+restore or fix the storage problem and restart to retry.
 
 If the current workspace already has a **Workspace Backups** folder,
 **Settings → Advanced → Workspace data → Recovery backups → Show in

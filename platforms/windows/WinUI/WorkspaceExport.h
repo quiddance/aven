@@ -8,6 +8,7 @@
 
 #include "../chromium/settings_profiles_bridge.h"
 #include "SettingsStyle.h"
+#include "WorkspaceRestore.h"
 
 namespace aven::winui {
 
@@ -37,12 +38,25 @@ class WorkspaceExport : public std::enable_shared_from_this<WorkspaceExport> {
     section.Children().Append(status_);
     button_.Click([weak = weak_from_this()](auto&&, auto&&) {
       if (auto self = weak.lock();
-          self && !self->owner_.expired() && !self->pending_)
+          self && !self->owner_.expired() && !self->Picking())
         self->QueuePicker();
     });
+    restore_ = std::make_shared<WorkspaceRestore>(settings_, context_,
+                                                  callbacks_, owner_, button_);
+    if (!restore_->Mount(section))
+      restore_.reset();
   }
 
-  bool Picking() const { return pending_ && !owner_.expired(); }
+  bool Picking() const {
+    return (pending_ || Restoring()) && !owner_.expired();
+  }
+  bool HasRestore() const { return restore_ != nullptr; }
+  bool Restoring() const { return restore_ && restore_->Busy(); }
+  bool DismissRestore() { return restore_ && restore_->Dismiss(); }
+  void ShowRestore(bool visible) {
+    if (restore_)
+      restore_->Show(visible);
+  }
 
  private:
   static HRESULT Destination(HWND owner, std::wstring& path) {
@@ -184,6 +198,8 @@ class WorkspaceExport : public std::enable_shared_from_this<WorkspaceExport> {
       return;
     const bool picker = button_.IsEnabled();
     button_.IsEnabled(true);
+    if (restore_)
+      restore_->Enable(true);
     status_.Text(text);
     status_.Visibility(text.empty() ? Visibility::Collapsed
                                     : Visibility::Visible);
@@ -193,6 +209,8 @@ class WorkspaceExport : public std::enable_shared_from_this<WorkspaceExport> {
 
   void QueuePicker() {
     pending_ = true;
+    if (restore_)
+      restore_->Enable(false);
     status_.Visibility(Visibility::Collapsed);
     if (!button_.DispatcherQueue().TryEnqueue([weak = weak_from_this()] {
           auto self = weak.lock();
@@ -242,6 +260,7 @@ class WorkspaceExport : public std::enable_shared_from_this<WorkspaceExport> {
   std::weak_ptr<int> owner_;
   bool pending_ = false;
   Button button_;
+  std::shared_ptr<WorkspaceRestore> restore_;
   TextBlock status_ = SettingsText(L"", 13, false, true);
 };
 

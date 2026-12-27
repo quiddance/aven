@@ -52,6 +52,7 @@ struct SettingsCapabilities {
   bool chromium_settings = false;
   bool browser_import = false;
   bool workspace_export = false;
+  bool workspace_restore = false;
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
@@ -405,12 +406,12 @@ inline StackPanel SettingsPlaceholders(
         group(L"Workspace data", missing,
               L"Browser import is unavailable in this build.",
               {L"Import Browser Data"});
-      if (c.workspace_export) {
+      if (!c.workspace_restore && c.workspace_export) {
         group(L"Restore", missing,
-              L"Restoring a backup is not available in Windows Settings yet.",
+              L"This build cannot restore a workspace backup.",
               {L"Restore Aven Backup",
                L"Scheduled restore status and Cancel Restore"});
-      } else {
+      } else if (!c.workspace_export) {
         group(L"Backup and restore", missing,
               L"Backup and restore are not available in Windows Settings yet.",
               {L"Restore Aven Backup",

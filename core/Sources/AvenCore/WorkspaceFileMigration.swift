@@ -22,7 +22,8 @@ package enum WorkspaceFileMigration {
 
     package static func apply(
         _ change: Change, current: Workspace, file: URL, canSave: Bool,
-        reservedProfiles: Set<UUID> = [], pendingCookieProfiles: Set<UUID> = []
+        reservedProfiles: Set<UUID> = [], pendingCookieProfiles: Set<UUID> = [],
+        publishRestore: ((Data) throws -> Void)? = nil
     ) throws -> (workspace: Workspace, outcome: Outcome) {
         switch change {
         case .restore(let backup):
@@ -53,7 +54,13 @@ package enum WorkspaceFileMigration {
             let data = try WorkspaceSnapshot.encode(
                 restored, includeSessionHistory: false, includeMobileExtensions: true)
             let recovery = try makeRecovery(current, file: file, canSave: canSave)
-            try data.write(to: file, options: .atomic)
+            // A scheduled desktop restore must consume the pending file
+            // in the same atomic operation that publishes its contents.
+            if let publishRestore {
+                try publishRestore(data)
+            } else {
+                try data.write(to: file, options: .atomic)
+            }
             return (restored, .restored(recovery: recovery))
         case let .bookmarks(bookmarks, space):
             guard canSave, let destination = current.spaceIndex(space) else {
@@ -92,8 +99,17 @@ package enum WorkspaceFileMigration {
         try files.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
         if canSave {
             let data = try WorkspaceSnapshot.encode(current, includeSessionHistory: false)
+            // Decoding an older workspace can introduce new fields. Check
+            // the final recovery payload against the reader's own limit.
+            guard data.count <= WorkspaceRestorePolicy.maximumBackupSize else {
+                throw WorkspaceMigrationError.oversizedFile
+            }
             try data.write(to: recovery, options: .atomic)
         } else {
+            let values = try file.resourceValues(forKeys: [.fileSizeKey])
+            guard let size = values.fileSize, size <= WorkspaceRestorePolicy.maximumBackupSize else {
+                throw WorkspaceMigrationError.oversizedFile
+            }
             try files.copyItem(at: file, to: recovery)
         }
         return recovery
