@@ -41,7 +41,7 @@ The organization's Account Holder uses the [macOS Browsers Passkeys form](https:
 
 ## Sync and verify
 
-From the repo root on Apple Silicon macOS with Xcode, Python 3.11 or later, Git, and Rust/Cargo:
+Use Apple Silicon macOS with Xcode, Python 3.11 or later, Git and Rust/Cargo. Run these commands from the repository root in an [isolated host session](#run-smoke-tests-off-your-desktop). The Swift tests in `verify` open windows.
 
 ```sh
 python3 tools/engine.py sync
@@ -96,7 +96,7 @@ The Mac packaging step builds the app and document icon catalog from Aven’s ex
 
 ## Fast daily development
 
-Use the local Mac snapshot targets when working in the current qualified workspace:
+Use these targets in the qualified workspace only when ready to relaunch the user's browser. For testing, [use an isolated candidate](#testing-and-debugging).
 
 ```sh
 make macos-build
@@ -111,7 +111,7 @@ make macos-run
 
 The targets share the engine-operation lock, reuse the bounded local runtime slots and reject changed Chromium/toolchain or SDK cohorts before replacing a browser. Full native/SDK qualification and release acceptance remain separate. Full verification receipts now include SDK source hashes for incremental admission. Existing diagnostic binaries can be retained after a no-product-source-change rebuild; changed product sources use freshly compiled outputs. Available duration records are filtered to numeric `AVEN_PERF` events in `.local/macos-run/performance.jsonl`, mode 0600 and capped at 8 MiB; unrelated browser output is discarded. Existing diagnostic logs are retained.
 
-Close the previous development browser before replacing its bundle:
+Run `dev` in an isolated host session. Close the previous development browser before replacing its bundle.
 
 ```sh
 python3 tools/engine.py dev --run
@@ -123,16 +123,18 @@ Moving the macOS Chromium inputs into `platforms/macos/chromium/` preserves the 
 
 ### Run smoke tests off your desktop
 
-On macOS, native import, PDF and browser-history smoke tests run directly on the host with Aven's windows hidden and application activation disabled. They use the actual signed browser, Chromium and disposable profiles; neither the user profile nor global keyboard/mouse input is used:
+On macOS, run one suite from [`LOCAL_HEADLESS_SUITES`](../tools/smoke.py) at a time for a hidden local test. Use a signed candidate and its actual engine version. The runner uses disposable profiles, hides Aven's windows and disables activation. For example, with `AVEN_SMOKE_VM` unset, run any one of these commands.
 
 ```sh
-python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --arc-import-only
-python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --history-only
-python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pdf-only --headless
+python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --arc-import-only --headless
+python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --history-only --headless
+python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --pdf-only --headless
 python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --full-page-only --headless
 ```
 
-Use the tested app's actual engine version. The local mode is selected by default for these suites. `--headless` requires a locally supported suite; it rejects focus-dependent suites. Before launch, the runner checks for the `aven-local-headless-v1` capability marker. The native result also attests that no Aven window is visible and the test app is not active at completion. This does not qualify real focus, input, window presentation or popup interaction.
+Without a guest override, `--headless` rejects unsupported suites. The runner checks for `aven-local-headless-v1` before launch. The app reports whether it ended the test inactive with no visible windows. Test focus, input and popup presentation separately in the guest.
+
+Run `--folio-only` alone. Like full-page capture and module Settings, it requires hidden mode even in a guest. The runner checks for Folio support before launch.
 
 Run `--full-page-only` alone on a disposable linked build. The runner requires `aven-local-headless-full-page-v1` and refuses a headed launch. It opens a loopback document, cancels a full-page capture, waits for a viewport read, then retries through the Developer Mode capture controller. Check the PNG dimensions, alternating rows, sticky header, image and frame plus the page's scroll and selection. A standalone Chromium shell test does not exercise the Aven bridge.
 
@@ -142,7 +144,7 @@ The [module Settings test](../modules/README.md#try-the-example) runs with `--mo
 
 The `--glance-colors-only --headless` diagnostic compares Chromium-rendered color patches in an ordinary tab and a hidden Glance host. It additionally requires the `aven-local-headless-glance-colors-v1` binary marker and refuses older builds before launch. It checks renderer captures and host opacity, not the WindowServer's final on-screen color composition. `AVEN_COLOR_RENDERS` can name an existing output directory for the two synthetic captures; no real website or user profile is used.
 
-Other smoke suites default to the local Tart macOS VM named `aven-test`. Set `AVEN_SMOKE_VM` to select a configured guest explicitly, including for the import/history suites. The guest runs the same browser build, fixtures and assertions, including checks for native visibility, keyboard focus and switching between Aven and Finder for Picture in Picture. Its desktop remains available when Tart opens no host window.
+On macOS, other suites default to the Tart guest `aven-test`. Setting `AVEN_SMOKE_VM` selects a guest even with `--headless`. The guest runs the same build, fixtures and assertions. It uses hidden mode for `HIDDEN_ONLY` suites and a real guest desktop for the rest, including Picture in Picture focus checks. Start Tart without a host window.
 
 Set up an Apple Silicon macOS guest with Python 3.11 or newer and Tart Guest Agent running in a signed-in, unlocked desktop session. With the guest stopped, configure its display and start it from the checkout root. [Tart setup](https://tart.run/quick-start/) · [Guest Agent](https://github.com/openai/tart-guest-agent)
 
@@ -153,9 +155,9 @@ tart run aven-test --no-graphics --dir "aven-smoke:$(pwd -P)/.local/smoke-share:
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pip-only
 ```
 
-The runner stages the signed runtime and fixtures through a read-only share, runs from a temporary directory on the guest disk and returns the guest exit status. Missing tooling or guest setup stops the run without opening host UI. There is no automatic visible fallback. For a justified host-only check, use `--headed`; the guest runner uses this switch internally to prevent recursive dispatch. Conflicting `--headless`/`--headed` switches are rejected.
+The runner stages the signed runtime and fixtures through a read-only share, runs from a temporary guest directory and returns the guest exit status. Missing tooling or guest setup stops the run without opening host UI. Use `--headed` on the host only after explaining why both hidden options are unsuitable. It bypasses guest routing and conflicts with `--headless`.
 
-Core tests and reviewed offscreen view tests can run locally. The unfiltered Swift test suite contains visible AppKit tests, so do not run the full `swift test`, `engine.py dev` or `engine.py verify` pipeline on the user's desktop as a headless check. Select non-window suites or run the full tests in an isolated desktop session; never claim the selected suites provide full focus coverage.
+Run core and reviewed offscreen tests locally. The full `swift test`, `engine.py dev` and `engine.py verify` commands include visible AppKit tests. Run them in an isolated desktop session on the Mac host so compilation stays on the host. A filtered run leaves real focus behavior unverified.
 
 Implementation and tests: [Smoke runner](../tools/smoke.py), [native smoke](../platforms/macos/Sources/AvenUI/EngineSmoke.swift), [window guard](../platforms/macos/Sources/AvenUI/AvenWindow.swift), [routing tests](../tools/tests/test_smoke.py). This default and visible-run exception are recorded in [AGENTS.md](../AGENTS.md).
 

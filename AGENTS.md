@@ -30,21 +30,19 @@ Aven implements its written browsing requirements independently. This policy doe
 
 ## Task worktrees and pull requests
 
-Each root agent works on one task for one primary platform at a time. For every change request, check Linear before branching when you have access. Verify a supplied ticket or search for an existing issue covering the requested behavior on that platform. Reuse a match, including for follow-ups. If none exists, create one in the Aven project for the requested platform. Use the Quiddance team for repository-wide work without a platform project.
+Each root agent owns one task at a time. Before starting a new task, fetch `origin/main` and read its `AGENTS.md` and [platform workflow](docs/PLATFORM_DEVELOPMENT.md). An older checkout may have stale rules.
 
-Start each task in a fresh worktree from the latest `origin/main`. Use one PR per task. Name the branch `<platform>/<TICKET>-<short-description>`, for example `macos/QUI-180-capture-activity`. Keep the Linear identifier uppercase, the platform and description lowercase, and separate description words with hyphens. Use `shared/` for repository-wide work and omit the `codex/` prefix. Title the PR `<type>(<platform>): <TICKET> <description>`, for example `feat(macos): QUI-180 Show camera and microphone sessions in the sidebar`. Use `fix`, `feat` or `chore` and a short description of the change. If Linear is unavailable, use a known ticket ID or omit the ID from both names and report the missing link. Never invent a ticket.
+1. Before branching, check Linear for the primary platform. Reuse a matching issue or create one. Follow the [task setup and naming rules](docs/PLATFORM_DEVELOPMENT.md#start-a-task), including the fallback if Linear is unavailable.
+2. For a [new macOS feature](docs/PLATFORM_DEVELOPMENT.md#macos-feature-parity), create or reuse a linked parity issue in every other client project. Keep the written spec and Aven screenshots current through review. Each target needs its own verification and user confirmation.
+3. For [any bug fix](docs/PLATFORM_DEVELOPMENT.md#bug-fix-parity), check every other client. Create or reuse a linked fix issue wherever the functionality exists. Fix all matching clients together. Where the functionality is missing, update any existing parity issue.
+4. Use a fresh worktree from the fetched commit for each new task. Keep all affected clients, shared code, tests and docs on one branch and one [linked PR](docs/PLATFORM_DEVELOPMENT.md#link-the-pull-request). Leave other worktrees and unrelated edits alone.
+5. Get user confirmation before committing or pushing a product feature. Follow the [review and merge rules](docs/PLATFORM_DEVELOPMENT.md#review-and-merge) for every PR, including documentation. Obtain independent higher-effort reviews of the final revision. Honor any explicit merge hold. Verify the merge commit is on the fetched `origin/main` before starting another task.
 
-Use the [Linear linking rules](docs/PLATFORM_DEVELOPMENT.md#link-the-pull-request) in the PR description. Verify the link and check the ticket status after merge.
+## Using skills
 
-Whenever a task adds a macOS feature, [track parity in Linear](docs/PLATFORM_DEVELOPMENT.md#macos-feature-parity) from the start. Create or reuse one linked issue per feature in every other Aven client project. Cover Windows and Linux now and add mobile as those projects open. Update each description throughout implementation and review with final decisions, current Aven screenshots and a complete written specification for implementation, design, behavior, animations, transitions and testing. Keep each platform's completion independent of the macOS merge.
+Use skills within Aven's research, isolation, testing and approval rules. When a step conflicts, follow Aven's procedure for that step. A PR skill can resume the current task in its own worktree. A new task always gets a fresh one.
 
-Cross-platform work is allowed in the task worktree. Include all affected clients, shared libraries, tests and documentation together. Leave other agents' checkouts and unrelated changes untouched. Resolve overlapping edits during PR integration and rerun the affected checks.
-
-For product features, obtain user confirmation before committing and pushing the feature. Documentation-only changes can proceed directly to review.
-
-When the work is complete, launch independent review agents at higher reasoning effort to check the final diff for safety and regressions. Resolve their findings and have them confirm the revised change is safe. Once the required checks and reviews pass, the root agent may merge the reviewed revision into `main` without another permission request. Check the target branch and require the reviewed head commit when merging. Do not bypass repository protections.
-
-Before starting the next task, verify that this task’s PR has merged into `main` and that the merge commit is present on the fetched branch. A push, passing CI, approval or a closed but unmerged PR does not satisfy this requirement. Keep parity gaps open until the user confirms the feature. Follow [Platform development](docs/PLATFORM_DEVELOPMENT.md) for the full workflow and shared build rules.
+Capture Aven screenshots in an isolated build with disposable data. Keep existing plans and design files intact unless the task calls for edits. Report any check you couldn't run and why.
 
 ## Sharing Aven work across platforms
 
@@ -64,9 +62,9 @@ In the same change, update `docs/UI_BEHAVIOR.md` for every observable addition, 
 
 ## Code style and checks
 
-Follow [docs/CODE_STYLE.md](docs/CODE_STYLE.md) and the repository formatter/linter configurations for new and changed code. Install the development tools with `make setup-style`; use `make lint FILES="path ..."` and `make format-check FILES="path ..."` for your task's files. `make fix FILES="path ..."` applies safe Ruff fixes and formatting, then reports remaining lint findings; review all edits and run the relevant behavior tests.
+Follow [the code style guide](docs/CODE_STYLE.md). Install missing tools with `make setup-style`. Run `make lint FILES="path ..."` and `make format-check FILES="path ..."` on supported files you changed. For Markdown, [preview the text and check links and examples](CONTRIBUTING.md#documentation-only-changes). Builds and commits don't run style checks automatically.
 
-This is a shared repository with concurrent agents in separate task worktrees. Do not format or auto-fix another agent's files, run whole-project write commands during feature work, or clean up unrelated existing violations. Full-project read-only checks are available through `make check-style`; existing code has not been reformatted or baselined. Keep formatter changes scoped to files you own for the task, use justified rule-specific exceptions, and do not weaken shared rules to hide findings. No style checks run automatically during builds or commits.
+Use `make fix FILES="path ..."` only on your own files. Review its edits, resolve remaining findings and run the relevant tests. Keep whole-project checks read-only (`make check-style`). Leave unrelated violations alone. Justify rule-specific exceptions and never weaken shared rules.
 
 ## Build output retention
 
@@ -96,8 +94,8 @@ Always start the personal macOS browser through Launch Services at `/Application
 
 ## macOS end-to-end tests
 
-Run macOS end-to-end tests headlessly by default. The native import and history suites in `tools/smoke.py` run locally with hidden windows and application activation disabled. Use `--arc-import-only` or `--history-only`; `--headless` explicitly requires a locally supported suite. The runner refuses old builds that cannot honor the hidden-window protocol before launching them.
+Run [macOS smoke tests](docs/CHROMIUM_UPDATES.md#run-smoke-tests-off-your-desktop) with disposable profiles. For a local run, unset `AVEN_SMOKE_VM` and choose one suite from `LOCAL_HEADLESS_SUITES` in [the runner](tools/smoke.py), for example `--history-only --headless`. The runner checks the build's hidden-window support before launch.
 
-Tests requiring real focus, activation, popup/window presentation or system dialogs use the existing Tart macOS guest with `--no-graphics`, not the user's desktop. Other smoke suites default to `aven-test`; `AVEN_SMOKE_VM` explicitly selects a guest for any suite. Follow [the setup and runner instructions](docs/CHROMIUM_UPDATES.md#run-smoke-tests-off-your-desktop).
+Use the hidden Tart guest (`aven-test`, started with `--no-graphics`) for focus, activation, window or popup presentation and system dialogs. If the guest or tooling is unavailable, run the non-UI checks and report the gap. Only use `--headed` on the host after explaining why neither hidden mode can test that behavior. These rules also apply to ad hoc scripts and new runners.
 
-Do not silently fall back to visible host UI when a suite, guest or tool is unavailable. Complete non-UI checks and report the missing capability. A visible macOS run is an exception only when the specific behavior cannot be checked locally with hidden windows or in the hidden guest; explain that necessity before running and use the explicit `--headed` option. Keep test profiles disposable and never automate the user's browser profile. This policy applies to ad hoc UI scripts and newly added E2E runners too. Unfiltered Swift tests (including the full suites in `engine.py dev`/`verify`) contain window/focus tests: do not run those on the user's desktop; select reviewed non-window tests locally or execute the full command in the isolated test session. Compilation remains on the host. This policy is macOS-only; other platforms keep their existing testing policy.
+The full Swift suite includes window tests. Both `engine.py dev` and `engine.py verify` run it. Run only reviewed non-window tests on the user's desktop. Run full tests in an isolated session and keep compilation on the host.
