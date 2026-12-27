@@ -1,6 +1,17 @@
 import AvenKit
 import SwiftUI
 
+enum FolderDisclosureMotion {
+    static let curve = UnitCurve.bezier(startControlPoint: .init(x: 0.22, y: 1), endControlPoint: .init(x: 0.36, y: 1))
+
+    static func animation(from before: [UUID: Bool], to after: [UUID: Bool], reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion, before.keys == after.keys, before != after else { return nil }
+        // Revealing a nested pin can open several ancestors in the same transaction.
+        let opening = after.contains { id, collapsed in !collapsed && before[id] == true }
+        return .timingCurve(curve, duration: opening ? 0.22 : 0.18)
+    }
+}
+
 struct FolderContentsReveal: ViewModifier, Animatable {
     var progress: CGFloat
     let height: CGFloat

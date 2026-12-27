@@ -33,7 +33,6 @@ struct FolderIcon: View {
 struct FolderIconFace<Mark: View>: View {
     let expanded: Bool
     @ViewBuilder var mark: Mark
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -49,7 +48,6 @@ struct FolderIconFace<Mark: View>: View {
         }.frame(width: 22, height: 24)
             .scaleEffect(expanded ? 0.94 : 1, anchor: UnitPoint(x: 0.06, y: 0.92))
             .offset(y: expanded ? -1.5 : -1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: expanded)
             .accessibilityHidden(true)
     }
 }
