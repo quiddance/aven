@@ -167,6 +167,67 @@ void PresentCapture(CaptureEvent event,
                                          : L"Screenshot unavailable");
 }
 
+// The embedded viewport can own Views focus while WinUI remains the
+// active window. Route Enter only to its focused capture button.
+bool HandleCaptureButtonEnter(const MSG& message) {
+  if (message.message != WM_KEYDOWN || message.wParam != VK_RETURN ||
+      !renderer_ || renderer_->IsClosed() || !message.hwnd ||
+      message.hwnd != views::HWNDForWidget(renderer_.get()) ||
+      ::GetFocus() != message.hwnd || !DeveloperActionsAvailable() ||
+      (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
+      (GetKeyState(VK_SHIFT) & 0x8000) || (GetKeyState(VK_LWIN) & 0x8000) ||
+      (GetKeyState(VK_RWIN) & 0x8000))
+    return false;
+  auto* manager = renderer_->GetFocusManager();
+  auto* focused = manager ? manager->GetFocusedView() : nullptr;
+  if (!focused || !focused->IsDrawn() || !focused->GetEnabled())
+    return false;
+  for (size_t index = 0; index < panes_.size(); ++index) {
+    const auto& strip = panes_[index].developer;
+    if (!strip.enabled || !strip.ticket)
+      continue;
+    for (auto action : {DeveloperAction::kVisible, DeveloperAction::kFullPage,
+                        DeveloperAction::kRegion}) {
+      if (strip.buttons[CaptureButton(action)].get() == focused) {
+        if (!(message.lParam & (1L << 30)))
+          QueueDeveloperAction(index, strip.ticket, action);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void RestoreCaptureButtonFocus(const DeveloperCaptureState& source,
+                               uint64_t input) {
+  const auto current = [&]() -> views::View* {
+    if (capture_ || next_capture_ != source.serial ||
+        pinned_split_input_ != input || !source.page ||
+        source.page.get() != active() || !DeveloperActionsAvailable())
+      return nullptr;
+    const auto& pane = panes_[source.index];
+    const auto& strip = pane.developer;
+    if (!pane.web || pane.web->web_contents() != active() ||
+        strip.ticket != source.ticket || !strip.enabled ||
+        strip.document.AsRenderFrameHostIfValid() !=
+            active()->GetPrimaryMainFrame() ||
+        !IsWorkspacePageAccessible(active()))
+      return nullptr;
+    auto* button = strip.buttons[CaptureButton(source.action)].get();
+    return button && button->IsDrawn() ? button : nullptr;
+  };
+  auto* button = current();
+  if (!button)
+    return;
+  // WinUI can still own keyboard input after the preview closes. Moving
+  // native focus can synchronously close the window or change the pane.
+  const auto weak = weak_factory_.GetWeakPtr();
+  views::ViewTracker tracker(button);
+  if (tools::FocusDockViewport(*button) && weak && tracker.view() &&
+      current() == button && extension_dock_)
+    extension_dock_->FocusCaptureButton(*button);
+}
+
 void EndDeveloperCapture(const wchar_t* message = nullptr,
                          bool restore_focus = false) {
   auto old = std::move(capture_);
@@ -194,7 +255,6 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
   old->preview.RunAndReset();
   if (!weak || capture_ || next_capture_ != old->serial)
     return;
-  auto& pane = panes_[old->index];
   if (old->picker) {
     if (restore_focus && input == pinned_split_input_ &&
         GetForegroundWindow() == host_ && AppearanceCurrent(*old->picker)) {
@@ -224,17 +284,8 @@ void EndDeveloperCapture(const wchar_t* message = nullptr,
         }
       }
     }
-  } else if (restore_focus && input == pinned_split_input_ && old->page &&
-             pane.web && old->page.get() == active() &&
-             pane.web->web_contents() == active() &&
-             pane.developer.ticket == old->ticket && pane.developer.enabled &&
-             pane.developer.document.AsRenderFrameHostIfValid() ==
-                 active()->GetPrimaryMainFrame() &&
-             IsWorkspacePageAccessible(active()) &&
-             DeveloperActionsAvailable()) {
-    auto* button = pane.developer.buttons[CaptureButton(old->action)].get();
-    if (button && button->IsDrawn())
-      button->RequestFocus();
+  } else if (restore_focus) {
+    RestoreCaptureButtonFocus(*old, input);
   }
   if (weak && message && show_pinned_toast_)
     show_pinned_toast_(host_, PresentationContext(), message,
