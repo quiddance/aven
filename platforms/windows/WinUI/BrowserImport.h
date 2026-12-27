@@ -489,11 +489,16 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       check.HorizontalAlignment(HorizontalAlignment::Stretch);
       check.HorizontalContentAlignment(HorizontalAlignment::Stretch);
       check.FlowDirection(FlowDirection::RightToLeft);
-      auto label = SettingsText(row.name.c_str());
+      auto title = row.name;
+      if (row.chrome_stores & AVEN_CHROME_ACCOUNT)
+        title += (row.chrome_stores & AVEN_CHROME_LOCAL)
+                     ? L" — Local and account bookmarks"
+                     : L" — Account bookmarks";
+      auto label = SettingsText(title.c_str());
       label.FlowDirection(FlowDirection::LeftToRight);
       check.Content(label);
       check.IsChecked(rows_.size() == 1);
-      Name(check, hstring(row.name));
+      Name(check, hstring(title));
       const auto update = [weak = weak_from_this()](auto&&, auto&&) {
         if (auto self = weak.lock(); self && self->Editing())
           self->UpdateAction();
@@ -715,7 +720,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                    : BookmarkSource{rows.front().name, rows.front().path,
                                     AVEN_BOOKMARK_CHROMIUM};
         origin_ = file.name;
-        rows.clear();
+        if (rows.empty() || !rows.front().chrome_stores)
+          rows.clear();
       }
       StartReading(rows.empty()
                        ? L"Reading bookmarks\u2026"
@@ -745,9 +751,19 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       co_await resume_background();
       if (cancelled->load())
         co_return;
-      result = rows.empty() ? ReadBookmarks(file, callbacks)
-                            : ReadBrowserProfiles(*extras, history, rows,
-                                                  callbacks, cancelled);
+      if (rows.empty()) {
+        result = ReadBookmarks(file, callbacks);
+      } else if (!file.path.empty()) {
+        const auto& row = rows.front();
+        result = ReadChromeBookmarks(row.directory, row.chrome_stores,
+                                     callbacks, extras->chrome_files, cancelled,
+                                     row.generic_local);
+        if (result.draft)
+          extras->chrome_summary = L"\n" + result.message;
+      } else {
+        result =
+            ReadBrowserProfiles(*extras, history, rows, callbacks, cancelled);
+      }
     } catch (...) {
       result = {{}, L"Could not read this selection. Try another export."};
     }
@@ -758,12 +774,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
             return;
           self->draft_ = result.draft;
           if (!self->draft_) {
-            self->Retry(result.error);
+            self->Retry(result.message);
             return;
           }
           self->extras_ = extras;
           self->include_history_ = history;
-          self->excluded_ = result.error;
+          self->excluded_ = result.message;
           self->Apply(false);
         });
   }
@@ -999,12 +1015,45 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     check.Unchecked(update);
   }
 
-  void Apply(bool commit) {
+  static fire_and_forget RecheckChrome(
+      std::weak_ptr<BrowserImport> weak,
+      Microsoft::UI::Dispatching::DispatcherQueue queue,
+      uint64_t token,
+      std::shared_ptr<BrowserExtras> extras,
+      std::shared_ptr<std::atomic_bool> cancelled) {
+    bool current = false;
+    try {
+      co_await resume_background();
+      current = std::all_of(extras->chrome_files.begin(),
+                            extras->chrome_files.end(), [&](const auto& file) {
+                              return !cancelled->load() && file.Current();
+                            });
+    } catch (...) {
+      current = false;
+    }
+    queue.TryEnqueue([weak, token, current] {
+      auto self = weak.lock();
+      if (!self || self->owner_.expired() || self->operation_ != token)
+        return;
+      if (!current) {
+        self->applying_ = false;
+        self->back_.IsEnabled(true);
+        self->cancel_.IsEnabled(true);
+        self->Retry(
+            L"Bookmarks changed or became unavailable. Review "
+            L"the selection again.");
+        return;
+      }
+      self->Apply(true, true);
+    });
+  }
+
+  void Apply(bool commit, bool checked = false) {
     Counts counts;
     const auto data = draft_;
     const auto token = operation_;
     const bool profiles = selected_.id.empty();
-    if (commit) {
+    if (commit && !checked) {
       applying_ = true;
       pins_.IsEnabled(false);
       action_.IsEnabled(false);
@@ -1012,6 +1061,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       cancel_.IsEnabled(false);
       Message(profiles ? L"Saving profiles and Spaces\u2026"
                        : L"Saving bookmarks\u2026");
+      if (owner_.expired() || token != operation_)
+        return;
+      if (extras_ && !extras_->chrome_files.empty()) {
+        RecheckChrome(weak_from_this(), action_.DispatcherQueue(), token,
+                      extras_, cancelled_);
+        return;
+      }
     }
     if (owner_.expired() || token != operation_)
       return;
@@ -1149,6 +1205,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           (commit ? L" saved" : L" to check") + L", " +
           Counts::Number(extras_->duplicates, L"duplicate") + L", " +
           std::to_wstring(extras_->skipped) + L" skipped";
+    if (extras_)
+      title += extras_->chrome_summary;
     Message(title + (excluded_.empty() ? L"" : L"\n\n" + excluded_));
   }
 
@@ -1173,7 +1231,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                            : counts.pins ? L"Import into "
                                          : L"No new pins for ";
       Message(title + selected_.Label() + L"\n" + origin_ + L"\n\n" +
-              counts.Summary());
+              counts.Summary() + (extras_ ? extras_->chrome_summary : L""));
     }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     action_.IsEnabled(true);

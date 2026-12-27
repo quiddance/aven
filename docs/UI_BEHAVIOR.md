@@ -6581,6 +6581,32 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
+**Chrome bookmarks on Windows.** In setup and Advanced, the same profile
+checkbox selects local and account bookmarks. Its label and accessible name
+identify profiles with account data. **Installed browsers** checks Chrome’s
+standard location. **Chromium profile folder** also recognizes an
+`AccountBookmarks` file in the chosen profile, or in standard profiles
+within a selected data folder. A single **Bookmark file** never includes
+another file automatically. No account sign-in or network request is needed.
+
+**Review** combines the two files per profile, local first, with one pin per
+normalized address and matching folder paths reused. The status region lists
+readable stores and names any unavailable store alongside the HTML export
+option. A damaged file leaves its readable sibling available. Empty or failed
+bookmarks alone create no Space. **Back** keeps the selection. **Import**
+rechecks the accepted files in the background and saves only the reviewed
+plan. If a file has moved, changed identity, size or write time, or become
+inaccessible, review again. The result repeats the store information.
+The existing single-Space and new-profile controls, focus, keyboard access,
+scrolling, cancellation, themes and reduced-motion transitions apply.
+
+[QUI-327](https://linear.app/quiddance/issue/QUI-327), 27 December 2026.
+[Windows profile discovery](../platforms/windows/WinUI/BrowserProfileSources.h)
+and the [local reader](../platforms/windows/WinUI/ChromeBookmarkSources.h)
+pass bounded inputs to [the desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBookmarkImport.swift).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromeBookmarkTests.swift)
+cover store isolation, review, commit and reopening a synthetic workspace.
+
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
 tabs into new profiles. It offers no separate category switch. If the scan
 contains ungrouped ordinary tabs, **Choose tabs to pin (0)** appears

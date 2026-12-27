@@ -118,6 +118,15 @@ The shared rules in `BrowserImportDiscovery.swift` use filesystem evidence suppl
 
 ## Windows profile review
 
+27 December 2026, [QUI-327](https://linear.app/quiddance/issue/QUI-327).
+The Windows profile picker at `7c029ea4` checked only `Bookmarks`. The
+[macOS fix](https://github.com/quiddance/aven/pull/156) established the
+shared `ChromeBookmarks` plan. Windows reads `Bookmarks` and
+`AccountBookmarks` separately within the selected profile. Each has its
+own 16 MiB and 20,000-entry limit. The desktop bridge returns the readable
+stores and one detached plan for the existing destination or profile batch.
+Only a new review can change its contents. Tests use synthetic data.
+
 24 December 2026. QUI-144 requests an opt-in setup and Advanced review of
 profiles and portable organization. Behavioral references are Aven’s macOS
 `BrowserImportReview`, `BrowserImportPreview`, `ZenBrowserImport`, `ArcBrowserImport`,

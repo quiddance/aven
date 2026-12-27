@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <atomic>
 
-#include "BookmarkSources.h"
+#include "ChromeBookmarkSources.h"
 #include "HistorySources.h"
 #include "GeckoBookmarkSources.h"
 #include "BrowserFaviconSources.h"
@@ -20,6 +20,8 @@ struct BrowserProfileSource {
   // root allow Zen metadata and clean-backup access. Exports never do.
   std::wstring directory;
   bool has_history = false, has_bookmarks = false;
+  int32_t chrome_stores = 0;
+  bool generic_local = false;
 };
 
 struct BrowserSources {
@@ -36,7 +38,8 @@ inline BrowserSources FindBrowserProfiles(
     AvenBrowserFormat format,
     bool selected,
     BookmarkImportCallbacks callbacks,
-    const std::shared_ptr<std::atomic_bool>& cancelled) {
+    const std::shared_ptr<std::atomic_bool>& cancelled,
+    bool chrome = false) {
   BrowserSources result;
   if (cancelled->load() || !LocalBookmarkPath(root, true))
     return result;
@@ -62,12 +65,23 @@ inline BrowserSources FindBrowserProfiles(
         folder + (zen ? L"\\zen-sessions.jsonlz4" : L"\\Bookmarks");
     const bool history =
         LocalBookmarkPath(folder + (zen ? L"\\places.sqlite" : L"\\History"));
-    const bool bookmarks = LocalBookmarkPath(path);
+    int32_t stores = 0;
+    // A manually selected Chromium folder may be Chrome. Never probe
+    // other installed browsers for an adjacent Chrome account file.
+    if (format == AVEN_BROWSER_CHROMIUM && (selected || chrome) &&
+        LocalBookmarkPath(folder, true)) {
+      if (ChromeStorePresent(folder + L"\\AccountBookmarks"))
+        stores |= AVEN_CHROME_ACCOUNT;
+      if (ChromeStorePresent(path))
+        stores |= AVEN_CHROME_LOCAL;
+    }
+    const bool bookmarks = stores || LocalBookmarkPath(path);
     if (history || bookmarks ||
         (zen && !cancelled->load() &&
          LocalBookmarkPath(folder + L"\\zen-sessions-backup\\clean.jsonlz4")))
-      result.rows.push_back(
-          {browser + L" — " + label, path, format, folder, history, bookmarks});
+      result.rows.push_back({browser + L" — " + label, path, format, folder,
+                             history, bookmarks, stores,
+                             selected && stores == AVEN_CHROME_LOCAL});
   };
   const auto name = root.substr(root.find_last_of(L'\\') + 1);
   if (cancelled->load() ||
@@ -123,10 +137,12 @@ inline BrowserSources AvailableBrowserProfiles(
     const wchar_t* name;
     const wchar_t* folder;
     AvenBrowserFormat format;
+    bool chrome = false;
   };
   constexpr Location locations[] = {
       {L"Microsoft Edge", L"Microsoft\\Edge\\User Data", AVEN_BROWSER_CHROMIUM},
-      {L"Google Chrome", L"Google\\Chrome\\User Data", AVEN_BROWSER_CHROMIUM},
+      {L"Google Chrome", L"Google\\Chrome\\User Data", AVEN_BROWSER_CHROMIUM,
+       true},
       {L"Brave", L"BraveSoftware\\Brave-Browser\\User Data",
        AVEN_BROWSER_CHROMIUM},
       {L"Vivaldi", L"Vivaldi\\User Data", AVEN_BROWSER_CHROMIUM},
@@ -146,7 +162,7 @@ inline BrowserSources AvailableBrowserProfiles(
       continue;
     auto found = FindBrowserProfiles(
         std::wstring(base.data()) + L"\\" + location.folder, location.name,
-        location.format, false, callbacks, cancelled);
+        location.format, false, callbacks, cancelled, location.chrome);
     if (cancelled->load())
       return {};
     if (!found.error.empty())
@@ -191,6 +207,8 @@ struct SourceVisits {
 };
 
 struct BrowserExtras {
+  std::vector<ReviewedChromeFile> chrome_files;
+  std::wstring chrome_summary;
   std::vector<SourceVisits> history;
   int32_t visits = 0, skipped = 0, duplicates = 0, icons = 0;
   size_t history_bytes = 0;
@@ -270,7 +288,40 @@ inline BookmarkRead ReadBrowserProfiles(
         draft.reset(plan, callbacks.release);
       return status;
     };
-    auto status = add(row.path);
+    int32_t status = AVEN_BROWSER_INVALID;
+    if (row.chrome_stores) {
+      std::vector<ReviewedChromeFile> reviewed;
+      auto bookmarks =
+          ReadChromeBookmarks(row.directory, row.chrome_stores, callbacks,
+                              reviewed, cancelled, row.generic_local);
+      if (cancelled->load())
+        return {};
+      extras.chrome_summary += L"\n" + row.name + L" — " + bookmarks.message;
+      if (bookmarks.draft || !visits.rows.empty()) {
+        void* plan = draft.get();
+        // These formats accept a detached bookmark plan with optional
+        // visits, just like the independently parsed Places database.
+        status = callbacks.add(&plan,
+                               visits.rows.empty()
+                                   ? AVEN_BROWSER_DATABASE
+                                   : AVEN_BROWSER_DATABASE_WITH_VISITS,
+                               winrt::to_string(row.name).c_str(), nullptr, 0,
+                               nullptr, 0, nullptr, 0, bookmarks.draft.get());
+        if (status == AVEN_BROWSER_ADDED && !draft)
+          draft.reset(plan, callbacks.release);
+      }
+      if (status != AVEN_BROWSER_ADDED) {
+        if (status == AVEN_BROWSER_LIMIT)
+          failures += L"\n" + row.name + L" — selection too large";
+        else if (bookmarks.draft)
+          failures += L"\n" + row.name + L" — no importable pins";
+        continue;
+      }
+      extras.chrome_files.insert(extras.chrome_files.end(), reviewed.begin(),
+                                 reviewed.end());
+    } else {
+      status = add(row.path);
+    }
     if (zen && status == AVEN_BROWSER_UNREADABLE_SESSION && !cancelled->load())
       status = add(row.directory + L"\\zen-sessions-backup\\clean.jsonlz4");
     if ((status == AVEN_BROWSER_UNREADABLE_SESSION ||
@@ -350,6 +401,9 @@ inline BookmarkRead ReadBrowserProfiles(
     failures = L"Excluded" + failures +
                L"\nClose the source browser, choose a smaller export or retry "
                L"these profiles separately.";
+  if (!draft && !extras.chrome_summary.empty())
+    failures = L"No new profiles to import." + extras.chrome_summary +
+               (failures.empty() ? L"" : L"\n" + failures);
   return {std::move(draft), std::move(failures)};
 }
 

@@ -22,6 +22,12 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   **Opera profile folder** for Opera’s additional roots. Speed Dial, Pinboards
   and Trash are excluded. Choose **Installed browsers → Find browsers** for
   automatic discovery of Edge, Chrome, Brave, Vivaldi, Opera and Zen.
+  Chrome can keep local and account bookmarks in separate files. Aven reads
+  both files from the selected profile, even if only one exists. It keeps
+  the local version of a repeated address. If one file fails, review the
+  readable bookmarks and use **Bookmark file** with a Chrome HTML export
+  for the rest. Choosing a single file reads only that file.
+
 - **Zen profile folder** accepts a browser root, Profiles or a single profile.
   Aven tries the clean backup only if the saved session is missing or
   unreadable. If the selection is too large, retry the profile on its own.

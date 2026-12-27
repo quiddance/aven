@@ -130,6 +130,18 @@ typedef void (*AvenBookmarkSummary)(void*,
                                     int32_t skipped);
 int32_t aven_core_bookmark_targets(void*, void*, AvenBookmarkDestination);
 void* aven_core_bookmark_parse(int32_t format, const uint8_t*, int32_t size);
+// One Chrome profile. Null and zero means absent. Use -1 for a failed
+// read. Readable bits include valid empty trees. Close the returned plan
+// with aven_core_bookmark_close, including after adding it to a profile.
+enum AvenChromeBookmarkStore {
+  AVEN_CHROME_LOCAL = 1,
+  AVEN_CHROME_ACCOUNT = 2,
+};
+void* aven_core_chrome_bookmarks(const uint8_t* local,
+                                 int32_t local_size,
+                                 const uint8_t* account,
+                                 int32_t account_size,
+                                 int32_t* readable);
 void aven_core_bookmark_close(void*);
 int32_t aven_core_bookmark_apply(void* workspace,
                                  void* draft,
@@ -177,7 +189,7 @@ int32_t aven_core_browser_import_add(void** draft,
                                      int32_t prefs_size,
                                      const uint8_t* containers,
                                      int32_t containers_size,
-                                     void* gecko_bookmarks);
+                                     void* detached_bookmarks);
 // Preview/commit (0/1) or setup-only Dia preview/commit (2/3).
 enum AvenDiaImportAction { AVEN_DIA_PREVIEW = 2, AVEN_DIA_COMMIT = 3 };
 typedef void (*AvenDiaPin)(void*,

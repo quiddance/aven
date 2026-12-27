@@ -8695,6 +8695,42 @@ struct SidebarSpacesTest {
             "Explicit import did not add the reviewed bookmarks");
       picker->Dismiss(false);
     }
+    {
+      // Manual local-only Chromium profiles must keep the legacy parser,
+      // but still reject a stale review even without the optional Core DLL.
+      auto picker = setup->import_;
+      Check(picker->Begin(), "Could not reopen the setup import");
+      picker->source_.SelectedIndex(1);
+      wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+      const auto length = GetTempPathW(MAX_PATH, temp);
+      Check(length && length < MAX_PATH &&
+                GetTempFileNameW(temp, L"avn", 0, unique),
+            "Could not allocate a disposable profile name");
+      const auto folder = std::wstring(unique) + L".profile";
+      Check(DeleteFileW(unique) && CreateDirectoryW(folder.c_str(), nullptr),
+            "Could not create a disposable Chromium profile");
+      const auto path = folder + L"\\Bookmarks";
+      std::ofstream(std::filesystem::path(path), std::ios::binary) << "{}";
+      auto sources = FindBrowserProfiles(
+          folder, L"Chromium", AVEN_BROWSER_CHROMIUM, true, bookmarks,
+          std::make_shared<std::atomic_bool>(false));
+      Check(sources.rows.size() == 1 &&
+                sources.rows.front().chrome_stores == AVEN_CHROME_LOCAL &&
+                sources.rows.front().generic_local,
+            "Local file lost review protection");
+      picker->ShowSources(std::move(sources));
+      picker->Advance();
+      PumpUntil([&] { return !picker->busy(); });
+      Check(picker->Reviewing("space") && DeleteFileW(path.c_str()) &&
+                RemoveDirectoryW(folder.c_str()),
+            "Local file not reviewed or not released");
+      picker->Advance();
+      PumpUntil([&] { return !picker->busy(); });
+      Check(picker->Editing() && !picker->draft_ &&
+                picker->action_.IsEnabled() && state.imports == 1,
+            "Missing local store committed or lost the retry selection");
+      picker->Dismiss(false);
+    }
     // Mount a deterministic two-page Dia review, including in standalone
     // component tests that have no desktop Core DLL loaded.
     {
