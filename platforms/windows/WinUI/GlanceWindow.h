@@ -1006,7 +1006,10 @@ class PinnedGlanceWindow
     auto dialog = std::exchange(dialog_, nullptr);
     if (dialog)
       dialog.Hide();
-    window_.Close();
+    // Closed clears window_ synchronously. Keep the WinUI window alive
+    // until its own Close call has unwound.
+    const auto closing = window_;
+    closing.Close();
     return !state_.live();
   }
 

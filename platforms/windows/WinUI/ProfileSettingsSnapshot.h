@@ -25,6 +25,16 @@ inline void UpdateSettingsProfileOptions(
     const std::vector<SettingsProfileRow>& profiles) {
   using OptionKey = Windows::Foundation::Collections::IVectorView<hstring>;
   const auto items = picker.Items();
+  // Removing the selected tail item can fail on a mounted WinUI picker.
+  // Clear the selection before shrinking past it. Each caller restores
+  // selection from the new snapshot while change handlers are suppressed.
+  const auto selected = picker.SelectedIndex();
+  if (selected >= 0 && static_cast<size_t>(selected) >= profiles.size())
+    picker.SelectedIndex(-1);
+  if (profiles.empty()) {
+    items.Clear();
+    return;
+  }
   while (items.Size() > profiles.size())
     items.RemoveAtEnd();
   for (uint32_t index = 0; index < profiles.size(); ++index) {

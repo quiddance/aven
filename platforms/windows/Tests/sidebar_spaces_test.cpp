@@ -8027,6 +8027,8 @@ struct SidebarSpacesTest {
         autofill.managers_[0]);
     Check(peer != nullptr, "Autofill manager has no native automation peer");
     peer.GetPattern(PatternInterface::Invoke).as<IInvokeProvider>().Invoke();
+    PumpUntil([&] { return state.opened != 0; },
+              "Autofill manager did not dispatch the automation action");
     Check(state.opened == 1 && state.last_profile == "work" &&
               state.last_page == AVEN_PROFILE_PAGE_PASSWORDS,
           "Password manager used the wrong profile or destination");
@@ -8039,9 +8041,20 @@ struct SidebarSpacesTest {
     state.duplicate = true;
     Check(
         !autofill.Refresh() && autofill.picker_.Items().Size() == 0 &&
+            autofill.picker_.SelectedIndex() == -1 &&
             !autofill.picker_.IsEnabled(),
         "Malformed snapshot retained cached profile names or enabled controls");
     state.duplicate = false;
+    Check(autofill.Refresh("work") && autofill.selected() == "work" &&
+              autofill.picker_.SelectedIndex() == 1 && state.writes == writes,
+          "The recovered picker lost its profile or dispatched a write");
+    const auto removed = state.rows.back();
+    state.rows.pop_back();
+    Check(autofill.Refresh("personal") && autofill.selected() == "personal" &&
+              autofill.picker_.Items().Size() == 1 &&
+              autofill.picker_.SelectedIndex() == 0 && state.writes == writes,
+          "Shrinking the picker kept the removed profile selected");
+    state.rows.push_back(removed);
     state.readable = false;
     Check(
         !profiles.Refresh("work") && profiles.profiles().empty() &&
@@ -8396,6 +8409,26 @@ struct SidebarSpacesTest {
     Check(preview->Update({L"owned.test", L"", true}) &&
               preview->Prompt(1, false),
           "Auxiliary Quick View could not host its normal close prompt");
+    // Hide only after the source's modal popup has mounted. A queued
+    // ShowAsync does not mean the dialog is ready for dismissal.
+    PumpUntil(
+        [&] {
+          const auto root = source->QuickViewRoot();
+          if (!root)
+            return false;
+          for (const auto& popup :
+               Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+            const auto child = popup.Child();
+            if (!child)
+              continue;
+            if (auto dialog = child.try_as<ContentDialog>();
+                dialog && dialog.IsLoaded() &&
+                dialog.CloseButtonText() == L"Stay on Page")
+              return true;
+          }
+          return false;
+        },
+        "Quick View close prompt did not mount");
     Check(preview->Prompt(0, false), "Quick View refused prompt dismissal");
     PumpUntil([&] { return state.prompts == 1; },
           "Auxiliary Quick View prompt cancellation did not complete");
@@ -8606,11 +8639,17 @@ struct SidebarSpacesTest {
     const HWND shown = Onboarding::Show(nullptr, callbacks);
     auto setup = Onboarding::Current();
     Check(shown && setup, "Getting Started could not be presented");
-    PumpUntil([&] {
-      return setup->root_.IsLoaded() && GetForegroundWindow() == shown &&
-             Input::FocusManager::GetFocusedElement(setup->root_.XamlRoot()) ==
-                 setup->primary_button_;
-    });
+    PumpUntil([&] { return setup->primary_button_.IsLoaded(); },
+              "Getting Started primary button did not mount");
+    PumpUntil([&] { return GetForegroundWindow() == shown; },
+              "Getting Started did not activate");
+    PumpUntil(
+        [&] {
+          return setup->root_.IsLoaded() && GetForegroundWindow() == shown &&
+                 Input::FocusManager::GetFocusedElement(
+                     setup->root_.XamlRoot()) == setup->primary_button_;
+        },
+        "Getting Started did not focus the primary button");
     Check(!Onboarding::Show(nullptr, callbacks) &&
               setup == Onboarding::Current() && setup->ads_ &&
               !setup->trackers_,
