@@ -14,11 +14,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"html/template"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -211,25 +213,32 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 		s.origin("public", w, r)
 	}
 }
+
+var originPage = template.Must(template.New("origin").Parse(
+	"<!doctype html><title>{{.}}-ready</title><h1>{{.}} fixture</h1>"))
+
 func (s *Server) origin(name string, w http.ResponseWriter, r *http.Request) {
 	s.count(name + ":" + r.URL.Path)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/wait" {
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, "pending")
+		io.WriteString(w, "pending")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		return
 	}
 	if r.URL.Path == "/large" {
-		w.Write(make([]byte, 128*1024))
+		w.Header().Set("Content-Type", "application/octet-stream")
+		io.WriteString(w, strings.Repeat("\x00", 128*1024))
 		return
 	}
 	if r.URL.Path == "/page" {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, "<!doctype html><title>%s-ready</title><h1>%s fixture</h1>", name, name)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = originPage.Execute(w, name)
 	} else {
-		fmt.Fprint(w, name+"-ok")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, name+"-ok")
 	}
 }
 func (s *Server) tunnel(ctx context.Context, w http.ResponseWriter, r *http.Request) {

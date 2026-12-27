@@ -12,8 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
+from contextlib import closing
+from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     from . import engine, macos_run
@@ -24,6 +26,21 @@ except ImportError:
 PROTOCOL = "aven-local-headless-vpn-v1"
 FIXTURE = "aven-vpn-fixture-v1"
 OUTPUT = engine.LOCAL / "vpn-test"
+
+
+def server_request(config, path):
+    """Talk only to the Go fixture's local control listener."""
+    origin = urlsplit(config["public"])
+    if not origin.port or origin.geturl() != f"http://127.0.0.1:{origin.port}":
+        raise ValueError("Expected a loopback VPN fixture origin")
+    with closing(HTTPConnection("127.0.0.1", origin.port, timeout=3)) as connection:
+        connection.request("GET", path)
+        with connection.getresponse() as response:
+            if path == "/counts" and response.status == 200:
+                return json.load(response)
+            if path in ("/routing/full", "/routing/split") and response.status == 204:
+                return None
+            raise RuntimeError(f"Unexpected VPN fixture status {response.status}")
 
 
 def preflight(app):
@@ -162,10 +179,8 @@ def run(app, version, server_binary):
                         raise ValueError("The test app and server certificates differ; rebuild the fixture app.")
                     results = {}
                     for routing in ("full", "split"):
-                        with urllib.request.urlopen(config["public"] + "/routing/" + routing, timeout=3):
-                            pass
-                        with urllib.request.urlopen(config["public"] + "/counts", timeout=3) as response:
-                            before = json.load(response)
+                        server_request(config, "/routing/" + routing)
+                        before = server_request(config, "/counts")
                         profile = temporary / routing
                         profile.mkdir()
                         results[routing] = run_browser(app, version, profile, config, observe)
@@ -223,8 +238,7 @@ def run_browser(app, version, temporary, config, observe):
             if process.poll() is None:
                 raise RuntimeError("VPN browser test timed out.")
             report = json.loads(result.read_text()) if result.exists() else {"error": "No result"}
-            with urllib.request.urlopen(config["public"] + "/counts", timeout=3) as response:
-                counts = json.load(response)
+            counts = server_request(config, "/counts")
             receipt = {"report": report, "observation": observation, "counts": counts, "exit": process.returncode}
             engine.atomic_json(OUTPUT / "result.json", receipt)
             check_report(report, version)

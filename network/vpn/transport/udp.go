@@ -75,35 +75,9 @@ func (c *UDPConn) ReadDatagram(payload []byte) (int, net.Addr, byte, error) {
 	if c.direct == nil {
 		return c.readTunnel(payload)
 	}
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
+	if !c.startReaders() {
 		return 0, nil, 0, ErrClosed
 	}
-	if !c.reading {
-		c.reading = true
-		for _, read := range []func([]byte) (int, net.Addr, byte, error){c.readTunnel, c.readDirect} {
-			c.readers.Add(1)
-			go func() {
-				defer c.readers.Done()
-				for {
-					buffer := make([]byte, 65535)
-					n, address, tos, err := read(buffer)
-					select {
-					case c.received <- receivedDatagram{buffer[:n], address, tos, err}:
-					case <-c.done:
-						return
-					case <-c.tunnel.ctx.Done():
-						return
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
-		}
-	}
-	c.mu.Unlock()
 	select {
 	case <-c.done:
 		return 0, nil, 0, ErrClosed
@@ -117,6 +91,40 @@ func (c *UDPConn) ReadDatagram(payload []byte) (int, net.Addr, byte, error) {
 			return 0, nil, 0, io.ErrShortBuffer
 		}
 		return copy(payload, packet.payload), packet.address, packet.tos, packet.err
+	}
+}
+
+// Register both workers under the same lock Close takes before waiting.
+func (c *UDPConn) startReaders() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	if !c.reading {
+		c.reading = true
+		c.readers.Add(2)
+		go c.forwardDatagrams(c.readTunnel)
+		go c.forwardDatagrams(c.readDirect)
+	}
+	return true
+}
+
+func (c *UDPConn) forwardDatagrams(read func([]byte) (int, net.Addr, byte, error)) {
+	defer c.readers.Done()
+	for {
+		buffer := make([]byte, 65535)
+		n, address, tos, err := read(buffer)
+		select {
+		case c.received <- receivedDatagram{buffer[:n], address, tos, err}:
+		case <-c.done:
+			return
+		case <-c.tunnel.ctx.Done():
+			return
+		}
+		if err != nil {
+			return
+		}
 	}
 }
 

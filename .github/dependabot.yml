@@ -1,6 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
+    cooldown:
+      default-days: 3
     directory: /
     schedule:
       interval: weekly
@@ -9,6 +11,8 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: gomod
+    cooldown:
+      default-days: 3
     directories:
       - /network/vpn
       - /updater
@@ -20,6 +24,8 @@ updates:
 
   # Other Cargo roots require sibling repositories. See docs/SECURITY_CI.md.
   - package-ecosystem: cargo
+    cooldown:
+      default-days: 3
     directories:
       - /chromium/adblock
       - /core/sync-provider
@@ -30,6 +36,8 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: nuget
+    cooldown:
+      default-days: 3
     directory: /platforms/windows/WinUI
     schedule:
       interval: weekly

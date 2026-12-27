@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import chromium_metadata
 import chromium_roll
 import release_flow as flow
 import release_plan as rp
@@ -53,6 +54,22 @@ class ReleaseInputs(unittest.TestCase):
         for text in ("mac fix\nHello", "macos unknown\nHello", "all fix\n", "macos feature\n<script>"):
             with self.assertRaises(ValueError):
                 rp.fragment("changes/note.md", text)
+
+    def test_chromium_version_and_tag_metadata(self):
+        version = "158.0.8127.107"
+        commit = "b" * 40
+        with patch.object(chromium_metadata, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.side_effect = [
+                json.dumps({"versions": [{"version": version}]}).encode(),
+                b")]}'\n" + json.dumps({"commit": commit}).encode(),
+            ]
+            self.assertEqual(chromium_metadata.latest_mac_version(), version)
+            connect.assert_called_with("versionhistory.googleapis.com", timeout=60)
+            self.assertEqual(chromium_roll.resolve(version), commit)
+            connect.assert_called_with("chromium.googlesource.com", timeout=30)
+            connect.return_value.request.assert_called_with("GET", f"/chromium/src/+/refs/tags/{version}?format=JSON")
 
     def test_chromium_tags_and_branch(self):
         lock = dict(LOCK, version="158.0.8127.18", commit="a" * 40)

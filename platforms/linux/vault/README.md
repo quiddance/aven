@@ -19,6 +19,7 @@ The pinned MIT-licensed gocryptfs 2.6.1 executable remains the encrypted
 filesystem engine. It receives a versioned, high-entropy key derived by the
 SDK, never the user's password. `provider.lock.json` pins official archive
 hashes; `THIRD_PARTY_NOTICES.txt` retains its license/dependency notices.
+The build host needs `curl` to fetch the provider over HTTPS on a cache miss.
 
 The distribution must supply FUSE (`fuse3`, `/dev/fuse`) and the matching
 TPM2-TSS ESAPI, MU, TCTI loader and device transport libraries. Installers must

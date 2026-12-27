@@ -10,9 +10,8 @@ from collections import Counter
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import Request, urlopen
 
-from pinned_smoke import PAGES, Fixture, browser_driver, check_session, origin_for, seed_workspace
+from pinned_smoke import PAGES, Fixture, browser_driver, check_session, fixture_request, origin_for, seed_workspace
 
 PAGE = PAGES["personal"][0]
 DRAFT = f"{PAGE} field"
@@ -97,12 +96,10 @@ def self_test():
         assert saved["selectedSpaceID"] == spaces["personal"]["id"]
         assert saved["spaces"] == list(spaces.values()) and spaces["personal"]["themeColor"] == SEED_TINT
         assert spaces["work"]["theme"] == {"appearance": "dark"}
-        with urlopen(origin + "/personal", timeout=3) as response:
-            page = response.read().decode()
+        page = fixture_request(origin + "/personal").decode()
         (token,) = server.loads["personal"]
         assert all(part in page for part in (DRAFT, DRAFT_TEXT, PROBE, token, "event.isTrusted"))
-        with urlopen(Request(origin + f"/event/pointer/personal/{token}/click/123,456", data=b""), timeout=3):
-            pass
+        fixture_request(origin + f"/event/pointer/personal/{token}/click/123,456", post=True)
         assert pointer_witnesses(server, token) == {"click/123,456": 1}
         assert not pointer_witnesses(server, "another-document")
     print("Pinned Space editor seed and loopback witnesses passed. Chromium was not launched.")
