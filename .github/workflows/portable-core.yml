@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: tryswift/setup-swift@6710b774d5e71e10b872db082a038c62ce563ba1
+      - uses: tryswift/setup-swift@8878a700c23da36ceec2cc4951e23013277683eb
         if: runner.os == 'Windows'
         with:
           swift-version: '6.3.3'
