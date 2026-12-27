@@ -53,12 +53,19 @@ struct Flyout {
  void ShowAt(const Button&)const{++p->opens;if(!GetCapture())++p->available;}
 };
 struct Pointer {unsigned id;unsigned PointerId()const{return id;}};
+struct Captures {
+ const std::vector<Pointer>& items;
+ bool present;
+ explicit operator bool()const{return present;}
+ auto begin()const{assert(present);return items.begin();}
+ auto end()const{assert(present);return items.end();}
+};
 struct ButtonState {
  ::Flyout menu{std::make_shared<MenuState>()};int root=3,releases=0;bool enabled=true;
  ::Visibility visibility=::Visibility::Visible;
  std::function<void(std::nullptr_t,std::nullptr_t)>click;
  std::function<void(bool)>assign;
- std::vector<Pointer> captures;
+ std::vector<Pointer> captures;bool list_present=true;
  bool interaction_focus=true;
  std::wstring label;
 };
@@ -73,7 +80,7 @@ struct Button {
  void MinWidth(double)const{} void MinHeight(double)const{}
  void Width(double)const{} void Height(double)const{} void Padding(std::initializer_list<int>)const{}
  void CornerRadius(int)const{} void Content(int)const{}
- const auto& PointerCaptures()const{return p->captures;}
+ Captures PointerCaptures()const{return {p->captures,p->list_present};}
  void ReleasePointerCaptures()const{++p->releases;p->captures.clear();}
  void Handler()const{auto callback=p->click;if(callback)callback(nullptr,nullptr);}
  // This ordering is a controlled public-source example, not the packaged runtime's implementation.
@@ -144,6 +151,8 @@ int main(){
   for(auto b:{f.board->grip_,f.board->detach_,f.board->close_})assert(!b.p->interaction_focus&&b.IsEnabled());}
  {Fixture f;capture=0;auto& board=*f.board;board.grip_drag_->started=true;
   assert(!board.OwnsDropCapture(9,0,false));
+  f.button.p->list_present=false;assert(!board.OwnsDropCapture(9,0,false));
+  f.button.p->list_present=true;
   f.button.p->captures={{8}};assert(!board.OwnsDropCapture(9,0,false));
   f.button.p->captures={{7}};assert(board.OwnsDropCapture(9,0,false));
   assert(!board.OwnsDropCapture(8,0,false)&&!board.OwnsDropCapture(9,0,true));
