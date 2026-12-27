@@ -114,10 +114,11 @@ that artifact in this checkout. Accordingly, transport CI is configured to run
 automatically, while browser CI requires that signed build input. No hosted CI
 run is claimed by local validation.
 
-Runner platform and artifact commands follow GitHub's official
-[runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-and [artifact download CLI](https://cli.github.com/manual/gh_run_download),
-reviewed 7 December 2026.
+The browser job uses [download-artifact v8.0.2](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/action.yml)
+to fetch the named artifact from the calling workflow run. A digest mismatch
+stops the job before the runtime tarball is unpacked. No cross-run token or
+Actions read permission is needed. Reviewed 27 December 2026 against the
+action manifest and GitHub's [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 ## Provenance and investigation
 

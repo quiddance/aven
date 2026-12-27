@@ -5,7 +5,8 @@ import os
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
+from uuid import UUID
 
 
 class NavigationFixture(BaseHTTPRequestHandler):
@@ -14,9 +15,17 @@ class NavigationFixture(BaseHTTPRequestHandler):
     widened = set()
     held: dict[str, Event] = {}
 
-    def do_POST(self):
+    def route(self):
+        # MobileNavigationTrailTests allocates one UUID per navigation trail.
         run, _, page = urlsplit(self.path).path.strip("/").partition("/")
-        if page != "post":
+        try:
+            return str(UUID(run)).upper(), page
+        except ValueError:
+            return None, page
+
+    def do_POST(self):
+        run, page = self.route()
+        if run is None or page != "post":
             self.send_error(404)
             return
         size = int(self.headers["Content-Length"])
@@ -25,7 +34,10 @@ class NavigationFixture(BaseHTTPRequestHandler):
         self.html("Post response", '<a href="get-start">Continue to GET form</a>')
 
     def do_GET(self):
-        run, _, page = urlsplit(self.path).path.strip("/").partition("/")
+        run, page = self.route()
+        if run is None:
+            self.send_error(404)
+            return
         if page == "counts":
             self.reply(json.dumps(self.requests.get(run, {})), "application/json")
             return
@@ -71,7 +83,7 @@ class NavigationFixture(BaseHTTPRequestHandler):
         if page in {"a", "redirect"} and (page == "redirect" or run in self.redirected):
             target = "redirected"
             if page == "a":
-                target = f"http://localhost:{self.server.server_port}/{quote(run, safe='')}/escape"
+                target = f"http://localhost:{self.server.server_port}/{run}/escape"
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Cache-Control", "no-store")
