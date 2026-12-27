@@ -8636,6 +8636,53 @@ struct SidebarSpacesTest {
     bookmarks.add = [](auto...) -> int32_t { return 0; };
     bookmarks.release = [](void*) {};
     bookmarks.apply_profiles = [](auto...) { return false; };
+    {
+      wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+      const auto length = GetTempPathW(MAX_PATH, temp);
+      Check(length && length < MAX_PATH &&
+                GetTempFileNameW(temp, L"avn", 0, unique),
+            "Could not reserve Dia fixture name");
+      const auto root = std::wstring(unique) + L".dia";
+      const auto selected = root + L"\\Default";
+      const auto second = root + L"\\Profile 2";
+      const auto state_file = root + L"\\Local State";
+      Check(DeleteFileW(unique) && CreateDirectoryW(root.c_str(), nullptr) &&
+                CreateDirectoryW(selected.c_str(), nullptr) &&
+                CreateDirectoryW(second.c_str(), nullptr),
+            "Could not create Dia fixture");
+      std::ofstream(std::filesystem::path(state_file), std::ios::binary)
+          << "{}";
+      auto source_callbacks = bookmarks;
+      source_callbacks.candidate = [](const char* name,
+                                      int32_t mode) -> int32_t {
+        return mode == 2 || std::string_view(name) == "Default" ||
+               std::string_view(name) == "Profile 2";
+      };
+      const auto cancelled = std::make_shared<std::atomic_bool>(false);
+      std::vector<std::string> names;
+      const auto copy = [](void* context, const char* const* folders,
+                           int32_t count, const uint8_t* state,
+                           int32_t size) -> int32_t {
+        auto& output = *static_cast<std::vector<std::string>*>(context);
+        output.assign(folders, folders + count);
+        return count == 1 ? (!state && !size) : (state && size == 2);
+      };
+      Check(ReadDiaProfiles(&names, selected, source_callbacks, cancelled,
+                            copy) &&
+                names == std::vector<std::string>{"Default"},
+            "Single-profile selection read its parent or sibling");
+      Check(ReadDiaProfiles(&names, root, source_callbacks, cancelled, copy) &&
+                names == std::vector<std::string>{"Default", "Profile 2"},
+            "Dia root did not offer both profiles");
+      cancelled->store(true);
+      Check(!ReadDiaProfiles(&names, root, source_callbacks, cancelled, copy),
+            "A cancelled folder scan emitted profile metadata");
+      Check(DeleteFileW(state_file.c_str()) &&
+                RemoveDirectoryW(selected.c_str()) &&
+                RemoveDirectoryW(second.c_str()) &&
+                RemoveDirectoryW(root.c_str()),
+            "Could not retire Dia fixture");
+    }
     const HWND shown = Onboarding::Show(nullptr, callbacks);
     auto setup = Onboarding::Current();
     Check(shown && setup, "Getting Started could not be presented");
@@ -8698,13 +8745,22 @@ struct SidebarSpacesTest {
     // Mount a deterministic two-page Dia review, including in standalone
     // component tests that have no desktop Core DLL loaded.
     {
-      auto scan = std::make_shared<bool>(false);
+      struct DiaScan {
+        bool pinned = false;
+        int32_t owner = 0;
+        void Summary(void* sink, AvenBrowserSpace visit) const {
+          visit(sink, "Home", owner ? "Dia Work" : "Dia", 0, pinned,
+                11 - pinned, 0, 7, 0, 0);
+          for (int i = 1; i < 7; ++i)
+            visit(sink, "Other", "Separate", 0, 0, 0, 0, 7, 0, 0);
+        }
+      };
+      auto scan = std::make_shared<DiaScan>();
       bookmarks.apply_profiles = [](void*, HWND, void* draft, bool commit,
                                     void* sink, AvenBrowserSpace visit) {
         if (commit)
           return false;
-        const int pins = *static_cast<bool*>(draft);
-        visit(sink, "Home", "Dia", 0, pins, 11 - pins, 0, 1, 0, 0);
+        static_cast<DiaScan*>(draft)->Summary(sink, visit);
         return true;
       };
       auto picker = std::make_shared<BrowserImport>(
@@ -8712,7 +8768,7 @@ struct SidebarSpacesTest {
       picker->dia_ = [](void* draft, int32_t offset, int32_t position,
                         int32_t checked, int32_t* count, void* sink,
                         AvenDiaPin row, AvenBrowserSpace summary) -> int32_t {
-        auto& selected = *static_cast<bool*>(draft);
+        auto& selected = static_cast<DiaScan*>(draft)->pinned;
         if (position == 1)
           selected = checked != 0;
         *count = selected;
@@ -8721,8 +8777,23 @@ struct SidebarSpacesTest {
             row(sink, i + 1, "https://repeat.test/", "Home", !i && selected);
         }
         if (summary)
-          summary(sink, "Home", "Dia", 0, *count, 11 - *count, 0, 1, 0, 0);
+          static_cast<DiaScan*>(draft)->Summary(sink, summary);
         return 11;
+      };
+      picker->dia_reader_.sources = [](void*, const char* const*, int32_t,
+                                       const uint8_t*,
+                                       int32_t) -> int32_t { return 1; };
+      picker->dia_reader_.profiles =
+          [](void* draft, int32_t position, int32_t option, void* sink,
+             AvenDiaProfile row, AvenBrowserSpace summary) -> int32_t {
+        auto& selection = *static_cast<DiaScan*>(draft);
+        if (position == 1 || position == -1)
+          selection.owner = option;
+        row(sink, 0, 1, "Dia Work");
+        for (int i = 1; i <= 7; ++i)
+          row(sink, i, i == 1 ? selection.owner : 0, nullptr);
+        selection.Summary(sink, summary);
+        return 1;
       };
       setup->import_section_.Children().Clear();
       setup->import_ = picker;
@@ -8739,6 +8810,29 @@ struct SidebarSpacesTest {
                 picker->pin_rows_.Children().Size() == 10 &&
                 !picker->previous_.IsEnabled() && picker->next_.IsEnabled(),
             "Dia did not start collapsed on its first page");
+      Check(picker->dia_controls_.size() == 6 &&
+                !picker->dia_previous_.IsEnabled() &&
+                picker->dia_next_.IsEnabled(),
+            "Dia must show six profile choices per page");
+      auto original = picker->dia_controls_.front().menu;
+      Check(original.SelectedIndex() == 0,
+            "Dia assumed ownership from one profile");
+      original.SelectedIndex(1);
+      Check(scan->owner == 1, "Dia menu failed to link a Space");
+      PumpUntil([&] { return original.IsLoaded(); });
+      original.IsDropDownOpen(true);
+      PumpUntil([&] { return original.IsDropDownOpen(); });
+      Check(picker->Dismiss() && !original.IsDropDownOpen() &&
+                picker->Reviewing("") && picker->draft_ == scan &&
+                original.SelectedIndex() == 1 && scan->owner == 1,
+            "Closing a Dia profile menu dismissed its review");
+      picker->ShowDiaPage(6);
+      original.SelectedIndex(0);
+      Check(scan->owner == 1 && picker->dia_controls_.size() == 1 &&
+                picker->dia_previous_.IsEnabled() &&
+                !picker->dia_next_.IsEnabled(),
+            "A retired Dia menu changed the current page");
+      picker->ShowDiaPage(0);
       picker->pins_.IsExpanded(true);
       auto first = picker->pin_rows_.Children()
                        .GetAt(0)
@@ -8749,18 +8843,27 @@ struct SidebarSpacesTest {
                        .Child()
                        .as<CheckBox>();
       first.IsChecked(true);
-      Check(*scan && picker->profile_counts_.counts.pins == 1 &&
+      Check(scan->pinned && picker->profile_counts_.counts.pins == 1 &&
                 picker->profile_counts_.tabs == 10,
             "Dia selection did not update review counts");
       picker->ShowPins(10);
       first.IsChecked(false);
-      Check(*scan && picker->pin_rows_.Children().Size() == 1 &&
+      Check(scan->pinned && picker->pin_rows_.Children().Size() == 1 &&
                 picker->previous_.IsEnabled() && !picker->next_.IsEnabled(),
             "A retired checkbox changed the remaining Dia page");
       setup->Render(SetupPage::kBlocking, false);
+      Check(!picker->dia_controls_.front().menu.IsEnabled() &&
+                !picker->dia_next_.IsEnabled() &&
+                !picker->dia_reset_.IsEnabled(),
+            "Paused Dia controls remained editable");
       setup->Render(SetupPage::kBookmarks, true);
-      Check(setup->import_ == picker && picker->pin_offset_ == 10 && *scan,
-            "Returning to setup lost the reviewed Dia occurrence");
+      Check(picker->dia_controls_.front().menu.IsEnabled() &&
+                !picker->dia_previous_.IsEnabled() &&
+                picker->dia_next_.IsEnabled() && picker->dia_reset_.IsEnabled(),
+            "Resuming Dia import lost paging limits");
+      Check(
+          setup->import_ == picker && picker->pin_offset_ == 10 && scan->pinned,
+          "Returning to setup lost the reviewed Dia occurrence");
       using namespace Microsoft::UI::Xaml::Automation::Peers;
       using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
       PumpUntil([&] { return picker->back_.IsLoaded(); });
@@ -8772,6 +8875,12 @@ struct SidebarSpacesTest {
       picker->Advance();
       Check(picker->profile_counts_.counts.pins == 1 && picker->draft_ == scan,
             "Back replaced the reviewed Dia scan");
+      Check(picker->dia_controls_.front().menu.SelectedIndex() == 1,
+            "Back lost the Dia profile link");
+      picker->UpdateDiaProfiles(-1, 0);
+      Check(!scan->owner && scan->pinned &&
+                picker->dia_controls_.front().menu.SelectedIndex() == 0,
+            "Reset must unlink profiles and preserve pins");
       picker->Dismiss(false);
       Check(!picker->draft_ && !picker->saved_dia_ && state.imports == 1,
             "Cancel saved a Dia preview or retained its draft");

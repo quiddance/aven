@@ -100,6 +100,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     inputs_.Children().Append(file_);
     inputs_.Children().Append(pick_);
     inputs_.Children().Append(tiles_);
+    if (dia_ && dia_reader_)
+      MountDiaFolder();
     inputs_.Children().Append(existing_);
     history_.Content(box_value(L"Include browsing history for new profiles"));
     Name(history_, L"Include browsing history for new profiles");
@@ -119,6 +121,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         message_, Automation::Peers::AutomationLiveSetting::Polite);
     body.Children().Append(message_);
     body.Children().Append(disclosure_);
+    if (dia_ && dia_reader_)
+      MountDiaProfiles(body);
     if (dia_)
       MountPins(body);
     StackPanel actions;
@@ -197,6 +201,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           return true;
         }
       }
+      for (const auto& row : dia_controls_) {
+        auto menu = row.menu;
+        if (menu && menu.IsDropDownOpen()) {
+          menu.IsDropDownOpen(false);
+          return true;
+        }
+      }
     }
     ++operation_;
     if (cancelled_)
@@ -224,7 +235,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     return !busy() && Choice() == Source::kDia && (saved_dia_ || Reviewing(""));
   }
 
-  void SuspendDia(bool paused) { pins_.IsEnabled(!paused); }
+  void SuspendDia(bool paused) {
+    pins_.IsEnabled(!paused);
+    EnableDiaProfiles(!paused);
+  }
 
   bool SavingHistory(const char* profile) const {
     return profile && applying_ && include_history_ && Reviewing("") &&
@@ -396,6 +410,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     spaces_.IsEnabled(enabled && !targets_.empty());
     pick_.IsEnabled(enabled &&
                     (Choice() != Source::kBookmarks || !targets_.empty()));
+    dia_choose_.IsEnabled(enabled);
+    dia_remove_.IsEnabled(enabled);
     existing_.IsEnabled(enabled);
     history_.IsEnabled(enabled);
     for (const auto& check : checks_)
@@ -404,6 +420,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void ClearSources() {
     saved_dia_.reset();
+    dia_folder_.Visibility(Visibility::Collapsed);
     bookmark_ = {};
     rows_.clear();
     checks_.clear();
@@ -439,7 +456,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         : Choice() == Source::kArc ? L"Choose a sidebar JSON export. Missing "
                                      L"profile links use separate profiles."
         : Choice() == Source::kDia
-            ? L"Choose a Markdown export. Each Space gets a separate profile."
+            ? L"Choose a Markdown export. Each Space starts with a separate "
+              L"profile."
             : L"Choose a Zen JSON or JSONLZ4 session. No adjacent files are "
               L"read.");
     Message(standalone && targets_.empty()
@@ -511,6 +529,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     LayoutTiles();
     if (!result.error.empty())
       Message(result.error);
+    else if (Choice() == Source::kDia && dia_reader_ && !rows_.empty())
+      SetDiaFolder({});
     else if (setup_ && Choice() != Source::kDia)
       Message(rows_.empty() ? L"No supported bookmarks found. Choose a file "
                               L"or another folder."
@@ -523,19 +543,64 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     UpdateAction();
   }
 
+  void MountDiaFolder() {
+    dia_folder_.Spacing(6);
+    dia_folder_.Visibility(Visibility::Collapsed);
+    dia_folder_.Children().Append(SettingsText(
+        L"Optional. Choose a Dia data folder or one profile to link Spaces. "
+        L"Only profile names are used. No site data is copied.",
+        13, false, true));
+    dia_choose_.Content(box_value(L"Choose Dia folder…"));
+    Name(dia_choose_, L"Choose Dia folder");
+    dia_choose_.Click([weak = weak_from_this()](auto&&, auto&&) {
+      if (auto self = weak.lock(); self && self->Editing())
+        self->QueuePicker(true);
+    });
+    dia_folder_.Children().Append(dia_choose_);
+    dia_path_.TextWrapping(TextWrapping::Wrap);
+    dia_folder_.Children().Append(dia_path_);
+    dia_remove_.Content(box_value(L"Remove folder"));
+    Name(dia_remove_, L"Remove Dia folder from this import");
+    dia_remove_.Click([weak = weak_from_this()](auto&&, auto&&) {
+      if (auto self = weak.lock(); self && self->Editing() &&
+                                   self->Choice() == Source::kDia &&
+                                   !self->picker_pending_) {
+        self->SetDiaFolder({});
+        self->dia_choose_.Focus(FocusState::Programmatic);
+      }
+    });
+    dia_folder_.Children().Append(dia_remove_);
+    inputs_.Children().Append(dia_folder_);
+  }
+
+  void SetDiaFolder(const std::wstring& path) {
+    if (!dia_reader_ || rows_.size() != 1 ||
+        rows_.front().format != AVEN_BROWSER_DIA)
+      return;
+    saved_dia_.reset();
+    rows_.front().directory = path;
+    dia_path_.Text(path);
+    dia_remove_.Visibility(path.empty() ? Visibility::Collapsed
+                                        : Visibility::Visible);
+    dia_folder_.Visibility(Visibility::Visible);
+    Message(path.empty() ? L"Each Space will get a separate new profile."
+                         : L"Review this selection to choose which Spaces "
+                           L"share a new profile.");
+  }
+
   // A modal file dialog must not block the button's UI Automation Invoke.
-  void QueuePicker() {
+  void QueuePicker(bool dia_folder = false) {
     if (picker_pending_ || !pick_.IsEnabled())
       return;
     picker_pending_ = true;
     if (!pick_.DispatcherQueue().TryEnqueue(
-            [weak = weak_from_this(), token = operation_] {
+            [weak = weak_from_this(), token = operation_, dia_folder] {
               auto self = weak.lock();
               if (!self)
                 return;
               if (self->Editing() && self->operation_ == token &&
                   GetForegroundWindow() == self->settings_)
-                self->Pick();
+                self->Pick(dia_folder);
               self->picker_pending_ = false;
             })) {
       picker_pending_ = false;
@@ -543,9 +608,23 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
   }
 
-  void Pick() {
+  void Pick(bool dia_folder = false) {
     const auto token = operation_;
     const auto choice = Choice();
+    if (dia_folder) {
+      if (choice != Source::kDia)
+        return;
+      std::wstring folder;
+      const auto result = PickImportPath(settings_, folder, true, false);
+      if (!Editing() || token != operation_ ||
+          result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        return;
+      if (FAILED(result))
+        Message(L"Could not open the Dia folder. Try another local folder.");
+      else
+        SetDiaFolder(folder);
+      return;
+    }
     if (choice == Source::kBookmarks) {
       BookmarkSource file;
       const auto result = PickBookmarkFile(settings_, file);
@@ -686,8 +765,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     history_.Visibility(history ? Visibility::Visible : Visibility::Collapsed);
     const bool no_database =
         !Existing() && callbacks_.history() && !history &&
-        std::any_of(selected.begin(), selected.end(),
-                    [](const auto& row) { return !row.directory.empty(); });
+        std::any_of(selected.begin(), selected.end(), HistoryProfileFolder);
     history_hint_.Text(no_database
                            ? L"History needs a local Chromium History file or "
                              L"Zen places.sqlite in the selected profile."
@@ -791,6 +869,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     draft_.reset();
     excluded_.clear();
     ClearPins();
+    ClearDiaProfiles();
     profile_counts_ = {};
     details_.Children().Clear();
     disclosure_.IsExpanded(false);
@@ -814,7 +893,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   struct ProfileCounts {
     Counts counts;
     int32_t profiles = 0, essentials = 0, tabs = 0;
-    std::vector<std::wstring> details;
+    std::vector<std::wstring> details, space_names, options;
+    std::vector<int32_t> assignments;
+    static void DiaOption(void* sink,
+                          int32_t space,
+                          int32_t option,
+                          const char* name) {
+      auto& self = *static_cast<ProfileCounts*>(sink);
+      if (space == 0 && name)
+        self.options.emplace_back(to_hstring(name));
+      else
+        self.assignments.push_back(option);
+    }
     static void Copy(void* sink,
                      const char* space,
                      const char* profile,
@@ -826,6 +916,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                      int32_t duplicates,
                      int32_t skipped) {
       auto& self = *static_cast<ProfileCounts*>(sink);
+      self.space_names.emplace_back(to_hstring(space));
       self.profiles = profiles;
       self.essentials += essentials;
       self.tabs += tabs;
@@ -848,6 +939,177 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
              Counts::Number(tabs, L"tab") + L"\n" + counts.Summary();
     }
   };
+
+  void MountDiaProfiles(const StackPanel& body) {
+    dia_panel_.Spacing(8);
+    dia_panel_.Visibility(Visibility::Collapsed);
+    dia_panel_.Children().Append(
+        SettingsText(L"Profiles for your Spaces", 14, true));
+    dia_panel_.Children().Append(dia_notice_);
+    dia_rows_.Spacing(10);
+    dia_panel_.Children().Append(dia_rows_);
+    dia_paging_.Spacing(6);
+    dia_paging_.Orientation(Orientation::Horizontal);
+    dia_previous_.Content(box_value(L"Previous"));
+    dia_next_.Content(box_value(L"Next"));
+    Name(dia_previous_, L"Previous Spaces");
+    Name(dia_next_, L"Next Spaces");
+    dia_paging_.Children().Append(dia_previous_);
+    dia_paging_.Children().Append(dia_next_);
+    dia_previous_.Click([weak = weak_from_this()](auto&&, auto&&) {
+      if (auto self = weak.lock();
+          self && self->CanEditProfiles() && self->dia_offset_ >= 6)
+        self->ShowDiaPage(self->dia_offset_ - 6);
+    });
+    dia_next_.Click([weak = weak_from_this()](auto&&, auto&&) {
+      if (auto self = weak.lock();
+          self && self->CanEditProfiles() &&
+          self->dia_offset_ + 6 < self->profile_counts_.assignments.size())
+        self->ShowDiaPage(self->dia_offset_ + 6);
+    });
+    dia_panel_.Children().Append(dia_paging_);
+    dia_reset_.Content(box_value(L"Reset profiles"));
+    Name(dia_reset_, L"Reset all Dia Spaces to separate profiles");
+    dia_reset_.Click([weak = weak_from_this()](auto&&, auto&&) {
+      if (auto self = weak.lock(); self && self->CanEditProfiles())
+        self->UpdateDiaProfiles(-1, 0);
+    });
+    dia_panel_.Children().Append(dia_reset_);
+    body.Children().Append(dia_panel_);
+  }
+
+  void EnableDiaProfiles(bool enabled) {
+    dia_enabled_ = enabled;
+    dia_reset_.IsEnabled(enabled);
+    dia_previous_.IsEnabled(enabled && dia_offset_ > 0);
+    dia_next_.IsEnabled(enabled &&
+                        dia_offset_ + 6 < profile_counts_.assignments.size());
+    for (const auto& row : dia_controls_) {
+      if (row.menu)
+        row.menu.IsEnabled(enabled);
+    }
+  }
+
+  bool CanEditProfiles() const {
+    return dia_reader_ && Reviewing("") && !busy() && !dia_refreshing_ &&
+           Choice() == Source::kDia && dia_enabled_;
+  }
+
+  void ClearDiaProfiles() {
+    ++dia_generation_;
+    dia_controls_.clear();
+    dia_rows_.Children().Clear();
+    dia_panel_.Visibility(Visibility::Collapsed);
+  }
+
+  bool UpdateDiaProfiles(int32_t position, int32_t option) {
+    ProfileCounts summary;
+    if (!dia_reader_.profiles(draft_.get(), position, option, &summary,
+                              ProfileCounts::DiaOption, ProfileCounts::Copy) ||
+        summary.assignments.size() != summary.details.size() ||
+        summary.assignments.empty() ||
+        std::any_of(summary.assignments.begin(), summary.assignments.end(),
+                    [&](int32_t index) {
+                      return index < 0 || static_cast<size_t>(index) >
+                                              summary.options.size();
+                    })) {
+      Retry(
+          L"Could not review Dia profiles. Check your selection and try "
+          L"again.");
+      return false;
+    }
+    profile_counts_ = std::move(summary);
+    if (position != 0) {
+      ShowProfileCounts(false);
+      return true;
+    }
+    const bool folders = !profile_counts_.options.empty();
+    dia_notice_.Text(
+        folders ? L"Dia’s export omits profile links. Choose the same profile "
+                  L"to share a new Aven profile. No site data is imported."
+                : L"Each Space gets its own new profile. Go Back and choose a "
+                  L"Dia folder to link Spaces.");
+    dia_reset_.Visibility(folders ? Visibility::Visible
+                                  : Visibility::Collapsed);
+    dia_panel_.Visibility(Visibility::Visible);
+    ShowDiaPage(0);
+    return true;
+  }
+
+  void ShowDiaPage(size_t offset) {
+    ++dia_generation_;
+    dia_controls_.clear();
+    dia_rows_.Children().Clear();
+    dia_offset_ = offset;
+    const auto count = profile_counts_.assignments.size();
+    for (size_t i = offset; i < count && i < offset + 6; ++i) {
+      DiaRow row{SettingsText(L"", 13), nullptr};
+      // The Markdown export omits icons. Use AvenSpace's default symbol.
+      Grid heading;
+      auto icon = NamedGlyph(L"circle.fill", 12);
+      icon.HorizontalAlignment(HorizontalAlignment::Left);
+      icon.VerticalAlignment(VerticalAlignment::Top);
+      icon.Margin({0, 3, 0, 0});
+      row.label.Margin({20, 0, 0, 0});
+      heading.Children().Append(icon);
+      heading.Children().Append(row.label);
+      dia_rows_.Children().Append(heading);
+      if (!profile_counts_.options.empty()) {
+        row.menu = ComboBox();
+        row.menu.MinWidth(0);
+        row.menu.HorizontalAlignment(HorizontalAlignment::Stretch);
+        row.menu.Items().Append(box_value(L"Separate profile"));
+        for (const auto& option : profile_counts_.options)
+          row.menu.Items().Append(box_value(hstring(option)));
+        row.menu.SelectionChanged(
+            [weak = weak_from_this(), generation = dia_generation_,
+             position = static_cast<int32_t>(i + 1)](
+                const Windows::Foundation::IInspectable& sender, auto&&) {
+              auto self = weak.lock();
+              if (!self || self->dia_generation_ != generation ||
+                  !self->CanEditProfiles())
+                return;
+              const auto selected = sender.as<ComboBox>().SelectedIndex();
+              if (selected >= 0 &&
+                  selected != self->profile_counts_.assignments[position - 1])
+                self->UpdateDiaProfiles(position, selected);
+            });
+        dia_rows_.Children().Append(row.menu);
+      }
+      dia_controls_.push_back(row);
+    }
+    dia_paging_.Visibility(count > 6 ? Visibility::Visible
+                                     : Visibility::Collapsed);
+    const bool focus_next =
+        !offset && dia_previous_.FocusState() != FocusState::Unfocused;
+    const bool focus_previous =
+        offset + 6 >= count && dia_next_.FocusState() != FocusState::Unfocused;
+    EnableDiaProfiles(true);
+    RefreshDiaRows();
+    if (focus_next || focus_previous)
+      (focus_next ? dia_next_ : dia_previous_).Focus(FocusState::Programmatic);
+  }
+
+  void RefreshDiaRows() {
+    dia_refreshing_ = true;
+    for (size_t n = 0; n < dia_controls_.size(); ++n) {
+      const auto& row = dia_controls_[n];
+      const size_t i = dia_offset_ + n;
+      const auto prefix = std::to_wstring(i + 1) + L". ";
+      row.label.Text(prefix + profile_counts_.details[i]);
+      if (!row.menu)
+        continue;
+      const auto selected = profile_counts_.assignments[i];
+      const auto name = L"Profile for Space " + prefix +
+                        profile_counts_.space_names[i] + L", " +
+                        (selected ? profile_counts_.options[selected - 1]
+                                  : L"Separate profile");
+      Name(row.menu, hstring(name));
+      ToolTipService::SetToolTip(row.menu, box_value(hstring(name)));
+      row.menu.SelectedIndex(selected);
+    }
+    dia_refreshing_ = false;
+  }
 
   using DiaPins = decltype(&aven_core_browser_import_dia_pins);
   static DiaPins ResolveDiaPins() {
@@ -1004,6 +1266,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       }
       outline.Visibility(checked ? Visibility::Visible : Visibility::Collapsed);
       self->PinHeader(count);
+      summary.options = std::move(self->profile_counts_.options);
+      summary.assignments = std::move(self->profile_counts_.assignments);
       self->profile_counts_ = std::move(summary);
       self->ShowProfileCounts(false);
     };
@@ -1019,6 +1283,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     if (commit) {
       applying_ = true;
       pins_.IsEnabled(false);
+      EnableDiaProfiles(false);
       action_.IsEnabled(false);
       back_.IsEnabled(false);
       cancel_.IsEnabled(false);
@@ -1145,6 +1410,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void ShowProfileCounts(bool commit) {
     if (!commit) {
+      RefreshDiaRows();
       details_.Children().Clear();
       for (const auto& line : profile_counts_.details)
         details_.Children().Append(SettingsText(line.c_str(), 13));
@@ -1175,10 +1441,14 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     back_.Visibility(done ? Visibility::Collapsed : Visibility::Visible);
     if (profiles) {
-      if (!commit && dia_ && Choice() == Source::kDia)
+      if (!commit && dia_ && Choice() == Source::kDia) {
+        if (dia_reader_ && !UpdateDiaProfiles(0, 0))
+          return;
         ShowPins(0);
-      else
+      } else {
+        ClearDiaProfiles();
         ClearPins();
+      }
       ShowProfileCounts(commit);
     } else {
       std::wstring title = commit        ? L"Imported into "
@@ -1250,6 +1520,20 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   uint64_t history_started_ = 0;
   int32_t saved_visits_ = 0;
   Microsoft::UI::Dispatching::DispatcherQueueTimer history_timer_{nullptr};
+  DiaProfileReader dia_reader_;
+  StackPanel dia_folder_, dia_panel_, dia_rows_, dia_paging_;
+  Button dia_choose_, dia_remove_, dia_reset_, dia_previous_, dia_next_;
+  TextBlock dia_path_ = SettingsText(L"", 13);
+  TextBlock dia_notice_ = SettingsText(L"", 13, false, true);
+  size_t dia_offset_ = 0;
+  uint64_t dia_generation_ = 0;
+  bool dia_refreshing_ = false;
+  bool dia_enabled_ = false;
+  struct DiaRow {
+    TextBlock label;
+    ComboBox menu;
+  };
+  std::vector<DiaRow> dia_controls_;
   DiaPins dia_ = ResolveDiaPins();
   std::shared_ptr<void> saved_dia_;
   uint64_t pin_generation_ = 0;

@@ -195,6 +195,25 @@ int32_t aven_core_browser_import_dia_pins(void* draft,
                                           void* sink,
                                           AvenDiaPin row,
                                           AvenBrowserSpace summary);
+// Attach explicitly scanned Dia directory names before first preview.
+// Option labels (space=0) precede one selected index per Space. Position
+// zero reads, -1 resets and positive values edit a one-based Space row.
+// Option zero means a separate destination. All pointers are borrowed.
+int32_t aven_core_browser_import_dia_sources(void* draft,
+                                             const char* const* directories,
+                                             int32_t count,
+                                             const uint8_t* local_state,
+                                             int32_t size);
+typedef void (*AvenDiaProfile)(void*,
+                               int32_t space,
+                               int32_t option,
+                               const char* label);
+int32_t aven_core_browser_import_dia_profiles(void* draft,
+                                              int32_t position,
+                                              int32_t option,
+                                              void* sink,
+                                              AvenDiaProfile row,
+                                              AvenBrowserSpace summary);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,

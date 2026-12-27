@@ -135,6 +135,19 @@ void CheckSelection() {
 }
 
 int main() {
+  BrowserProfileSource profile{};
+  profile.format = AVEN_BROWSER_CHROMIUM;
+  assert(!HistoryProfileFolder(profile));
+  profile.directory = L"Selected";
+  for (auto format : {AVEN_BROWSER_CHROMIUM, AVEN_BROWSER_OPERA, AVEN_BROWSER_ZEN}) {
+    profile.format = format;
+    assert(HistoryProfileFolder(profile));
+  }
+  // Returning to a Dia export preserves the folder used to read labels.
+  profile.format = AVEN_BROWSER_DIA;
+  assert(!HistoryProfileFolder(profile));
+  profile.format = AVEN_BROWSER_ARC;
+  assert(!HistoryProfileFolder(profile));
   assert(sqlite3_open(":memory:", &db) == SQLITE_OK);
   for (count = 99999; count <= 100001; ++count) {
     SourceVisits visits;
@@ -201,9 +214,14 @@ class HistoryWindowTest(unittest.TestCase):
         sink = profiles[
             profiles.index("struct SourceVisits {") : profiles.index("inline BookmarkRead ReadBrowserProfiles(")
         ]
+        bridge = (WINDOWS.parent / "desktop/prototype/profile_settings_core_bridge.h").read_text()
+        formats = bridge[bridge.index("enum AvenBrowserFormat {") : bridge.index("typedef void (*AvenBrowserSpace)")]
+        folder_check = profiles[
+            profiles.index("struct BrowserProfileSource {") : profiles.index("struct BrowserSources {")
+        ]
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "test.cc"
-            source.write_text(FIXTURE + read + sink + CHECKS)
+            source.write_text(FIXTURE + formats + folder_check + read + sink + CHECKS)
             binary = source.with_suffix("")
             include = WINDOWS.parent / "desktop/prototype"
             subprocess.run(

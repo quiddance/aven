@@ -6639,7 +6639,8 @@ help. It explains that review checks profiles in display order, newest visits
 first within each profile, up to 100,000 matching visits or 64 MiB total.
 A selected profile folder without an available database shows the local file
 requirement when no selected folder can supply history. With a mixed selection,
-review names any folder missing its database. Setup and existing-Space
+review names any folder missing its database. A Dia folder supplies names
+only and never triggers this hint, including after Back. Setup and existing-Space
 bookmark imports do not add history.
 
 A review that reaches a limit keeps the visits that fit. The polite summary
@@ -6681,9 +6682,44 @@ review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
-tabs into new profiles. It offers no separate category switch. If the scan
-contains ungrouped ordinary tabs, **Choose tabs to pin (0)** appears
-collapsed after **Review Spaces**. Expanding it explains that the export
+tabs into new profiles. The export omits profile links. After choosing the
+file, optionally use **Choose Dia folder** to select a local Dia root,
+User Data, Default or Profile N. A single profile exposes only its own
+directory label. Data roots offer standard direct children and may supply
+display names from Local State. Duplicate display names get a directory
+prefix. **Remove folder** returns to the export alone. An unreadable folder
+or too many profiles prompts another selection or removal. An invalid
+export needs a new file. The Windows flow has no other category switches
+and copies no site data, extensions or sign-ins from these folders.
+
+**Profiles for your Spaces** shows each Space, its reviewed destination and
+live counts above **Choose tabs to pin**. The export omits icons, so the
+rows use Aven’s default Space symbol. Every Space starts in its own fresh
+profile, even when the scan found only one folder. Without a folder, review
+explains how to add one. Otherwise use the native menus to link Spaces to
+a scanned profile. Selecting the same source twice shares one new Aven
+profile. Unused sources create nothing. The limit is 256 exported Spaces.
+Use Tab and the native menu keys. Each menu announces the row, Space and
+selection and provides the full label in a tooltip. **Previous** and
+**Next** appear above six Spaces, disabled at the respective boundaries.
+**Reset profiles** unlinks every Space without changing pins. Profile
+changes update counts immediately. The same wrapping, scroll-to-focus,
+theme, saving lock and reduced-motion behavior apply. **Back** retains
+choices for the scan. Replacing the export or folder, removing the folder,
+switching sources or cancelling clears both profile and pin choices.
+Older builds without the profile reader keep separate destinations.
+
+[QUI-329](https://linear.app/quiddance/issue/QUI-329), 27 December 2026.
+Aven’s [macOS review](https://github.com/quiddance/aven/pull/159)
+and the [shared profile rules](../core/Sources/AvenCore/DiaProfileReview.swift)
+inform the [Windows scan](../platforms/windows/WinUI/DiaProfileSources.h)
+and [review controls](../platforms/windows/WinUI/BrowserImport.h).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+cover scoped choices, reset and reopening. The [setup fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+covers paging, stale controls and Back.
+
+If the scan contains ungrouped ordinary tabs, **Choose tabs to pin (0)** appears
+collapsed after profile selection. Expanding it explains that the export
 omits pin status. Each native checkbox names its position, address and
 Space. The display omits query and fragment and has a tooltip for truncated
 text. Click the label or trailing checkbox, or use Tab and Space. A themed
@@ -7114,8 +7150,9 @@ pending setup waits for a fresh launch.
 - **Bring your bookmarks** accepts a bookmark file or one local Chromium
   profile with bookmarks. Pick a folder or find Chrome, Edge, Brave or
   Vivaldi. Review the pins, then explicitly import into an existing Space.
-  **Dia Markdown export** also supports the pin review above, creating one
-  new profile per exported Space. History and other formats remain in Settings.
+  **Dia Markdown export** also supports profile and pin review above. Each
+  Space starts in its own profile unless explicitly linked. History and
+  other formats remain in Settings.
   **Continue** proceeds without saving a preview. Returning to the page
   restores the same Dia scan. Skipping or closing setup discards unsaved
   choices. Explicitly imported data stays in place. Setup does not import

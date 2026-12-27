@@ -53,6 +53,34 @@ package struct BrowserImportBatch {
         return result
     }
 
+    /// Rebind only the destinations of a detached Dia export. Selecting the
+    /// same source twice shares one fresh profile, never an existing one.
+    /// No other data categories are selected by this desktop import.
+    package func assigningDiaProfiles(
+        _ choices: [UUID: String], review: DiaProfileReview, in workspace: Workspace
+    ) -> Self? {
+        guard let diaLayout, review.validated(choices) == choices,
+            !review.destinations(choices, selectedSources: []).exceedsLimit
+        else { return nil }
+        let bound = review.applying(choices, to: diaLayout)
+        var result = self
+        result.profiles = []
+        var names = Set(workspace.profiles.map { $0.name.lowercased() })
+        var destinations = [String: UUID]()
+        for (index, item) in bound.spaces.enumerated() {
+            if let id = destinations[item.profile] {
+                result.spaces[index].profileID = id
+                continue
+            }
+            let label = review.options.first { $0.id == item.profile }?.name ?? "Dia — \(item.space.name)"
+            let profile = AvenProfile(name: Self.reserve(label, in: &names))
+            result.profiles.append(profile)
+            destinations[item.profile] = profile.id
+            result.spaces[index].profileID = profile.id
+        }
+        return result
+    }
+
     package init() {}
 
     package mutating func attachIcon(_ png: Data, to address: String) -> Bool {

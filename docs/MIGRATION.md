@@ -29,7 +29,13 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   available. A **Zen session
   export** reads just the chosen JSON or JSONLZ4 file.
 - **Arc sidebar export** accepts sidebar JSON and keeps shared profile links.
-  **Dia Markdown export** creates a separate profile per exported Space.
+  **Dia Markdown export** starts with a separate profile per exported Space.
+  To share a new profile, choose the export, then **Choose Dia folder**.
+  Pick Dia’s data folder, User Data or a single Default or Profile N folder.
+  Under **Profiles for your Spaces**, select the same source for the Spaces
+  you want to link. Aven uses profile names only. **Reset profiles** restores
+  separate destinations and keeps your pin choices. Changing the selected
+  file or folder clears both choices.
   In Settings or setup, expand **Choose tabs to pin** after review to mark
   individual ungrouped tabs. Dia omits pin status from its Markdown export.
   Unchecked entries stay ordinary tabs. Choosing the file again resets choices.
