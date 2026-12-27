@@ -81,7 +81,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -File .github/scripts/powershell-report.ps1 \
             > "$RUNNER_TEMP/powershell.log" 2>&1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.tool == 'govulncheck'
         with:
           go-version-file: network/vpn/go.mod
