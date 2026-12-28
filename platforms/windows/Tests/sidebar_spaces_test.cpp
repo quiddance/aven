@@ -9441,6 +9441,8 @@ struct SidebarSpacesTest {
             Properties::GetName(panel.panel_) == L"Site Permission Request" &&
             Properties::GetName(panel.close_) ==
                 L"Dismiss Site Permission Request" &&
+            unbox_value<hstring>(ToolTipService::GetToolTip(panel.close_)) ==
+                Properties::GetName(panel.close_) &&
             Properties::GetName(panel.Anchor()) == L"Site Permission Request" &&
             Properties::GetName(panel.origin_) == L"Site Permission Request" &&
             panel.Anchor().Foreground() == style.accent(),

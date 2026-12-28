@@ -24,11 +24,16 @@ enum class Visibility { Visible, Collapsed };
 enum class FocusState { Programmatic };
 enum class Section { kOverview, kTools };
 struct Element {
-    std::wstring name, focused;
+    std::wstring name, focused, tooltip;
     void Visibility(::Visibility) {}
     void Focus(FocusState) { focused = name; }
 };
-void Name(Element& e, const wchar_t* label) { e.name = label; }
+using hstring = std::wstring;
+void Name(Element& e, const hstring& label) { e.name = label; }
+hstring box_value(const hstring& label) { return label; }
+namespace ToolTipService {
+void SetToolTip(Element& e, const hstring& label) { e.tooltip = label; }
+}
 struct Panel {
     bool open_ = true, read_only_ = false, has_tools_ = true;
     int permission_token_ = 0, password_token_ = 0;
@@ -42,15 +47,18 @@ int main() {
     p.permission_token_ = 1;
     p.RefreshHeader();
     assert(p.close_.focused == L"Dismiss Site Permission Request");
+    assert(p.close_.tooltip == p.close_.name);
     assert(p.panel_.name == L"Site Permission Request");
     p.permission_token_ = 0;
     p.password_token_ = 2;
     p.RefreshHeader();
     assert(p.close_.name == L"Dismiss Password Prompt");
+    assert(p.close_.tooltip == p.close_.name);
     assert(p.panel_.name == L"Password Prompt");
     p.password_token_ = 0;
     p.RefreshHeader();
     assert(p.close_.name == L"Close Page Actions");
+    assert(p.close_.tooltip == p.close_.name);
     assert(p.panel_.name == L"Page Actions panel");
 }
 """,
