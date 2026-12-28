@@ -118,7 +118,7 @@ struct EssentialPreviewPanel: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(source.service.name).font(.system(size: 14, weight: .semibold))
-                    Text(heading).font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.72))
+                    Text(source.previewHeading).font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.72))
                 }
                 Spacer(minLength: 4)
                 if preview.refreshing { ProgressView().controlSize(.small).accessibilityLabel("Updating preview") }
@@ -206,10 +206,6 @@ struct EssentialPreviewPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain).accessibilityLabel("\(source.service.name) Preview")
         .onChange(of: focusRequested, initial: true) { _, requested in if requested { refreshFocused = true } }
-    }
-    private var heading: String {
-        source.settings.filter == .all
-            ? "Inbox" : source.settings.filter == .starred ? "Starred" : source.service.heading
     }
     @ViewBuilder private var musicControls: some View {
         if let tab = store.tab(tabID) {

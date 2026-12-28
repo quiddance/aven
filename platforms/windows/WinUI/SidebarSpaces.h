@@ -691,6 +691,8 @@ class SidebarSpaces {
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
       if (controls_[i].folder_icon)
         controls_[i].folder_icon->Palette(style_.primary(), surface);
+      if (controls_[i].preview)
+        controls_[i].preview->ApplyTheme(surface, viewport_.ActualTheme());
       if (last_[i].kind == SidebarRowKind::kEssential)
         UpdateEssentialBrushes(last_[i], controls_[i]);
       else if (last_[i].kind == SidebarRowKind::kFolder)
@@ -798,6 +800,13 @@ class SidebarSpaces {
   }
   bool DismissFolderPreview() {
     return folder_preview_ && folder_preview_->DismissPreview();
+  }
+  bool DismissEssentialPreview() {
+    for (const auto& control : controls_) {
+      if (auto preview = control.preview; preview && preview->DismissHover())
+        return true;
+    }
+    return false;
   }
   bool FolderHoverCanYield() const {
     return folder_preview_->CanYieldToSwipe();
@@ -9225,12 +9234,16 @@ class SidebarSpaces {
       case SidebarRowKind::kEssential: {
         if (integration_query_ && pinned() && !manager_menu_) {
           if (!control.preview) {
-            control.preview = std::make_shared<integrations::Preview>();
-            control.preview->Attach(button, control.root, to_hstring(row.id),
-                                    integration_query_);
+            control.preview = std::make_shared<integrations::Preview>(
+                style_, folder_surface_);
+            control.preview->Attach(
+                button, control.root, to_hstring(row.id), integration_query_,
+                [this, life = std::weak_ptr<int>(lifetime_),
+                 id = row.id](const Button& anchor) {
+                  if (!life.expired())
+                    InvokePinnedRow(anchor, id, PinnedSidebarAction::kSelect);
+                });
             control.pinned_menu_kind = SidebarRowKind::kRegular;
-          } else {
-            control.preview->Badge();
           }
         }
         if (pinned())
@@ -9239,9 +9252,11 @@ class SidebarSpaces {
             (row.shared_essential ? L"Shared Essential " : L"Essential ") +
             row.title);
         Name(button, label);
-        ToolTipService::SetToolTip(
-            button,
-            box_value(row.shared_essential ? label : hstring(row.title)));
+        const auto tooltip = row.shared_essential ? label : hstring(row.title);
+        if (control.preview)
+          control.preview->Badge(tooltip);
+        else
+          ToolTipService::SetToolTip(button, box_value(tooltip));
         EssentialVisual(row, control);
         break;
       }
