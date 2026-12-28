@@ -945,6 +945,11 @@ void ReflectTools(bool refresh_extensions) {
   playback_detail_.Text(model_.playback);
   Visible(playback_, show_playback);
   Visible(protection_, model_.blocking && !model_.priv);
+  const hstring editor_name =
+      appearance_editor_ ? L"Edit Site Appearance…" : L"Custom CSS…";
+  css_edit_.Content(box_value(editor_name));
+  Name(css_edit_, editor_name);
+  ToolTipService::SetToolTip(css_edit_, box_value(editor_name));
   Visible(hide_element_, appearance_editor_);
   Visible(appearance_, model_.styles && !model_.priv);
   ReflectPicture();

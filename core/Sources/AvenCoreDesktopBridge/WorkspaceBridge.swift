@@ -1757,6 +1757,7 @@ final class DesktopWorkspace {
         replacingOutsideTabs: ((Result) -> [(previous: UUID, next: UUID)])? = nil,
         detachingLiveFolderTabs detached: Set<UUID> = [],
         changingProtection authorized: UUID? = nil,
+        removingProfile removed: UUID? = nil,
         _ change: (inout Workspace) throws -> Result
     ) throws -> Result {
         guard !visiting, var workspace = session.snapshot(in: window), let primary = rawSnapshot
@@ -1780,7 +1781,7 @@ final class DesktopWorkspace {
                         affectedChildren[child] = session.snapshot(in: child)
                     }
                 }
-                if isPrimary || canonical != primary { try file.save(canonical) }
+                if isPrimary || canonical != primary { try file.save(canonical, removingProfile: removed) }
             }
             guard updated, let newPrimary = rawSnapshot
             else { throw WorkspaceStatus.invalid }

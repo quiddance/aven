@@ -28,6 +28,7 @@ final class WorkspaceFile {
     #if AVEN_DESKTOP_FOLIO
         @MainActor private(set) lazy var folios = DesktopFolios(workspace: url)
     #endif
+    var siteScripts: SiteScripts?
     var diagnostics: DesktopDiagnostics?
     var diagnosticsDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("Aven Local Diagnostics") }
     var vpnURL: URL { url.deletingLastPathComponent().appendingPathComponent("space-vpn.json") }
@@ -183,6 +184,29 @@ final class WorkspaceFile {
             pendingProtectedMigration = nil
         } catch {
             protectionReady = false
+            throw error
+        }
+    }
+
+    enum ProfileRemovalError: Error { case workspaceRollbackFailed }
+
+    // Called inside the session's persistence callback, after validation and before
+    // publishing any in-memory changes. The original workspace may be encrypted.
+    func save(_ workspace: Workspace, removingProfile profile: Foundation.UUID?) throws {
+        guard let profile else { return try save(workspace) }
+        let scripts = siteScripts ?? SiteScripts(workspace: url)
+        guard let remove = try scripts.prepareProfileRemoval(profile) else { return try save(workspace) }
+        guard try regularFileExists() else { throw WorkspaceStatus.invalid }
+        let original = try Data(contentsOf: url)
+        try save(workspace)
+        do {
+            try remove()
+        } catch {
+            do {
+                try original.write(to: url, options: .atomic)
+            } catch {
+                throw ProfileRemovalError.workspaceRollbackFailed
+            }
             throw error
         }
     }

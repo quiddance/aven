@@ -2234,6 +2234,20 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_site_styles_close");
     site_styles_core_.visit = Symbol<&aven_core_site_styles_visit>(
         library, "aven_core_site_styles_visit");
+    site_styles_core_.tint_get =
+        Symbol<&aven_core_site_tint_get>(library, "aven_core_site_tint_get");
+    site_styles_core_.tint_set =
+        Symbol<&aven_core_site_tint_set>(library, "aven_core_site_tint_set");
+    site_styles_core_.script_attach = Symbol<&aven_core_site_script_attach>(
+        library, "aven_core_site_script_attach");
+    site_styles_core_.script_bind = Symbol<&aven_core_site_script_bind>(
+        library, "aven_core_site_script_bind");
+    site_styles_core_.script_read = Symbol<&aven_core_site_script_read>(
+        library, "aven_core_site_script_read");
+    site_styles_core_.script_change = Symbol<&aven_core_site_script_change>(
+        library, "aven_core_site_script_change");
+    site_styles_core_.script_approved = Symbol<&aven_core_site_script_approved>(
+        library, "aven_core_site_script_approved");
     site_styles_core_.resolve = Symbol<&aven_core_site_styles_resolve>(
         library, "aven_core_site_styles_resolve");
     site_styles_core_.appearance = Symbol<&aven_core_site_appearance>(

@@ -17,6 +17,7 @@
 #include "base/task/thread_pool.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/browser_process.h"
+#include "crypto/hash.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -179,6 +180,20 @@ class WindowsSiteStyles {
     if (service->value && !service->core.attach(service->value, workspace_))
       return;
     service->core.workspace = workspace_;
+    // Missing script support or an unreadable local store does not disable
+    // the existing site styles, preview or editor.
+    const auto& core = service->core;
+    if (service->value && core.script_attach && core.script_bind &&
+        core.script_read && core.script_change && core.script_approved) {
+      core.script_attach(service->value, [](const uint8_t* bytes, size_t count,
+                                            uint8_t* output) {
+        // SAFETY: Core borrows exactly count input bytes and provides
+        // 32 writable bytes for this synchronous digest operation.
+        const auto digest =
+            ::crypto::hash::Sha256(UNSAFE_BUFFERS(base::span(bytes, count)));
+        UNSAFE_BUFFERS(base::span(output, digest.size())).copy_from(digest);
+      });
+    }
     service_ = std::move(service);
     Notify();
     if (available()) {

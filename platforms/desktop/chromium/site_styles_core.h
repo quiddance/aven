@@ -21,6 +21,13 @@ struct SiteStylesCore {
   decltype(&aven_core_site_element) element = nullptr;
   decltype(&aven_core_site_preview_allowed) preview_allowed = nullptr;
   decltype(&aven_core_site_preview) preview = nullptr;
+  decltype(&aven_core_site_tint_get) tint_get = nullptr;
+  decltype(&aven_core_site_tint_set) tint_set = nullptr;
+  decltype(&aven_core_site_script_attach) script_attach = nullptr;
+  decltype(&aven_core_site_script_bind) script_bind = nullptr;
+  decltype(&aven_core_site_script_read) script_read = nullptr;
+  decltype(&aven_core_site_script_change) script_change = nullptr;
+  decltype(&aven_core_site_script_approved) script_approved = nullptr;
   decltype(&aven_core_site_style_draft_open) draft_open = nullptr;
   decltype(&aven_core_site_style_draft_close) draft_close = nullptr;
   decltype(&aven_core_site_style_draft_edit) draft_edit = nullptr;

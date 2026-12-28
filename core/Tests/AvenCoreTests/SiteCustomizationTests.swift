@@ -7,6 +7,41 @@ final class SiteCustomizationTests: XCTestCase {
     private let host = "example.test"
     private let css = "article { color: purple }"
 
+    func testTintSurvivesRoundTripWithoutReplacingCSSOrTransparency() throws {
+        let catalog = SiteStyleCatalog(styles: [host: "transparent"], cleanup: [:])
+        var rule = SiteTransparencyRule(host: host, css: css)
+        rule.customCSSEnabled = true
+        rule.tint = SiteTint(hue: 0.5, strength: 1)
+        var preferences = BrowserPreferences()
+        preferences.transparentWebContent = true
+        preferences.siteTransparencyRules = [rule]
+        let restored = try JSONDecoder().decode(BrowserPreferences.self, from: JSONEncoder().encode(preferences))
+        XCTAssertEqual(restored.siteTransparencyRule(for: "blog.example.test"), rule)
+        let output = try XCTUnwrap(catalog.rendererStyles(preferences: restored, isPrivate: false))
+        XCTAssertTrue(output.opaqueHosts.isEmpty)
+        XCTAssertEqual(output.overrides[host], "/*aven-tint:FF00FFFF*/transparent\n" + css)
+        XCTAssertEqual(catalog.resolvedCSS(for: rule, transparent: false), "/*aven-tint:FF00FFFF*/" + css)
+        XCTAssertNil(catalog.rendererStyles(preferences: restored, isPrivate: true))
+        rule.tint = nil
+        XCTAssertEqual(catalog.resolvedCSS(for: rule, transparent: false), css)
+        rule.css = "/*aven-tint:FF00FFFF*/body{}"
+        XCTAssertEqual(catalog.resolvedCSS(for: rule, transparent: false), "\n" + rule.css)
+    }
+
+    func testTintValidationZeroStrengthAndLegacyRules() throws {
+        XCTAssertNil(SiteTint(hue: -1, strength: 0.1))
+        XCTAssertNil(SiteTint(hue: 1, strength: 0.4))
+        XCTAssertNil(SiteTint(hue: 0, strength: .nan))
+        XCTAssertNil(SiteTint(hue: 0, strength: 0)?.directive)
+        XCTAssertEqual(SiteTint(hue: 0, strength: 0.5)?.directive, "/*aven-tint:80FF0000*/")
+        for extra in ["", #","tint":{"hue":0.3,"strength":2}"#, #","tint":"bad""#] {
+            let data = Data(#"{"host":"example.test","enabled":true,"css":"body{}"\#(extra)}"#.utf8)
+            let decoded = try JSONDecoder().decode(SiteTransparencyRule.self, from: data)
+            XCTAssertNil(decoded.tint)
+            XCTAssertEqual(decoded.css, "body{}")
+        }
+    }
+
     func testIndependentCSSSurvivesNormalizationAndRemainsLastInCascade() throws {
         let catalog = SiteStyleCatalog(
             styles: [host: "base"], cleanup: [host: [.init(id: "strip", css: "cleanup")]])
