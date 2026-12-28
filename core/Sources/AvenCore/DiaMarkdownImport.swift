@@ -75,8 +75,11 @@ package struct DiaMarkdownImport: Sendable {
                 guard items <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
                 let address = String(line.dropFirst(2))
                 hasList = true
-                if !hasAddress, address.utf8.count <= 8192 {
-                    hasAddress = URLComponents(string: address)?.scheme != nil
+                // Recognize the scheme independently of the link limit.
+                // An overlong link still belongs to the exported layout.
+                if !hasAddress, let colon = address.utf8.prefix(8192).firstIndex(of: UInt8(ascii: ":")) {
+                    let prefix = String(decoding: address.utf8[...colon], as: UTF8.self)
+                    hasAddress = URLComponents(string: prefix)?.scheme != nil
                 }
                 guard !skipGroup, let url = ArcSidebarImport.webURL(address) else {
                     skipped += 1; continue

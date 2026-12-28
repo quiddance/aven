@@ -58,6 +58,16 @@ final class DiaMarkdownImportTests: XCTestCase {
         XCTAssertEqual(mixed.spaces.first?.space.tabs.count, 1)
     }
 
+    func testOverlongAddressKeepsEmptySpacesAndGroups() throws {
+        let address = "https://example.test/" + String(repeating: "x", count: 8192)
+        let source = "# Empty\n# Second\n## Tabs\n### Kept\n- \(address)"
+        let review = try DiaMarkdownImport(data: Data(source.utf8)).layout
+        XCTAssertEqual(review.skipped, 1)
+        XCTAssertEqual(review.spaces.map(\.space.name), ["Empty", "Second"])
+        XCTAssertEqual(review.spaces.last?.space.folders.map(\.name), ["Kept"])
+        XCTAssertTrue(review.spaces.allSatisfy { $0.space.tabs.isEmpty })
+    }
+
     func testManualReservedNameNeedsAnExplicitRenameInThePortableCopy() throws {
         let source = """
             # First
