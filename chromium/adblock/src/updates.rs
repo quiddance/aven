@@ -61,6 +61,21 @@ fn cache_root() -> Option<PathBuf> {
     root.is_absolute().then(|| root.join(subdir))
 }
 
+fn acquire<'a>(
+    filter: &'a Filter,
+    sources: &'a [Source<'a>],
+    key: [u8; 32],
+    cache: &std::path::Path,
+    mut wait: impl FnMut(Duration),
+) -> Result<Updater<'a>, lorica::Error> {
+    loop {
+        match Updater::open(filter, sources, key, cache) {
+            Err(lorica::Error::Busy) => wait(Duration::from_secs(60)),
+            result => return result,
+        }
+    }
+}
+
 pub(super) fn start(filter: &'static Filter) {
     static START: Once = Once::new();
     START.call_once(|| {
@@ -86,7 +101,7 @@ pub(super) fn start(filter: &'static Filter) {
         let result = thread::Builder::new()
             .name("lorica-lists".into())
             .spawn(move || {
-                let Ok(mut worker) = Updater::open(filter, &sources, key, &cache) else {
+                let Ok(mut worker) = acquire(filter, &sources, key, &cache, thread::sleep) else {
                     eprintln!("Lorica list refresh unavailable. Keeping bundled rules.");
                     return;
                 };
@@ -127,6 +142,36 @@ mod tests {
     fn plain_http_is_rejected() {
         assert!(fetch("http://example.invalid/").is_err());
     }
+    #[test]
+    fn another_process_can_release_the_cache_after_startup() {
+        let make_filter = || {
+            Filter::new(
+                lorica::Snapshot::bundled([(
+                    Source {
+                        minimum: 1,
+                        ..EASYLIST
+                    },
+                    "||sample.test^",
+                )])
+                .unwrap(),
+            )
+        };
+        let first = make_filter();
+        let second = make_filter();
+        let sources = catalog("").unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32])
+            .verifying_key()
+            .to_bytes();
+        let cache = tempfile::tempdir().unwrap();
+        let mut owner = Some(Updater::open(&first, &sources, key, cache.path()).unwrap());
+        let _worker = acquire(&second, &sources, key, cache.path(), |delay| {
+            assert_eq!(delay, Duration::from_secs(60));
+            drop(owner.take().expect("one lock retry"));
+        })
+        .unwrap();
+        assert!(owner.is_none());
+    }
+
     #[test]
     fn signed_extra_source_activates_without_changing_the_offline_base() {
         use ed25519_dalek::{Signer, SigningKey};
