@@ -280,6 +280,23 @@ const content::OpenURLParams* extension_open = nullptr;
 
 namespace aven::windows {
 
+// The window and the Chromium PDF hooks must share one user-data key and
+// one sequence of document identities across translation units.
+int PdfDocument::key_ = 0;
+uint64_t PdfDocument::next_document_ = 0;
+
+PdfDocument::PdfDocument(content::WebContents* page)
+    : WebContentsObserver(page) {}
+PdfDocument::~PdfDocument() = default;
+
+void PdfDocument::PrimaryPageChanged(content::Page&) {
+  Clear();
+}
+
+void PdfDocument::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
+  Clear();
+}
+
 struct HistorySelection {
   using Handle = std::shared_ptr<HistorySelection>;
   ImportHistoryStatus status;
