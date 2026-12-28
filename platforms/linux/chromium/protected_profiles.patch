@@ -193,13 +193,14 @@ diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/brows
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -341,5 +341,6 @@
+@@ -388,6 +388,7 @@
  // Returns the "effective" route when at chrome://settings/.
  export function getTopLevelRoute(): Route {
 -  if (!loadTimeData.getBoolean('isGuest')) {
 +  if (!loadTimeData.getBoolean('isGuest') &&
 +      pageVisibility?.people !== false) {
-     return routes.PEOPLE;
+     return loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
+                                                                   routes.PEOPLE;
    }
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc

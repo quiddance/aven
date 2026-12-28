@@ -116,7 +116,7 @@ class SpacesManager : public views::View, public views::ContextMenuController {
                            Deferred(base::BindRepeating(&SpacesManager::Create,
                                                         weak_.GetWeakPtr())));
     add->SetCornerRadius(20);
-    add->SetBgColorIdOverride(kColorLibraryControl);
+    add->SetBgColorOverride(kColorLibraryControl);
     controls_["add"] = add;
     columns_->SetSize(columns_->GetPreferredSize({}));
     InvalidateLayout();
@@ -184,7 +184,7 @@ class SpacesManager : public views::View, public views::ContextMenuController {
     button->SetElideBehavior(gfx::ELIDE_TAIL);
     button->SetStyle(ui::ButtonStyle::kText);
     button->SetEnabledTextColors(kColorLibraryText);
-    button->SetBgColorIdOverride(kColorLibraryButton);
+    button->SetBgColorOverride(kColorLibraryButton);
     views::FocusRing::Get(button)->SetColorId(kColorLibraryFocus);
     button->SetCornerRadius(12);
     button->SetCustomPadding(gfx::Insets::VH(6, 10));
@@ -401,8 +401,8 @@ class SpacesManager : public views::View, public views::ContextMenuController {
     button->SetCustomPadding(
         gfx::Insets::TLBR(6, row.kind == 7 ? 28 : 10, 6, 10));
     if (essential || (row.flags & 1)) {
-      button->SetBgColorIdOverride(row.flags & 1 ? kColorLibrarySelection
-                                                 : kColorLibraryControl);
+      button->SetBgColorOverride(row.flags & 1 ? kColorLibrarySelection
+                                               : kColorLibraryControl);
     }
     if (folder) {
       const auto symbol = base::UTF16ToUTF8(row.icon);
