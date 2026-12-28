@@ -39,7 +39,7 @@ final class LinkHoverPreview: ObservableObject {
     private var pointer: NSPoint?
     private var flags: NSEvent.ModifierFlags = []
     private var enabled = false
-    private var expansionPress: NSPoint?
+    private var expansionPress: (point: NSPoint, previewID: UUID)?
 
     init(store: AvenStore, preferences: (() -> BrowserPreferences)? = nil) {
         self.store = store
@@ -67,7 +67,7 @@ final class LinkHoverPreview: ObservableObject {
         guard observePointer else { return }
         monitor = NSEvent.addLocalMonitorForEvents(
             matching: [
-                .mouseMoved, .mouseEntered, .mouseExited, .flagsChanged,
+                .mouseMoved, .mouseEntered, .mouseExited, .flagsChanged, .keyDown,
                 .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown,
             ]
         ) { [weak self] event in
@@ -108,7 +108,21 @@ final class LinkHoverPreview: ObservableObject {
         update()
     }
 
+    private func observeKeyDown(_ event: NSEvent) {
+        guard event.keyCode == 53, !event.isARepeat, enabled, dwell != nil || preview != nil,
+            let window, event.window === window, window.isKeyWindow, window.attachedSheet == nil,
+            NSApp.modalWindow == nil, (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
+            !store.shortcutRecording, (window as? AvenPopoverWindow)?.popoverRegion?.dismiss == nil
+        else { return }
+        reset()
+    }
+
     func handle(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            // A passive preview never takes the key from the focused control.
+            observeKeyDown(event)
+            return false
+        }
         let location = event.windowNumber == window?.windowNumber ? event.locationInWindow : nil
         switch event.type {
         case .mouseMoved, .mouseEntered, .mouseExited:
@@ -117,9 +131,9 @@ final class LinkHoverPreview: ObservableObject {
             updatePointer(at: pointer, modifiers: event.modifierFlags)
         case .leftMouseDown:
             if let location, let pointer, hypot(pointer.x - location.x, pointer.y - location.y) <= 2,
-                canExpand(event.modifierFlags)
+                canExpand(event.modifierFlags), let preview
             {
-                expansionPress = location
+                expansionPress = (location, preview.id)
                 return true
             }
             reset()
@@ -129,8 +143,8 @@ final class LinkHoverPreview: ObservableObject {
         case .leftMouseUp:
             guard let press = expansionPress else { return false }
             expansionPress = nil
-            if let location, hypot(press.x - location.x, press.y - location.y) <= 2,
-                canExpand(event.modifierFlags), let preview, let coordinator
+            if let location, hypot(press.point.x - location.x, press.point.y - location.y) <= 2,
+                canExpand(event.modifierFlags), let preview, preview.id == press.previewID, let coordinator
             {
                 // Transfer ownership before the small preview releases its page.
                 if preview.page != nil { store.hoverPreviewPageID = nil }

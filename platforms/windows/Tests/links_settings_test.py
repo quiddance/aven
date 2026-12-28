@@ -515,13 +515,17 @@ int main(){
 
     def test_waiting_hover_cannot_open_or_promote_after_preference_change(self):
         native = (ROOT / "platforms/windows/chromium/pinned_link_hover_preview.h").read_text()
+        prepared = method(native, "  void Prepared(")
+        load = prepared[prepared.index("    content::NavigationController::LoadURLParams load(") :]
         self.compile_run(
             r"""
 #include <cassert>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include "platforms/windows/chromium/link_hover_policy.h"
 using namespace aven;
 namespace base {
@@ -532,14 +536,66 @@ int BindOnce(auto...){return 0;}
 }
 #define FROM_HERE 0
 constexpr int VK_LBUTTON=1,VK_MBUTTON=2,VK_RBUTTON=3;
-int GetAsyncKeyState(int){return 0;}
-bool GetCursorPos(int*){return true;}
+using HWND=int;
+constexpr int VK_ESCAPE=27,WM_KEYDOWN=10,WM_SYSKEYDOWN=11;
+struct MSG { HWND hwnd; int message,wParam; };
+bool IsChild(HWND parent,HWND child){return parent==1 && child==2;}
+struct POINT { int x=0,y=0; };
+POINT cursor{11,16};
+bool GetCursorPos(POINT* point){*point=cursor;return true;}
+int buttons=0,capture=0,releases=0;
+int GetAsyncKeyState(int key){return key==VK_LBUTTON?buttons:0;}
+HWND GetCapture(){return capture;}
+std::function<void()> on_release;
+bool ReleaseCapture(){
+  assert(capture==2 && !buttons);
+  ++releases;
+  capture=0;
+  if(on_release) on_release();
+  return true;
+}
+namespace gfx {
+struct PointF {
+  float px=0,py=0;
+  float x()const{return px;}
+  float y()const{return py;}
+};
+}
+namespace blink {
+struct WebPointerProperties {enum class Button {kLeft,kRight};};
+struct WebInputEvent {enum class Type {kMouseUp,kMouseDown,kMouseMove};};
+struct WebMouseEvent {
+  WebInputEvent::Type type;
+  WebPointerProperties::Button button=WebPointerProperties::Button::kLeft;
+  int flags=1;
+  gfx::PointF point{};
+  auto PositionInScreen()const{return point;}
+  auto GetType()const{return type;}
+  int GetModifiers()const{return flags;}
+};
+}
+namespace ui { constexpr int PAGE_TRANSITION_LINK=1; }
+namespace url { struct Origin {}; }
 namespace content {
+struct NavigationController {
+  struct LoadURLParams {
+    explicit LoadURLParams(auto url){assert(url.id==1);}
+    int transition_type=0;
+    url::Origin initiator_origin;
+  };
+  int loads=0;
+  void LoadURLWithParams(LoadURLParams){++loads;}
+};
 struct Frame {
   Frame* GetWeakDocumentPtr(){return this;}
 };
 struct WebContents : std::enable_shared_from_this<WebContents> {
   Frame frame;
+  NavigationController controller;
+  auto& GetController(){return controller;}
+  bool muted=true;
+  void SetDelegate(void*){}
+  void SetAudioMuted(bool value){muted=value;}
   auto GetWeakPtr(){return shared_from_this();}
   Frame* GetPrimaryMainFrame(){return &frame;}
   bool IsBeingDestroyed(){return false;}
@@ -565,30 +621,71 @@ struct PinnedLinkHoverPreview {
   struct {
     struct {std::optional<int> value=1; auto Run()const{return value;}} modifier;
     struct {bool value=true; bool Run()const{return value;}} shift_click;
-    struct {bool Run(content::WebContents*,bool)const{return true;}} admit;
-    struct {std::string Run(GURL,std::string,bool)const{return "own";}} resolve;
+    struct {
+      bool visible=true;
+      bool Run(content::WebContents*,bool)const{return visible && (!capture || capture==2);}
+    } admit;
+    struct {
+      std::string profile="own";
+      std::string Run(GURL,std::string,bool)const{return profile;}
+    } resolve;
     struct {int calls=0; void Run(std::string,int){++calls;}} prepare;
+    struct {
+      std::unique_ptr<content::WebContents> adopted;
+      void Run(GURL url,std::string profile,POINT anchor,std::unique_ptr<content::WebContents> web) {
+        assert(url.id==1 && profile=="own" && anchor.x==11 && anchor.y==16 && !capture);
+        assert(web && !adopted && !web->muted && web->controller.loads==1);
+        adopted=std::move(web);
+      }
+    } promote;
   } callbacks_;
   bool owner_hooked_=true,observed_shift_click_=false,preparing_=false,alt_menu_pending_=false;
   std::optional<int> observed_modifier_,dwell_;
   GURL url_{},target_url_{};
   std::string profile_id_;
   std::set<std::pair<int,std::string>> redirects_;
-  int generation_=0,anchor_=0,pointer_=0;
+  int generation_=0,owner_=1;
+  POINT anchor_{},pointer_{};
+  std::optional<POINT> press_;
+  gfx::PointF press_dip_;
+  bool swallowed_press_=false,redirect_pending_=false;
+  std::unique_ptr<content::WebContents> page_;
+  double Scale()const{return 1;}
+  unsigned Modifiers(int flags)const{return flags;}
+  void Observe(void*){}
+  void ClearZoom(content::WebContents*){}
+  void ReleaseLinkHoverPage(content::WebContents& page){assert(page.muted);}
+  struct Web { void SetWebContents(void*){} } *web_=nullptr;
+  std::optional<int> ax_,input_,widget_;
   struct {bool window=false;} key_;
   struct {void Start(int,int,PinnedLinkHoverPreview*,void(PinnedLinkHoverPreview::*)()){}} timer_;
-  struct {int GetWeakPtr(){return 0;}} weak_;
+  struct {int GetWeakPtr(){return 1;}} weak_;
   void Prepared(){}
-  void Reset(bool=false,bool=false){
+  void Reset(bool=false){
+    press_.reset();page_.reset();profile_id_.clear();
     ++generation_;dwell_.reset();source_.reset();key_.window=false;preparing_=false;
   }
-  unsigned ActualModifiers(){return 2;}
+  unsigned modifiers=2;
+  unsigned ActualModifiers(){return modifiers;}
   bool OpenCard(){key_.window=true; return true;}
   void EnterFrame(){}
+  void LoadPreparedPage() {
 """
+            + load
+            + "\n"
             + "\n".join(
                 method(native, signature)
-                for signature in ("  void LinkChanged(", "  bool Current(", "  bool CanExpand(", "  void Tick(")
+                for signature in (
+                    "  void LinkChanged(",
+                    "  bool Current(",
+                    "  bool CanExpand(",
+                    "  bool WithinPress(",
+                    "  bool CanPromote(",
+                    "  bool Mouse(",
+                    "  std::unique_ptr<content::WebContents> ReleasePage(",
+                    "  void ObserveInput(",
+                    "  void Tick(",
+                )
             )
             + r"""
 };
@@ -608,6 +705,85 @@ int main(){
     base::now=410;preview.Tick();
     assert(!preview.key_.window && !preview.source_ && !preview.dwell_);
     assert(preview.callbacks_.prepare.calls==!before_open);
+  }
+
+  // Changing the target restarts dwell. A foreign Escape cannot cancel it.
+  PinnedLinkHoverPreview waiting;
+  base::now=0;waiting.LinkChanged(page.get(),GURL{1});
+  base::now=399;waiting.LinkChanged(page.get(),GURL{2});
+  base::now=400;waiting.Tick();
+  assert(!waiting.key_.window);
+  waiting.ObserveInput({3,WM_KEYDOWN,VK_ESCAPE});
+  assert(waiting.Current());
+  waiting.ObserveInput({1,WM_KEYDOWN,VK_ESCAPE});
+  base::now=900;waiting.Tick();
+  assert(!waiting.source_ && !waiting.callbacks_.prepare.calls);
+
+  using Type=blink::WebInputEvent::Type;
+  using Button=blink::WebPointerProperties::Button;
+  const blink::WebMouseEvent down{Type::kMouseDown},up{Type::kMouseUp};
+  enum Scenario { NoCapture, Captured, RightUp, Escape, Drag, AwayBack, NewURL, Navigation,
+                  Modal, Locked, Redirect, StillDown, ForeignCapture, Reentry, NewCapture };
+  for(auto scenario:{NoCapture,Captured,RightUp,Escape,Drag,AwayBack,NewURL,Navigation,Modal,
+                     Locked,Redirect,StillDown,ForeignCapture,Reentry,NewCapture}){
+    PinnedLinkHoverPreview hover;
+    base::now=0;cursor={11,16};buttons=capture=releases=0;on_release={};
+    hover.LinkChanged(page.get(),GURL{1});
+    base::now=399;hover.Tick();
+    assert(!hover.key_.window);
+    base::now=400;hover.Tick();
+    assert(hover.key_.window && hover.callbacks_.prepare.calls==1);
+    hover.page_=std::make_unique<content::WebContents>();
+    hover.LoadPreparedPage();
+    auto* original=hover.page_.get();
+    hover.preparing_=false;
+    hover.modifiers=0;hover.Tick();
+    hover.ObserveInput({2,WM_KEYDOWN,65});
+    assert(hover.key_.window && hover.Mouse(page.get(),down));
+    switch(scenario) {
+      case NoCapture:
+        cursor.x+=1;
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{1,0}}));
+        base::now+=25;hover.Tick();
+        cursor.x+=1;
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{2,0}}));
+        base::now+=25;hover.Tick();
+        break;
+      case Captured: capture=2;break;
+      case RightUp: assert(!hover.Mouse(page.get(),{Type::kMouseUp,Button::kRight}));break;
+      case Escape:
+        hover.ObserveInput({2,WM_KEYDOWN,VK_ESCAPE});
+        hover.modifiers=2;base::now+=500;hover.Tick();
+        assert(!hover.source_ && !hover.dwell_ && !hover.key_.window);
+        break;
+      case Drag:
+        // The queued excursion matters even if the OS cursor has already returned.
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{2,1}}));
+        break;
+      case AwayBack:
+        cursor.x+=3;base::now+=25;hover.Tick();
+        cursor.x-=3;base::now+=25;hover.Tick();
+        break;
+      case NewURL: hover.LinkChanged(page.get(),GURL{2});break;
+      case Navigation: hover.document_.frame=nullptr;break;
+      case Modal: hover.callbacks_.admit.visible=false;break;
+      case Locked: hover.callbacks_.resolve.profile.clear();break;
+      case Redirect: hover.redirect_pending_=true;break;
+      case StillDown: capture=2;buttons=0x8000;break;
+      case ForeignCapture: capture=7;break;
+      case Reentry: capture=2;on_release=[&]{hover.LinkChanged(page.get(),GURL{2});};break;
+      case NewCapture: capture=2;on_release=[]{capture=3;};break;
+    }
+    assert(!hover.callbacks_.promote.adopted);
+    assert(hover.Mouse(page.get(),up));
+    assert(!hover.Mouse(page.get(),up));
+    if(scenario==Captured || scenario==NoCapture)
+      assert(hover.callbacks_.promote.adopted.get()==original);
+    else
+      assert(!hover.callbacks_.promote.adopted);
+    assert(releases==(scenario==Captured || scenario==Reentry || scenario==NewCapture));
+    assert(hover.callbacks_.prepare.calls==1);
+    if(scenario==Reentry) assert(hover.target_url_.id==2 && hover.source_);
   }
 }
 """
