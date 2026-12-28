@@ -84,18 +84,15 @@ class SiteStylePage final : public content::WebContentsObserver,
   void Refresh() {
     previewing_ = false;
     guard_.Stop();
-    if (!web_contents())
+    // Between ReadyToCommit and DidFinish the renderer may already be
+    // showing the destination in the same frame. Do not send the previous
+    // host's sheet there or queue a second sheet for a future document.
+    // DidFinish reconciles the actual URL on both commit and cancellation.
+    if (!web_contents() || pending_)
       return;
     Apply(web_contents()->GetPrimaryMainFrame(),
           web_contents()->GetLastCommittedURL(), false);
-    if (pending_) {
-      auto* frame = content::RenderFrameHost::FromID(pending_->frame);
-      if (frame &&
-          content::WebContents::FromRenderFrameHost(frame) == web_contents())
-        Apply(frame, pending_->url, pending_->next_document,
-              pending_->error_page);
-    } else if (auto* entry =
-                   web_contents()->GetController().GetPendingEntry()) {
+    if (auto* entry = web_contents()->GetController().GetPendingEntry()) {
       Background(web_contents()->GetPrimaryMainFrame(),
                  Resolve(entry->GetURL()));
     }
@@ -147,18 +144,12 @@ class SiteStylePage final : public content::WebContentsObserver,
   void ReadyToCommitNavigation(content::NavigationHandle* navigation) override;
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
   void RenderViewReady() override;
-  struct Pending {
-    int64_t id;
-    content::GlobalRenderFrameHostId frame;
-    GURL url;
-    bool next_document, error_page;
-  };
   void OnVisibilityChanged(content::Visibility visibility) override;
   base::RepeatingTimer guard_;
   bool previewing_ = false;
   uint64_t preview_id_ = 0;
   bool transparent_ = false;
-  std::optional<Pending> pending_;
+  std::optional<int64_t> pending_;
   base::WeakPtr<WindowsSiteStyles> styles_;
   base::RepeatingCallback<bool()> accessible_;
   base::RepeatingClosure backdrop_changed_;
@@ -182,7 +173,6 @@ inline void SiteStylePage::DidStartNavigation(content::NavigationHandle* navigat
   if (navigation->IsInPrimaryMainFrame() && previewing_)
     Refresh();
   if (navigation->IsInPrimaryMainFrame() && !navigation->IsSameDocument()) {
-    pending_.reset();
     Background(web_contents()->GetPrimaryMainFrame(),
                Resolve(navigation->GetURL()));
   }
@@ -198,17 +188,15 @@ inline void SiteStylePage::ReadyToCommitNavigation(content::NavigationHandle* na
     if (!navigation->IsInPrimaryMainFrame())
       return;
     auto* frame = navigation->GetRenderFrameHost();
-    pending_ = Pending{navigation->GetNavigationId(), frame->GetGlobalId(),
-                       navigation->GetURL(), !navigation->IsPageActivation(),
-                       navigation->IsErrorPage()};
-    Apply(frame, navigation->GetURL(), pending_->next_document,
-          pending_->error_page);
+    pending_ = navigation->GetNavigationId();
+    Apply(frame, navigation->GetURL(), !navigation->IsPageActivation(),
+          navigation->IsErrorPage());
   }
 
 inline void SiteStylePage::DidFinishNavigation(content::NavigationHandle* navigation) {
     if (!navigation->IsInPrimaryMainFrame())
       return;
-    if (pending_ && pending_->id == navigation->GetNavigationId())
+    if (pending_ == navigation->GetNavigationId())
       pending_.reset();
     Refresh();
   }

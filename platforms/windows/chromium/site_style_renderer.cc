@@ -92,13 +92,17 @@ class SiteStyleObserver final
       next_css_ = css;
       return;
     }
+    // A current-document update also retires any aborted commit.
+    next_css_.reset();
     css_ = css;
     Apply();
   }
   void SetPlayerAdFilteringForNextDocument(bool enabled) override {
     filter_next_player_ads_ = enabled;
   }
-  void DidCreateDocumentElement() override {
+  void DidCreateNewDocument() override {
+    // Consume the queued sheet before a post-commit update can arrive.
+    // The root element may still be waiting for streamed HTML.
     // A new document never inherits another site's sheet without its own
     // associated navigation-commit message from the browser.
     css_ = std::move(next_css_).value_or("");

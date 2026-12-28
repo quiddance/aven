@@ -8758,7 +8758,7 @@ class WindowsWindow final : public Desktop,
       report(sink, text.c_str());
     }
     if (saved)
-      styles->PreferencesChanged();
+      styles->PreferencesChanged(automatic);
     return saved;
   }
   bool UpdatePinnedSiteStyles(HWND settings) {
