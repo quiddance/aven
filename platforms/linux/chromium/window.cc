@@ -1,5 +1,6 @@
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/aven_core_bridge.h"
+#include "aven_desktop/media_scan.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -543,33 +544,47 @@ struct LibraryMediaFile {
   std::string mime;
 };
 
-std::vector<LibraryMediaFile> ReadLibraryMediaFolders() {
-  constexpr size_t kVisitLimit = 50000;
-  constexpr size_t kRecentLimit = 2000;
-  size_t visited = 0;
+using LibraryMediaScan =
+    std::pair<std::vector<LibraryMediaFile>, std::u16string>;
+
+LibraryMediaScan ReadLibraryMediaFolders() {
+  AvenMediaScanBudget budget{};
   base::flat_set<base::FilePath> seen;
-  std::vector<LibraryMediaFile> files;
+  LibraryMediaScan result;
+  auto& [files, notice] = result;
+  const auto report = [&](const std::u16string& message) {
+    if (!notice.empty())
+      notice += u" ";
+    notice += message;
+  };
   for (const auto& [name, fallback] : {std::pair{"PICTURES", "Pictures"},
                                        {"VIDEOS", "Videos"},
                                        {"MUSIC", "Music"}}) {
+    if (budget.entries_limited)
+      break;
     const auto root = base::nix::GetXDGUserDirectory(name, fallback);
     if (root.empty() || root == base::GetHomeDir())
       continue;
     std::vector pending{root};
-    while (!pending.empty() && visited < kVisitLimit) {
+    bool unreadable = false;
+    while (!pending.empty() && AvenMediaScanHasRoom(&budget)) {
       auto directory = std::move(pending.back());
       pending.pop_back();
       struct stat info;
       if (lstat(directory.value().c_str(), &info) != 0 ||
-          !S_ISDIR(info.st_mode))
+          !S_ISDIR(info.st_mode)) {
+        unreadable = true;
         continue;
-      base::FileEnumerator entries(directory, false,
-                                   base::FileEnumerator::FILES |
-                                       base::FileEnumerator::DIRECTORIES |
-                                       base::FileEnumerator::SHOW_SYM_LINKS);
-      for (auto path = entries.Next(); !path.empty() && visited < kVisitLimit;
-           path = entries.Next()) {
-        ++visited;
+      }
+      base::FileEnumerator entries(
+          directory, false,
+          base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
+              base::FileEnumerator::SHOW_SYM_LINKS,
+          {}, base::FileEnumerator::FolderSearchPolicy::MATCH_ONLY,
+          base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
+      for (auto path = entries.Next(); !path.empty(); path = entries.Next()) {
+        if (!AvenMediaScanVisit(&budget))
+          break;
         if (path.BaseName().value().starts_with('.') ||
             !seen.insert(path).second)
           continue;
@@ -586,12 +601,19 @@ std::vector<LibraryMediaFile> ReadLibraryMediaFolders() {
                            std::move(mime)});
         }
       }
+      if (!budget.entries_limited && entries.GetError() != base::File::FILE_OK)
+        unreadable = true;
     }
+    if (unreadable)
+      report(u"Couldn’t read all of " + base::ASCIIToUTF16(fallback) + u".");
   }
+  if (budget.entries_limited)
+    report(u"Folder scan stopped after 50,000 entries.");
   std::ranges::sort(files, std::greater{}, &LibraryMediaFile::modified);
-  if (files.size() > kRecentLimit)
-    files.resize(kRecentLimit);
-  return files;
+  files.resize(AvenMediaScanRetain(&budget, files.size()));
+  if (budget.files_limited)
+    report(u"Showing the 2,000 most recent files found in these folders.");
+  return result;
 }
 
 enum class LibrarySection { kMedia, kDownloads, kArchive, kSpaces };
@@ -2572,6 +2594,7 @@ class Surface final : public views::View,
   std::u16string archive_status_;
   views::ViewTracker download_return_focus_;
   bool media_folders_loading_ = false;
+  std::u16string media_folders_notice_;
   std::vector<LibraryMediaFile> media_files_;
   size_t media_file_limit_ = 100;
   std::map<base::FilePath, ui::ImageModel> media_thumbnails_;
@@ -9581,12 +9604,12 @@ void Surface::RefreshMediaFolders() {
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&ReadLibraryMediaFolders),
       base::BindOnce(
-          [](base::WeakPtr<Surface> surface,
-             std::vector<LibraryMediaFile> files) {
+          [](base::WeakPtr<Surface> surface, LibraryMediaScan result) {
             if (!surface)
               return;
             surface->media_folders_loading_ = false;
-            surface->media_files_ = std::move(files);
+            surface->media_files_ = std::move(result.first);
+            surface->media_folders_notice_ = std::move(result.second);
             surface->media_thumbnails_.clear();
             ++surface->media_thumbnail_revision_;
             if (surface->download_library_open_ && surface->IsMediaSection())
@@ -9852,6 +9875,10 @@ void Surface::RefreshDownloadSurfaces() {
         u"Refresh Pictures, Videos, Music and Aven Downloads");
     refresh->GetViewAccessibility().SetName(u"Refresh Media Folders");
     refresh->SetPreferredSize(gfx::Size(28, 28));
+    if (!media_folders_loading_ && !media_folders_notice_.empty()) {
+      refresh->GetViewAccessibility().SetDescription(media_folders_notice_);
+      add_label(download_results_, media_folders_notice_)->SetMultiLine(true);
+    }
     if (media_folders_loading_ && media_files_.empty())
       add_media_placeholder(u"Loading media…");
     auto* tiles =
@@ -9959,8 +9986,10 @@ void Surface::RefreshDownloadSurfaces() {
   }
   if (!matches && !(IsMediaSection() && media_folders_loading_)) {
     if (IsMediaSection()) {
-      add_media_placeholder(query.empty() ? u"No recent media"
-                                          : u"No matching files");
+      add_media_placeholder(!query.empty() ? u"No matching files"
+                            : !media_folders_notice_.empty()
+                                ? u"No available media"
+                                : u"No recent media");
     } else {
       auto* gap =
           download_results_->AddChildView(std::make_unique<views::View>());

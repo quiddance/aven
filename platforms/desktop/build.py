@@ -243,6 +243,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         overlay / "aven_download_repository_bridge.h",
     )
     copy_if_changed(DESKTOP / "prototype/appearance.h", overlay / "appearance.h")
+    copy_if_changed(PLATFORMS.parent / "core/Sources/AvenMediaScan/media_scan.h", overlay / "media_scan.h")
     for source in (DESKTOP / "icons").glob("*.h"):
         copy_if_changed(source, overlay / source.name)
     (chromium / output).mkdir(parents=True, exist_ok=True)
