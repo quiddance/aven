@@ -62,6 +62,8 @@ In the same change, update `docs/UI_BEHAVIOR.md` for every observable addition, 
 
 ## Code style and checks
 
+On a local macOS or Linux host, check `python3 tools/tool_timing.py report` once at task start. During an active [local timing sample](docs/TOOL_TIMING.md), use `python3 tools/tool_timing.py run test -- <command>` for representative non-sensitive checks, replacing `test` with the appropriate family. Keep normal test scope, permissions, isolation and full verification output. Skip timing if unavailable or opted out. Do not start or extend a sample without the maintainer's request. Use Hyperfine for safe repeatable comparisons and RTK only for routine summaries.
+
 Follow [the code style guide](docs/CODE_STYLE.md). Install missing tools with `make setup-style`. Run `make lint FILES="path ..."` and `make format-check FILES="path ..."` on supported files you changed. For Markdown, [preview the text and check links and examples](CONTRIBUTING.md#documentation-only-changes). Builds and commits don't run style checks automatically.
 
 Use `make fix FILES="path ..."` only on your own files. Review its edits, resolve remaining findings and run the relevant tests. Keep whole-project checks read-only (`make check-style`). Leave unrelated violations alone. Justify rule-specific exceptions and never weaken shared rules.
