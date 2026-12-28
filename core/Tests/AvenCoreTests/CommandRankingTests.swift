@@ -55,6 +55,26 @@ final class CommandRankingTests: XCTestCase {
             [.navigation])
     }
 
+    func testRefreshRetainsSuggestionAndRejectsReplacementProvider() throws {
+        var workflow = CommandBarSession()
+        let result = CommandCatalogRow.destination(.suggestion("coffee beans"))
+        let direct = CommandCatalogRow.destination(.navigation)
+        let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://coffee.test")))
+        workflow.selectedIndex = 1
+        workflow.retainSelection(from: [direct, result], in: [direct, .destination(.closed(tab)), result])
+        XCTAssertEqual(workflow.selectedIndex, 2)
+        workflow.retainSelection(from: [direct, .destination(.closed(tab)), result], in: [direct])
+        XCTAssertEqual(workflow.selectedIndex, 0)
+        let provider = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://docs.test/%s"))
+        let other = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://other.test/%s"))
+        _ = workflow.submit(.provider(provider), canNavigate: true, addingSplit: false)
+        workflow.query = "host.test"
+        XCTAssertFalse(workflow.retireMissingProvider(in: [provider]))
+        XCTAssertTrue(workflow.retireMissingProvider(in: [other]))
+        XCTAssertNil(workflow.provider)
+        XCTAssertEqual(workflow.query, "host.test")
+    }
+
     func testTabCompletionOnlyScopesSearchOrAnExplicitProvider() throws {
         let provider = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://docs.test/?q={query}"))
         let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://docs.test")))

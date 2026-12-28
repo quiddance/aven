@@ -44,6 +44,7 @@
 #include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
+#include "../WinUI/ProfileSearchSettings.h"
 #include "../WinUI/AutofillSettings.h"
 #include "../WinUI/LinksSettings.h"
 #include "../WinUI/GlanceQuickView.h"
@@ -177,6 +178,7 @@ struct SidebarSpacesTest {
     bool sidebar_only = false;
     bool protection_only = false;
     bool site_appearance_only = false;
+    bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     bool resize_pointer_only = false;
@@ -7609,6 +7611,101 @@ struct SidebarSpacesTest {
                 int(contrast));
   }
 
+  static void SearchProviderControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      bool readable = true, managed = true, suggestions = true;
+      unsigned writes = 0;
+      std::string profile = "first";
+    } state;
+    NativeSearchSettingsCallbacks callbacks{};
+    callbacks.read = [](void* context, const char*, void* sink,
+                        NativeSearchSettingsSnapshot visit) {
+      const auto& state = *static_cast<State*>(context);
+      if (!state.readable)
+        return false;
+      const WebsiteProfileOption profiles[] = {{"first", L"First"},
+                                               {"second", L"Second"}};
+      const NativeSearchEngineDisplay engines[] = {{L"one", L"One", true},
+                                                   {L"two", L"Two", true}};
+      const auto& engine = engines[state.profile == "first" ? 0 : 1];
+      const NativeSearchSettingsDisplay snapshot{
+          1,
+          NativeSearchAvailability::kReady,
+          state.managed,
+          state.managed,
+          true,
+          true,
+          true,
+          false,
+          state.suggestions,
+          engine.keyword,
+          engine.name,
+          L"",
+          NativeSearchMirrorStatus::kSynced,
+          L""};
+      visit(sink, profiles, 2, state.profile.c_str(), snapshot, engines, 2);
+      return true;
+    };
+    callbacks.set_engine = [](void* context, const char*, uint64_t,
+                              const wchar_t*, void* sink,
+                              void (*error)(void*, const wchar_t*)) {
+      ++static_cast<State*>(context)->writes;
+      error(sink, L"Fixture engine refused");
+      return false;
+    };
+    callbacks.set_suggestions = [](void* context, const char*, uint64_t,
+                                   bool value, void*,
+                                   void (*)(void*, const wchar_t*)) {
+      auto& state = *static_cast<State*>(context);
+      ++state.writes;
+      state.suggestions = value;
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    ProfileSearchSettings search(
+        &state, callbacks, lifetime,
+        [&](const std::string& id) { return id == state.profile; },
+        [&] { search.Refresh(state.profile); });
+    owner.value.Content(search.root());
+    PumpUntil([&] { return search.root().IsLoaded(); });
+    Check(search.Refresh("first") && !search.engine_.IsEnabled() &&
+              !search.suggestions_.IsEnabled() && search.suggestions_.IsOn() &&
+              !search.status_.Text().empty(),
+          "Managed values were editable or missing their status");
+    search.engine_.SelectedIndex(1);
+    search.suggestions_.IsOn(false);
+    Check(!state.writes && search.engine_.SelectedIndex() == 0 &&
+              search.suggestions_.IsOn(),
+          "Managed changes escaped policy or left false values");
+    state.managed = false;
+    Check(search.Refresh("first") && search.engine_.IsEnabled(),
+          "Removing policy did not restore editing");
+    search.engine_.SelectedIndex(1);
+    Check(state.writes == 1 && search.engine_.SelectedIndex() == 0 &&
+              search.error_.Text() == L"Fixture engine refused",
+          "Refused selection replaced the effective default");
+    search.suggestions_.IsOn(false);
+    Check(
+        state.writes == 2 && !state.suggestions && search.error_.Text().empty(),
+        "Suggestion consent did not read back");
+    Check(!search.Refresh("second") && !search.engine_.IsEnabled() &&
+              !search.engine_.Items().Size() && search.status_.Text().empty(),
+          "Mismatched owner exposed the previous profile's engine");
+    state.profile = "second";
+    Check(search.Refresh("second") && search.engine_.SelectedIndex() == 1,
+          "The scoped profile did not recover after a stale read");
+    state.readable = false;
+    Check(!search.Refresh("second") && !search.engine_.Items().Size() &&
+              !search.suggestions_.IsEnabled(),
+          "An unavailable snapshot retained search choices");
+    lifetime.reset();
+    Check(!search.Refresh("second") && state.writes == 2,
+          "Retired owner accepted a search update");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !search.root().IsLoaded(); });
+  }
+
   static void SiteTransparencyControls(OwnedWindow& owner,
                                        const Grid& application_host) {
     struct State {
@@ -12505,6 +12602,13 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
+        if (static_cast<Fixtures*>(context)->search_providers_only) {
+          SearchProviderControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-44 search providers passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->site_appearance_only) {
           SiteTransparencyControls(owner, application_host);
           owner.Close();
@@ -15349,6 +15453,7 @@ int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
@@ -15363,6 +15468,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.search_providers_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
   fixtures.sidebar_only =
