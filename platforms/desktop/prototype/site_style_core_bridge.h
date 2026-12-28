@@ -88,6 +88,51 @@ int32_t aven_core_site_preview(AvenCoreSiteStyleDraftHandle,
                                const char* address,
                                void*,
                                AvenCoreSiteStyleCSSVisitor);
+// Page tint is carried in the normal resolved and preview styles. Hue and
+// strength are fractions. Strength zero clears the tint without changing CSS.
+int32_t aven_core_site_tint_get(AvenCoreSiteStyleDraftHandle,
+                                double* hue,
+                                double* strength);
+int32_t aven_core_site_tint_set(AvenCoreSiteStyleDraftHandle,
+                                double hue,
+                                double strength);
+
+// Supply a process-lifetime SHA-256 adapter on the UI sequence. Execution
+// requires a separate native check of the active primary document and settings.
+typedef void (*AvenCoreSiteScriptHash)(const uint8_t* bytes,
+                                       size_t count,
+                                       uint8_t* digest);
+typedef void (*AvenCoreSiteScriptVisitor)(void*,
+                                          const char* origin,
+                                          const char* profile_label,
+                                          const char* source,
+                                          int32_t saved,
+                                          int32_t enabled,
+                                          int32_t pending_revocation);
+int32_t aven_core_site_script_attach(AvenCoreSiteStylesHandle,
+                                     AvenCoreSiteScriptHash);
+int32_t aven_core_site_script_bind(AvenCoreSiteStyleDraftHandle,
+                                   const char* space,
+                                   const char* profile,
+                                   const char* origin);
+int32_t aven_core_site_script_read(AvenCoreSiteStyleDraftHandle,
+                                   void*,
+                                   AvenCoreSiteScriptVisitor);
+// Actions 0 Save Disabled, 1 Enable, 2 Disable, 3 Delete, 4 Run once.
+// 0 refused (release error with aven_core_dispose_string), 1 requires
+// confirmation of this exact action and source, 2 accepted. Run never saves.
+int32_t aven_core_site_script_change(AvenCoreSiteStyleDraftHandle,
+                                     int32_t action,
+                                     const char* source,
+                                     int32_t confirmed,
+                                     char** error);
+int32_t aven_core_site_script_approved(AvenCoreSiteStylesHandle,
+                                       const char* space,
+                                       const char* profile,
+                                       const char* origin,
+                                       void*,
+                                       AvenCoreSiteScriptVisitor);
+
 // Save/reset use the existing atomic workspace mutation and preference effects.
 // Failure preserves the draft and current saved rules. Release error with the
 // existing aven_core_dispose_string function. Reset removes only the exact

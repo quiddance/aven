@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Windows site editor — 28 December 2026
+
+**Behavior.** [QUI-304](https://linear.app/quiddance/issue/QUI-304) specifies the editor, site palette and separate, local approval for an exact script, profile and HTTPS origin. The design references on that issue are Aven examples. The Windows work uses the written requirements and Aven controls. No third-party application internals, artwork or measurements were used.
+
+**Implementation.** The Windows starting point was Aven `789b4e3d`. The shared color mapping, renderer directive and Blink patch come from Aven’s [QUI-303](https://linear.app/quiddance/issue/QUI-303) editor work on base `41f2e135`. The patch changes [Chromium 159 at d5259508](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/) under its existing notices. Windows stages it through `platforms/desktop/build.py`. The native tests in `platforms/desktop/Tests/site_tint_test.py` exercise the palette and frame paint scope with synthetic inputs. The Windows ARM64 renderer and three changed Blink translation units compiled on the Mac host. The component checks do not establish live page painting, printing, forced colors or release clearance.
+
 ## macOS launch review — 21 December 2026
 
 The maintainer requested plain provider names wherever logo permissions were uncertain. See [the setup sources](BROWSER_IMPORT.md#provenance--26-november-2026) and [the current picker](UI_BEHAVIOR.md#browsing-preferences-and-migration-progress). The built-in choice keeps the saved Bing identifier. No provider artwork is needed for the picker.

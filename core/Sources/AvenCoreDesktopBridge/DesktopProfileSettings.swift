@@ -189,7 +189,8 @@ public func saveDesktopProfileSettingsDraft(
             draft.original.map({ owner.profileIsAccessible($0.id) }) ?? true
         else { throw WorkspaceStatus.invalid }
         var selected: UUID?
-        try owner.mutate { workspace in
+        let removed = draft.kind == .remove ? draft.original?.id : nil
+        try owner.mutate(in: owner.primaryWindowID, removingProfile: removed) { workspace in
             if let original = draft.original {
                 guard let current = workspace.profiles.first(where: { $0.id == original.id }),
                     current.name == original.name, current.icon == original.icon
@@ -224,6 +225,11 @@ public func saveDesktopProfileSettingsDraft(
         guard let selected else { throw WorkspaceStatus.invalid }
         outcome(.ok, status: status, error: error)
         return copyString(selected.uuidString)
+    } catch WorkspaceFile.ProfileRemovalError.workspaceRollbackFailed {
+        status?.pointee = WorkspaceStatus.ioError.rawValue
+        error?.pointee = copyString(
+            "Couldn’t remove site scripts or restore the workspace. The profile may be missing after restart.")
+        return nil
     } catch let failure {
         let result = failure as? WorkspaceStatus ?? .ioError
         outcome(result, status: status, error: error)

@@ -25,16 +25,22 @@ class SiteStylePage final : public content::WebContentsObserver,
                             public content::WebContentsUserData<SiteStylePage> {
  public:
   ~SiteStylePage() override;
+  // Only regular workspace tabs supply a load action. It captures the
+  // selected document at load and rechecks it before a deferred dispatch.
+  using ScriptOnLoad = base::RepeatingCallback<base::OnceClosure()>;
   void Configure(base::WeakPtr<WindowsSiteStyles> styles,
                  base::RepeatingCallback<bool()> accessible,
-                 base::RepeatingClosure backdrop_changed) {
+                 base::RepeatingClosure backdrop_changed,
+                 ScriptOnLoad script_on_load) {
+    pending_script_.Reset();
+    script_on_load_ = std::move(script_on_load);
     subscription_ = {};
     styles_ = std::move(styles);
     accessible_ = std::move(accessible);
     backdrop_changed_ = std::move(backdrop_changed);
     if (styles_)
       subscription_ = styles_->Subscribe(
-          base::BindRepeating(&SiteStylePage::Refresh, weak_.GetWeakPtr()));
+          base::BindRepeating(&SiteStylePage::StylesReady, weak_.GetWeakPtr()));
     Refresh();
     // TabState installs its navigation user data after construction. Retained
     // auxiliary-page promotion needs a second admission after that publication.
@@ -139,12 +145,27 @@ class SiteStylePage final : public content::WebContentsObserver,
     frame->GetRemoteAssociatedInterfaces()->GetInterface(&remote);
     remote->SetStyle(css.text, next);
   }
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override;
+  void DispatchWhenReady() {
+    // The local store attaches after background style loading at startup.
+    // Consume only this document's request, never rerun it on style changes.
+    if (pending_script_ && styles_ && styles_->available())
+      std::move(pending_script_).Run();
+  }
+  void StylesReady() {
+    const auto weak = weak_.GetWeakPtr();
+    Refresh();
+    if (weak)
+      weak->DispatchWhenReady();
+  }
   void DidStartNavigation(content::NavigationHandle* navigation) override;
   void DidRedirectNavigation(content::NavigationHandle* navigation) override;
   void ReadyToCommitNavigation(content::NavigationHandle* navigation) override;
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
   void RenderViewReady() override;
   void OnVisibilityChanged(content::Visibility visibility) override;
+  ScriptOnLoad script_on_load_;
+  base::OnceClosure pending_script_;
   base::RepeatingTimer guard_;
   bool previewing_ = false;
   uint64_t preview_id_ = 0;
@@ -158,7 +179,16 @@ class SiteStylePage final : public content::WebContentsObserver,
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 
+inline void SiteStylePage::DocumentOnLoadCompletedInPrimaryMainFrame() {
+  if (!script_on_load_ || !styles_ || !accessible_ || !accessible_.Run())
+    return;
+  pending_script_ = script_on_load_.Run();
+  DispatchWhenReady();
+}
+
 inline void SiteStylePage::OnVisibilityChanged(content::Visibility visibility) {
+  if (visibility == content::Visibility::HIDDEN)
+    pending_script_.Reset();
   if (visibility == content::Visibility::HIDDEN && previewing_)
     Refresh();
 }
@@ -170,6 +200,8 @@ inline SiteStylePage::SiteStylePage(content::WebContents* page)
         content::WebContentsUserData<SiteStylePage>(*page) {}
 
 inline void SiteStylePage::DidStartNavigation(content::NavigationHandle* navigation) {
+  if (navigation->IsInPrimaryMainFrame())
+    pending_script_.Reset();
   if (navigation->IsInPrimaryMainFrame() && previewing_)
     Refresh();
   if (navigation->IsInPrimaryMainFrame() && !navigation->IsSameDocument()) {

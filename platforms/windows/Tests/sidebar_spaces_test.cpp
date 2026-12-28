@@ -181,6 +181,7 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool site_editor_only = false;
     bool getting_started_only = false;
     bool firefox_import_only = false;
     bool update_ready_only = false;
@@ -8039,12 +8040,18 @@ struct SidebarSpacesTest {
   }
 
   static void SiteTransparencyControls(OwnedWindow& owner,
-                                       const Grid& application_host) {
+                                       const Grid& application_host,
+                                       bool unified = false) {
     struct State {
       bool readable = true, allowed = true, transparent = false,
            automatic = false, updating = false, refuse = false, exact = false;
       unsigned writes = 0, updates = 0, saves = 0, closes = 0;
       bool appearance = false;
+      bool stale = false, script_enabled = false, preview = false;
+      bool pending_revocation = false, preview_allowed = false;
+      unsigned runs = 0, script_writes = 0;
+      std::wstring script;
+      double hue = 0, strength = 0;
       double checked = 0;
       const char* update_error = "";
       std::string saved_css;
@@ -8057,7 +8064,8 @@ struct SidebarSpacesTest {
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    SiteStyleSettingsCallbacks callbacks{
+    SiteStyleSettingsCallbacks callbacks{};
+    static_cast<SiteStyleSettingsCallbacksV2&>(callbacks) = {
         +[](void* context, HWND, const char* query, void* sink,
             AvenCoreSiteStyleStateVisitor state_visit,
             AvenCoreSiteStyleRowVisitor row) {
@@ -8127,11 +8135,13 @@ struct SidebarSpacesTest {
           }
           ++draft.state->saves;
           draft.state->saved_css = reset ? "" : draft.css;
+          draft.css = draft.state->saved_css;
           draft.state->exact = !reset;
           return true;
         },
         +[](void* value) {
           auto* draft = static_cast<State::Draft*>(value);
+          draft->state->preview = false;
           ++draft->state->closes;
           delete draft;
         },
@@ -8154,6 +8164,61 @@ struct SidebarSpacesTest {
              std::exchange(draft.hidden, false);
     };
     callbacks.preview = [](void*, bool) { return true; };
+    if (unified) {
+      state.appearance = true;
+      callbacks.editor = [](void* opaque, void* sink,
+                            void (*visit)(void*, const SiteEditorDisplay&)) {
+        const auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (!item.allowed)
+          return false;
+        visit(sink,
+              {L"https://example.test:8443", L"Work · fixture-profile",
+               item.script.c_str(), !item.script.empty(), item.script_enabled,
+               item.stale ? L"Document changed." : L"", !item.stale, item.hue,
+               item.strength, item.preview_allowed && !item.stale,
+               item.pending_revocation});
+        return true;
+      };
+      callbacks.set_tint = [](void* opaque, double hue, double strength) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.hue = hue;
+        item.strength = strength;
+        return true;
+      };
+      callbacks.preview = [](void* opaque, bool start) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.preview = start && item.preview_allowed && !item.stale;
+        return !start || item.preview;
+      };
+      callbacks.preview_active = [](void* opaque) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        return item.preview && !item.stale;
+      };
+      callbacks.script = [](void* opaque, SiteScriptAction action,
+                            const wchar_t* source, bool confirm, void* sink,
+                            void (*error)(void*, const wchar_t*)) {
+        using Action = SiteScriptAction;
+        using Result = SiteScriptResult;
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (item.stale || item.refuse) {
+          error(sink, L"Fixture script write refused");
+          return Result::kRefused;
+        }
+        if (!confirm && (action == Action::kEnable || action == Action::kRun) &&
+            (!item.script_enabled || item.script != source))
+          return Result::kNeedsConfirmation;
+        if (action == Action::kRun) {
+          ++item.runs;
+        } else {
+          ++item.script_writes;
+          item.pending_revocation = false;
+          item.script_enabled = action == Action::kEnable;
+          if (action != Action::kDisable)
+            item.script = action == Action::kDelete ? L"" : source;
+        }
+        return Result::kAccepted;
+      };
+    }
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
@@ -8169,6 +8234,216 @@ struct SidebarSpacesTest {
     Check(styles.Refresh() && styles.rows_.size() == 1 &&
               !styles.transparent_.IsOn(),
           "Style controls did not read real effective callback values");
+    if (unified) {
+      using namespace Automation::Peers;
+      using Action = SiteScriptAction;
+      using Page = SiteTransparencySettings::Page;
+      const auto invoke = [](const Button& button) {
+        Check(button.IsEnabled() && button.Focus(FocusState::Keyboard),
+              "Site editor button did not accept keyboard focus");
+        ButtonAutomationPeer(button)
+            .GetPattern(PatternInterface::Invoke)
+            .as<Automation::Provider::IInvokeProvider>()
+            .Invoke();
+      };
+      invoke(styles.launcher_);
+      PumpUntil([&] { return nested && styles.current_.IsLoaded(); });
+      invoke(styles.current_);
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      Check(styles.script_ && styles.tint_ && styles.page_ == Page::kColors &&
+                styles.hidden_.Children().Size() == 2,
+            "Settings did not open Colors and existing cleanup controls");
+      auto& tint = *styles.tint_;
+      auto& script = *styles.script_;
+      Check(Automation::AutomationProperties::GetName(tint.hue_) ==
+                    L"Page tint hue" &&
+                Automation::AutomationProperties::GetName(tint.strength_) ==
+                    L"Page tint strength",
+            "Page tint sliders have no accessible names");
+      // The draft became eligible since the last script snapshot.
+      Check(!script.can_preview(), "Fixture expected an ineligible snapshot");
+      tint.strength_.Value(10);
+      Check(!state.preview && !styles.editor_error_.Text().empty(),
+            "Tint bypassed a refused preview");
+      state.preview_allowed = true;
+      tint.Drag({148, 74});
+      Check(
+          state.preview && state.strength == 1 &&
+              std::abs(state.hue - .25) < .001 &&
+              Canvas::GetLeft(tint.primary_) > Canvas::GetLeft(tint.opposite_),
+          "Wheel did not map hue, opposite handle and outward strength");
+      tint.strength_.Value(48);
+      Check(std::abs(state.strength - .48) < .001,
+            "Strength slider did not preview");
+      invoke(tint.reset_);
+      PumpUntil([&] { return state.strength == 0; });
+      Check(styles.hidden_.Children().Size() == 2 && styles.enabled_.IsOn(),
+            "Reset tint changed other appearance choices");
+      const auto open = [&](Page page) {
+        invoke(styles.tabs_[static_cast<size_t>(page)]);
+        PumpUntil([&] { return styles.page_ == page; });
+      };
+      open(Page::kCSS);
+      styles.css_.Text(L"main { color: blue; }");
+      PumpUntil([&] { return !state.preview; });
+      invoke(styles.preview_);
+      PumpUntil([&] { return state.preview; });
+      open(Page::kScript);
+      Check(styles.dialog_.PrimaryButtonText().empty() &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"https://example.test:8443") !=
+                    std::wstring_view::npos &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"fixture-profile") != std::wstring_view::npos,
+            "Script scope was missing or had an appearance save action");
+      Check(script.code_.Focus(FocusState::Keyboard), "JS field lost focus");
+      script.code_.Text(L"// local draft");
+      PumpUntil([&] { return script.run_.IsEnabled(); });
+      for (auto theme : {ElementTheme::Dark, ElementTheme::Light}) {
+        host.RequestedTheme(theme);
+        PumpUntil([&] { return styles.dialog_.ActualTheme() == theme; });
+        Check(script.code_.Text() == L"// local draft" &&
+                  script.code_.FocusState() != FocusState::Unfocused,
+              "Theme change replaced the JS draft or moved focus");
+      }
+      for (size_t i = 0; i < styles.tabs_.size(); ++i) {
+        const auto button = styles.tabs_[i];
+        const auto text = unbox_value<hstring>(button.Content());
+        const bool selected = static_cast<Page>(i) == Page::kScript;
+        Check(std::wstring_view(text).starts_with(L"\u2713 ") == selected &&
+                  (Automation::AutomationProperties::GetItemStatus(button) ==
+                   L"Selected") == selected,
+              "Site tab selection disappeared when the field took focus");
+      }
+      styles.editor_.Width(260);
+      PumpUntil([&] {
+        return script.manage_row_.Orientation() == Orientation::Vertical;
+      });
+      Check(script.run_row_.Orientation() == Orientation::Vertical &&
+                script.decisions_.Orientation() == Orientation::Vertical,
+            "Narrow script actions did not stack");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(!state.runs && !state.script_writes && script.code_.IsReadOnly(),
+            "Run dispatched without approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      Check(!state.runs && !state.script_writes,
+            "Cancellation ran or saved a script");
+      styles.editor_.ClearValue(FrameworkElement::WidthProperty());
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      // Do not pump or change HWND admission during this background round trip.
+      Check(state.preview, "CSS preview ended before Settings deactivation");
+      styles.WindowActivationChanged(false);
+      Check(!state.preview && !styles.previewing_ && !script.pending_ &&
+                script.code_.Text().empty() && script.confirmed_.empty() &&
+                script.warning_.Text().empty() &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                !script.Read(),
+            "Deactivation left the preview, source or permission active");
+      styles.WindowActivationChanged(true);
+      script.Act(Action::kRun, true);
+      Check(!state.preview && !state.runs && !state.script_writes &&
+                !script.pending_ && script.code_.Text() == L"// local draft" &&
+                !script.code_.IsReadOnly() && script.dirty(),
+            "Quick reactivation restored a confirmation or lost the draft");
+      state.allowed = false;
+      Check(!script.Read() &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.code_.Text().empty(),
+            "Inactive Settings exposed the bound site or its script");
+      state.allowed = true;
+      Check(script.Read() && script.code_.Text() == L"// local draft" &&
+                script.dirty(),
+            "Re-admission lost the script draft");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.runs == 1; });
+      Check(!state.script_enabled && !state.script_writes && script.dirty(),
+            "Run changed persistent approval");
+      open(Page::kCSS);
+      Check(styles.css_.Text() == L"main { color: blue; }" && !state.saves,
+            "Switching tabs changed CSS");
+      Check(
+          !styles.Save(false) && state.saves == 1 && styles.dialog_ &&
+              script.code_.Text() == L"// local draft" && state.preview &&
+              styles.page_ == Page::kScript,
+          "Appearance save discarded the JS draft or failed to resume preview");
+      open(Page::kColors);
+      styles.ConfirmReset();
+      Check(styles.reset_confirm_ && !styles.Save(true) &&
+                styles.page_ == Page::kScript && styles.css_.Text().empty() &&
+                state.saved_css.empty() && state.saves == 2 &&
+                script.code_.Text() == L"// local draft" && state.preview,
+            "Appearance reset discarded the JS draft or left stale CSS");
+      state.refuse = true;
+      invoke(script.save_);
+      PumpUntil([&] {
+        return script.feedback_.Text() == L"Fixture script write refused";
+      });
+      Check(!state.script_writes && script.dirty(), "Refusal erased the draft");
+      state.refuse = false;
+      invoke(script.save_);
+      PumpUntil([&] { return state.script_writes == 1; });
+      Check(!state.script_enabled && !script.dirty(), "Saving enabled a draft");
+      invoke(script.enable_);
+      PumpUntil([&] { return script.pending_ == Action::kEnable; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script_enabled; });
+      script.code_.Text(L"// edited");
+      PumpUntil([&] { return script.enable_.IsEnabled(); });
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(state.runs == 1, "Changed code inherited approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      state.pending_revocation = true;
+      state.script_enabled = false;
+      Check(script.Read() && script.disable_.IsEnabled() &&
+                std::wstring_view(script.status_.Text())
+                        .find(L"this session only") != std::wstring_view::npos,
+            "A failed revocation looked durable or removed the retry action");
+      invoke(script.disable_);
+      PumpUntil([&] { return !state.pending_revocation; });
+      Check(script.code_.Text() == L"// edited" &&
+                state.script == L"// local draft",
+            "Disable saved unsaved edits");
+      invoke(script.remove_);
+      PumpUntil([&] { return script.pending_ == Action::kDelete; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script.empty(); });
+      Check(script.code_.Text().empty() && state.script_writes == 4,
+            "Delete retained the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      Check(!state.preview && state.closes == 1,
+            "Dismissal retained the preview");
+      Check(styles.EditCurrent(), "Page Actions entry failed");
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      open(Page::kScript);
+      auto& reopened = *styles.script_;
+      reopened.code_.Text(L"// another draft");
+      PumpUntil([&] { return reopened.run_.IsEnabled(); });
+      invoke(reopened.run_);
+      PumpUntil([&] { return reopened.pending_ == Action::kRun; });
+      state.stale = true;
+      reopened.Act(Action::kRun, true);
+      Check(state.runs == 1 && !reopened.pending_ &&
+                reopened.code_.Text().empty() &&
+                reopened.warning_.Text().empty() &&
+                reopened.scope_.Text() == L"Local JavaScript" &&
+                reopened.body_.Visibility() == Visibility::Collapsed,
+            "Stale document could still dispatch or reveal the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !styles.root().IsLoaded(); });
+      return;
+    }
     const auto first_style_item = styles.sites_.Items().GetAt(0);
     styles.Refresh();
     Check(styles.sites_.Items().GetAt(0) == first_style_item,
@@ -14173,6 +14448,13 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->site_editor_only) {
+          SiteTransparencyControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Site editor passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->getting_started_only) {
           GettingStartedControls(owner);
           owner.Close();
@@ -17011,6 +17293,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--middle-click" &&
                      std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
+                     std::wstring_view(argv[3]) != L"--site-editor" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
@@ -17053,6 +17336,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--application-icons";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
+  fixtures.site_editor_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--site-editor";
   fixtures.getting_started_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =

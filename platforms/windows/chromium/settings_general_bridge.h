@@ -24,7 +24,8 @@ struct GeneralSettingsDisplay {
 using GeneralSettingsSnapshot = void (*)(void* sink,
                                          const GeneralSettingsDisplay&);
 
-struct GeneralSettingsCallbacks {
+template <typename StyleCallbacks>
+struct GeneralSettingsCallbacksFor {
   // Background reads belong to the exact existing Settings HWND/context.
   // True calls one copying sink synchronously; false calls none.
   bool (*read)(void*, HWND settings, void* sink, GeneralSettingsSnapshot);
@@ -58,23 +59,46 @@ struct GeneralSettingsCallbacks {
                             HWND settings,
                             void* sink,
                             void (*error)(void*, const wchar_t*));
-  SiteStyleSettingsCallbacks styles{};
+  StyleCallbacks styles{};
+
+  template <typename T>
+  GeneralSettingsCallbacksFor<T> WithStyles(T callbacks) const {
+    return {read,
+            set_restore_session,
+            set_warn_before_quitting,
+            set_automatic_updates,
+            check_updates,
+            restart_update,
+            open_default_apps,
+            callbacks};
+  }
 };
+using GeneralSettingsCallbacks =
+    GeneralSettingsCallbacksFor<SiteStyleSettingsCallbacks>;
+using GeneralSettingsCallbacksV2 =
+    GeneralSettingsCallbacksFor<SiteStyleSettingsCallbacksV2>;
+
+template <typename General>
+using OpenGeneralSettings = bool (*)(HWND,
+                                     void*,
+                                     SettingsValues,
+                                     uint32_t,
+                                     bool (*)(void*, Setting, bool),
+                                     void (*)(void*),
+                                     SearchProviderSettingsCallbacks,
+                                     NativeSearchSettingsCallbacks,
+                                     NativeDownloadSettingsCallbacks,
+                                     General);
+
+using OpenSettingsWithEditor = OpenGeneralSettings<GeneralSettingsCallbacks>;
+inline constexpr char kOpenSettingsWithEditorSymbol[] =
+    "AvenOpenSettingsWithSiteEditor1";
 
 // Additive capability: all preceding Settings tables/values stay unchanged.
 struct PinnedSettingsGeneralApi {
   uint32_t version;
   uint32_t size;
-  bool (*open)(HWND owner,
-               void* context,
-               SettingsValues,
-               uint32_t supported_controls,
-               bool (*apply)(void*, Setting, bool),
-               void (*closed)(void*),
-               SearchProviderSettingsCallbacks,
-               NativeSearchSettingsCallbacks,
-               NativeDownloadSettingsCallbacks,
-               GeneralSettingsCallbacks);
+  OpenGeneralSettings<GeneralSettingsCallbacksV2> open;
   bool (*refresh)(HWND owner, void* context);
   bool (*close)(HWND owner, void* context);
   // True owns one eventual completion; false calls none. Cancellation never
@@ -91,6 +115,31 @@ using GetPinnedSettingsGeneralApi = const PinnedSettingsGeneralApi* (*)();
 inline constexpr char kGetPinnedSettingsGeneralApiSymbol[] =
     "AvenGetPinnedSettingsGeneralApi1";
 inline constexpr uint32_t kPinnedSettingsGeneralVersion = 2;
+
+// The V2 table takes callbacks by value. Only the new named entry point
+// accepts the larger site editor payload, in either direction of version skew.
+inline bool OpenCompatibleGeneralSettings(
+    const PinnedSettingsGeneralApi& api,
+    OpenSettingsWithEditor with_editor,
+    HWND owner,
+    void* context,
+    SettingsValues values,
+    uint32_t supported,
+    bool (*apply)(void*, Setting, bool),
+    void (*closed)(void*),
+    SearchProviderSettingsCallbacks providers,
+    NativeSearchSettingsCallbacks search,
+    NativeDownloadSettingsCallbacks downloads,
+    GeneralSettingsCallbacks callbacks) {
+  if (with_editor) {
+    return with_editor(owner, context, values, supported, apply, closed,
+                       providers, search, downloads, callbacks);
+  }
+  return api.open(
+      owner, context, values, supported, apply, closed, providers, search,
+      downloads,
+      callbacks.WithStyles<SiteStyleSettingsCallbacksV2>(callbacks.styles));
+}
 
 }  // namespace aven
 

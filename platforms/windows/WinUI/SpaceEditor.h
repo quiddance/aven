@@ -1302,39 +1302,11 @@ class SpaceEditor {
     if (ring_.Source() || high_contrast_)
       return;
     try {
-      DrawWheelImage();
+      ring_.Source(SpaceThemeWheel());
     } catch (const hresult_error&) {
       // The handles, channel sliders and text field work without a ring.
       ring_.Source(nullptr);
     }
-  }
-
-  void DrawWheelImage() {
-    // Rasterize the two rings once. Only the handles and preview brushes
-    // move while dragging, with the same polar coordinates as SpaceGradient.
-    constexpr int size = 648;
-    Imaging::WriteableBitmap bitmap(size, size);
-    auto* out = bitmap.PixelBuffer().data();
-    for (int j = 0; j < size; ++j) {
-      for (int i = 0; i < size; ++i) {
-        const double x = (i + .5) / 2 - 162, y = (j + .5) / 2 - 162;
-        const double radius = std::hypot(x, y);
-        const double hue = WrapHue(std::atan2(y, x) / kTurn + .25);
-        const bool inner = radius < 100;
-        const double distance =
-            std::abs(radius - (inner ? 143.0 * 25 / 59 : 143.0));
-        const double alpha = inner
-                                 ? (std::fmod(hue * 54, 1.0) < .31 ? .24 : 0) *
-                                       std::clamp(.75 - distance, 0., 1.)
-                                 : .78 * std::clamp(1.35 - distance, 0., 1.);
-        const auto rgb = SpaceHue(hue, inner ? 0 : .8, inner ? .58 : .94);
-        *out++ = static_cast<uint8_t>(rgb.B * alpha);
-        *out++ = static_cast<uint8_t>(rgb.G * alpha);
-        *out++ = static_cast<uint8_t>(rgb.R * alpha);
-        *out++ = Byte(alpha);
-      }
-    }
-    ring_.Source(bitmap);
   }
 
   void BuildWheel() {

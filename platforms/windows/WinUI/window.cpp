@@ -6742,7 +6742,9 @@ const PinnedSettingsGeneralApi pinned_settings_general_api = {
        SearchProviderSettingsCallbacks providers,
        NativeSearchSettingsCallbacks search,
        NativeDownloadSettingsCallbacks downloads,
-       GeneralSettingsCallbacks general) {
+       GeneralSettingsCallbacksV2 legacy) {
+      const auto general =
+          legacy.WithStyles(SiteStyleSettingsCallbacks{legacy.styles});
       if (!pinned_browser_application ||
           !winui::GeneralSettings::Available(general))
         return false;
@@ -10551,6 +10553,26 @@ AvenGetSpacesManagerApi3() {
 extern "C" __declspec(dllexport) const aven::PinnedSettingsGeneralApi*
 AvenGetPinnedSettingsGeneralApi1() {
   return &aven::pinned_settings_general_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenOpenSettingsWithSiteEditor1(
+    HWND owner,
+    void* context,
+    aven::SettingsValues values,
+    uint32_t supported,
+    bool (*apply)(void*, aven::Setting, bool),
+    void (*closed)(void*),
+    aven::SearchProviderSettingsCallbacks providers,
+    aven::NativeSearchSettingsCallbacks search,
+    aven::NativeDownloadSettingsCallbacks downloads,
+    aven::GeneralSettingsCallbacks general) {
+  if (!aven::pinned_browser_application ||
+      !aven::winui::GeneralSettings::Available(general))
+    return false;
+  const auto target = aven::FindPinnedRegularOwner(owner, context);
+  return target && target->OpenPinnedGeneralSettings(
+                       owner, context, values, supported, apply, closed,
+                       providers, search, downloads, general);
 }
 
 extern "C" __declspec(dllexport) const aven::DebuggingSettingsApi*

@@ -1,8 +1,9 @@
 import AvenCore
 import Foundation
 
-private final class DesktopSiteStyles {
+final class DesktopSiteStyles {
     weak var owner: DesktopWorkspace?
+    var scriptsAttached = false
     var catalog: SiteStyleCatalog
     var hosts: Set<String>
     var revision: UInt64 = 0
@@ -10,7 +11,7 @@ private final class DesktopSiteStyles {
     var lastChecked: Date?
     var error = ""
     var visiting = false
-    var pending: DesktopStyleRequest?
+    fileprivate var pending: DesktopStyleRequest?
 
     init(owner: DesktopWorkspace?, styles: Data, cleanup: Data, cache: Data) throws {
         self.owner = owner
@@ -38,7 +39,7 @@ private final class DesktopSiteStyles {
         policy = SiteStyleUpdatePolicy()
     }
 
-    func finish(_ request: DesktopStyleRequest, error: String) {
+    fileprivate func finish(_ request: DesktopStyleRequest, error: String) {
         guard pending === request else { return }
         policy.finish(request.request)
         pending = nil
@@ -46,16 +47,21 @@ private final class DesktopSiteStyles {
     }
 }
 
-private final class DesktopStyleDraft {
+final class DesktopStyleDraft {
     weak var styles: DesktopSiteStyles?
-    var rule: SiteTransparencyRule
-    let originalRules: [SiteTransparencyRule]
-    let revision: UInt64
-    var useCSS: Bool
+    var rule = SiteTransparencyRule(host: "")
+    var script: DesktopScriptBinding?
+    var originalRules: [SiteTransparencyRule] = []
+    var revision: UInt64 = 0
+    var useCSS = false
     var requiresCurrentStyles = false
     var visiting = false
     init(styles: DesktopSiteStyles, host: String, preferences: BrowserPreferences) {
         self.styles = styles
+        rebase(styles: styles, host: host, preferences: preferences)
+    }
+
+    func rebase(styles: DesktopSiteStyles, host: String, preferences: BrowserPreferences) {
         originalRules = preferences.siteTransparencyRules
         revision = styles.revision
         let initial = styles.catalog.appearanceDraft(for: host, inheriting: preferences.siteTransparencyRule(for: host))
@@ -309,6 +315,32 @@ public func desktopSiteElement(
     return 1
 }
 
+@c(aven_core_site_tint_get)
+public func getDesktopSiteTint(
+    _ handle: UnsafeMutableRawPointer?, _ hue: UnsafeMutablePointer<Double>?, _ strength: UnsafeMutablePointer<Double>?
+) -> Int32 {
+    guard let handle, let hue, let strength else { return 0 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, owner.snapshot != nil
+    else { return 0 }
+    hue.pointee = draft.rule.tint?.hue ?? 0
+    strength.pointee = draft.rule.tint?.strength ?? 0
+    return 1
+}
+
+@c(aven_core_site_tint_set)
+public func setDesktopSiteTint(_ handle: UnsafeMutableRawPointer?, _ hue: Double, _ strength: Double) -> Int32 {
+    guard let handle, let tint = SiteTint(hue: hue == 1 ? 0 : hue, strength: strength) else { return 0 }
+    let draft = Unmanaged<DesktopStyleDraft>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.visiting, let styles = draft.styles, !styles.visiting, let owner = styles.owner,
+        !owner.visiting, owner.snapshot != nil
+    else { return 0 }
+    draft.rule.tint = strength == 0 ? nil : tint
+    draft.requiresCurrentStyles = true
+    return 1
+}
+
 @c(aven_core_site_preview_allowed)
 public func desktopSitePreviewAllowed(
     _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?
@@ -402,6 +434,9 @@ public func saveDesktopSiteStyleDraft(
                     else { throw WorkspaceStatus.invalid }
                 }
                 styles.revision &+= 1
+                // The script tab may keep this draft open after a successful appearance save.
+                let preferences = owner.snapshot?.preferences ?? BrowserPreferences()
+                draft.rebase(styles: styles, host: host, preferences: preferences)
                 result = .ok
             } catch { result = error as? WorkspaceStatus ?? .ioError }
         }
