@@ -137,6 +137,36 @@ final class DesktopBrowserImportTests: XCTestCase {
         }
     }
 
+    func testZeroPinReviewPreservesAnEarlierDraftAndOmitsUnusedDestinations() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let before = try Data(contentsOf: url)
+            var batch: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(batch) }
+            let empty = #"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[]}}}"#
+            let unsupported = chromium.replacingOccurrences(of: "https://docs.test", with: "file:///unsupported")
+            XCTAssertEqual(add(&batch, source: "Brave", json: empty), 3)
+            XCTAssertEqual(add(&batch, source: "Broken", json: #"{"roots":{}}"#), 0)
+            XCTAssertNil(batch)
+            XCTAssertEqual(add(&batch, source: "Use", json: chromium), 1)
+            let accepted = batch
+            XCTAssertEqual(add(&batch, source: "Empty", json: empty), 3)
+            XCTAssertEqual(add(&batch, source: "Skipped", json: unsupported), 6)
+            XCTAssertEqual(batch, accepted)
+            XCTAssertEqual(
+                desktopBrowserImportApply(workspace, batch, 0, nil) {
+                    _, _, profile, _, pins, _, _, count, duplicates, skipped in
+                    XCTAssertEqual(String(cString: profile), "Use")
+                    XCTAssertEqual([pins, count, duplicates, skipped], [1, 1, 1, 1])
+                }, 1)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, batch, 1, nil, nil), 1)
+            let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: url))
+            XCTAssertEqual(saved.profiles.dropFirst().map(\.name), ["Use"])
+            XCTAssertEqual(saved.spaces.dropFirst().map(\.name), ["Use"])
+        }
+    }
+
     func testReviewBindsWorkspaceAndFreezesAcceptedProfilesUntilSingleCommit() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()

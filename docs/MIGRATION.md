@@ -6,7 +6,7 @@ On macOS, open **Aven → Import from Another Browser…** or **Settings → Adv
 
 For file-based import, choose **Advanced → Import from Files…** in this chooser or onboarding. Choose **Bookmarks**, **History**, **Passwords**, or **Cookies** and select a local export. Bookmarks go into a Space. History, passwords, and cookies go into a profile, so Spaces that use that profile share the imported data. Each category has its own confirmation and result.
 
-Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips duplicate destinations among the Space's existing pins and within the file. It reuses ordinary folders with matching names under the same parent and keeps nested paths intact. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
+Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips a repeated address only in the same folder or when both copies are loose pins. It reuses ordinary folders with matching names under the same parent and keeps nested paths intact. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
 
 ## Windows bookmarks
 
@@ -24,7 +24,7 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   automatic discovery of Edge, Chrome, Brave, Vivaldi, Opera and Zen.
   Chrome can keep local and account bookmarks in separate files. Aven reads
   both files from the selected profile, even if only one exists. It keeps
-  the local version of a repeated address. If one file fails, review the
+  the local version when both files list the same address in the same folder. If one file fails, review the
   readable bookmarks and use **Bookmark file** with a Chrome HTML export
   for the rest. Choosing a single file reads only that file.
 
@@ -73,9 +73,12 @@ and retry it separately. New profiles are independent. When importing a
 single standard Chromium profile, you can also choose to add its bookmarks
 to an existing Space.
 
-Aven adds HTTP and HTTPS links as pins. It skips unsafe links and existing
-pinned destinations. Matching folders under the same parent are reused.
-Nested folders remain separate levels. New folders start collapsed.
+Aven adds HTTP and HTTPS links as pins. It counts unsupported links and
+duplicates separately. The same address can appear in several folders.
+Each folder keeps its first copy, including any pin already there. Matching
+folders under the same parent are reused. Nested folders remain separate
+levels. New folders start collapsed. Empty Chromium trees show zero pins.
+Aven creates no new Space for an empty tree alone.
 The source remains unchanged. Import does not open the links or switch
 the current Space. Only regular, unprotected Spaces are offered.
 

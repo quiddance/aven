@@ -401,16 +401,54 @@ final class ChromiumSourceImportTests: XCTestCase {
         let brave = LocalBrowserImport(source: .brave, library: root, includeProfileData: true)
         XCTAssertEqual(brave.preview().bookmarks?.pins, 1)
         let plan = LocalBrowserImport(source: .opera, library: root, includeProfileData: true)
-        XCTAssertEqual(plan.preview().bookmarks?.pins, 3)
+        XCTAssertEqual(plan.preview().bookmarks?.pins, 4)
         let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
         defer { store.shutdown() }
         let result = await store.importArc(try XCTUnwrap(plan.chrome), categories: [.bookmarks])
         XCTAssertFalse(result.hasFailures)
         let space = try XCTUnwrap(store.workspace.spaces.last)
-        XCTAssertEqual(space.tabs.map(\.title), ["one", "two", "three"])
+        XCTAssertEqual(space.tabs.map(\.title), ["one", "one", "two", "three"])
         XCTAssertEqual(space.folders.map(\.name), ["Bar", "My Bookmarks", "Unsorted"])
         XCTAssertTrue(space.folders.allSatisfy(\.collapsed))
         XCTAssertTrue(store.pages.isEmpty)
+    }
+
+    @MainActor
+    func testBraveEmptyPreviewAndRetryKeepPlacementsAndReportDuplicatesSeparately() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser/Default")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("Bookmarks")
+        try Data(#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[]}}}"#.utf8).write(to: file)
+        let plan = LocalBrowserImport(source: .brave, library: root, includeProfileData: false)
+        XCTAssertEqual(plan.preview().bookmarks?.pins, 0)
+        let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
+        defer { store.shutdown() }
+        let before = store.workspace
+        let brave = try XCTUnwrap(plan.chrome)
+        let empty = await store.importArc(brave, categories: [.bookmarks])
+        XCTAssertFalse(empty.hasFailures)
+        XCTAssertEqual(empty.profilesCreated, 0)
+        XCTAssertEqual(before, store.workspace)
+        let data = Data(
+            #"""
+            {"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[
+              {"type":"url","name":"First","url":"https://example.test/"},
+              {"type":"url","name":"Repeat","url":"https://example.test/"},
+              {"type":"url","name":"Skipped","url":"file:///local"},
+              {"type":"folder","name":"Nested","children":[
+                {"type":"url","name":"Second","url":"https://example.test/"}]}]}}}
+            """#.utf8)
+        try data.write(to: file)
+        XCTAssertEqual(plan.preview().bookmarks?.pins, 2)
+        let report = await store.importArc(brave, categories: [.bookmarks])
+        let row = try XCTUnwrap(report.profiles.first?.rows.first)
+        guard case .imported(2, skipped: 1) = row.outcome else { return XCTFail("Incorrect import totals") }
+        XCTAssertEqual(row.detail, "1 duplicate")
+        XCTAssertEqual(store.workspace.spaces.last?.tabs.map(\.title), ["First", "Second"])
+        XCTAssertEqual(store.workspace.selectedSpaceID, before.selectedSpaceID)
+        XCTAssertEqual(try Data(contentsOf: file), data)
     }
 
     @MainActor
@@ -428,15 +466,18 @@ final class ChromiumSourceImportTests: XCTestCase {
         XCTAssertTrue(plan.preview().issues.isEmpty)
         let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
         defer { store.shutdown() }
+        let before = store.workspace
         let opera = try XCTUnwrap(plan.chrome)
         let result = await store.importArc(opera, categories: [.bookmarks])
         XCTAssertFalse(result.hasFailures)
         XCTAssertFalse(result.hasImportedData)
+        XCTAssertEqual(store.workspace, before)
         for invalid in [#"{"roots":{}}"#, #"{"roots":{"custom_root":{"userRoot":{"type":"folder","name":"Bad"}}}}"#] {
             try Data(invalid.utf8).write(to: file)
             XCTAssertNil(plan.preview().bookmarks)
             let failed = await store.importArc(opera, categories: [.bookmarks])
             XCTAssertTrue(failed.hasFailures)
+            XCTAssertEqual(store.workspace, before)
         }
     }
 

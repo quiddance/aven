@@ -849,7 +849,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                                      callbacks, extras->chrome_files, cancelled,
                                      row.generic_local);
         if (result.draft)
-          extras->chrome_summary = L"\n" + result.message;
+          extras->bookmark_summary = L"\n" + result.message;
       } else {
         result =
             ReadBrowserProfiles(*extras, history, rows, callbacks, cancelled);
@@ -1382,6 +1382,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           L"Import Browser Data.");
       return;
     }
+    // The draft only reports skipped items for profiles with a destination.
+    if (!commit && profiles && extras_)
+      profile_counts_.counts.skipped += extras_->skipped_bookmarks;
     if (commit && profiles && extras_ && !extras_->history.empty()) {
       applying_ = true;
       back_.IsEnabled(false);
@@ -1484,7 +1487,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           Counts::Number(extras_->duplicates, L"duplicate") + L", " +
           std::to_wstring(extras_->skipped) + L" skipped";
     if (extras_)
-      title += extras_->chrome_summary;
+      title += extras_->bookmark_summary;
     Message(title + (excluded_.empty() ? L"" : L"\n\n" + excluded_));
   }
 
@@ -1513,7 +1516,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                            : counts.pins ? L"Import into "
                                          : L"No new pins for ";
       Message(title + selected_.Label() + L"\n" + origin_ + L"\n\n" +
-              counts.Summary() + (extras_ ? extras_->chrome_summary : L""));
+              counts.Summary() + (extras_ ? extras_->bookmark_summary : L""));
     }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     action_.IsEnabled(true);

@@ -33,8 +33,7 @@ package struct ChromeBookmarks: Sendable {
     }
 
     package var emptyRow: BrowserImportReport.Row? {
-        guard let bookmarks, !hasPins else { return nil }
-        let summary = bookmarks.preview(in: AvenSpace(name: "Preview", profileID: UUID()))
+        guard let summary = bookmarks?.emptySummary else { return nil }
         return .init(.bookmarks, .imported(0, skipped: summary.skipped), title: importedTitle)
     }
 
@@ -50,7 +49,7 @@ package struct ChromeBookmarks: Sendable {
                 guard data.count <= BookmarkImport.maximumFileSize else {
                     throw WorkspaceMigrationError.oversizedFile
                 }
-                trees.append(try .chromium(data, chrome: true))
+                trees.append(try .chromium(data))
                 accepted.insert(store)
             } catch {
                 failed.append(store)

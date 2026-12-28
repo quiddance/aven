@@ -2835,7 +2835,7 @@ On case-insensitive Mac volumes Aven uses the spelling macOS returns for each co
 
 Verification and provenance, 22 December 2026. Nick reported a remaining Brave failure in Aven 1.0.1. Its exact cause on the affected Mac remains unknown. Synthetic directories reproduced missed profile and file names on the release discovery path. The [shared profile and issue rules](../core/Sources/AvenCore/BrowserImportDiscovery.swift) and [macOS scan](../platforms/macos/Sources/AvenKit/BrowserImportScan.swift) use Aven’s existing import requirements and Foundation file metadata. [Core tests](../core/Tests/AvenCoreTests/BrowserImportDiscoveryTests.swift) and [import tests](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift) exercise strict naming, capitalization, separate destinations, limits, missing and unreadable inputs, linked entries and partial success. Automated checks cover the messages. Live macOS 27 access, picker, retry, keyboard and VoiceOver behavior remain unverified.
 
-Opera review and import include the ordinary user and unsorted bookmark folders alongside the Chromium bookmark roots. Duplicate URLs keep the first pin. Trash, Speed Dial and Pinboards stay out. An empty, well-formed Opera bookmark tree shows zero pins and allows other categories to finish without a bookmark error. Missing or malformed trees still produce the existing preview warning and per-category failure. The chooser, controls, shortcuts, focus, accessibility and motion are unchanged.
+Opera review and import include the ordinary user and unsorted bookmark folders alongside the Chromium bookmark roots. Duplicate URLs in the same folder keep the first pin. Trash, Speed Dial and Pinboards stay out. An empty, well-formed Opera bookmark tree shows zero pins and allows other categories to finish without a bookmark error. Missing or malformed trees still produce the existing preview warning and per-category failure. The chooser, controls, shortcuts, focus, accessibility and motion are unchanged.
 
 Verification and provenance, 21 December 2026. A tester reported empty Brave discovery. Disposable Brave 1.101.67 profile data reproduced the symptom after a directory case change. Opera 142.0.6098.45 produced empty standard bookmark folders on first run. Controlled copies with synthetic links verified the two additional ordinary roots. A later report showed the standard profile path. The exact spelling on disk remains unverified. Aven’s [discovery and apply](../platforms/macos/Sources/AvenKit/ArcBrowserImport.swift), [preview](../platforms/macos/Sources/AvenKit/BrowserImportPreview.swift) and [bookmark reader](../core/Sources/AvenCore/BrowserImportFormats.swift) use Foundation and Aven’s existing data readers. [Regression tests](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift) cover disk spelling, link exclusion, empty and malformed input, root selection, deduplication and profile isolation.
 
@@ -2859,7 +2859,7 @@ Implementation/provenance, 26 November 2026: Nick’s explicit favicon/preset-ma
 
 On macOS, both onboarding and standalone migration follow **browser → summary → encrypted data review (when needed) → import progress → results**. Only onboarding then presents blocking, default-browser and search choices before the ready screen and optional tour. Source selection checks availability and enables **Continue**; categories and detailed selections are on review. File import/backup under More Options keep their existing separate previews. Review takes the full existing 840 × 540 pt import surface, with a 32 pt system-serif heading, a short source/destination/preservation note, a scrollable body and fixed actions. The body has 28 pt horizontal padding and uses the ivory/paper surface, system text and shared licensed icons. Generic sources describe the current destination Space/profile; Arc, Chrome, Dia and Zen explain that new Spaces/profiles are appended. No import, Keychain request, cookie/password read, extension-settings database read or extension installation occurs merely by entering review. Bookmark files/databases are read on a background task to count readable items; a failure normally leaves an unknown count and an expandable note. Chrome reports individual file failures inline while preserving counts from readable files.
 
-**Chrome bookmarks on macOS (QUI-307, 26 December 2026).** During setup and standalone import, choose Chrome and continue to review. A profile containing only account bookmarks is eligible. The existing Bookmarks checkbox starts checked, announces the count and has adjacent text indicating local bookmarks, account bookmarks or both when readable. Counts reflect one combined plan per profile. Matching folder paths share a folder. The first occurrence of a repeated URL wins within a profile. Unchecking Bookmarks excludes both files. A failed file produces a wrapping warning in the scrollable review with the profile name and HTML export fallback. It stays visible when unchecked. If no file is readable, the existing source recovery or unknown count applies according to whether discovery found a candidate.
+**Chrome bookmarks on macOS (QUI-307, 26 December 2026).** During setup and standalone import, choose Chrome and continue to review. A profile containing only account bookmarks is eligible. The existing Bookmarks checkbox starts checked, announces the count and has adjacent text indicating local bookmarks, account bookmarks or both when readable. Counts reflect one combined plan per profile. Matching folder paths share a folder. The first occurrence of a repeated URL wins within each folder. Unchecking Bookmarks excludes both files. A failed file produces a wrapping warning in the scrollable review with the profile name and HTML export fallback. It stays visible when unchecked. If no file is readable, the existing source recovery or unknown count applies according to whether discovery found a candidate.
 
 Import Data processes the selected profiles independently. One progress unit covers both files in each participating profile. Results identify the failed file separately from readable bookmarks and retain the existing Back to Import and finish actions. Empty or unreadable bookmarks alone create no destination. A later profile failure does not undo earlier imports. No new focus target, keyboard command, prompt or animation is introduced. The existing header focus, keyboard navigation, fixed footer, reversible transitions and reduced-motion treatment apply. Windows and Linux have separate integration tickets.
 
@@ -6696,7 +6696,7 @@ layouts, reduced motion and restart with a saved profile await target checks.
 
 **Review** runs file reads and parsing in the background with selection disabled
 and **Cancel** focused. The polite status region raises a live-region event
-for discovery, reading, saving and results. Unreadable, empty or invalid sources are named as excluded,
+for discovery, reading, saving and results. Unreadable or invalid sources are named as excluded,
 with advice to retry separately. Zen can use its clean backup only when a
 current session is missing or unreadable. Exceeding a file or selection
 limit excludes that source instead of substituting an older session.
@@ -6713,6 +6713,52 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
+**Bookmark placement and empty trees, 28 December 2026.** In Windows setup,
+Advanced and file import, a loose pin and a pin in a folder are separate
+placements. Two folders called Links under different parents also keep
+independent copies. A matching saved address in the same folder counts as
+a duplicate, even if that pin now displays another page. An existing pin
+takes precedence. Retry into the same Space adds only missing placements.
+New-profile import still creates separate destinations on each confirmed run.
+
+A Chromium file with a recognized folder root and no links shows zero pins.
+Empty folders create no sidebar rows. A missing root, a link in place of
+the root or a folder without children data fails review. A readable tree
+with only unsupported links shows zero pins and its skipped count. In
+Advanced, a profile with no pins creates no destination unless selected
+visits need one. If no profiles remain, the status lists the counts, keeps
+the selection editable and returns focus to the source. With other data,
+the counts accompany review and results. Back and Cancel keep their existing
+behavior. No changes to keyboard commands, focus order, the polite status
+region, wrapping layout, appearance or reduced-motion transitions.
+
+The same placement rule applies to macOS import and iPhone and iPad Files.
+The mobile action stays disabled at zero pins. During macOS setup and
+standalone import, a Chromium bookmark tree alone creates no Space when
+empty or unreadable. The existing result row shows duplicates separately
+from skipped links. Other selected data can still create its own destination.
+No new controls, alerts or animation.
+
+**Basis and checks.** [QUI-332](https://linear.app/quiddance/issue/QUI-332),
+[QUI-309](https://linear.app/quiddance/issue/QUI-309) and
+[QUI-378](https://linear.app/quiddance/issue/QUI-378) describe the expected
+behavior. Aven at `9ac05c9d` compared pins by address alone and Windows
+profile review grouped empty trees with failures. The
+[planner](../core/Sources/AvenCore/BookmarkImport.swift),
+[Chromium reader](../core/Sources/AvenCore/BrowserImportFormats.swift),
+[Windows review](../platforms/windows/WinUI/BrowserProfileSources.h) and
+[Mac coordinator](../platforms/macos/Sources/AvenKit/ArcBrowserImport.swift)
+use Aven-owned code and synthetic fixtures.
+[Shared](../core/Tests/AvenCoreTests/ChromeBookmarkTests.swift),
+[desktop bridge](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift),
+[Mac](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift)
+and [mobile file](../platforms/ios/Tests/AvenBrowserTests/WorkspaceFileTests.swift)
+tests cover planning, zero counts, persistence and retry on the host.
+The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+requires target execution. Live assistive technology, keyboard and motion
+checks remain open. Linux has no equivalent picker yet
+([QUI-331](https://linear.app/quiddance/issue/QUI-331)).
+
 **Chrome bookmarks on Windows.** In setup and Advanced, the same profile
 checkbox selects local and account bookmarks. Its label and accessible name
 identify profiles with account data. **Installed browsers** checks Chrome’s
@@ -6722,7 +6768,7 @@ within a selected data folder. A single **Bookmark file** never includes
 another file automatically. No account sign-in or network request is needed.
 
 **Review** combines the two files per profile, local first, with one pin per
-normalized address and matching folder paths reused. The status region lists
+normalized address in each folder and matching folder paths reused. The status region lists
 readable stores and names any unavailable store alongside the HTML export
 option. A damaged file leaves its readable sibling available. Empty or failed
 bookmarks alone create no Space. **Back** keeps the selection. **Import**

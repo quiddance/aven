@@ -18,6 +18,10 @@ package struct BrowserSpaceCounts {
 /// Detached additions. Each source file gets its own profile namespace, even when
 /// two Zen sessions use the same container IDs. No destination exists until consent.
 package struct BrowserImportBatch {
+    package struct NoPins: Error {
+        package let skipped: Int
+    }
+
     package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits }
     package private(set) var profiles = [AvenProfile]()
     package private(set) var spaces = [AvenSpace]()
@@ -175,6 +179,9 @@ package struct BrowserImportBatch {
             let dia = try DiaMarkdownImport(data: data)
             layout = dia.layout
             sources = dia.layout.spaces.map { ($0.profile, "Dia — \($0.space.name)") }
+        }
+        if layout == nil, format != .databaseWithVisits, let empty = bookmarks?.emptySummary {
+            throw NoPins(skipped: empty.skipped)
         }
         guard profiles.count + sources.count <= 256 else { throw WorkspaceMigrationError.oversizedFile }
         guard !sources.isEmpty, Set(sources.map(\.id)).count == sources.count else {

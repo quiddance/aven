@@ -47,7 +47,7 @@ package enum BrowserProfileSelection {
 }
 
 extension BookmarkImport {
-    package static func chromium(_ data: Data, opera: Bool = false, chrome: Bool = false) throws -> BookmarkImport {
+    package static func chromium(_ data: Data, opera: Bool = false) throws -> BookmarkImport {
         let decoder = JSONDecoder()
         let standard = try decoder.decode(ChromiumBookmarks.self, from: data).roots
         var roots = [standard.bookmarkBar, standard.other, standard.synced].compactMap { $0 }
@@ -56,16 +56,17 @@ extension BookmarkImport {
             let custom = try decoder.decode(OperaBookmarks.self, from: data).roots.customRoot
             roots += [custom?.userRoot, custom?.unsorted].compactMap { $0 }
         }
-        // Empty Chrome stores commonly coexist with a populated sibling.
-        let strict = opera || chrome
-        return try BookmarkImport(allowEmpty: strict && !roots.isEmpty) { collect in
+        guard !roots.isEmpty, roots.allSatisfy({ $0.type == "folder" }) else {
+            throw WorkspaceMigrationError.invalidBookmarks
+        }
+        return try BookmarkImport(allowEmpty: true) { collect in
             func visit(_ node: ChromiumBookmarks.Node, path: [String]) throws {
                 guard path.count < 32 else { throw WorkspaceMigrationError.invalidBookmarks }
-                if node.type == "url", let url = node.url {
+                if node.type == "url", let url = node.url, node.children == nil {
                     try collect(url, node.name, path)
-                } else if node.type == "folder", let children = node.children {
+                } else if node.type == "folder", let children = node.children, node.url == nil {
                     for child in children { try visit(child, path: path + [node.name]) }
-                } else if strict {
+                } else {
                     throw WorkspaceMigrationError.invalidBookmarks
                 }
             }

@@ -59,6 +59,9 @@ public func desktopBrowserImportAdd(
             preferences: prefs.map { Data(bytes: $0, count: Int(prefsCount)) },
             containers: containers.map { Data(bytes: $0, count: Int(containersCount)) },
             gecko: gecko.map { Unmanaged<DesktopBookmarkImport>.fromOpaque($0).takeUnretainedValue().bookmarks })
+    } catch let empty as BrowserImportBatch.NoPins {
+        // AVEN_BROWSER_NO_PINS plus the number of unsupported entries.
+        return 3 + Int32(empty.skipped)
     } catch WorkspaceMigrationError.oversizedFile {
         return -1
     } catch WorkspaceMigrationError.unreadableFile {
