@@ -7212,6 +7212,55 @@ covers bulk choices, empty review totals, keyboard focus, menu dismissal
 and stale rows. Physical keyboard, Narrator, narrow layout and reduced-motion
 checks remain pending.
 
+**Split Views and archived links on Windows.** In Advanced → Import
+Browser Data, review an Arc sidebar export or a Zen session. Zen profiles
+with a supported session use the same conversion. The summary shows how
+many Split Views Aven can keep. A separate count explains when eligible
+pages stay in individual tabs. A group spanning Spaces counts once per
+source file while any affected Space is selected. Both counts follow the
+selected Spaces, including after **Back**, and stay visible in the results
+when nonzero.
+Ordinary tabs, pins and folders count their original members. For a
+complete compatible group of two to four pages, one Split View row in
+Tabs opens the panes in source order. Pins keep their membership and
+return to their saved positions and folders when the view is unsplit.
+Aven retains supported Space symbols. It does not copy artwork or custom
+geometry. See the [portable layout rules](BROWSER_IMPORT.md#windows-split-views-and-archived-links).
+
+Choose **Arc archived links** separately in **Import from**. Select one
+local HTML bookmark export, Markdown file or Chromium bookmark JSON
+containing just the links you want to archive. Aven cannot read a native
+Arc archive. It reads no adjacent files or browsing history. **Review**
+shows counts of eligible links, duplicates, skipped links and any beyond
+the 500-link limit. The summary names the new Space and profile.
+They share the name **Arc archive**, numbered when necessary. **Import**
+adds the reviewed links to Archived Tabs with the import date. They stay
+closed. Existing archives, tabs and pins are unchanged. The results keep
+the counts and destination under **Results by profile**.
+
+An empty, unreadable or unsupported selection returns to file choice
+without adding a profile. **Back** keeps the same review. Cancel, replacing
+the file or changing the source drops the draft. A failed save returns to
+the chosen source for another review. A successful save consumes the draft.
+The native picker and review keep the existing Tab order, visible focus,
+automatic scroll into view and polite announcements. Review focuses
+**Import**, a warning or the first checkbox for an empty selection.
+Results focus the heading. **Done** or **Cancel** returns to the launcher.
+The same wrapping, theme and motion settings apply, including no directional
+movement under reduced motion. These choices are in Advanced only. Older
+Core versions without the optional readers omit the archive option and
+split counts. macOS import behavior is unchanged.
+
+[QUI-323](https://linear.app/quiddance/issue/QUI-323), 28 December 2026.
+[WinUI](../platforms/windows/WinUI/BrowserImport.h) uses the
+[Core bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Parser tests](../core/Tests/AvenCoreTests/BrowserSplitImportTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+exercise authored inputs, cancellation, limits and saved workspaces.
+The [Windows component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+has a dedicated `--split-import` mode for synthetic review, Back,
+retry and result counts. Physical keyboard and Narrator remain unverified.
+
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
 tabs into new profiles. The export omits profile links. After choosing the
 file, optionally use **Choose Dia folder** to select a local Dia root,

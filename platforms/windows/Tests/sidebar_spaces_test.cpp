@@ -180,6 +180,7 @@ struct SidebarSpacesTest {
     bool protection_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
+    bool split_import_only = false;
     bool general_settings_only = false;
     bool search_providers_only = false;
     bool library_motion_only = false;
@@ -8825,6 +8826,146 @@ struct SidebarSpacesTest {
 
   // No real profile, registry writes or browser import. Core separately tests
   // which pages are reachable and how their choices persist.
+  static void SplitImportControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    struct Scan {
+      bool archive = false, selected = true, fail = false;
+      int commits = 0;
+      void Summary(void* sink, AvenBrowserSpace visit) const {
+        if (archive)
+          visit(sink, "Arc archive", "Arc archive", 0, 0, 0, 0, 1, 1, 2);
+        else
+          visit(sink, "Research", "Arc", 0, 2, 1, 1, 1, 0, 1);
+      }
+    };
+    using Source = BrowserImport::Source;
+    auto life = std::make_shared<int>(1);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    BookmarkImportCallbacks callbacks{};
+    callbacks.targets = [](void*, HWND, void*, AvenBookmarkDestination) {
+      return true;
+    };
+    callbacks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    callbacks.add = [](auto...) -> int32_t { return 0; };
+    callbacks.release = [](void*) {};
+    callbacks.apply_profiles = [](void*, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      auto& scan = *static_cast<Scan*>(draft);
+      if (commit)
+        return ++scan.commits == 1;
+      scan.Summary(sink, visit);
+      return true;
+    };
+    auto picker =
+        std::make_shared<BrowserImport>(hwnd, nullptr, callbacks, life);
+    Check(!picker->layout_reader_ && !picker->archive_reader_,
+          "Mixed a synthetic draft with installed Core extensions");
+    picker->archive_reader_ = [](int32_t, const uint8_t*, int32_t) -> void* {
+      return nullptr;
+    };
+    picker->layout_reader_ = [](void* draft, int32_t* splits, int32_t* separate,
+                                int32_t* archived, int32_t* excess) -> int32_t {
+      const auto& scan = *static_cast<Scan*>(draft);
+      *splits = *separate = !scan.archive && scan.selected;
+      *archived = scan.archive ? 500 : 0;
+      *excess = scan.archive ? 4 : 0;
+      return !scan.fail;
+    };
+    picker->space_reader_ = [](void* draft, int32_t position, int32_t checked,
+                               void* sink, AvenBrowserSpaceChoice row,
+                               AvenBrowserSpace summary) -> int32_t {
+      auto& scan = *static_cast<Scan*>(draft);
+      if (position)
+        scan.selected = checked != 0;
+      row(sink, 1, scan.selected);
+      if (scan.selected)
+        scan.Summary(sink, summary);
+      return 1;
+    };
+    StackPanel section;
+    ScrollViewer mounted;
+    mounted.MaxWidth(460);
+    mounted.Content(section);
+    owner.value.Content(mounted);
+    picker->Mount(section);
+    PumpUntil([&] { return picker->launch_.IsLoaded(); });
+    Check(picker->Begin(), "Split import did not open");
+    picker->source_.SelectedIndex(static_cast<int>(Source::kArc));
+    picker->ShowSources(
+        {{{L"Sidebar.json", L"Sidebar.json", AVEN_BROWSER_ARC, {}}}, {}});
+    auto split = std::make_shared<Scan>();
+    picker->saved_export_ = split;
+    picker->Advance();
+    const auto contains = [&](const wchar_t* text) {
+      return std::wstring(picker->message_.Text()).find(text) !=
+             std::wstring::npos;
+    };
+    Check(picker->Reviewing("") && contains(L"1 Split View") &&
+              contains(L"separate tabs") && picker->space_checks_.size() == 1,
+          "Split summary did not explain incomplete groups");
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    std::puts("QUI-323 split review ready");
+    picker->space_checks_.front().IsChecked(false);
+    Check(!picker->action_.IsEnabled() && !contains(L"Split View") &&
+              !contains(L"separate tabs"),
+          "Excluded Space left split counts in review");
+    picker->space_checks_.front().IsChecked(true);
+    Check(contains(L"1 Split View"), "Reselecting lost split counts");
+    picker->Dismiss();
+    Check(split->commits == 0 && !picker->saved_export_,
+          "Dismiss retained or committed the split draft");
+    Check(picker->Begin(), "Archive import did not open");
+    picker->source_.SelectedIndex(static_cast<int>(Source::kArcArchive));
+    Check(picker->Choice() == Source::kArcArchive &&
+              picker->pick_.IsEnabled() && !picker->action_.IsEnabled() &&
+              picker->history_.Visibility() == Visibility::Collapsed,
+          "Archive review requires one explicit file without history");
+    picker->bookmark_ = {L"Links.md", L"Links.md", AVEN_BOOKMARK_MARKDOWN};
+    picker->file_.Text(L"Links.md");
+    picker->UpdateAction();
+    auto archive = std::make_shared<Scan>();
+    archive->archive = true;
+    picker->saved_export_ = archive;
+    archive->fail = true;
+    picker->Advance();
+    Check(picker->Editing() && !picker->draft_ && picker->action_.IsEnabled(),
+          "A refused summary did not return to the chosen file");
+    archive->fail = false;
+    picker->saved_export_ = archive;
+    picker->Advance();
+    Check(picker->Reviewing("") &&
+              contains(L"New Space and profile — Arc archive") &&
+              contains(L"500 archived links") && contains(L"4 more") &&
+              contains(L"1 duplicate") && !contains(L"Split View") &&
+              !picker->Existing(),
+          "Archive review lost limits, counts or profile isolation");
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    std::puts("QUI-323 archive review ready");
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return picker->Editing(); });
+    Check(picker->saved_export_ == archive && picker->action_.IsEnabled() &&
+              picker->action_.Focus(FocusState::Keyboard),
+          "Back lost the archive or its keyboard action");
+    picker->Advance();
+    Check(picker->Reviewing("") && contains(L"500 archived links"),
+          "Back changed the reviewed archive");
+    picker->Advance();
+    Check(archive->commits == 1 && !picker->draft_ &&
+              picker->step_ == BrowserImport::Step::kDone &&
+              contains(L"500 archived links"),
+          "Archive result did not reflect the committed selection");
+    picker->Advance();
+    Check(!picker->Open(), "Done left the archive review open");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !mounted.IsLoaded(); });
+  }
+
   static void GettingStartedControls(OwnedWindow& owner) {
     struct State {
       int closes = 0;
@@ -12924,6 +13065,13 @@ struct SidebarSpacesTest {
           std::puts("QUI-156 update ready passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->split_import_only) {
+          SplitImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-323 split import passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->general_settings_only) {
           GeneralSettingsControls(owner, application_host, true);
           owner.Close();
@@ -15784,6 +15932,7 @@ int wmain(int argc, wchar_t** argv) {
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
@@ -15802,6 +15951,8 @@ int wmain(int argc, wchar_t** argv) {
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
   fixtures.update_ready_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
+  fixtures.split_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
   fixtures.search_providers_only =
