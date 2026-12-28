@@ -219,8 +219,13 @@ void RunTool(PageTool action,
     return;
   auto current = std::weak_ptr<int>(open_);
   const auto binding = tools_;
+  const auto launcher = extension_owner_;
+  auto life = std::weak_ptr<int>(tool_life_);
   const bool ok = binding.perform(binding.owner, binding.generation, action,
                                   key.c_str(), enabled, nullptr, nullptr);
+  if (ok && action == PageTool::kRunExtension && !life.expired() && launcher &&
+      launcher == extension_owner_)
+    TrackPopup(key, false, true);
   if (current.expired() || tools_.generation != binding.generation)
     return;
   if (!ReadTools()) {
