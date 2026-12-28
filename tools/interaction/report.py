@@ -44,8 +44,18 @@ def summarize(batches):
     return baseline / 1e6, allowance / 1e6, (baseline + allowance) / 1e6
 
 
+def report(lines):
+    groups = samples(lines)
+    if len({key[:3] for key in groups}) != 8:
+        raise ValueError("Expected both workloads and both sizes on native and guest")
+    return [
+        [*key, len(batches), *(f"{value:.3f}" for value in summarize(batches))]
+        for key, batches in sorted(groups.items())
+    ]
+
+
 if __name__ == "__main__":
+    rows = report(sys.stdin)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["lane", "action", "tabs", "metric", "phase", "runs", "median_ms", "noise_ms", "alert_ms"])
-    for key, batches in sorted(samples(sys.stdin).items()):
-        writer.writerow([*key, len(batches), *(f"{value:.3f}" for value in summarize(batches))])
+    writer.writerows(rows)

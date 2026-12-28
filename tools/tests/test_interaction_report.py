@@ -1,9 +1,24 @@
 import unittest
 
-from tools.interaction.report import samples, summarize
+from tools.interaction.report import report, samples, summarize
 
 
 class InteractionReportTests(unittest.TestCase):
+    def test_report_requires_all_scenarios_before_emitting_rows(self):
+        lines = [
+            f"{lane},{action},{size},{index},1,{frames}"
+            for lane, frames in (("guest", "2,3"), ("native", ","))
+            for action in ("switch", "query")
+            for size in (12, 500)
+            for _ in range(5)
+            for index in range(21)
+        ]
+        self.assertEqual(len(report(lines)), 24)
+        with self.assertRaisesRegex(ValueError, "both workloads"):
+            report(lines[:-105])
+        with self.assertRaisesRegex(ValueError, "five independent"):
+            report(lines[:-21])
+
     def test_warm_medians_have_equal_process_weight_and_exclude_first_use(self):
         lines = [
             f"native,switch,500,{index},{(50 if index == 0 else delay) * 1_000_000},,"

@@ -26,7 +26,16 @@ test "$(git -C ../custos rev-parse HEAD)" = "$(python3.14 tools/folio_build.py -
 mkdir -m 700 ../candidate
 swift build -c release --product AvenUI -Xswiftc -enable-testing -j 6
 bin=.build/arm64-apple-macosx/release
-swiftc -O -parse-as-library -target arm64-apple-macos14.4 -package-name aven \
+# SwiftPM derives the package identity from the checkout directory.
+package=$(python3 - <<'PY'
+import json
+from pathlib import Path
+commands = json.loads(Path(".build/release/description.json").read_text())["swiftCommands"]
+args = next(c["otherArguments"] for c in commands.values() if c["moduleName"] == "AvenCore")
+print(args[args.index("-package-name") + 1])
+PY
+)
+swiftc -O -parse-as-library -target arm64-apple-macos14.4 -package-name "$package" \
     -I "$bin/Modules" \
     -I "$bin/AvenBridge.build" \
     -I core/Sources/AvenPairingInput \
