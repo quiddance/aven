@@ -11,6 +11,7 @@
 #include <winrt/Windows.UI.Text.h>
 
 #include "FolioCanvas.h"
+#include "FolioConnectionInspector.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -25,7 +26,7 @@ class FolioPanelInspector {
 
  public:
   FolioPanelInspector(const SidebarStyle& style, FolioCanvas& canvas)
-      : style_(style), canvas_(canvas) {
+      : style_(style), canvas_(canvas), connections_(style, canvas) {
     card.Visibility(Visibility::Collapsed);
     card.VerticalAlignment(VerticalAlignment::Bottom);
     card.HorizontalAlignment(HorizontalAlignment::Center);
@@ -93,7 +94,15 @@ class FolioPanelInspector {
 
   ~FolioPanelInspector() { life_.reset(); }
 
+  bool composing() const { return connections_.composing(); }
+  bool Escape() { return connections_.Escape(); }
+
   void Dismiss() {
+    if (connection_) {
+      connection_ = false;
+      connections_.Dismiss();
+      card.Child(controls_);
+    }
     ++generation_;
     current_ = nullptr;
     papers_ = nullptr;
@@ -104,6 +113,10 @@ class FolioPanelInspector {
 
   void Layout(double width, double palette_height) {
     card.Margin({8, 0, 8, 18 + palette_height + 10});
+    if (connection_) {
+      connections_.Layout(width);
+      return;
+    }
     const bool compact = width < 382;
     const bool narrow = width < 270;
     const double family_width = narrow ? 68 : 112;
@@ -129,6 +142,23 @@ class FolioPanelInspector {
 
   void Update(const Json& state) {
     const auto active = canvas_.tool();
+    const bool creating = active == FolioArmConnection;
+    if (creating ||
+        (active == FolioSelect && Has(state, L"selection", Type::Number) &&
+         Has(state, L"link", Type::Object) &&
+         state.GetNamedNumber(L"multiple", 0) <= 1)) {
+      if (!connection_) {
+        Dismiss();
+        connection_ = true;
+        card.Child(connections_.controls);
+      }
+      Name(card, creating ? L"Connect objects" : L"Connection");
+      connections_.Update(state, creating);
+      card.Visibility(Visibility::Visible);
+      return;
+    }
+    if (connection_)
+      Dismiss();
     const bool is_default =
         active == FolioPlaceText || active == FolioPlaceNote;
     double id = 0;
@@ -207,6 +237,7 @@ class FolioPanelInspector {
   Border card;
 
  private:
+  friend struct SidebarSpacesTest;
   enum Index { kFamily, kSize, kBold, kItalic, kUnderline, kStrike, kPaper };
   struct Field {
     const wchar_t *key, *name, *letter;
@@ -342,6 +373,8 @@ class FolioPanelInspector {
 
   const SidebarStyle& style_;
   FolioCanvas& canvas_;
+  FolioConnectionInspector connections_;
+  bool connection_ = false;
   std::shared_ptr<int> life_ = std::make_shared<int>(0);
   uint64_t generation_ = 0;
   std::array<Button, 7> buttons_;

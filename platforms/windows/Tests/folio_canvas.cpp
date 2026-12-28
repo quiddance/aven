@@ -30,6 +30,8 @@ std::string contents;
 double dpi_scale;
 int edits, compositions, detachments;
 bool available = true, typing;
+bool link_selected, previewing;
+unsigned objects = 1, connect_result = 1, info_reads;
 
 aven::FolioApi Callbacks() {
   aven::FolioApi api;
@@ -39,8 +41,11 @@ aven::FolioApi Callbacks() {
     return nullptr;
   };
   api.info = [](AvenCoreFolio) {
+    ++info_reads;
     const std::string json =
-        R"({"status":{"text":")" + contents +
+        R"({"status":{"count":)" + std::to_string(objects) + R"(,"link":)" +
+        (link_selected ? "{}" : "null") + R"(,"canUndo":true,"text":")" +
+        contents +
         R"(","selection":1,"angle":null},"textFrame":[20,20,100,120,1]})";
     return _strdup(json.c_str());
   };
@@ -51,6 +56,18 @@ aven::FolioApi Callbacks() {
                 double factor, const uint8_t* data,
                 intptr_t length) -> uint32_t {
     actions.push_back({event, x, y, factor});
+    if (event == FolioConnect) {
+      link_selected = connect_result == 2 || connect_result == 4;
+      return connect_result;
+    }
+    if (event == FolioConnectionPreview || event == FolioConnectionStyle) {
+      REQUIRE(link_selected && y == 1 && x == 0);
+      if (data && std::string_view(reinterpret_cast<const char*>(data),
+                                   length) == "invalid")
+        return 0;
+      previewing = event == FolioConnectionPreview && length != 0;
+      return event == FolioConnectionPreview ? 1 : 2;
+    }
     if (event == FolioInline)
       typing = factor != 0;
     if (event == FolioText) {
@@ -94,6 +111,147 @@ aven::FolioApi Callbacks() {
     return typing;
   };
   return api;
+}
+
+// Check native dispatch and lifetime only. The fake bridge supplies hits
+// and validation results. Route geometry and label limits belong to Canvas.
+void Connections(aven::winui::FolioCanvas& canvas, unsigned& notifications) {
+  auto child = canvas.window();
+  const auto message = [child](UINT event, WPARAM key = 0) {
+    SendMessageW(child, event, key, MAKELPARAM(136, 92));
+  };
+  canvas.Focus();
+  REQUIRE(!canvas.smoothConnections());
+  REQUIRE(!canvas.Invoke(FolioArmConnection, 0));
+  message(WM_KEYDOWN, 'C');
+  REQUIRE(canvas.tool() == FolioSelect);
+  objects = 2;
+  message(WM_KEYDOWN, 'C');
+  REQUIRE(canvas.tool() == FolioArmConnection &&
+          actions.back().event == FolioArmConnection &&
+          actions.back().factor == 0);
+  const auto reads = info_reads, updates = notifications;
+  message(WM_MOUSEMOVE);
+  REQUIRE(actions.back().event == FolioConnectionHover &&
+          actions.back().x == 136 / dpi_scale &&
+          actions.back().y == 92 / dpi_scale && actions.back().factor == 1);
+  const auto hovered = actions.size();
+  message(WM_MOUSEMOVE);
+  REQUIRE(actions.size() == hovered);
+  message(WM_KEYDOWN, VK_LEFT);
+  REQUIRE(actions.size() == hovered + 2 && actions[hovered].event == FolioPan &&
+          actions.back().event == FolioConnectionHover &&
+          actions.back().x == 136 / dpi_scale &&
+          actions.back().y == 92 / dpi_scale && actions.back().factor == 1);
+  message(WM_MOUSELEAVE);
+  REQUIRE(actions.back().event == FolioConnectionHover &&
+          actions.back().factor == 0 && info_reads == reads &&
+          notifications == updates);
+  // Source and miss both return transient. Neither initiates a drag.
+  for (int i = 0; i < 2; ++i) {
+    message(WM_LBUTTONDOWN, MK_LBUTTON);
+    message(WM_LBUTTONUP);
+    REQUIRE(actions.back().event == FolioConnect && !GetCapture() &&
+            canvas.tool() == FolioArmConnection);
+  }
+  const auto before = actions.size();
+  REQUIRE(canvas.Invoke(FolioArmConnection, 1));
+  REQUIRE(actions.size() == before + 1 && actions.back().factor == 1 &&
+          canvas.smoothConnections());
+  // Simulate an existing source. Any endpoint sent here would save a
+  // connector, including an erroneous dispatch at the start of a pinch.
+  connect_result = 2;
+  const auto pending = actions.size();
+  message(WM_POINTERDOWN, 3);
+  message(WM_POINTERUPDATE, 3);
+  message(WM_POINTERUP, MAKEWPARAM(3, POINTER_MESSAGE_FLAG_CANCELED));
+  message(WM_POINTERDOWN, 4);
+  message(WM_POINTERCAPTURECHANGED, 4);
+  message(WM_POINTERUP, 4);
+  message(WM_POINTERDOWN, 5);
+  message(WM_CANCELMODE);
+  message(WM_POINTERUP, 5);
+  REQUIRE(actions.size() == pending && canvas.tool() == FolioArmConnection);
+  message(WM_POINTERDOWN, 6);
+  SendMessageW(child, WM_POINTERDOWN, 7, MAKELPARAM(186, 92));
+  REQUIRE(actions.size() == pending);
+  SendMessageW(child, WM_POINTERUPDATE, 7, MAKELPARAM(236, 92));
+  REQUIRE(actions.size() == pending + 2 && actions[pending].event == FolioPan &&
+          actions.back().event == FolioZoom && actions.back().factor == 2);
+  message(WM_POINTERUP, 7);
+  message(WM_POINTERUP, 6);
+  message(WM_POINTERDOWN, 8);
+  REQUIRE(actions.size() == pending + 2 && canvas.tool() == FolioArmConnection);
+  SendMessageW(child, WM_POINTERUP, 8, MAKELPARAM(140, 94));
+  REQUIRE(actions.size() == pending + 3 &&
+          actions.back().event == FolioConnect &&
+          actions.back().x == 140 / dpi_scale &&
+          actions.back().y == 94 / dpi_scale && canvas.tool() == FolioSelect);
+  REQUIRE(canvas.Invoke(FolioArmConnection, 1));
+  message(WM_LBUTTONDOWN, MK_LBUTTON);
+  REQUIRE(canvas.tool() == FolioSelect && actions.back().event == FolioConnect);
+  const auto prior = notifications;
+  REQUIRE(canvas.ConnectionStyle(1, "style", true) && previewing);
+  REQUIRE(!canvas.ConnectionStyle(2, "style", false));
+  REQUIRE(canvas.ConnectionStyle(2, "", true) && previewing);
+  REQUIRE(!canvas.ConnectionStyle(1, "invalid", true) && !previewing);
+  REQUIRE(canvas.ConnectionStyle(1, "style", true));
+  REQUIRE(canvas.ConnectionStyle(1, "", true) && !previewing);
+  REQUIRE(notifications == prior);
+  REQUIRE(canvas.ConnectionStyle(1, "style", true));
+  REQUIRE(canvas.ConnectionStyle(1, "style", false) && !previewing);
+  REQUIRE(notifications == prior + 1 &&
+          actions.back().event == FolioConnectionStyle);
+  // A line, label, segment and endpoint share the same tentative drag.
+  message(WM_LBUTTONDOWN, MK_LBUTTON);
+  REQUIRE(GetCapture() == child && actions.back().event == FolioSelect);
+  REQUIRE(!canvas.ConnectionStyle(1, "style", false));
+  SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(156, 100));
+  REQUIRE(actions.back().event == FolioMove);
+  message(WM_KEYDOWN, VK_ESCAPE);
+  message(WM_LBUTTONUP);
+  REQUIRE(!GetCapture() && actions.back().event == FolioCancel);
+  message(WM_LBUTTONDOWN, MK_LBUTTON);
+  SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(156, 100));
+  REQUIRE(actions.back().event == FolioCommit);
+  message(WM_LBUTTONDBLCLK, MK_LBUTTON);
+  REQUIRE(!GetCapture() && actions.back().event == FolioBend &&
+          actions.back().factor == 3 && actions.back().x == 136 / dpi_scale &&
+          actions[actions.size() - 2].event == FolioCancel);
+  BYTE saved[256]{}, keys[256]{};
+  REQUIRE(GetKeyboardState(saved));
+  keys[VK_MENU] = 0x80;
+  REQUIRE(SetKeyboardState(keys));
+  message(WM_LBUTTONDOWN, MK_LBUTTON);
+  REQUIRE(SetKeyboardState(saved));
+  REQUIRE(!GetCapture() && actions.back().event == FolioBend &&
+          actions.back().factor == 2);
+  for (int op : {1, -1, 0}) {
+    REQUIRE(canvas.Invoke(FolioBend, op));
+    REQUIRE(actions.back().event == FolioBend && actions.back().factor == op);
+  }
+  message(WM_KEYDOWN, 'C');
+  REQUIRE(actions.back().factor == 1 && canvas.tool() == FolioArmConnection);
+  message(WM_KEYDOWN, VK_ESCAPE);
+  REQUIRE(canvas.tool() == FolioSelect && actions.back().event == FolioCancel);
+  message(WM_KEYDOWN, 'C');
+  message(WM_KEYDOWN, 'V');
+  REQUIRE(canvas.tool() == FolioSelect && actions.back().event == FolioCancel);
+  REQUIRE(canvas.Invoke(FolioArmConnection, 1));
+  canvas.Tool(FolioPen);
+  REQUIRE(canvas.tool() == FolioPen && actions.back().event == FolioCancel);
+  REQUIRE(canvas.Invoke(FolioArmConnection, 1));
+  connect_result = 4;
+  message(WM_LBUTTONDOWN, MK_LBUTTON);
+  REQUIRE(canvas.tool() == FolioSelect && actions.back().event == FolioConnect);
+  REQUIRE(canvas.ConnectionStyle(1, "style", true));
+  canvas.Hide();
+  REQUIRE(!previewing && canvas.Place({0, 0, 620, 420}));
+  REQUIRE(canvas.Invoke(FolioArmConnection, 0));
+  canvas.Hide();
+  REQUIRE(canvas.tool() == FolioSelect && actions.back().event == FolioCancel);
+  REQUIRE(canvas.Place({0, 0, 620, 420}));
+  link_selected = false;
 }
 }  // namespace
 
@@ -165,11 +323,14 @@ int main() {
   const auto before_release = notifications;
   SendMessageW(child, WM_POINTERUP, 2, MAKELPARAM(190, 90));
   REQUIRE(notifications == before_release + 1);
+  Connections(canvas, notifications);
   canvas.Tool(FolioPlaceText);
   down();
   up();
   const auto editor = FindWindowExW(child, nullptr, L"EDIT", nullptr);
   REQUIRE(editor && GetFocus() == editor && typing);
+  SendMessageW(editor, WM_KEYDOWN, 'C', 0);
+  REQUIRE(canvas.tool() == FolioSelect && GetFocus() == editor && typing);
   SendMessageW(editor, WM_CHAR, 'A', 0);
   REQUIRE(contents == "A" && edits == 1);
   SendMessageW(editor, WM_CHAR, 0xd83c, 0);
@@ -234,8 +395,9 @@ int main() {
   REQUIRE(!canvas.window() && !IsWindow(child));
   REQUIRE(DestroyWindow(parent));
   winrt::uninit_apartment();
-  std::cout << "Folio canvas drag, cancel, input, Unicode, IME cancel, "
-               "styling, retry, "
-               "focus and retirement passed"
-            << std::endl;
+  std::cout
+      << "Folio canvas connections, drag, cancel, input, Unicode, IME cancel, "
+         "styling, retry, "
+         "focus and retirement passed"
+      << std::endl;
 }

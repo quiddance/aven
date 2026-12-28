@@ -52,6 +52,8 @@ class FolioPanelTools {
         Menu(index, {kSelect, kPan});
       else if (index == kShape)
         Menu(index, {kRectangle, kEllipse, kDiamond});
+      else if (index == kLines)
+        Menu(index, {kArrow, kConnect});
       Icon(index);
     }
     Zoom(L"Zoom out", L"minus", FolioZoom, 0.8);
@@ -73,6 +75,10 @@ class FolioPanelTools {
   void Reset() {
     actions_[kPointer] = kSelect;
     actions_[kShape] = kRectangle;
+    prefer_connect_ = false;
+    connect_.IsEnabled(false);
+    actions_[kLines] = kArrow;
+    Icon(kLines);
     snap_ = false;
     Icon(kPointer);
     Icon(kShape);
@@ -92,12 +98,22 @@ class FolioPanelTools {
 
   void Dismiss() {
     presets_.Flyout().Hide();
-    for (const auto index : {kPointer, kShape})
+    for (const auto index : {kPointer, kShape, kLines})
       buttons_[index].ContextFlyout().Hide();
   }
 
   void Update(const Windows::Data::Json::JsonObject& state) {
     using Windows::Data::Json::JsonValueType;
+    const bool available = state.GetNamedNumber(L"count", 0) > 1;
+    if (connect_.IsEnabled() != available) {
+      connect_.IsEnabled(available);
+      // Keep the free arrow usable when undo removes the second object.
+      const auto primary = available && prefer_connect_ ? kConnect : kArrow;
+      if (actions_[kLines].event != primary.event) {
+        actions_[kLines] = primary;
+        Icon(kLines);
+      }
+    }
     buttons_[kUndo].IsEnabled(state.GetNamedBoolean(L"canUndo", false));
     buttons_[kRedo].IsEnabled(state.GetNamedBoolean(L"canRedo", false));
     buttons_[kDelete].IsEnabled(
@@ -135,7 +151,15 @@ class FolioPanelTools {
   Border zoom;
 
  private:
-  enum Index { kPointer = 0, kShape = 3, kUndo = 8, kRedo = 9, kDelete = 10 };
+  friend struct SidebarSpacesTest;
+  enum Index {
+    kPointer = 0,
+    kShape = 3,
+    kLines = 5,
+    kUndo = 8,
+    kRedo = 9,
+    kDelete = 10
+  };
   struct Action {
     FolioEvent event;
     const wchar_t* name;
@@ -147,13 +171,16 @@ class FolioPanelTools {
   static constexpr Action kRectangle{FolioRectangle, L"Rectangle", L""};
   static constexpr Action kEllipse{FolioEllipse, L"Ellipse", L"circle"};
   static constexpr Action kDiamond{FolioDiamond, L"Diamond", L""};
+  static constexpr Action kArrow{FolioArrow, L"Arrow", L"arrow.up.right"};
+  static constexpr Action kConnect{FolioArmConnection, L"Connect objects",
+                                   L"arrow.triangle.branch"};
   std::array<Action, 11> actions_{{
       kSelect,
       {FolioPlaceText, L"Text", L"textformat.size"},
       {FolioPlaceNote, L"Sticky note", L""},
       kRectangle,
       {FolioPen, L"Freehand", L"pencil"},
-      {FolioArrow, L"Arrow", L"arrow.up.right"},
+      kArrow,
       {FolioGrid, L"Snap to grid", L""},
       {FolioFit, L"Fit all", L"arrow.up.left.and.arrow.down.right"},
       {FolioUndo, L"Undo", L"arrow.counterclockwise"},
@@ -225,19 +252,36 @@ class FolioPanelTools {
     navigation_.Children().Append(presets_);
   }
 
+  void Choose(size_t index, Action action) {
+    if (!canvas_.window())
+      return;
+    if (index == kLines) {
+      if (action.event == FolioArmConnection && !connect_.IsEnabled())
+        return;
+      prefer_connect_ = action.event == FolioArmConnection;
+    }
+    actions_[index] = action;
+    Icon(index);
+    Press(index);
+  }
+
   void Menu(size_t index, std::initializer_list<Action> choices) {
     MenuFlyout menu;
     menu.ShouldConstrainToRootBounds(false);
     for (const auto& action : choices) {
       ToggleMenuFlyoutItem item;
       item.Text(action.name);
+      if (action.event == FolioArmConnection) {
+        connect_ = item;
+        constexpr auto hint =
+            L"Connect two objects (C). Add at least two objects first.";
+        Automation::AutomationProperties::SetHelpText(item, hint);
+        ToolTipService::SetToolTip(item, box_value(hint));
+      }
       item.Click([this, life = std::weak_ptr<int>(life_), index, action](
                      auto&&, auto&&) {
-        if (!life.expired() && canvas_.window()) {
-          actions_[index] = action;
-          Icon(index);
-          Press(index);
-        }
+        if (!life.expired())
+          Choose(index, action);
       });
       menu.Items().Append(item);
     }
@@ -251,6 +295,14 @@ class FolioPanelTools {
       }
     });
     buttons_[index].ContextFlyout(menu);
+    buttons_[index].KeyDown(
+        [](const auto& sender, const Input::KeyRoutedEventArgs& args) {
+          if (args.Key() == Windows::System::VirtualKey::Down) {
+            args.Handled(true);
+            auto button = sender.template as<Button>();
+            button.ContextFlyout().ShowAt(button);
+          }
+        });
   }
 
   // The five glyphs drawn by FolioToolButton.glyph on macOS are not in
@@ -308,16 +360,22 @@ class FolioPanelTools {
     auto glyph = ToolGlyph(action, inks_[index]);
     face.Children().Append(glyph);
     hstring hint(action.name);
-    if (index == kPointer || index == kShape) {
+    if (action.event == FolioArmConnection)
+      hint = hint + L" (C)";
+    if (index == kPointer || index == kShape || index == kLines) {
       auto caret = NamedGlyph(L"chevron.down", 7);
       caret.Foreground(inks_[index]);
       caret.HorizontalAlignment(HorizontalAlignment::Right);
       caret.VerticalAlignment(VerticalAlignment::Bottom);
       caret.Margin({0, 0, 2, 2});
       face.Children().Append(caret);
-      hint = hint + L"\nHold or right-click for more";
+      hint = hint + (index == kLines && action.event == FolioArrow
+                         ? L"\nHold or right-click for Connect objects (C)"
+                         : L"\nHold or right-click for more");
       Automation::AutomationProperties::SetHelpText(
-          button, L"Press Shift+F10 for more tools.");
+          button, index == kLines
+                      ? L"Press Down or Shift+F10 for arrows and connectors."
+                      : L"Press Down or Shift+F10 for more tools.");
     }
     ToolTipService::SetToolTip(button, box_value(hint));
     button.Content(face);
@@ -328,7 +386,10 @@ class FolioPanelTools {
       return;
     const auto life = std::weak_ptr<int>(life_);
     const auto event = actions_[index].event;
-    if (event == FolioGrid) {
+    if (event == FolioArmConnection) {
+      if (connect_.IsEnabled())
+        canvas_.Invoke(event, canvas_.smoothConnections() ? 1 : 0);
+    } else if (event == FolioGrid) {
       const bool next = !snap_;
       if (canvas_.Invoke(event, next ? 1 : 0) && !life.expired())
         snap_ = next;
@@ -347,6 +408,11 @@ class FolioPanelTools {
  public:
   void UpdateSelection() {
     const auto active = canvas_.tool();
+    if (active == FolioArmConnection && actions_[kLines].event != active) {
+      prefer_connect_ = true;
+      actions_[kLines] = kConnect;
+      Icon(kLines);
+    }
     if ((active == FolioSelect || active == FolioPan) &&
         actions_[kPointer].event != active) {
       actions_[kPointer] = active == FolioSelect ? kSelect : kPan;
@@ -391,6 +457,8 @@ class FolioPanelTools {
   Button presets_{nullptr};
   TextBlock percent_;
   size_t columns_ = 0;
+  ToggleMenuFlyoutItem connect_{nullptr};
+  bool prefer_connect_ = false;
   bool snap_ = false;
 };
 

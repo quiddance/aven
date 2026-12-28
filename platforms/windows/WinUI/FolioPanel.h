@@ -71,7 +71,8 @@ class FolioPanel {
   Grid root() const { return root_; }
   bool editing() const { return pane_ != nullptr; }
   bool composing() const {
-    return search_ime_ || title_ime_ || canvas_.composing();
+    return search_ime_ || title_ime_ || inspector_.composing() ||
+           canvas_.composing();
   }
 
   bool Open(HWND parent,
@@ -166,7 +167,14 @@ class FolioPanel {
       return false;
     if (composing())
       return true;
-    if (pane_ && title_.FocusState() != FocusState::Unfocused) {
+    if (pane_ && inspector_.Escape())
+      return true;
+    // WinUI can retain logical title focus while the native canvas or its
+    // inline text child owns the keyboard.
+    const auto focus = GetFocus();
+    const auto canvas = canvas_.window();
+    if (pane_ && title_.FocusState() != FocusState::Unfocused &&
+        !(canvas && (focus == canvas || IsChild(canvas, focus)))) {
       title_.Text(saved_title_);
       Focus();
       return true;
