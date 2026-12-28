@@ -4811,6 +4811,43 @@ rejection, restart, actual hardware loss, a supported device, pointer, keyboard,
 Narrator and reduced motion still need verification. The earlier observations
 below apply only to their recorded builds.
 
+### Windows Private Space setup and removal, 28 December 2026 (QUI-71)
+
+Choose **Private Space** in **New Space** or **Make Space Private** on an
+existing Space. The exclusive profile starts with separate cookies and logins.
+The original profile keeps its data. Canceling the recovery file picker stops
+before storage creation. The provider must save and verify the recovery key
+before creating storage. Keep the key separate from the encrypted backup.
+Recovery needs both.
+
+**Remove Protection** waits for current authentication options, even for an
+open Space. Confirm using the enrolled method. A refusal leaves the original
+Space protected. Aven checks the copied profile and its download history,
+then reads the files again at their final location before changing the
+workspace. An unreadable or changed copy cannot complete that switch. Aven
+preserves the encrypted source. An interrupted copy can leave staging files
+pending recovery.
+
+The existing 410 DIP protection dialog keeps its named fields, Tab order and
+Cancel and Escape actions. It disables repeat submission and reports progress
+and errors through the existing accessible status. A Windows lock, display
+off or sleep clears both password fields. If Windows interrupts a pending
+request, check the Space before trying again. A late reply cannot close
+that form. Closing clears passwords before dismissal. These changes are
+immediate with either motion setting.
+
+Reviewed [QUI-71](https://linear.app/quiddance/issue/QUI-71), Aven
+`0d760356`, the macOS `SpaceProtectionSheet` and Custos `b0bd399` file
+checks on 28 December 2026. The Windows implementation uses
+[SpacesManager](../platforms/windows/WinUI/SpacesManager.h), the
+[native adapter](../platforms/windows/chromium/spaces_manager_native.h) and
+[WindowsVault](../platforms/windows/chromium/vault.h).
+[Host tests](../platforms/windows/Tests/space_protection_recovery_test.py)
+exercise synthetic interruptions, refusals, populated copies and late replies.
+The [mounted forms](../platforms/windows/Tests/sidebar_spaces_test.cpp),
+real provider, restart and recovery, keyboard, pointer, Narrator and reduced
+motion still need Windows verification.
+
 ### Windows Hello through the bundled SDK — source draft, 30 November 2026
 
 This source draft extends the Windows private-Space setup and unlock surfaces; it has not replaced the installed E904 ARM64 password build described above. New protection offers Windows Hello or an Aven password/passcode. Hello has an “Allow password fallback” option: enabled requires a confirmed Aven secret, disabled hides and clears both secret fields. Password protection remains bound to device hardware. Setup refuses unavailable required hardware or Hello support without creating weaker protection. The recovery-file chooser still runs before SDK preparation, and every mode requires exclusive save, flush and readback of the recovery kit. Cancelling the chooser creates no SDK vault or private Workspace publication.

@@ -48,19 +48,21 @@ struct NativeSpacesState {
   HPOWERNOTIFY display_notification = nullptr;
 };
 
-void ReadNativeSpaceAuthentication(const std::string& space,
+bool ReadNativeSpaceAuthentication(const std::string& space,
                                    bool refresh = false) {
+  if (refresh)
+    native_spaces_.authentication_options.erase(space);
   if (!SupportsSDKPrivateSpaces())
-    return;
+    return false;
   const auto identity = InspectSpaceProtection(space);
   if (!identity)
-    return;
+    return false;
   const auto cached = native_spaces_.authentication_options.find(space);
-  if (!refresh && cached != native_spaces_.authentication_options.end() &&
+  if (cached != native_spaces_.authentication_options.end() &&
       cached->second.identity.profile == identity->profile &&
       cached->second.identity.credential == identity->credential &&
       cached->second.identity.method == identity->method)
-    return;
+    return true;
   const auto serial = ++native_spaces_.authentication_options_serial;
   native_spaces_.authentication_options[space] = {*identity, serial, {}};
   ReadWindowsPrivateSpaceAuthentication(
@@ -85,6 +87,7 @@ void ReadNativeSpaceAuthentication(const std::string& space,
             owner->PublishNativeSpaces();
           },
           weak_factory_.GetWeakPtr(), *identity, serial));
+  return true;
 }
 
 // Two accessible Spaces can use different profiles even while the HWND
@@ -1575,8 +1578,7 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   if (request.action == SpacesManagerAction::kReadAuthentication) {
     if (!(column->flags & 8))
       return false;
-    ReadNativeSpaceAuthentication(space, true);
-    return true;
+    return ReadNativeSpaceAuthentication(space, true);
   }
   if (request.action == SpacesManagerAction::kEditSpace) {
     if ((column->flags & 16) || !column->style || !row.empty() ||
