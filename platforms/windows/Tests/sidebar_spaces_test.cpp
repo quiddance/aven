@@ -180,6 +180,7 @@ struct SidebarSpacesTest {
     bool sidebar_only = false;
     bool protection_only = false;
     bool getting_started_only = false;
+    bool firefox_import_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
     bool split_import_only = false;
@@ -8982,6 +8983,160 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !root.IsLoaded(); });
   }
 
+  static void FirefoxImportControls(OwnedWindow& owner,
+                                    const Grid& application_host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    struct Selection {
+      bool existing = false;
+    };
+    int imports = 0;
+    BookmarkImportCallbacks callbacks{};
+    callbacks.targets = [](void*, HWND, void* sink,
+                           AvenBookmarkDestination visit) {
+      visit(sink, "space", "profile", "Research", "Work");
+      return true;
+    };
+    callbacks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    callbacks.add = [](auto...) -> int32_t { return 0; };
+    callbacks.release = [](void*) {};
+    callbacks.apply_profiles = [](void* context, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      if (commit) {
+        ++*static_cast<int*>(context);
+        return true;
+      }
+      const auto existing = static_cast<Selection*>(draft)->existing;
+      visit(sink, "Firefox — Research · Window 1",
+            existing ? "Work" : "Firefox — Research · Default", 0, 1, 3, 0,
+            existing ? 0 : 1, 0, 1);
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    for (const auto scope :
+         {BrowserImport::Scope::kAll, BrowserImport::Scope::kSetup}) {
+      auto picker = std::make_shared<BrowserImport>(hwnd, &imports, callbacks,
+                                                    lifetime, scope);
+      Check(!picker->firefox_,
+            "Foreign callbacks acquired a Core Firefox adapter");
+      picker->firefox_ = [](void* draft, const char* space,
+                            const char* profile) -> int32_t {
+        if (std::string_view(space) != "space" ||
+            std::string_view(profile) != "profile")
+          return 0;
+        static_cast<Selection*>(draft)->existing = true;
+        return 1;
+      };
+      StackPanel section;
+      section.Width(460);
+      ScrollViewer scroll;
+      scroll.Content(section);
+      owner.value.Content(scroll);
+      picker->Mount(section);
+      Check(picker->Begin(), "Could not open Firefox import");
+      PumpUntil([&] { return picker->source_.IsLoaded(); });
+      picker->source_.SelectedIndex(picker->firefox_index_);
+      Check(picker->Choice() == BrowserImport::Source::kFirefox &&
+                picker->Folder() && !picker->Existing(),
+            "Firefox folder was mapped to bookmarks");
+      const auto sources = [] {
+        return BrowserSources{
+            {{L"Firefox — Research", L"", AVEN_BROWSER_FIREFOX, {}},
+             {L"Firefox — Personal", L"", AVEN_BROWSER_FIREFOX, {}}},
+            {}};
+      };
+      picker->ShowSources(sources());
+      Check(picker->checks_.size() == 2 && picker->Chosen().empty() &&
+                !picker->action_.IsEnabled(),
+            "Firefox selected profiles without consent");
+      auto first = picker->checks_.front();
+      PumpUntil([&] { return first.IsLoaded() && first.ActualWidth() > 0; });
+      Check(first.Focus(FocusState::Keyboard) &&
+                Properties::GetName(first) == L"Firefox — Research",
+            "Firefox selection lacked keyboard focus or an accessible name");
+      first.IsChecked(true);
+      picker->checks_[1].IsChecked(true);
+      Check(picker->Chosen().size() == 2 && picker->action_.IsEnabled() &&
+                picker->existing_.Visibility() == Visibility::Collapsed &&
+                picker->history_.Visibility() == Visibility::Collapsed,
+            "Firefox multi-profile selection lost its isolation");
+      picker->checks_[1].IsChecked(false);
+      const bool setup = scope == BrowserImport::Scope::kSetup;
+      Check(picker->existing_.Visibility() ==
+                    (setup ? Visibility::Collapsed : Visibility::Visible) &&
+                !picker->ReuseFirefoxProfile(),
+            "Firefox reused a profile by default");
+      section.UpdateLayout();
+      std::puts("QUI-321 picker ready");
+      // Inject only the detached scan result. Reader tests own the file
+      // fixtures.
+      const auto review = [&] {
+        picker->firefox_target_ = picker->ReuseFirefoxProfile()
+                                      ? picker->targets_.front()
+                                      : BrowserImport::Target{};
+        picker->StartReading(L"Reading selected profiles");
+        picker->draft_ = std::make_shared<Selection>();
+        picker->Apply(false);
+      };
+      review();
+      Check(picker->Reviewing("") && picker->profile_counts_.profiles == 1 &&
+                picker->profile_counts_.tabs == 3 &&
+                picker->profile_counts_.counts.pins == 1 &&
+                picker->profile_counts_.counts.skipped == 1 && !imports,
+            "Firefox review wrote data or lost its counts");
+      picker->disclosure_.IsExpanded(true);
+      PumpUntil([&] {
+        return picker->details_.IsLoaded() &&
+               picker->details_.ActualHeight() > 0;
+      });
+      section.UpdateLayout();
+      std::puts("QUI-321 review ready");
+      ButtonAutomationPeer(picker->back_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return picker->Editing(); });
+      Check(!picker->draft_ && picker->Chosen().size() == 1 &&
+                picker->Chosen().front().name == L"Firefox — Research" &&
+                !imports,
+            "Back lost the Firefox selection or imported it");
+      if (!setup) {
+        picker->existing_.IsChecked(true);
+        Check(picker->ReuseFirefoxProfile() && picker->action_.IsEnabled(),
+              "Explicit Firefox destination unavailable");
+        review();
+        Check(picker->profile_counts_.profiles == 0 &&
+                  std::wstring_view(picker->message_.Text()).find(L"Work") !=
+                      std::wstring_view::npos,
+              "Firefox did not name the existing destination");
+        Check(picker->Dismiss() && !picker->draft_ && !imports,
+              "Cancel retained or applied the Firefox review");
+      } else {
+        picker->source_.SelectedIndex(picker->firefox_index_ + 1);
+        Check(picker->Choice() == BrowserImport::Source::kFirefoxRecovery &&
+                  picker->Chosen().empty() && !picker->action_.IsEnabled(),
+              "Switching to recovery retained saved-tab consent");
+        auto single = sources();
+        single.rows.pop_back();
+        picker->ShowSources(std::move(single));
+        Check(picker->Chosen().empty(), "Recovery preselected a source");
+        picker->checks_.front().IsChecked(true);
+        review();
+        picker->Advance();
+        Check(imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
+                  !picker->draft_,
+              "Setup did not apply the reviewed Firefox tabs exactly once");
+        picker->Advance();
+        Check(!picker->Open() && imports == 1, "Done repeated Firefox import");
+      }
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !section.IsLoaded(); });
+    }
+  }
+
   // No real profile, registry writes or browser import. Core separately tests
   // which pages are reachable and how their choices persist.
   static void SplitImportControls(OwnedWindow& owner,
@@ -13319,6 +13474,13 @@ struct SidebarSpacesTest {
           std::puts("QUI-136 general settings passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->firefox_import_only) {
+          FirefoxImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-321 Firefox import passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->search_providers_only) {
           SearchProviderControls(owner, application_host);
           owner.Close();
@@ -16187,6 +16349,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
@@ -16210,6 +16373,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.firefox_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
   fixtures.search_providers_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =

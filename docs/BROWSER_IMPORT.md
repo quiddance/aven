@@ -118,6 +118,37 @@ The shared rules in `BrowserImportDiscovery.swift` use filesystem evidence suppl
 
 ## Windows profile review
 
+**Firefox tab review, 28 December 2026.** [QUI-321](https://linear.app/quiddance/issue/QUI-321)
+extends the Windows picker at Aven `5b4ea03c`. The [folder adapter](../platforms/windows/WinUI/FirefoxProfileSources.h)
+recognizes `sessionstore.jsonlz4` or, by separate request,
+`sessionstore-backups/recovery.jsonlz4`. Discovery uses directory names
+and stays within the chosen folder. It does not read a parent profiles.ini.
+It limits enumeration to 4,096 entries and 256 profiles. Each selected
+snapshot is limited to 16 MiB and its optional containers.json to 1 MiB.
+Existing local path and open-handle checks apply.
+
+The [shared parser](../core/Sources/AvenCore/FirefoxSessionImport.swift)
+uses Aven’s MozillaLZ4 (64 MiB decoded limit), Arc web URL validation and
+the existing protected query and fragment checks. Only the selected web
+entry contributes a URL and title. Explicit private or ambiguous privacy
+markers exclude the affected records. A private or ambiguous group excludes
+its tabs throughout that window, even if another record repeats its ID.
+Missing labels leave ordinary groups eligible. The reader preserves supported
+string group IDs as separate Spaces because Aven folders require pins.
+Unknown container names use numbered labels. The batch admits at most
+256 profiles, 256 Spaces and 20,000 tabs. The [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift)
+seals reviewed values to their owner, without rereading source files on
+commit. Existing profile reuse requires one source with only default-context
+results, matching regular destination identities and unchanged names.
+
+The written issue and Aven’s Zen metadata, organization mapping and
+WinUI bookmark readers supplied the behavioral and implementation basis.
+Testing used independently authored synthetic layouts and disposable workspaces.
+No source browser files, account stores or external implementation research
+were used. [QUI-314](https://linear.app/quiddance/issue/QUI-314) and
+[QUI-322](https://linear.app/quiddance/issue/QUI-322) track macOS and Linux
+separately. Neither client gains a new picker here.
+
 27 December 2026, [QUI-327](https://linear.app/quiddance/issue/QUI-327).
 The Windows profile picker at `7c029ea4` checked only `Bookmarks`. The
 [macOS fix](https://github.com/quiddance/aven/pull/156) established the

@@ -151,7 +151,7 @@ package struct CollectionDocument: Codable, Equatable, Sendable {
         return !hasProtectedFields(url.query) && !hasProtectedFields(url.fragment)
     }
 
-    private static func hasProtectedFields(_ section: String?) -> Bool {
+    static func hasProtectedFields(_ section: String?) -> Bool {
         guard let section else { return false }
         let decoded = section.removingPercentEncoding ?? section
         return decoded.split(whereSeparator: { "&;?/#".contains($0) }).contains { field in
