@@ -40,6 +40,7 @@ MAC = Target(
         "chromium/adblock",
         "platforms/desktop/chromium/automatic_downloads.h",
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
+        "platforms/desktop/chromium/command_history.h",
         "platforms/desktop/chromium/content_fullscreen.h",
         "platforms/desktop/chromium/debugging_consent.h",
         "platforms/desktop/chromium/extension_panel_url.h",

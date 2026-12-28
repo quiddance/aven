@@ -7,6 +7,7 @@
 #endif
 #include "aven_desktop/workspace_create.h"
 
+#include "aven_desktop/command_history.h"
 #include "aven_desktop/download_index.h"
 
 #include <algorithm>
@@ -67,6 +68,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/simple_message_box.h"
 #include "components/history/content/browser/history_context_helper.h"
+#include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -768,7 +770,6 @@ struct PrivateSwiftWorkspace {
 #endif
 constexpr char kProfileReplacementSwitch[] =
     "aven-desktop-website-profile-replacement";
-constexpr size_t kHistoryLimit = 20;
 constexpr size_t kHistoryURLLimit = 16384;
 constexpr size_t kHistoryTitleLimit = 2048;
 
@@ -2670,6 +2671,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_command_windows_catalog");
     command_local_ = Symbol<&aven_core_command_is_local>(
         library, "aven_core_command_is_local");
+    visit_frequent_ = Symbol<&aven_core_command_visit_frequent>(
+        library, "aven_core_command_visit_frequent");
     command_decoration_ = Symbol<&aven_core_command_visit_decoration1>(
         library, "aven_core_command_visit_decoration1");
 #endif
@@ -2677,6 +2680,8 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_command_submit>(library, "aven_core_command_submit");
     begin_history_ = Symbol<&aven_core_command_begin_history>(
         library, "aven_core_command_begin_history");
+    finish_counted_history_ = Symbol<&aven_core_command_finish_counted_history>(
+        library, "aven_core_command_finish_counted_history");
     finish_history_ = Symbol<&aven_core_command_finish_history>(
         library, "aven_core_command_finish_history");
     history_unavailable_ = Symbol<&aven_core_command_history_unavailable>(
@@ -6164,6 +6169,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_set_query) set_query_ = nullptr;
   decltype(&aven_core_command_visit) visit_ = nullptr;
 #if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_command_visit_frequent) visit_frequent_ = nullptr;
   decltype(&aven_core_command_visit_decoration1) command_decoration_ = nullptr;
   decltype(&aven_core_command_settings_allowed) command_settings_allowed_ =
       nullptr;
@@ -6173,6 +6179,8 @@ class Desktop::SwiftWorkspace {
 #endif
   decltype(&aven_core_command_submit) submit_ = nullptr;
   decltype(&aven_core_command_begin_history) begin_history_ = nullptr;
+  decltype(&aven_core_command_finish_counted_history) finish_counted_history_ =
+      nullptr;
   decltype(&aven_core_command_finish_history) finish_history_ = nullptr;
   decltype(&aven_core_command_history_unavailable) history_unavailable_ =
       nullptr;
@@ -8354,7 +8362,7 @@ class Desktop::CommandSession {
     navigation->selected = true;
   }
 
-  std::vector<CommandRow> Rows() {
+  std::vector<CommandRow> Rows(bool frequent) {
     if (split_loading_)
       return {{u"Opening browser profile…",
                {},
@@ -8373,7 +8381,12 @@ class Desktop::CommandSession {
       raw_ref<const Desktop> desktop;
       std::vector<CommandRow> rows;
     } projection{raw_ref<const Desktop>(*desktop_), {}};
-    workspace_->visit_(
+    auto visit = workspace_->visit_;
+#if BUILDFLAG(IS_WIN)
+    if (frequent && workspace_->visit_frequent_)
+      visit = workspace_->visit_frequent_;
+#endif
+    visit(
         command_.get(), &projection,
         [](void* context, int32_t kind, const char* id, const char* title,
            const char* detail, const char* action, int32_t selected,
@@ -8396,6 +8409,9 @@ class Desktop::CommandSession {
             case AVEN_COMMAND_NAVIGATION:
               break;
 #if BUILDFLAG(IS_WIN)
+            case AVEN_COMMAND_FREQUENT:
+              type = CommandRowType::kFrequent;
+              break;
             case AVEN_COMMAND_ACTION:
               type = CommandRowType::kAction;
               break;
@@ -8659,6 +8675,42 @@ class Desktop::CommandSession {
                     &CommandSession::QueryHistory);
   }
 
+  class HistoryTask final : public history::HistoryDBTask {
+   public:
+    using Completion =
+        base::OnceCallback<void(const std::vector<history::URLResult>&, bool)>;
+
+    HistoryTask(std::u16string query, bool counted, Completion callback)
+        : query_(std::move(query)),
+          counted_(counted),
+          callback_(std::move(callback)) {}
+
+    bool RunOnDBThread(history::HistoryBackend* backend,
+                       history::HistoryDatabase* db) override {
+      failed_ = !QueryCommandHistory(backend, db, query_, counted_, rows_);
+      return true;
+    }
+
+    void DoneRunOnMainThread() override {
+      std::move(callback_).Run(rows_, failed_);
+    }
+
+   private:
+    const std::u16string query_;
+    const bool counted_;
+    std::vector<history::URLResult> rows_;
+    bool failed_ = false;
+    Completion callback_;
+  };
+
+  // Recheck identity as well as access. A profile can be locked or recreated
+  // under the same ID while its database task is running.
+  bool CanReadHistory(const std::string& id, Profile* profile) const {
+    return profile && desktop_->LoadedProfile(id) == profile &&
+           !profile->IsOffTheRecord() &&
+           desktop_->IsWorkspaceProfileAccessible(id);
+  }
+
   void QueryHistory() {
     using OwnedString =
         std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
@@ -8672,57 +8724,65 @@ class Desktop::CommandSession {
     if (!token || !requested_profile || !search) {
       return;
     }
+    const auto weak = weak_.GetWeakPtr();
     update_.Run();
+    if (!weak)
+      return;
     auto* profile = desktop_->LoadedProfile(requested_profile.get());
-    auto* service = profile ? HistoryServiceFactory::GetForProfile(
-                                  profile, ServiceAccessType::EXPLICIT_ACCESS)
-                            : nullptr;
+    auto* service = CanReadHistory(requested_profile.get(), profile)
+                        ? HistoryServiceFactory::GetForProfile(
+                              profile, ServiceAccessType::EXPLICIT_ACCESS)
+                        : nullptr;
     if (!service) {
-      if (workspace_->finish_history_(command_.get(), token.get(),
-                                      requested_profile.get(), nullptr, nullptr,
-                                      nullptr, -1)) {
-        update_.Run();
-      }
+      OnHistory(token.get(), requested_profile.get(), {}, {}, true);
       return;
     }
-    history::QueryOptions options;
-    options.max_count = kHistoryLimit;
-    options.matching_algorithm =
-        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
-    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-    service->QueryHistory(
-        base::UTF8ToUTF16(search.get()), options,
-        base::BindOnce(&CommandSession::OnHistory, weak_.GetWeakPtr(),
-                       std::string(token.get()),
-                       std::string(requested_profile.get())),
+    service->ScheduleDBTask(
+        FROM_HERE,
+        std::make_unique<HistoryTask>(
+            base::UTF8ToUTF16(search.get()),
+            workspace_->finish_counted_history_ != nullptr,
+            base::BindOnce(
+                &CommandSession::OnHistory, weak, std::string(token.get()),
+                std::string(requested_profile.get()), profile->GetWeakPtr())),
         &tasks_);
   }
 
   void OnHistory(const std::string& token,
                  const std::string& profile_id,
-                 history::QueryResults results) {
-    std::array<const char*, kHistoryLimit> urls;
-    std::array<std::string, kHistoryLimit> labels;
-    std::array<const char*, kHistoryLimit> titles;
-    std::array<double, kHistoryLimit> visited;
-    size_t count = 0;
+                 base::WeakPtr<Profile> profile,
+                 const std::vector<history::URLResult>& results,
+                 bool failed) {
+    if (!failed && !CanReadHistory(profile_id, profile.get()))
+      return;
+    std::vector<const char*> urls, titles;
+    std::vector<std::string> labels;
+    std::vector<double> visited;
+    std::vector<int32_t> counts;
+    labels.reserve(results.size());
     for (const auto& row : results) {
       if (!IsPageURL(row.url()) || row.url().spec().size() > kHistoryURLLimit)
         continue;
-      urls[count] = row.url().spec().c_str();
-      labels[count] =
-          base::UTF16ToUTF8(row.title().substr(0, kHistoryTitleLimit));
-      titles[count] =
-          labels[count].contains('\0') ? nullptr : labels[count].c_str();
-      visited[count++] = row.visit_time().InSecondsFSinceUnixEpoch();
-      if (count == kHistoryLimit)
-        break;
+      urls.push_back(row.url().spec().c_str());
+      const auto& label = labels.emplace_back(
+          base::UTF16ToUTF8(row.title().substr(0, kHistoryTitleLimit)));
+      titles.push_back(label.contains('\0') ? nullptr : label.c_str());
+      visited.push_back(row.visit_time().InSecondsFSinceUnixEpoch());
+      counts.push_back(row.visit_count());
     }
-    if (workspace_->finish_history_(
-            command_.get(), token.c_str(), profile_id.c_str(), urls.data(),
-            titles.data(), visited.data(), static_cast<int32_t>(count))) {
+    const int32_t count =
+        failed ? -1 : base::checked_cast<int32_t>(urls.size());
+    const bool accepted =
+        workspace_->finish_counted_history_
+            ? workspace_->finish_counted_history_(
+                  command_.get(), token.c_str(), profile_id.c_str(),
+                  urls.data(), titles.data(), visited.data(), counts.data(),
+                  count)
+            : workspace_->finish_history_(command_.get(), token.c_str(),
+                                          profile_id.c_str(), urls.data(),
+                                          titles.data(), visited.data(), count);
+    if (accepted)
       update_.Run();
-    }
   }
 
   const raw_ref<SwiftWorkspace> workspace_;
@@ -12971,8 +13031,8 @@ bool Desktop::CommandHistoryUnavailable() const {
   return command_->HistoryUnavailable();
 }
 
-std::vector<CommandRow> Desktop::CommandRows() const {
-  return command_->Rows();
+std::vector<CommandRow> Desktop::CommandRows(bool frequent) const {
+  return command_->Rows(frequent);
 }
 
 #if BUILDFLAG(IS_WIN)

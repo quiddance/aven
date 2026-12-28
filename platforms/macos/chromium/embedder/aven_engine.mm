@@ -2,6 +2,7 @@
 #include "aven_embedder/automatic_downloads.h"
 #include "aven_embedder/content_fullscreen.h"
 #include "aven_embedder/debugging_consent.h"
+#include "aven_embedder/command_history.h"
 #include "aven_embedder/import_history.h"
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
@@ -4547,9 +4548,6 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
 }
 namespace {
 
-// Ask Chromium for frequent destinations as well as recent pages. Top Sites
-// alone can miss deep links and imported visits. Only expose visible history
-// rows with their own URL counts, never site-wide segment totals.
 class CommandHistoryTask final : public history::HistoryDBTask {
  public:
   using Completion = void (^)(NSArray<NSDictionary<NSString*, id>*>*,
@@ -4560,39 +4558,7 @@ class CommandHistoryTask final : public history::HistoryDBTask {
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
-    if (!db) {
-      failed_ = true;
-      return true;
-    }
-    history::QueryOptions options;
-    options.max_count = 512;
-    options.matching_algorithm =
-        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
-    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-    auto matches = backend->QueryHistory(query_, options);
-    std::set<GURL> seen;
-    for (const auto& match : matches) {
-      if (query_.empty())
-        seen.insert(match.url());
-      rows_.push_back(match);
-    }
-    if (!query_.empty())
-      return true;
-
-    options.max_count = 1;
-    for (const auto& site : backend->QueryMostVisitedURLs(64)) {
-      if (!seen.insert(site.url).second)
-        continue;
-      history::URLRow row;
-      if (!db->GetRowForURL(site.url, &row) || row.hidden())
-        continue;
-      history::VisitVector visits;
-      db->GetVisibleVisitsForURL(row.id(), options, &visits);
-      if (visits.empty())
-        continue;
-      rows_.emplace_back(row);
-      rows_.back().set_visit_time(visits.front().visit_time);
-    }
+    failed_ = !aven::QueryCommandHistory(backend, db, query_, true, rows_);
     return true;
   }
 
@@ -4620,9 +4586,9 @@ class CommandHistoryTask final : public history::HistoryDBTask {
 
  private:
   std::u16string query_;
-  Completion completion_;
   std::vector<history::URLResult> rows_;
   bool failed_ = false;
+  Completion completion_;
 };
 
 }  // namespace

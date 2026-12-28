@@ -35,8 +35,10 @@ class CommandBar {
   CommandBar(const UiCallbacks& callbacks,
              const SidebarStyle& style,
              std::function<void(bool, bool)> visibility_changed,
-             HWND owner)
+             HWND owner,
+             bool private_mode = false)
       : callbacks_(callbacks),
+        private_mode_(private_mode),
         visibility_changed_(std::move(visibility_changed)),
         style_(style),
         native_scrim_(owner, this, [](void* context) {
@@ -148,7 +150,10 @@ class CommandBar {
     input_.PlaceholderText(L"Search or Enter URL…");
     Name(input_, L"Search or Enter URL");
     input_.FontSize(19);
-    input_.VerticalAlignment(VerticalAlignment::Center);
+    // Placeholder and entered text can differ by a pixel in intrinsic height.
+    // Keep the edit box anchored to the fixed entry row through both states.
+    input_.VerticalAlignment(VerticalAlignment::Stretch);
+    input_.VerticalContentAlignment(VerticalAlignment::Center);
     input_.Padding({0, 8, 4, 8});
     input_.CornerRadius(Radius(0));
     input_.BorderThickness({0, 0, 0, 0});
@@ -170,6 +175,10 @@ class CommandBar {
                                  L"TextControlPlaceholderForegroundFocused"}) {
       input_.Resources().Insert(box_value(resource), style.secondary());
     }
+    input_.TextChanging([this](auto&&, auto&&) {
+      if (!input_.Text().empty())
+        ClearFrequent();
+    });
     input_.TextChanged([this](auto&&, auto&&) {
       split_warning_.Text(L"");
       Resolve();
@@ -178,9 +187,15 @@ class CommandBar {
       if (const auto input = field.get())
         HideInputClearButton(input);
     });
-    input_.TextCompositionStarted(
-        [this](auto&&, auto&&) { composing_ = true; });
-    input_.TextCompositionEnded([this](auto&&, auto&&) { composing_ = false; });
+    input_.TextCompositionStarted([this](auto&&, auto&&) {
+      composing_ = true;
+      ClearFrequent();
+    });
+    input_.TextCompositionEnded([this](auto&&, auto&&) {
+      composing_ = false;
+      if (presented_ && input_.Text().empty())
+        Resolve();
+    });
     input_.PreviewKeyUp([this](auto&&, const KeyRoutedEventArgs& args) {
       // XAML may route Alt-up before an already queued pointer press.
       // Remember the release, not a delay during which Alt stays active.
@@ -195,6 +210,14 @@ class CommandBar {
                   SplitModifier();
       if (composing_)
         return;
+      if ((GetKeyState(VK_CONTROL) & 0x8000) &&
+          !((GetKeyState(VK_MENU) | GetKeyState(VK_SHIFT) |
+             GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) &
+            0x8000) &&
+          FrequentKey(args.Key(), args.KeyStatus().WasKeyDown)) {
+        args.Handled(true);
+        return;
+      }
       if (covers_page() && (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
           (GetKeyState(VK_MENU) & 0x8000) == 0 &&
           (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
@@ -339,6 +362,11 @@ class CommandBar {
     divider.Height(0.5);
     divider.Background(style.divider());
     fields.Children().Append(divider);
+    frequent_.ColumnSpacing(6);
+    frequent_.Margin({8, 8, 8, 0});
+    frequent_.Height(52);
+    frequent_.Visibility(Visibility::Collapsed);
+    fields.Children().Append(frequent_);
 
     Grid results;
     const double padding = appearance::kCommandBarResultsPadding;
@@ -454,6 +482,7 @@ class CommandBar {
     ++binding_generation_;
     presentation_callbacks_ = {};
     presentation_ticket_ = 0;
+    ClearFrequent();
     icons_.Clear();
     controls_.clear();
     CancelPendingInlineFocus();
@@ -484,6 +513,7 @@ class CommandBar {
     ++binding_generation_;
     presentation_callbacks_ = callbacks;
     presentation_ticket_ = 0;
+    ClearFrequent();
     icons_.Clear();
     controls_.clear();
     ranked_.Children().Clear();
@@ -495,6 +525,11 @@ class CommandBar {
     if (presented_)
       Resolve();
     return true;
+  }
+
+  bool TryFrequentShortcut(uint64_t ticket, uint32_t key, bool repeat) {
+    return ticket == presentation_ticket_ &&
+           FrequentKey(static_cast<Windows::System::VirtualKey>(key), repeat);
   }
 
   void RepositionScrim() { native_scrim_.Place(); }
@@ -685,6 +720,8 @@ class CommandBar {
   }
 
  private:
+  friend struct SidebarSpacesTest;
+
   bool EndSession(bool animate,
                   bool restore_focus,
                   const hstring* legacy_query) {
@@ -700,6 +737,7 @@ class CommandBar {
     CancelPopupFocus();
     StopTransition();
     presented_ = false;
+    ClearFrequent();
     composing_ = false;
     // Chromium records the original focus site while the popup still exists.
     callbacks_.action(callbacks_.context, Action::kEndCommandSession, 0);
@@ -996,6 +1034,8 @@ class CommandBar {
       } projection{this,          lifetime, generation, binding_generation_,
                    input_.Text(), move != 0};
       if (presentation_callbacks_.query) {
+        // An invalidated owner may refuse the query without invoking its sink.
+        ClearFrequent();
         presentation_callbacks_.query(
             presentation_callbacks_.context, projection.text.c_str(), move,
             clear_provider, &projection,
@@ -1082,7 +1122,11 @@ class CommandBar {
            (index && (!shown_ticket || *shown_ticket != presentation_ticket_))))
         return false;
       if (split) {
-        if (controls_.empty())
+        if (controls_.empty() &&
+            (!index || *index < frequent_first_ ||
+             *index - frequent_first_ >= frequent_.Children().Size() ||
+             !FrequentAvailable(
+                 static_cast<uint32_t>(*index - frequent_first_))))
           return false;
         // Choosing a provider scopes the next query without adding a pane.
         for (const auto& [id, row] : controls_) {
@@ -1554,16 +1598,24 @@ class CommandBar {
     std::vector<SidebarFaviconDisplay> images;
     std::map<std::string, bool> identities;
     bool has_selection = false;
+    size_t frequent = 0;
     for (size_t index = 0; index < presentation.count; ++index) {
       const auto& row = presentation.rows[index];
       if (!row.id || !*row.id || !row.title || !row.detail || !row.action ||
           !row.icon.id || !*row.icon.id ||
           std::string_view(row.icon.id) != row.id ||
           static_cast<unsigned>(row.kind) >
-              static_cast<unsigned>(CommandPresentationKind::kBrowse) ||
+              static_cast<unsigned>(CommandPresentationKind::kFrequent) ||
           (row.selected && std::exchange(has_selection, true)) ||
           !identities.emplace(row.id, true).second)
         return;
+      if (row.kind == CommandPresentationKind::kFrequent) {
+        if (row.selected || ++frequent > 5 || private_mode_ || !query.empty() ||
+            presentation.provider || presentation.history_unavailable)
+          return;
+      } else if (frequent) {
+        return;
+      }
       rows.push_back(
           {row.id, row.icon.id, row.kind, row.title, row.detail, row.action,
            row.icon.custom_icon ? row.icon.custom_icon : L"", row.selected,
@@ -1605,6 +1657,12 @@ class CommandBar {
     }
     ApplyProviderColors();
     UpdateProviderHeader();
+    frequent_first_ = rows.size() - frequent;
+    if (!composing_) {
+      for (uint32_t i = 0; i < frequent; ++i)
+        AddFrequent(rows[frequent_first_ + i], i);
+    }
+    rows.resize(frequent_first_);
     RenderRows(rows, query, presentation.history_unavailable, reveal_selection);
   }
 
@@ -1656,10 +1714,108 @@ class CommandBar {
     RenderRows(copied, query, false, reveal_selection);
   }
 
+  void ClearFrequent() {
+    frequent_first_ = 0;
+    if (!frequent_.Children().Size())
+      return;
+    frequent_.Visibility(Visibility::Collapsed);
+    frequent_.Children().Clear();
+    frequent_.ColumnDefinitions().Clear();
+    ResizeResults();
+  }
+
+  bool FrequentKey(Windows::System::VirtualKey key, bool repeat) {
+    using Windows::System::VirtualKey;
+    if (key < VirtualKey::Number1 || key > VirtualKey::Number5 ||
+        input_.FocusState() == FocusState::Unfocused)
+      return false;
+    const auto slot =
+        static_cast<uint32_t>(key) - static_cast<uint32_t>(VirtualKey::Number1);
+    if (!FrequentAvailable(slot))
+      return false;
+    if (!repeat)
+      Submit(frequent_first_ + slot, false, hstring(), presentation_ticket_);
+    return true;
+  }
+
+  bool FrequentAvailable(uint32_t slot) const {
+    return presented_ && !private_mode_ && !composing_ && !rendering_ &&
+           !quit_key_ && presentation_callbacks_.submit &&
+           presentation_ticket_ && provider_.Text().empty() &&
+           input_.Text().empty() &&
+           frequent_.Visibility() == Visibility::Visible &&
+           slot < frequent_.Children().Size() &&
+           frequent_.Children().GetAt(slot).as<Button>().IsEnabled();
+  }
+
+  void AddFrequent(const RowData& row, uint32_t slot) {
+    const auto number = std::to_wstring(slot + 1);
+    const auto shortcut = L"Ctrl+" + number;
+    const hstring name(std::wstring(row.title) + L" · " +
+                       std::wstring(row.detail) + L" · " + shortcut);
+    auto button = style_.MakeButton(name);
+    button.IsEnabled(row.enabled);
+    button.AllowFocusOnInteraction(false);
+    button.IsTabStop(false);
+    button.MinWidth(0);
+    button.Height(52);
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    button.VerticalContentAlignment(VerticalAlignment::Stretch);
+    button.CornerRadius(Radius(10));
+    button.Padding({0, 0, 0, 0});
+    button.Background(style_.result());
+    button.Resources().Insert(box_value(L"ButtonBackgroundPointerOver"),
+                              style_.essential_hover());
+    button.Resources().Insert(box_value(L"ButtonBackgroundPressed"),
+                              style_.essential_pressed());
+    Automation::AutomationProperties::SetAcceleratorKey(button, shortcut);
+    Grid content;
+    auto icon = icons_.Make(row.icon_id, row.icon_token, row.icon_ticket, L"",
+                            24, style_.secondary());
+    icon.HorizontalAlignment(HorizontalAlignment::Center);
+    icon.VerticalAlignment(VerticalAlignment::Center);
+    content.Children().Append(icon);
+    TextBlock hint;
+    hint.Text(number);
+    hint.FontSize(10);
+    hint.Margin({0, 3, 6, 0});
+    hint.Foreground(style_.secondary());
+    hint.HorizontalAlignment(HorizontalAlignment::Right);
+    hint.VerticalAlignment(VerticalAlignment::Top);
+    content.Children().Append(hint);
+    button.Content(content);
+    button.Click([this, life = std::weak_ptr<int>(lifetime_), slot,
+                  ticket = presentation_ticket_](const auto& sender, auto&&) {
+      if (life.expired() || ticket != presentation_ticket_ ||
+          !FrequentAvailable(slot) ||
+          frequent_.Children().GetAt(slot) != sender.template as<Button>())
+        return;
+      Submit(frequent_first_ + slot, false, hstring(), ticket, SplitModifier());
+    });
+    frequent_.ColumnDefinitions().Append(ColumnDefinition());
+    Grid::SetColumn(button, slot);
+    frequent_.Children().Append(button);
+  }
+
   void ResizeResults() {
-    ranked_scroll_.MaxHeight(std::max(
-        0.0, appearance::CommandBarResultsHeight(window_height_, row_count_) -
-                 2 * appearance::kCommandBarResultsPadding));
+    const auto count = frequent_.Children().Size();
+    const double strip = frequent_.Height() + frequent_.Margin().Top;
+    const double padding = 2 * appearance::kCommandBarResultsPadding;
+    const double available = std::min(
+        window_height_ * 0.54,
+        window_height_ - appearance::CommandBarTopInset(window_height_) -
+            appearance::kCommandBarInputHeight - 2);
+    // Retain the field position and at least one list row on short windows.
+    const bool show =
+        count && panel_.Width() >= 16 + count * 58 &&
+        available >= strip + padding + appearance::kCommandBarRowHeight;
+    frequent_.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+    ranked_scroll_.MaxHeight(
+        std::max(0.0, std::min(appearance::CommandBarResultsHeight(
+                                   window_height_, row_count_),
+                               available - (show ? strip : 0)) -
+                          padding));
   }
 
   void StopTransition() {
@@ -1778,6 +1934,7 @@ class CommandBar {
   }
 
   const UiCallbacks& callbacks_;
+  const bool private_mode_;
   std::function<void(bool, bool)> visibility_changed_;
   PreparedCloseKey quit_key_;
   Visibility quit_root_visibility_ = Visibility::Collapsed;
@@ -1815,6 +1972,8 @@ class CommandBar {
   TextBlock split_hint_, split_warning_;
   StackPanel split_notice_;
   CommandSplitState split_state_ = CommandSplitState::kUnavailable;
+  Grid frequent_;
+  size_t frequent_first_ = 0;
   StackPanel ranked_;
   ScrollViewer ranked_scroll_;
   Button result_{nullptr};

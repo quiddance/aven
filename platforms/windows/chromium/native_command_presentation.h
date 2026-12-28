@@ -66,6 +66,9 @@ class NativeCommandPresentation {
                          kind == CommandPresentationKind::kBrowse;
       if ((row.enabled && !row.decoration && !local) ||
           (local && (row.id.empty() || row.decoration)) ||
+          (kind == CommandPresentationKind::kFrequent &&
+           (private_mode_ || !query.empty() || !provider.empty() ||
+            history_unavailable || row.selected)) ||
           (private_mode_ && (kind == CommandPresentationKind::kHistory ||
                              kind == CommandPresentationKind::kSuggestion)))
         return false;
@@ -210,6 +213,8 @@ class NativeCommandPresentation {
         return CommandPresentationKind::kClosedTab;
       case CommandRowType::kHistory:
         return CommandPresentationKind::kHistory;
+      case CommandRowType::kFrequent:
+        return CommandPresentationKind::kFrequent;
       case CommandRowType::kAction:
         return CommandPresentationKind::kAction;
       case CommandRowType::kBrowse:

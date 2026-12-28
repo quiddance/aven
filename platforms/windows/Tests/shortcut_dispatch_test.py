@@ -538,6 +538,17 @@ class WindowsWindow {
   bool pinned_recent_=false,shortcut_composing_=false,composition=false,admitted=true,retire=false;
   std::optional<Route> route=Route{};
   HWND host_=reinterpret_cast<HWND>(1);
+  bool command_presentation_bound_=false, visible=true;
+  struct { uint64_t ticket()const{return 17;} } command_presentation_;
+  WindowsWindow* command_presentation_api_=this;
+  int version=4, activations=0;
+  bool CanUseCommandPresentation()const{return command_presentation_bound_;}
+  bool frequent_shortcut(HWND window,void* context,uint64_t ticket,uint32_t key,bool repeat){
+    assert(window==host_ && context==this && ticket==17);
+    if (!visible || key!='1')return false;
+    if (!repeat)++activations;
+    return true;
+  }
   bool shortcut_regular_bound_=true, pinned_space_editor_bound_=true;
   WindowsWindow* pinned_settings_shortcut_icon_=this;
   bool IsPinnedRegularOwner()const{return true;}
@@ -600,6 +611,28 @@ ACTUAL_METHOD
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
+  {
+    WindowsWindow bar;
+    // Use the peer's non-Latin layout to exercise the number-row positions.
+    russian=true;
+    bar.command_presentation_bound_=true;
+    bar.effective={{"reload","1",aven::windows::kShortcutControl}};
+    bar.defaults={{"firstTab","1",aven::windows::kShortcutControl}};
+    assert(bar.PreTranslateBrowserShortcut(key('1'))&&bar.activations==1&&bar.effects.empty());
+    assert(bar.PreTranslateBrowserShortcut(key('1',WM_KEYDOWN,1L<<30))&&bar.activations==1);
+    bar.shortcut_composing_=true;
+    assert(!bar.PreTranslateBrowserShortcut(key('1'))&&bar.activations==1);
+    bar.shortcut_composing_=false;
+    assert(!bar.PreTranslateBrowserShortcut(key('2'))&&bar.activations==1);
+    bar.visible=false;
+    assert(bar.PreTranslateBrowserShortcut(key('1'))&&bar.effects.back()=="reload"&&bar.activations==1);
+    bar.visible=true;
+    bar.effective.clear();
+    assert(bar.PreTranslateBrowserShortcut(key('1'))&&bar.activations==2);
+    bar.version=3;
+    assert(bar.PreTranslateBrowserShortcut(key('1'))&&bar.activations==2);
+    russian=false;
+  }
   for(int scope:{0,1}){
     WindowsWindow downloads;
     downloads.route->scope=scope;

@@ -19,7 +19,8 @@ enum class CommandPresentationKind {
   kHistory,
   kSuggestion,
   kAction,
-  kBrowse
+  kBrowse,
+  kFrequent
 };
 
 // Every pointer is borrowed only for the synchronous result callback. Consumers
@@ -76,13 +77,19 @@ struct CommandPresentationCallbacks {
   CommandSplitState (*split_state)(void*) = nullptr;
 };
 
-inline constexpr uint32_t kCommandPresentationVersion = 3;
+inline constexpr uint32_t kCommandPresentationVersion = 4;
 struct CommandPresentationApi {
   uint32_t version;
   size_t size;
   // Empty callbacks retire the exact owner's presentation capability.
   bool (*bind)(HWND, void* owner_context, const CommandPresentationCallbacks&);
   bool (*private_bind)(PrivateWindowKey, const CommandPresentationCallbacks&);
+  // V4. Only the focused editor knows which tiles fit the current layout.
+  bool (*frequent_shortcut)(HWND,
+                            void* owner_context,
+                            uint64_t ticket,
+                            uint32_t key,
+                            bool repeat);
 };
 using GetCommandPresentationApi = const CommandPresentationApi* (*)();
 inline constexpr char kGetCommandPresentationApiSymbol[] =

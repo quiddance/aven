@@ -187,6 +187,7 @@ struct SidebarSpacesTest {
     bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
+    bool frequent_sites_only = false;
     bool middle_click_only = false;
     bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
@@ -1822,6 +1823,161 @@ struct SidebarSpacesTest {
     Check(sidebar.controls_[1].pane_buttons[0] == first,
           "Equivalent private publication recreated a pane control");
     std::puts("sidebar_component=private_split_shared_rows_and_scope_checked");
+  }
+
+  static void FrequentSitesControls(OwnedWindow& owner,
+                                    const Grid& application_host) {
+    using Windows::System::VirtualKey;
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    struct State {
+      uint64_t ticket = 1;
+      bool unavailable = false;
+      bool empty = false;
+      bool stale = false;
+      bool only_tiles = false;
+      bool accept = false;
+      std::vector<size_t> submitted;
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.action = [](void*, Action, size_t) {};
+    SidebarStyle style;
+    CommandBar bar(callbacks, style, [](bool, bool) {}, nullptr);
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &state;
+    presentation.query = [](void* context, const wchar_t* query, int, bool,
+                            void* sink, CommandPresentationResults results) {
+      const auto& source = *static_cast<State*>(context);
+      if (source.stale)
+        return;
+      const auto ticket = source.ticket;
+      const auto make = [ticket](const char* id, const wchar_t* title,
+                                 CommandPresentationKind kind) {
+        return CommandPresentationRow{
+            id,         kind,
+            title,      L"https://fixture.test/path",
+            L"History", kind == CommandPresentationKind::kOpenTab,
+            true,       {id, 0, ticket, L"", nullptr, 0, nullptr, 0}};
+      };
+      const CommandPresentationRow rows[] = {
+          make("first", L"Open tab", CommandPresentationKind::kOpenTab),
+          make("one", L"First site", CommandPresentationKind::kFrequent),
+          make("two", L"Second site", CommandPresentationKind::kFrequent)};
+      const size_t count = source.empty || source.unavailable ? 0
+                           : *query                           ? 1
+                                                              : 3;
+      const size_t skip = source.only_tiles && count ? 1 : 0;
+      results(sink,
+              {ticket, rows + skip, count - skip, nullptr, source.unavailable});
+    };
+    presentation.split_state = [](void*) { return CommandSplitState::kReady; };
+    presentation.hover = [](void*, uint64_t, size_t) { return false; };
+    presentation.submit = [](void* context, uint64_t ticket, size_t index,
+                             bool explicit_row, bool provider, bool split) {
+      auto& source = *static_cast<State*>(context);
+      Check(ticket == source.ticket && explicit_row && !provider &&
+                split == source.only_tiles,
+            "Tile used the selected list row or stale ticket");
+      source.submitted.push_back(index);
+      return source.accept ? CommandResult::kDismiss : CommandResult::kNone;
+    };
+    Check(bar.BindPresentation(presentation), "Tile callbacks refused");
+    owner.value.Content(bar.Root());
+    PumpUntil([&] { return bar.Root().IsLoaded(); });
+    bar.Resize(700, 460);
+    bar.Open(L"", true);
+    bar.SettleOpening();
+    bar.Root().UpdateLayout();
+    Check(bar.input_.Focus(FocusState::Keyboard), "Command editor lost focus");
+    bar.Root().UpdateLayout();
+    const auto top =
+        bar.input_.TransformToVisual(bar.Root()).TransformPoint({0, 0}).Y;
+    Check(bar.frequent_.Visibility() == Visibility::Visible &&
+              bar.frequent_.Children().Size() == 2 &&
+              bar.controls_.size() == 1 && bar.ranked_scroll_.MaxHeight() >= 43,
+          "Tiles crowded out the selected list row");
+    const auto first = bar.frequent_.Children().GetAt(0).as<Button>();
+    Check(
+        Automation::AutomationProperties::GetAcceleratorKey(first) ==
+                L"Ctrl+1" &&
+            std::wstring_view(Automation::AutomationProperties::GetName(first))
+                    .find(L"https://fixture.test/path") !=
+                std::wstring_view::npos &&
+            first.Content().as<Grid>().Children().Size() == 2,
+        "Missing address, shortcut or fallback icon");
+    bar.composing_ = true;
+    Check(!bar.FrequentKey(VirtualKey::Number1, false),
+          "IME lost its shortcut");
+    bar.composing_ = false;
+    Check(!bar.FrequentKey(VirtualKey::Number3, false) &&
+              bar.FrequentKey(VirtualKey::Number2, true) &&
+              state.submitted.empty(),
+          "Undisplayed or repeated tile activated");
+    Check(!bar.TryFrequentShortcut(state.ticket + 1, '2', false) &&
+              bar.TryFrequentShortcut(state.ticket, '2', false) &&
+              state.submitted == std::vector<size_t>{2} && bar.presented(),
+          "Tile cancellation changed selection or closed the editor");
+    bar.Resize(320, 190);
+    Check(bar.frequent_.Visibility() == Visibility::Collapsed &&
+              !bar.FrequentKey(VirtualKey::Number1, false) &&
+              bar.ranked_scroll_.MaxHeight() >= 43,
+          "Small window consumed a hidden number shortcut");
+    bar.Resize(700, 460);
+    bar.input_.Text(L"typed");
+    Check(!bar.frequent_.Children().Size(), "Typing retained old tiles");
+    PumpUntil([&] {
+      return bar.rendered_query_ && *bar.rendered_query_ == L"typed";
+    });
+    bar.Root().UpdateLayout();
+    Check(
+        std::abs(
+            top -
+            bar.input_.TransformToVisual(bar.Root()).TransformPoint({0, 0}).Y) <
+            1,
+        "The command field moved while typing");
+    ++state.ticket;
+    bar.input_.Text(L"");
+    PumpUntil([&] { return bar.frequent_.Children().Size() == 2; });
+    ButtonAutomationPeer(first)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(state.submitted.size() == 1, "Detached tile dispatched");
+    state.stale = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size(), "Stale profile retained tiles");
+    state.stale = false;
+    state.unavailable = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size() && bar.history_hint_.Parent(),
+          "Unavailable history lost the status");
+    state.unavailable = false;
+    state.empty = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size() && !bar.history_hint_.Parent(),
+          "Empty history displayed the failure message");
+    state.empty = false;
+    state.only_tiles = true;
+    ++state.ticket;
+    bar.RefreshResults();
+    Check(bar.controls_.empty() && bar.frequent_.Children().Size() == 2,
+          "Tiles-only split fixture still has a list selection");
+    bar.Submit(0, false, hstring(), state.ticket, true);
+    Check(state.submitted == std::vector<size_t>{2, 0},
+          "Alt+click on the first tile required a list row");
+    state.only_tiles = false;
+    ++state.ticket;
+    state.accept = true;
+    bar.RefreshResults();
+    ButtonAutomationPeer(bar.frequent_.Children().GetAt(0).as<Button>())
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(!bar.presented() && !bar.frequent_.Children().Size() &&
+              state.submitted == std::vector<size_t>{2, 0, 1},
+          "Accessible activation did not close exactly once");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !bar.Root().IsLoaded(); });
   }
 
   static void MiddleClickControls(OwnedWindow& owner,
@@ -13339,6 +13495,13 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->frequent_sites_only) {
+          FrequentSitesControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Frequent sites passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->middle_click_only) {
           MiddleClickControls(owner, application_host);
           owner.Close();
@@ -16183,6 +16346,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
+                     std::wstring_view(argv[3]) != L"--frequent-sites" &&
                      std::wstring_view(argv[3]) != L"--middle-click" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
@@ -16213,6 +16377,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
+  fixtures.frequent_sites_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--frequent-sites";
   fixtures.middle_click_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
   fixtures.resize_pointer_only =

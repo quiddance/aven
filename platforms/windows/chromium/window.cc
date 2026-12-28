@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <charconv>
 #include <iterator>
@@ -1523,6 +1524,7 @@ CommandRowKind WinUICommandRowKind(CommandRowType type) {
       return CommandRowKind::kOpenTab;
     case CommandRowType::kClosedTab:
       return CommandRowKind::kClosedTab;
+    case CommandRowType::kFrequent:
     case CommandRowType::kHistory:
       return CommandRowKind::kHistory;
   }
@@ -3434,9 +3436,12 @@ class WindowsWindow final : public Desktop,
     const auto* presentation =
         get_command_presentation ? get_command_presentation() : nullptr;
     if (presentation &&
-        (presentation->version == 2 ||
-         presentation->version == kCommandPresentationVersion) &&
-        presentation->size == sizeof(CommandPresentationApi) &&
+        (((presentation->version == 2 || presentation->version == 3) &&
+          presentation->size ==
+              offsetof(CommandPresentationApi, frequent_shortcut)) ||
+         (presentation->version == kCommandPresentationVersion &&
+          presentation->size == sizeof(CommandPresentationApi) &&
+          presentation->frequent_shortcut)) &&
         presentation->bind && presentation->private_bind)
       command_presentation_api_ = presentation;
     const auto get_library = reinterpret_cast<GetPinnedLibraryApi>(
@@ -26545,7 +26550,7 @@ class WindowsWindow final : public Desktop,
     if (clear_provider)
       ClearCommandProvider();
     if (move) {
-      CommandRows();
+      PresentedCommandRows();
       MoveCommandSelection(move);
     }
     return true;
@@ -26640,12 +26645,13 @@ class WindowsWindow final : public Desktop,
                             !window->PinnedLibraryProfile(profile) ||
                             !window->command_icons_.contains(key))
                           return;
-                        const auto rows = window->CommandRows();
+                        const auto rows = window->PresentedCommandRows();
                         if (!std::ranges::any_of(rows, [&](const auto& row) {
                               return row.decoration &&
                                      row.decoration->profile == profile &&
                                      row.decoration->url == url &&
                                      (row.type == CommandRowType::kHistory ||
+                                      row.type == CommandRowType::kFrequent ||
                                       row.type == CommandRowType::kNavigation ||
                                       row.type == CommandRowType::kProvider);
                             }))
@@ -26668,6 +26674,11 @@ class WindowsWindow final : public Desktop,
     return result;
   }
 
+  std::vector<CommandRow> PresentedCommandRows() const {
+    return CommandRows(command_presentation_api_ &&
+                       command_presentation_api_->version >= 4);
+  }
+
   void GetCommandPresentation(const wchar_t* query,
                               int move,
                               bool clear_provider,
@@ -26676,7 +26687,7 @@ class WindowsWindow final : public Desktop,
     if (command_presentation_.delivering() || !CanUseCommandPresentation() ||
         !PrepareCommandRows(query, move, clear_provider))
       return;
-    auto rows = CommandRows();
+    auto rows = PresentedCommandRows();
     auto provider = CommandProvider();
     auto decoration = CommandProviderDecoration();
     command_presentation_.Publish(
@@ -26693,7 +26704,7 @@ class WindowsWindow final : public Desktop,
         *last_command_query_ !=
             base::WideToUTF16(command_presentation_.query()))
       return false;
-    rows = CommandRows();
+    rows = PresentedCommandRows();
     return command_presentation_.Matches(ticket, rows, CommandProvider(),
                                          CommandProviderDecoration());
   }
@@ -26701,7 +26712,8 @@ class WindowsWindow final : public Desktop,
   bool HoverCommandPresentation(uint64_t ticket, size_t index) {
     std::vector<CommandRow> rows;
     if (!MatchesCommandPresentation(ticket, rows) || index >= rows.size() ||
-        !rows[index].enabled || rows[index].selected)
+        rows[index].type == CommandRowType::kFrequent || !rows[index].enabled ||
+        rows[index].selected)
       return false;
     const auto selected = std::ranges::find(rows, true, &CommandRow::selected);
     if (selected == rows.end())

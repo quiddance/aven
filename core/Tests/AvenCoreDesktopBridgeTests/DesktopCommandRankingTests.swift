@@ -33,14 +33,16 @@ final class DesktopCommandRankingTests: XCTestCase {
         return text.map { String(cString: $0) }
     }
 
-    private func withWorkspace(_ body: (UnsafeMutableRawPointer, AvenTab, URL) throws -> Void) throws {
+    private func withWorkspace(
+        onlyCurrent: Bool = false, _ body: (UnsafeMutableRawPointer, AvenTab, URL) throws -> Void
+    ) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         var workspace = Workspace()
         let current = AvenTab(url: try XCTUnwrap(URL(string: "https://original.test/")))
         var mail = AvenTab(url: try XCTUnwrap(URL(string: "https://app.fastmail.com/inbox")))
         mail.title = "Inbox for Fastmail pricing"
-        workspace.spaces[0].tabs = [current, mail]
+        workspace.spaces[0].tabs = onlyCurrent ? [current] : [current, mail]
         workspace.spaces[0].selectedTabID = current.id
         var preferences = ProfilePreferences()
         preferences.searchProviders = [
@@ -331,6 +333,147 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertEqual(rows(bar).kinds, [1, 4, 5])
             XCTAssertEqual(rows(bar).selected, [2])
             XCTAssertEqual(submit(bar, kind: 2), "https://search.test/selected")
+        }
+    }
+
+    private final class Destinations {
+        var kinds = [Int32]()
+        var labels = [String]()
+        var details = [String]()
+        var selected = [Int]()
+    }
+
+    private func destinations(_ bar: UnsafeMutableRawPointer) -> Destinations {
+        let list = Destinations()
+        visitCommandBarWithFrequent(bar, Unmanaged.passUnretained(list).toOpaque()) {
+            pointer, kind, _, title, detail, _, selected, _ in
+            guard let pointer else { return }
+            let sink = Unmanaged<Destinations>.fromOpaque(pointer).takeUnretainedValue()
+            if selected != 0 { sink.selected.append(sink.kinds.count) }
+            sink.kinds.append(kind)
+            sink.labels.append(String(cString: title))
+            sink.details.append(String(cString: detail))
+        }
+        return list
+    }
+
+    private func countedHistory(_ bar: UnsafeMutableRawPointer) throws {
+        var profile: UnsafeMutablePointer<CChar>?
+        var query: UnsafeMutablePointer<CChar>?
+        let token = try XCTUnwrap(beginCommandBarHistory(bar, &profile, &query))
+        defer {
+            disposeString(token)
+            disposeString(profile)
+            disposeString(query)
+        }
+        let now = Date().timeIntervalSince1970
+        let addresses: [String] = [
+            "https://recent.test/path?secret=x#fragment", "https://old.test/path?utm_source=one",
+            "https://old.test/path?utm_source=two", "https://user:password@secret.test/", "https://tie.test/",
+            "https://four.test/", "https://five.test/", "https://six.test/",
+        ]
+        let inputs = addresses.map { $0.withCString { strdup($0) } }
+        defer { for value in inputs { free(value) } }
+        let urls = inputs.map { value -> UnsafePointer<CChar>? in value.map { UnsafePointer($0) } }
+        let times = [now, now - 100 * 86400, now, now, now - 1, now, now, now]
+        let visits: [Int32] = [7, 12, 1, 99, 7, 3, 2, 1]
+        XCTAssertEqual(finishCountedCommandBarHistory(bar, token, profile, urls, urls, times, visits, 577), 0)
+        XCTAssertEqual(finishCountedCommandBarHistory(bar, token, profile, urls, urls, times, nil, 8), 0)
+        XCTAssertEqual(
+            finishCountedCommandBarHistory(bar, token, UUID().uuidString, urls, urls, times, visits, 8), 0)
+        XCTAssertEqual(finishCountedCommandBarHistory(bar, token, profile, urls, urls, times, visits, 8), 1)
+        XCTAssertEqual(finishCountedCommandBarHistory(bar, token, profile, nil, nil, nil, nil, -1), 0)
+    }
+
+    func testCountedHistoryTilesKeepExplicitIndicesAndTypedRanking() throws {
+        try withWorkspace { handle, _, _ in
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            XCTAssertEqual(enableDesktopNewDocumentCommand(bar), 1)
+            try countedHistory(bar)
+            let first = destinations(bar)
+            XCTAssertEqual(first.kinds.suffix(5), [8, 8, 8, 8, 8])
+            XCTAssertFalse(first.kinds.contains(4))
+            let addresses = [
+                "https://old.test/path", "https://recent.test/path", "https://tie.test/", "https://four.test/",
+                "https://five.test/",
+            ]
+            XCTAssertEqual(Array(first.details.suffix(5)), addresses)
+            XCTAssertEqual(Array(first.labels.suffix(5)), addresses)
+            let index = try XCTUnwrap(first.kinds.firstIndex(of: 8))
+            XCTAssertEqual(first.kinds[index - 1], 1)
+            moveCommandBarSelection(bar, 100)
+            XCTAssertEqual(destinations(bar).selected, [index - 1])
+            var kind: Int32 = -1
+            let value = submitCommandBar(bar, Int64(index), 0, &kind)
+            defer { disposeString(value) }
+            XCTAssertEqual(kind, 2)
+            XCTAssertEqual(value.map { String(cString: $0) }, "https://old.test/path?utm_source=one")
+            XCTAssertFalse(rows(bar).kinds.contains(8))
+            _ = destinations(bar)
+            setCommandBarQuery(bar, "test")
+            XCTAssertNil(submitCommandBar(bar, Int64(index), 0, &kind))
+            XCTAssertFalse(destinations(bar).kinds.contains(8))
+            try countedHistory(bar)
+            let typed = destinations(bar)
+            XCTAssertFalse(typed.kinds.contains(8))
+            let history = typed.details.indices.filter { typed.kinds[$0] == 4 }.map { typed.details[$0] }
+            XCTAssertEqual(history, [addresses[1], addresses[2], addresses[3], addresses[0], addresses[4]])
+        }
+    }
+
+    func testSplitWithOnlyTilesRequiresAnExplicitSelection() throws {
+        try withWorkspace(onlyCurrent: true) { handle, _, _ in
+            let bar = try XCTUnwrap(openSplitCommandBarInWindow(handle, nil))
+            defer { closeCommandBar(bar) }
+            try countedHistory(bar)
+            let shown = destinations(bar)
+            XCTAssertEqual(shown.kinds, [8, 8, 8, 8, 8])
+            XCTAssertTrue(shown.selected.isEmpty)
+            XCTAssertNil(submit(bar, kind: 0))
+            let prepare: (Int64) -> Int32 = { index in
+                prepareDesktopSplitSubmission(bar, index, 0, nil) { _, _, _, _, _, _, _, _, _ in }
+            }
+            XCTAssertEqual(prepare(-1), 0)
+            XCTAssertEqual(prepare(0), 1)
+            XCTAssertTrue(rows(bar).kinds.contains(4))
+        }
+    }
+
+    func testFrequentPrivacyUnavailableProviderAndContextRetirement() throws {
+        try withWorkspace { handle, _, _ in
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            try countedHistory(bar)
+            let index = try XCTUnwrap(destinations(bar).kinds.firstIndex(of: 8))
+            owner.protectedAccessChanged()
+            var kind: Int32 = -1
+            XCTAssertNil(submitCommandBar(bar, Int64(index), 0, &kind))
+            XCTAssertFalse(destinations(bar).kinds.contains(8))
+            var profile: UnsafeMutablePointer<CChar>?
+            var query: UnsafeMutablePointer<CChar>?
+            for count: Int32 in [-1, 0] {
+                let token = try XCTUnwrap(beginCommandBarHistory(bar, &profile, &query))
+                defer {
+                    disposeString(token)
+                    disposeString(profile)
+                    disposeString(query)
+                }
+                XCTAssertEqual(finishCountedCommandBarHistory(bar, token, profile, nil, nil, nil, nil, count), 1)
+                XCTAssertEqual(commandBarHistoryUnavailable(bar), count < 0 ? 1 : 0)
+                XCTAssertFalse(destinations(bar).kinds.contains(8))
+            }
+            _ = rows(bar, "docs")
+            XCTAssertEqual(submit(bar, tab: true, kind: 1), "Docs")
+            XCTAssertNil(beginCommandBarHistory(bar, &profile, &query))
+            XCTAssertFalse(destinations(bar).kinds.contains(8))
+            let window = try XCTUnwrap(openDesktopPrivateWindow(handle, nil, nil, nil))
+            defer { closeDesktopPrivateWindow(window) }
+            let privateBar = try XCTUnwrap(openPrivateWindowCommandBar(window, 0))
+            defer { closeCommandBar(privateBar) }
+            XCTAssertNil(beginCommandBarHistory(privateBar, &profile, &query))
+            XCTAssertFalse(destinations(privateBar).kinds.contains(8))
         }
     }
 
