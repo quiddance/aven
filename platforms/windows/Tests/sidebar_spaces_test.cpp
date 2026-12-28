@@ -190,6 +190,7 @@ struct SidebarSpacesTest {
     bool chromium_tabs_only = false;
     bool split_import_only = false;
     bool general_settings_only = false;
+    bool profile_autofill_only = false;
     bool search_providers_only = false;
     bool command_preview_only = false;
     bool library_motion_only = false;
@@ -8882,6 +8883,21 @@ struct SidebarSpacesTest {
     autofill.picker_.SelectedIndex(1);
     Check(autofill.selected() == "work",
           "Autofill profile picker did not select exact profile");
+    // An extension can manage saving independently of the profile's vault.
+    // Losing a preference must not silently enable it or block the manager.
+    writes = state.writes;
+    const auto available = state.available;
+    const auto controlled = state.controlled;
+    const auto values = state.values;
+    state.available &= ~1u;
+    state.controlled &= state.available;
+    state.values &= state.available;
+    Check(autofill.Refresh() && !autofill.toggles_[0].IsEnabled() &&
+              autofill.toggles_[4].IsEnabled() &&
+              autofill.managers_[0].IsEnabled() &&
+              Automation::AutomationProperties::GetName(
+                  autofill.managers_[0]) == L"Manage Saved Passwords",
+          "Missing save preference disabled independent password controls");
     using namespace Microsoft::UI::Xaml::Automation::Peers;
     using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
     const auto peer = FrameworkElementAutomationPeer::CreatePeerForElement(
@@ -8893,6 +8909,18 @@ struct SidebarSpacesTest {
     Check(state.opened == 1 && state.last_profile == "work" &&
               state.last_page == AVEN_PROFILE_PAGE_PASSWORDS,
           "Password manager used the wrong profile or destination");
+    state.available = available;
+    state.controlled = controlled;
+    state.values = values;
+    state.accessible = false;
+    Check(autofill.Refresh() && !autofill.managers_[0].IsEnabled() &&
+              autofill.controls_.Visibility() == Visibility::Collapsed,
+          "Locked profile retained access to the password manager");
+    state.accessible = true;
+    Check(autofill.Refresh() && autofill.selected() == "work" &&
+              autofill.managers_[0].IsEnabled() && state.opened == 1 &&
+              state.writes == writes,
+          "Restoring profile access changed preferences or opened a page");
     state.allowed = false;
     writes = state.writes;
     autofill.Set(AutofillPreference::kAddresses, true);
@@ -14937,6 +14965,13 @@ struct SidebarSpacesTest {
           std::puts("Command preview passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->profile_autofill_only) {
+          ProfilesSettingsControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Profile autofill passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->general_settings_only) {
           GeneralSettingsControls(owner, application_host, true);
           owner.Close();
@@ -17851,6 +17886,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--command-preview" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--profile-autofill" &&
                      std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
@@ -17885,6 +17921,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--command-preview";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.profile_autofill_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--profile-autofill";
   fixtures.firefox_import_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
   fixtures.search_providers_only =
