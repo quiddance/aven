@@ -10849,7 +10849,8 @@ class WindowsWindow final : public Desktop,
             ? L""
             : L"Some preferences are unavailable for this session.",
         automatic.value_or(true),
-        automatic.has_value() && updates && updates->available(),
+        automatic.has_value() && ((updates && updates->available()) ||
+                                  AutomaticListUpdatesAvailable()),
         updates && updates->can_check(),
         ready,
         can_restart,
@@ -10906,7 +10907,8 @@ class WindowsWindow final : public Desktop,
                             void* sink,
                             void (*report)(void*, const wchar_t*)) {
     auto* updates = BrowserUpdates();
-    if (!GetAutomaticAppUpdates() || !updates || !updates->available())
+    if (!GetAutomaticAppUpdates() || ((!updates || !updates->available()) &&
+                                      !AutomaticListUpdatesAvailable()))
       return false;
     const auto life = weak_factory_.GetWeakPtr();
     if (!SetAutomaticAppUpdates(value) || !life ||
@@ -10917,7 +10919,8 @@ class WindowsWindow final : public Desktop,
       return false;
     }
     SetAutomaticListUpdates(value);
-    updates->SetAutomatic(value);
+    if (updates)
+      updates->SetAutomatic(value);
     return true;
   }
 

@@ -355,9 +355,10 @@ void AvenSetContentBlocking(BOOL ads,
   static dispatch_once_t observe_updates;
   dispatch_once(&observe_updates, ^{
     void (^apply)(NSNotification*) = ^(NSNotification*) {
-      NSNumber* preference = [NSUserDefaults.standardUserDefaults
+      id preference = [NSUserDefaults.standardUserDefaults
           objectForKey:@"AvenAutomaticallyUpdates"];
-      aven_adblock_automatic_updates(!preference || preference.boolValue);
+      aven_adblock_automatic_updates(
+          ![preference isKindOfClass:NSNumber.class] || [preference boolValue]);
     };
     [NSNotificationCenter.defaultCenter
         addObserverForName:NSUserDefaultsDidChangeNotification

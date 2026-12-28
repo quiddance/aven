@@ -398,9 +398,12 @@ void ProxyContentBlockingFactory(content::RenderFrameHost* frame,
       frame->GetGlobalId());
 }
 
+bool AutomaticListUpdatesAvailable() {
+  return ContentBlockingAvailable() && Rules().automatic_updates;
+}
+
 void SetAutomaticListUpdates(bool enabled) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (ContentBlockingAvailable() && Rules().automatic_updates)
+  if (AutomaticListUpdatesAvailable())
     Rules().automatic_updates(enabled);
 }
 

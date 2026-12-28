@@ -23,6 +23,12 @@ fn verification_key(hex: &str) -> Option<[u8; 32]> {
     Some(key)
 }
 
+fn custom_feed(url: &str, key: &str) -> bool {
+    url.starts_with("https://")
+        && !key.eq_ignore_ascii_case(PUBLIC)
+        && verification_key(key).is_some()
+}
+
 fn catalog(optional: &str) -> Option<Vec<Source<'static>>> {
     let mut selected = vec![EASYLIST, EASYPRIVACY];
     if optional.is_empty() {
@@ -209,9 +215,7 @@ pub(super) fn start(filter: &'static Filter) {
             option_env!("AVEN_LORICA_PUBLIC_KEY"),
         ) {
             (None, None) if optional.is_empty() => (None, PUBLIC),
-            (Some(url), Some(public)) if url.starts_with("https://") && public != PUBLIC => {
-                (Some(url), public)
-            }
+            (Some(url), Some(public)) if custom_feed(url, public) => (Some(url), public),
             _ => return,
         };
         let (Some(key), Some(sources)) = (verification_key(public), catalog(optional)) else {
@@ -280,6 +284,10 @@ mod tests {
         );
         assert!(asset_url("https://release-assets.githubusercontent.com/github-production-release-asset/example").is_ok());
         assert!(verification_key(PUBLIC).is_some());
+        assert!(!custom_feed(INDEX, &PUBLIC.to_uppercase()));
+        assert!(!custom_feed(INDEX, PUBLIC));
+        assert!(!custom_feed("http://example.org", &"ab".repeat(32)));
+        assert!(custom_feed("https://example.org", &"ab".repeat(32)));
     }
 
     #[test]

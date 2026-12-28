@@ -33,6 +33,7 @@ pub extern "C" fn aven_adblock_initialize() {
 }
 
 /// The host supplies its persisted preference. No network before the first opt-in.
+#[cfg(any(feature = "list-updates", not(windows)))]
 #[unsafe(no_mangle)]
 pub extern "C" fn aven_adblock_automatic_updates(enabled: bool) {
     #[cfg(feature = "list-updates")]
