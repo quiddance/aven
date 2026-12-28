@@ -2635,10 +2635,7 @@ class SettingsWindow {
     sections.BorderThickness({0, 0, 0, 0});
     sections.Padding({0, 0, 0, 0});
     Name(sections, L"Settings sections");
-    const auto general = AppendSettingsSection(sections, Section::kGeneral);
-    for (int32_t value = static_cast<int32_t>(Section::kPrivacy);
-         value <= static_cast<int32_t>(Section::kAdvanced); ++value)
-      AppendSettingsSection(sections, static_cast<Section>(value));
+    const auto general = AppendSettingsSections(sections);
     const bool search_providers = SearchProvidersAvailable();
     Grid::SetRow(sections, 1);
     root_.Children().Append(sections);

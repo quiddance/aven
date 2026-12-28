@@ -204,6 +204,20 @@ final class DesktopCommandCatalogTests: XCTestCase {
 
     #endif
 
+    func testStandaloneWindowsExcludesAccountOnDiscoveryAndSubmission() throws {
+        XCTAssertNil(DesktopCommandCatalog.identifier(.settings(.account)))
+        try withWorkspace { handle, _ in
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            XCTAssertEqual(configureWindowsCommandCatalog(bar, DesktopCommandCatalog.settings.rawValue), 1)
+            XCTAssertFalse(read(bar, ">Your Aven").contains { $0.id == "settings/Account" })
+            XCTAssertTrue(read(bar, ">account").isEmpty)
+            XCTAssertNil(submit(bar, 0))
+            XCTAssertEqual(read(bar, ">profiles").first?.id, "settings/Profiles")
+            XCTAssertEqual(submit(bar, 5), "settings/Profiles")
+        }
+    }
+
     func testWindowsSettingsDeepLinksAndPrivateWindowExclusion() {
         let workspace = Workspace()
         func routes(isPrivate: Bool) -> [String] {
