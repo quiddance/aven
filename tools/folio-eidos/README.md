@@ -157,7 +157,13 @@ the native dependencies first. The example origin exercises linkage only.
   export TESSERA_PROVIDER=https://folio.example
   unset AVEN_FOLIO_VIEWER_ORIGIN
   (cd "$AVEN_FOLIO_OWNER_PATH" && cargo build --locked --release --features native --target-dir target/distribution)
-  swift build --scratch-path .local/release -c release --product AvenUI
+  archive="$AVEN_FOLIO_OWNER_PATH/target/distribution/release/libaven_folio_owner.a"
+  map="$PWD/.local/owner.map"
+  swift build --scratch-path .local/release -c release --product AvenUI -Xlinker -map -Xlinker "$map"
+  grep -Fq "$archive(" "$map"
+  test "$map" -nt "$archive"
+  test .local/release/release/libAvenUI.dylib -nt "$archive"
+  swift build --scratch-path .local/release -c release --product CustosGuardian
 )
 ~~~
 
@@ -167,7 +173,10 @@ Aven Web workers. The Rust adapter validates the origin and publishes a link
 symbol suffixed by the SHA-256 of its UTF-8 bytes. Swift requires the same
 symbol. The viewer and owner accessors return the same origin. Both builds
 reject the former viewer override.
-An archive change also invalidates the compiled client. Check the final library
+An archive change also invalidates the compiled client. SwiftPM can reuse an
+old link after rebuilding an external static library. If the map or library
+check fails, rebuild using a fresh isolated scratch directory and a new map.
+Keep the map local because it contains absolute paths. Check the final library
 for the two origin accessors and the Folio job entry point, no account, pairing
 or sync entry points, and no external Tessera dynamic library. Repeat against
 the final signed app before rollout. No production names or release switches
