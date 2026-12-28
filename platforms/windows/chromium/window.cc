@@ -11022,6 +11022,11 @@ class WindowsWindow final : public Desktop,
     };
     if (!allowed())
       return false;
+    if (aven::kWindowsNightly) {
+      if (report)
+        report(sink, L"Nightly cannot be set as your default browser.");
+      return false;
+    }
     const auto life = weak_factory_.GetWeakPtr();
     base::FilePath executable;
     if (!base::PathService::Get(base::FILE_EXE, &executable) ||

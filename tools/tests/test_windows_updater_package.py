@@ -46,7 +46,9 @@ class WindowsReleaseTests(unittest.TestCase):
         ):
             (root / name).write_bytes(b"fixture")
         for name in ("LICENSE", "NOTICE"):
-            shutil.copyfile(package_update.ROOT / name, root / f"Aven-{name}.txt")
+            document = f"Aven-{name}.txt"
+            self.assertIn(document, package_update.WINDOWS_NOTICES)
+            shutil.copyfile(package_update.ROOT / name, root / document)
         shutil.copyfile(
             package_update.ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", root / "ContentBlockingNotices.txt"
         )
@@ -86,6 +88,40 @@ class WindowsReleaseTests(unittest.TestCase):
         return SimpleNamespace(
             root=root, os="windows", arch=arch, output=root.parent / "update.tar.gz", url="https://example.test/update"
         )
+
+    def test_nightly_requires_the_bridges_and_excludes_updater_and_browser_data(self):
+        for arch in ("amd64", "arm64"):
+            root = self.candidate(arch).root
+            package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
+            for name in ("aven-updater.exe", "AvenUpdate.json", "AvenUpdaterNotices.txt"):
+                (root / name).unlink()
+
+            def validate(root=root, arch=arch):
+                package_update.check_windows_runtime(root, arch, list(root.rglob("*")), nightly=True)
+
+            with self.assertRaisesRegex(ValueError, "AvenDownloadRepositoryBridge"):
+                validate()
+            shutil.copyfile(root / "AvenCoreDesktopBridge.dll", root / "AvenDownloadRepositoryBridge.dll")
+            validate()
+            for name in ("Aven-LICENSE.txt", "Aven-NOTICE.txt"):
+                document = root / name
+                original = document.read_bytes()
+                for data in (None, b"outdated"):
+                    with self.subTest(arch=arch, name=name, data=data):
+                        if data is None:
+                            document.unlink()
+                        else:
+                            document.write_bytes(data)
+                        with self.assertRaisesRegex(ValueError, name):
+                            validate()
+                    document.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "aven-updater"):
+                package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
+            for name in ("AvenUpdate.JSON", "AVEN-UPDATER.exe", "register_browser.ps1", "History", "WidevineCdm.dll"):
+                (root / name).write_bytes(b"fixture")
+                with self.assertRaises(ValueError):
+                    validate()
+                (root / name).unlink()
 
     def test_both_architectures_pack_with_their_notices(self):
         for arch in ("arm64", "amd64"):

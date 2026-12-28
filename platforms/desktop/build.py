@@ -45,6 +45,13 @@ def copy_if_changed(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
 
 
+def stage_windows_channel(client: Path, overlay: Path, *, nightly: bool) -> None:
+    source = client / "chromium"
+    if nightly:
+        source /= "nightly"
+    copy_if_changed(source / "installed_channel.h", overlay / "installed_channel.h")
+
+
 def retire_windows_sources(overlay: Path) -> None:
     """Remove only recognized v1 inputs from an idle, owned staging overlay."""
     if overlay.is_symlink() or (overlay / "tests").is_symlink():
@@ -86,7 +93,15 @@ def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[st
         subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
 
 
-def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False, extra_args: str = "") -> Path:
+def stage(
+    chromium: Path,
+    platform: str,
+    arch: str,
+    *,
+    preserve_gn_args: bool = False,
+    extra_args: str = "",
+    windows_nightly: bool = False,
+) -> Path:
     os_name = "win" if platform == "windows" else platform
     output = Path("out") / f"aven-{os_name}-{arch}"
     args_file = chromium / output / "args.gn"
@@ -230,11 +245,14 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         marker.write_text(f"{platform}\n", encoding="utf-8")
     if platform == "windows":
         retire_windows_sources(overlay)
+        stage_windows_channel(client, overlay, nightly=windows_nightly)
         copy_if_changed(DESKTOP / "chromium/full_page_capture.inc", overlay / "full_page_capture.inc")
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
         if platform == "windows" and source.name in RETIRED_WINDOWS_INPUTS:
             continue
         if source.suffix in {".cc", ".h"} or source.name == "aven_essential_preview_script.inc":
+            if platform == "windows" and source.name == "installed_channel.h":
+                continue
             copy_if_changed(source, overlay / source.name)
     copy_if_changed(DESKTOP / "prototype/aven_core_bridge.h", overlay / "aven_core_bridge.h")
     copy_if_changed(DESKTOP / "prototype/traffic_control_core_bridge.h", overlay / "traffic_control_core_bridge.h")
@@ -299,7 +317,8 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
             copy_if_changed(artwork / name, theme / "tiles" / name)
         (chromium / output).mkdir(parents=True, exist_ok=True)
         copy_if_changed(artwork / "Aven.ico", chromium / output / "Aven.ico")
-        copy_if_changed(client / "register_browser.ps1", chromium / output / "register_browser.ps1")
+        if not windows_nightly:
+            copy_if_changed(client / "register_browser.ps1", chromium / output / "register_browser.ps1")
     if platform == "linux":
         copy_if_changed(PLATFORMS / "windows/chromium/page_favicon.h", overlay / "page_favicon.h")
         copy_if_changed(PLATFORMS / "windows/chromium/protected_profile_ui.h", overlay / "protected_profile_ui.h")
@@ -321,6 +340,7 @@ def main() -> None:
     parser.add_argument("platform", choices=("linux", "windows"))
     parser.add_argument("--arch", choices=("arm64", "x64"), default="arm64")
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--windows-nightly", action="store_true", help="Stage the separate Windows Nightly identity")
     parser.add_argument("--preserve-gn-args", action="store_true", help="Keep the existing args.gn when staging only")
     parser.add_argument("--gn-args", help="Additional GN settings for the local toolchain")
     parser.add_argument("--swift-bridge", type=Path, help="Target-architecture AvenCoreDesktopBridge library")
@@ -330,6 +350,8 @@ def main() -> None:
         help="Architecture-matched custos package (Windows tools/windows_custos.py; Linux SDK linux/build.py)",
     )
     args = parser.parse_args()
+    if args.windows_nightly and args.platform != "windows":
+        parser.error("--windows-nightly requires Windows")
     if args.preserve_gn_args and (not args.stage_only or args.gn_args is not None):
         parser.error("--preserve-gn-args requires --stage-only and cannot be used with --gn-args")
     bridge = args.swift_bridge.resolve() if args.swift_bridge else None
@@ -346,7 +368,12 @@ def main() -> None:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
     output = stage(
-        chromium, args.platform, args.arch, preserve_gn_args=args.preserve_gn_args, extra_args=args.gn_args or ""
+        chromium,
+        args.platform,
+        args.arch,
+        preserve_gn_args=args.preserve_gn_args,
+        extra_args=args.gn_args or "",
+        windows_nightly=args.windows_nightly,
     )
     if args.platform == "windows":
         windows_custos.stage(args.custos_sdk, args.arch, chromium / "aven_desktop", chromium / output)

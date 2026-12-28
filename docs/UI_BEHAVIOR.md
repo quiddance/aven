@@ -7869,6 +7869,24 @@ uses `--about-release` with a disposable owner and synthetic callbacks.
 A configured install through two launches, clipboard, physical input, Narrator
 and reduced-motion behavior remain to be verified.
 
+## Windows Nightly candidates
+
+Opening a Nightly build of Aven.exe without arguments uses
+`%LOCALAPPDATA%\Aven Nightly\User Data` and the taskbar identity
+`Quiddance.Aven.Nightly`. A normal build keeps its existing Aven folder and
+taskbar identity. Explicit data directories and policy overrides still apply.
+Unsigned candidates omit the update helper and feed configuration. Settings
+shows the existing unavailable state. In setup and Settings, choosing to make
+Nightly the default reports that it cannot be set as the default. Windows
+Settings stays closed and existing web link registrations are preserved.
+The [registration test](../platforms/windows/Tests/browser_registration_test.py)
+checks this path with a simulated registry. Use a fresh extraction for a new build.
+Window controls, focus, shortcuts, accessibility, motion and quit are unchanged.
+
+The [installed launcher test](../platforms/windows/Tests/installed_browser_test.py)
+exercises both identities with shell substitutes. The [package tests](../tools/tests/test_windows_updater_package.py)
+cover the unsigned payload. Side-by-side operation on Windows remains unverified.
+
 ## Windows app updates — 15 December 2026
 
 In a regular window, open **Settings → General → Updates** below Web

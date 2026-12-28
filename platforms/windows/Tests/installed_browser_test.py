@@ -1,5 +1,6 @@
 """Run the installed startup, effective-handler and activation code with shell peers."""
 
+import importlib.util
 import shutil
 import subprocess
 import tempfile
@@ -17,13 +18,22 @@ def section(source, start, end):
 
 
 class InstalledBrowserTest(unittest.TestCase):
-    def run_peer(self, source):
+    def run_peer(self, source, *, nightly=False):
         compiler = shutil.which("clang++")
         self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory(prefix="aven-installed-") as directory:
             root = Path(directory)
             for name in ("windows.h", "shlwapi.h"):
                 (root / name).touch()
+            overlay = root / "chromium"
+            overlay.mkdir()
+            for name in ("installed_browser.h", "installed_browser_path.h"):
+                shutil.copyfile(CHROMIUM / name, overlay / name)
+            spec = importlib.util.spec_from_file_location("desktop_build", CLIENT.parent / "desktop/build.py")
+            builder = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(builder)
+            builder.stage_windows_channel(CLIENT, overlay, nightly=not nightly)
+            builder.stage_windows_channel(CLIENT, overlay, nightly=nightly)
             test = root / "test.cc"
             test.write_text(source)
             binary = root / "test"
@@ -149,7 +159,12 @@ int main(){
   image.clear();assert(!IsLaunchedFromChromeExe());
 }
 """
-        self.run_peer(harness.replace("STARTUP", startup).replace("FAST_ROOT", fast).replace("LAUNCH_GUARD", guard))
+        peer = harness.replace("STARTUP", startup).replace("FAST_ROOT", fast).replace("LAUNCH_GUARD", guard)
+        self.run_peer(peer)
+        nightly = peer.replace(r"Aven\\User Data", r"Aven Nightly\\User Data").replace(
+            'L"Quiddance.Aven"', 'L"Quiddance.Aven.Nightly"'
+        )
+        self.run_peer(nightly, nightly=True)
 
     def test_first_run_holds_external_links_until_the_primary_is_ready(self):
         desktop = DESKTOP.read_text()
@@ -322,6 +337,15 @@ struct Window {
   std::unique_ptr<Context> primary_context_=std::make_unique<Context>();
   std::unique_ptr<Context> regular_child_context_=std::make_unique<Context>();
   std::unique_ptr<int> pinned_folder_session_,pinned_folder_intent_;
+  struct Chooser {
+    bool invalidated=false;
+    void Invalidate() {invalidated=true;}
+  };
+  std::unique_ptr<Chooser> passkey_chooser_;
+  struct WeakFactory {
+    Window* owner;
+    Window* GetWeakPtr() const {return owner;}
+  } weak_factory_{this};
   struct WebPrompt { uint64_t id() const { return 0; } } web_prompt_;
   void CancelWebPrompt(uint64_t) {}
   void CancelArchiveDecision() {}
@@ -345,10 +369,13 @@ int main() {
     Workspace shared;
     Window owner{shared,child}, survivor{shared,!child}, unrelated{shared};
     owner.Replay();
+    owner.passkey_chooser_=std::make_unique<Window::Chooser>();
     unrelated.RetirePresentation();
+    assert(!owner.passkey_chooser_->invalidated);
     assert(!shared.dismissals && owner.setup_window_);
     owner.RetirePresentation();
     assert(!owner.setup_window_ && shared.dismissals==1);
+    assert(owner.passkey_chooser_->invalidated);
     survivor.Replay();
     owner.RetirePresentation(); // OnClosed may retire the same token again.
     assert(shared.dismissals==1 && shared.page==SetupPage::kSpaces);

@@ -14,6 +14,8 @@ namespace aven {
 // install/update helper's contract; keep the existing user-data root explicit.
 inline bool RegisterAvenBrowser(const base::FilePath& executable,
                                 const base::FilePath& user_data) {
+  if (kWindowsNightly)
+    return false;
   if (!executable.IsAbsolute() || !user_data.IsAbsolute() ||
       executable.value().find(L'"') != std::wstring::npos ||
       user_data.value().find(L'"') != std::wstring::npos ||
