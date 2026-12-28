@@ -10899,6 +10899,142 @@ struct SidebarSpacesTest {
     SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
     SendMessageW(canvas, WM_LBUTTONUP, 0, center);
     Check(bold() != original, "Undoing drag lost note formatting");
+    auto& tools = panel.tools_;
+    auto& lines = panel.inspector_.connections_;
+    const auto state = [&] {
+      return panel.Take(panel.api_.info(panel.pane_)).GetNamedObject(L"status");
+    };
+    const auto click = [&](LPARAM point) {
+      SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, point);
+      SendMessageW(canvas, WM_LBUTTONUP, 0, point);
+    };
+    const auto move_note = [&](LPARAM destination) {
+      SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
+      SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, destination);
+      SendMessageW(canvas, WM_LBUTTONUP, 0, destination);
+    };
+    Check(!tools.connect_.IsEnabled() &&
+              !panel.canvas_.Invoke(FolioArmConnection, 0),
+          "A single note offered a connector");
+    Check(panel.canvas_.Invoke(FolioSetZoom, 0.45), "Cannot frame two notes");
+    const auto left = MAKELPARAM(area.right / 4, area.bottom * 3 / 8);
+    const auto right = MAKELPARAM(area.right * 3 / 4, area.bottom * 5 / 8);
+    move_note(left);
+    Check(panel.canvas_.Invoke(FolioNote) && tools.connect_.IsEnabled(),
+          "Lines did not offer Connect objects for the second note");
+    move_note(right);
+    click(MAKELPARAM(3, 3));
+    SendMessageW(canvas, WM_KEYDOWN, 'C', 0);
+    Check(state().GetNamedBoolean(L"connecting") &&
+              lines.prompt_.Text() == L"Select the first object",
+          "Missing first endpoint prompt");
+    click(left);
+    Check(lines.prompt_.Text() == L"Select the second object",
+          "Endpoint did not advance the prompt");
+    library.Escape();
+    Check(panel.editing() && !state().GetNamedBoolean(L"connecting"),
+          "Cancel left the connector armed or closed the document");
+    click(left);
+    const auto source = state().GetNamedNumber(L"selection");
+    tools.Choose(tools.kLines, tools.kConnect);
+    PumpUntil([&] { return lines.curve_.IsLoaded(); }, "No connector prompt");
+    Check(state().GetNamedBoolean(L"connecting"), "Lines did not arm");
+    click(MAKELPARAM(3, 3));
+    Check(state().GetNamedNumber(L"selection") == source,
+          "Miss lost the source note");
+    invoke(lines.curve_);
+    PumpUntil([&] { return panel.canvas_.smoothConnections(); },
+              "Cannot change route");
+    SendMessageW(canvas, WM_MOUSEMOVE, 0, right);
+    Check(UpdateWindow(canvas), "Connector hover did not paint");
+    click(right);
+    PumpUntil(
+        [&] {
+          return lines.label_.IsLoaded() &&
+                 lines.label_.Visibility() == Visibility::Visible;
+        },
+        "No selected connection controls");
+    const auto link = [&] { return state().GetNamedObject(L"link"); };
+    Check(!state().GetNamedBoolean(L"connecting") &&
+              link().GetNamedObject(L"style").GetNamedBoolean(L"smooth"),
+          "The second endpoint did not create a curve");
+    invoke(lines.elbow_);
+    PumpUntil(
+        [&] {
+          return !link().GetNamedObject(L"style").GetNamedBoolean(L"smooth");
+        },
+        "Could not switch an existing connector to right angles");
+    invoke(lines.curve_);
+    PumpUntil(
+        [&] {
+          return link().GetNamedObject(L"style").GetNamedBoolean(L"smooth");
+        },
+        "Could not restore the connector curve");
+    Check(panel.canvas_.Invoke(FolioBend, 1) &&
+              link().GetNamedArray(L"bends").Size() == 1 &&
+              panel.canvas_.Invoke(FolioBend, 0) &&
+              link().GetNamedArray(L"bends").Size() == 0,
+          "Manual bend changes did not reach the drawing");
+    const auto selected =
+        static_cast<uint32_t>(state().GetNamedNumber(L"selection"));
+    auto line_style = link().GetNamedObject(L"style");
+    using Windows::Data::Json::JsonValue;
+    line_style.SetNamedValue(L"end", JsonValue::CreateStringValue(L"arrow"));
+    line_style.SetNamedValue(L"start", JsonValue::CreateStringValue(L"dot"));
+    line_style.SetNamedValue(L"label", JsonValue::CreateStringValue(L"Next"));
+    line_style.SetNamedValue(L"width", JsonValue::CreateNumberValue(5));
+    const auto encoded = to_string(line_style.Stringify());
+    line_style.SetNamedValue(L"label", JsonValue::CreateStringValue(
+                                           hstring(std::wstring(161, L'x'))));
+    Check(!panel.canvas_.ConnectionStyle(
+              selected, to_string(line_style.Stringify()), true),
+          "Canvas accepted an oversized label");
+    Check(panel.canvas_.ConnectionStyle(selected, encoded, true) &&
+              panel.canvas_.ConnectionStyle(selected, "", true) &&
+              link().GetNamedObject(L"style").GetNamedString(L"label").empty(),
+          "Preview leaked a label into the document");
+    Check(
+        panel.canvas_.ConnectionStyle(selected, encoded, false) &&
+            link().GetNamedObject(L"style").GetNamedString(L"label") == L"Next",
+        "Connection style was not applied");
+    invoke(lines.label_);
+    PumpUntil([&] { return lines.open_ && lines.done_.IsLoaded(); },
+              "Label panel did not open");
+    lines.label_field_.Text(L"Discard");
+    library.Escape();
+    Check(
+        panel.editing() && !lines.open_ &&
+            link().GetNamedObject(L"style").GetNamedString(L"label") == L"Next",
+        "Escape saved the draft or left the editor");
+    PumpUntil([&] { return GetFocus() == canvas; },
+              "Cancel did not restore canvas focus");
+    invoke(lines.label_);
+    PumpUntil([&] { return lines.open_ && lines.done_.IsLoaded(); },
+              "Label panel did not reopen");
+    lines.label_field_.Text(L"Next step");
+    invoke(lines.follow_);
+    invoke(lines.done_);
+    PumpUntil([&] { return !lines.open_ && GetFocus() == canvas; },
+              "Label was not committed");
+    const auto saved_line = [&] {
+      auto style = link().GetNamedObject(L"style");
+      return style.GetNamedString(L"label") == L"Next step" &&
+             style.GetNamedBoolean(L"follow") &&
+             style.GetNamedString(L"start") == L"dot" &&
+             style.GetNamedString(L"end") == L"arrow";
+    };
+    Check(saved_line(), "Label panel did not save the style");
+    // Moving an attached note changes the route's midpoint. The connector
+    // must still be selectable there, including after a history change.
+    const auto raised = MAKELPARAM(area.right * 3 / 4, area.bottom * 3 / 8);
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, right);
+    SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, raised);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, raised);
+    click(MAKELPARAM(area.right / 2, area.bottom * 3 / 8));
+    Check(saved_line() && panel.canvas_.Invoke(FolioUndo),
+          "Connection did not follow a moving note");
+    click(center);
+    Check(saved_line(), "Undo did not move the connection back");
     const std::string id = panel.id_;
     Check(!id.empty(), "No Folio ID");
     const auto flush = panel.api_.flush;
@@ -10924,6 +11060,19 @@ struct SidebarSpacesTest {
     Check(panel.id_ == id && panel.title_.Text() == L"Field notes" &&
               panel.canvas_.Invoke(FolioFit),
           "Reopen changed the title or disabled the canvas");
+    const auto reopened = panel.canvas_.window();
+    Check(GetClientRect(reopened, &area), "No reopened canvas");
+    const auto midpoint = MAKELPARAM(area.right / 2, area.bottom / 2);
+    SendMessageW(reopened, WM_LBUTTONDOWN, MK_LBUTTON, midpoint);
+    SendMessageW(reopened, WM_LBUTTONUP, 0, midpoint);
+    Check(saved_line(), "Reopening lost the connection style");
+    Check(
+        panel.canvas_.Invoke(FolioDelete) && panel.canvas_.Invoke(FolioUndo) &&
+            panel.canvas_.Invoke(FolioRedo) && panel.canvas_.Invoke(FolioUndo),
+        "Connection deletion history did not round trip");
+    SendMessageW(reopened, WM_LBUTTONDOWN, MK_LBUTTON, midpoint);
+    SendMessageW(reopened, WM_LBUTTONUP, 0, midpoint);
+    Check(saved_line(), "Undo did not restore the connection");
     host.RequestedTheme(ElementTheme::Dark);
     host.Background(Brush({255, 31, 35, 43}));
     style.Apply({255, 235, 235, 235}, false);

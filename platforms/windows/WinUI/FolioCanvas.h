@@ -30,7 +30,15 @@ namespace aven::winui {
 class FolioCanvas {
   struct Session : std::enable_shared_from_this<Session> {
     using Json = winrt::Windows::Data::Json::JsonObject;
-    enum class Drag { kNone, kObject, kTransform, kHand, kText, kPinch };
+    enum class Drag {
+      kNone,
+      kObject,
+      kTransform,
+      kHand,
+      kText,
+      kConnection,
+      kPinch
+    };
 
     Session(const FolioApi& api,
             AvenCoreFolio pane,
@@ -52,6 +60,9 @@ class FolioCanvas {
     HWND window = nullptr;
     std::optional<FolioSurface> surface;
     FolioEvent tool = FolioSelect;
+    bool smooth = false;
+    std::optional<POINT> hover;
+    uint32_t preview = 0;
     Drag drag = Drag::kNone;
     POINT last{}, second{};
     UINT32 first_id = 0, second_id = 0;
@@ -128,6 +139,8 @@ class FolioCanvas {
 
     void Hide() {
       Cancel();
+      Disarm();
+      ClearPreview();
       EndText();
       surface.reset();
       space = false;
@@ -162,18 +175,104 @@ class FolioCanvas {
       Redraw();
     }
 
+    void Leave() {
+      if (!hover)
+        return;
+      hover.reset();
+      Edit(FolioConnectionHover, 0);
+      Redraw();
+    }
+
+    void Hover(POINT pt) {
+      if (tool != FolioArmConnection || !Ready() || drag != Drag::kNone ||
+          (hover && hover->x == pt.x && hover->y == pt.y))
+        return;
+      if (!hover) {
+        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+        TrackMouseEvent(&track);
+      }
+      // Keep pointer traffic off the JSON/status and layout paths. Multiple
+      // moves can share one WM_PAINT without losing the latest endpoint.
+      hover = pt;
+      surface->Pointer(FolioConnectionHover, pt.x, pt.y);
+      Redraw();
+    }
+
+    void RefreshHover() {
+      // Canvas stores the target in world coordinates. Re-project a still
+      // pointer after navigation even if no new mouse message arrives.
+      if (hover && Ready())
+        surface->Pointer(FolioConnectionHover, hover->x, hover->y);
+    }
+
+    void Disarm() {
+      if (tool != FolioArmConnection)
+        return;
+      tool = FolioSelect;
+      hover.reset();
+      Edit(FolioCancel);
+    }
+
+    uint32_t SelectedLink() {
+      const auto info = Info();
+      if (!info)
+        return 0;
+      const auto status = info.GetNamedObject(L"status");
+      if (!status.HasKey(L"link") ||
+          status.GetNamedValue(L"link").ValueType() !=
+              winrt::Windows::Data::Json::JsonValueType::Object)
+        return 0;
+      const auto id = status.GetNamedNumber(L"selection");
+      return id > 0 && id <= UINT32_MAX ? static_cast<uint32_t>(id) : 0;
+    }
+
+    void ClearPreview() {
+      if (const auto id = std::exchange(preview, 0u)) {
+        Edit(FolioConnectionPreview, 1, 0, id);
+        Redraw();
+      }
+    }
+
+    bool ConnectionStyle(uint32_t id, const std::string& json, bool temporary) {
+      if (!id)
+        return false;
+      if (temporary && json.empty()) {
+        if (preview == id)
+          ClearPreview();
+        return true;
+      }
+      if (!Ready() || tool != FolioSelect || editor || drag != Drag::kNone ||
+          json.empty() || (preview != id && SelectedLink() != id))
+        return false;
+      const auto result =
+          Edit(temporary ? FolioConnectionPreview : FolioConnectionStyle, 1, 0,
+               id, &json);
+      if (!result)
+        ClearPreview();
+      else
+        preview = temporary ? id : 0;
+      if (temporary)
+        Redraw();
+      else
+        Notify(result);
+      return result != 0;
+    }
+
     void Tool(FolioEvent event) {
       if (event != FolioSelect && event != FolioPan &&
           (event < FolioPlaceNote || event > FolioArrow))
         return;
       Cancel();
+      Disarm();
+      ClearPreview();
       EndText();
       tool = event;
       Notify(1);
     }
 
     bool Format(double x, double y, const std::string& json) {
-      if (!Ready() || composing || drag != Drag::kNone || json.empty())
+      if (!Ready() || composing || drag != Drag::kNone || json.empty() ||
+          tool == FolioArmConnection)
         return false;
       const auto result = Edit(FolioFormat, 1, x, y, &json);
       if (editor && (result == 2 || result == 4)) {
@@ -190,16 +289,21 @@ class FolioCanvas {
           drag != Drag::kNone || composing)
         return false;
       if (key == '0' || key == VK_NUMPAD0) {
-        Notify(Edit(FolioSetZoom));
+        const auto result = Edit(FolioSetZoom);
+        RefreshHover();
+        Notify(result);
         return true;
       }
       const bool plus = key == VK_OEM_PLUS || key == VK_ADD;
       if (!plus && key != VK_OEM_MINUS && key != VK_SUBTRACT)
         return false;
       RECT bounds{};
-      if (GetClientRect(window, &bounds))
-        Notify(surface->Pointer(FolioZoom, bounds.right * .5,
-                                bounds.bottom * .5, plus ? 1.25 : .8));
+      if (GetClientRect(window, &bounds)) {
+        const auto result = surface->Pointer(
+            FolioZoom, bounds.right * .5, bounds.bottom * .5, plus ? 1.25 : .8);
+        RefreshHover();
+        Notify(result);
+      }
       return true;
     }
 
@@ -214,7 +318,14 @@ class FolioCanvas {
     bool Invoke(FolioEvent event, double factor) {
       if (!Ready() || composing)
         return false;
+      if (event == FolioArmConnection) {
+        const auto info = Info();
+        if (!info ||
+            info.GetNamedObject(L"status").GetNamedNumber(L"count", 0) < 2)
+          return false;
+      }
       Cancel();
+      ClearPreview();
       EndText();
       if (!Ready())
         return false;
@@ -225,22 +336,47 @@ class FolioCanvas {
                         event == FolioUndo ? L"canUndo" : L"canRedo", false))
           return false;
       }
-      if (event == FolioZoom) {
+      // Re-arming only changes the route. Canvas retains the source,
+      // including an explicitly picked socket, until commit or cancellation.
+      if (event == FolioArmConnection) {
+        result = Edit(event, factor);
+        if (result) {
+          smooth = factor != 0;
+          tool = FolioArmConnection;
+        }
+      } else if (event == FolioZoom) {
         RECT bounds{};
         if (GetClientRect(window, &bounds))
           result = surface->Pointer(event, bounds.right * .5,
                                     bounds.bottom * .5, factor);
       } else {
+        if (event != FolioFit && event != FolioSetZoom &&
+            event != FolioRecenter && event != FolioPan && event != FolioGrid)
+          Disarm();
         result = Edit(event, factor);
       }
+      if (event != FolioArmConnection && event != FolioGrid)
+        RefreshHover();
       Notify(result);
       return result != 0;
+    }
+
+    void ConnectAt(POINT pt) {
+      const auto result = surface->Pointer(FolioConnect, pt.x, pt.y);
+      // Canvas reports transient for both a miss and a first endpoint.
+      // A pending save is still a completed connection in this document.
+      if (result == 2 || result == 4) {
+        tool = FolioSelect;
+        hover.reset();
+      }
+      Notify(result);
     }
 
     void Begin(POINT pt, UINT32 id, bool hand, bool twice) {
       if (!Ready() || composing || drag != Drag::kNone ||
           (GetCapture() && GetCapture() != window))
         return;
+      ClearPreview();
       const bool pan = hand || tool == FolioPan || space;
       const bool text = editor && !pan && SelectText(pt, twice ? 2 : 1);
       if (text) {
@@ -253,6 +389,22 @@ class FolioCanvas {
       }
       if (!Ready())
         return;
+      if (tool == FolioArmConnection) {
+        if (!pan && !Down(VK_SHIFT)) {
+          if (!id) {
+            ConnectAt(pt);
+          } else {
+            // The first contact may become a pinch. Even the very first
+            // endpoint must stay untouched until a single pointer lifts.
+            Leave();
+            first_id = id;
+            last = pt;
+            drag = Drag::kConnection;
+          }
+          return;
+        }
+        Leave();
+      }
       if (!id) {
         SetCapture(window);
         if (!Ready() || GetCapture() != window)
@@ -271,15 +423,26 @@ class FolioCanvas {
       } else if (Down(VK_SHIFT)) {
         drag = Drag::kHand;
       } else {
-        const uint32_t result = surface->Pointer(
+        uint32_t result = surface->Pointer(
             tool, pt.x, pt.y, tool == FolioSelect && !Down(VK_CONTROL) ? 0 : 1);
         if (result == 3)
           drag = Drag::kObject;
         else
           Release();
-        if (twice && tool == FolioSelect && result) {
-          Cancel();
-          BeginText();
+        const bool remove = Down(VK_MENU);
+        if (tool == FolioSelect && !Down(VK_CONTROL) && result &&
+            (twice || remove)) {
+          if (SelectedLink()) {
+            // Select starts a tentative segment, bend, label or endpoint
+            // drag. Discard it before asking Canvas to hit-test the bend.
+            Cancel();
+            if (!Ready())
+              return;
+            result = surface->Pointer(FolioBend, pt.x, pt.y, remove ? 2 : 3);
+          } else if (twice) {
+            Cancel();
+            BeginText();
+          }
         }
         Notify(result);
       }
@@ -350,6 +513,11 @@ class FolioCanvas {
           EndPointer();
         return;
       }
+      if (message == WM_POINTERUPDATE && drag == Drag::kNone &&
+          !IS_POINTER_INCONTACT_WPARAM(key)) {
+        Hover(pt);
+        return;
+      }
       if (message == WM_POINTERDOWN) {
         if (drag == Drag::kNone) {
           Begin(pt, id, false, false);
@@ -365,6 +533,18 @@ class FolioCanvas {
       }
       if (id != first_id && id != second_id)
         return;
+      if (drag == Drag::kConnection) {
+        if (message == WM_POINTERUP) {
+          Release();
+          RECT bounds{};
+          if (Ready() && tool == FolioArmConnection &&
+              GetClientRect(window, &bounds) && PtInRect(&bounds, pt))
+            ConnectAt(pt);
+        } else {
+          last = pt;
+        }
+        return;
+      }
       if (drag == Drag::kPinch) {
         if (message == WM_POINTERUP || !Ready()) {
           EndPointer();
@@ -399,9 +579,13 @@ class FolioCanvas {
       const double delta = GET_WHEEL_DELTA_WPARAM(key) / double(WHEEL_DELTA);
       if (message == WM_MOUSEHWHEEL || Down(VK_SHIFT)) {
         Edit(FolioPan, 1, delta * (message == WM_MOUSEHWHEEL ? -36 : 36), 0);
+        RefreshHover();
         Redraw();
       } else {
-        Notify(surface->Pointer(FolioZoom, pt.x, pt.y, std::pow(1.15, delta)));
+        const auto result =
+            surface->Pointer(FolioZoom, pt.x, pt.y, std::pow(1.15, delta));
+        RefreshHover();
+        Notify(result);
       }
     }
 
@@ -865,8 +1049,11 @@ class FolioCanvas {
       CloseClipboard();
       const auto bytes = Utf8(Text(data));
       if (Ready() && GetFocus() == window && !editor && bytes &&
-          !bytes->empty())
+          !bytes->empty()) {
+        ClearPreview();
+        Disarm();
         Notify(Edit(FolioPasteText, 1, 0, 0, &*bytes));
+      }
     }
 
     bool Escape() {
@@ -874,12 +1061,15 @@ class FolioCanvas {
         return true;
       if (drag != Drag::kNone) {
         Cancel();
+        Disarm();
         Notify(1);
       } else if (editor) {
         EndText();
         if (window)
           SetFocus(window);
         Notify(1);
+      } else if (preview) {
+        ClearPreview();
       } else if (tool != FolioSelect) {
         Tool(FolioSelect);
       } else {
@@ -907,6 +1097,7 @@ class FolioCanvas {
       if (key >= VK_LEFT && key <= VK_DOWN) {
         Edit(FolioPan, 1, 36 * ((key == VK_LEFT) - (key == VK_RIGHT)),
              36 * ((key == VK_UP) - (key == VK_DOWN)));
+        RefreshHover();
         Redraw();
         return;
       }
@@ -919,9 +1110,15 @@ class FolioCanvas {
           Paste();
         else if (key == 'Z' || key == 'Y')
           Invoke(key == 'Y' || Down(VK_SHIFT) ? FolioRedo : FolioUndo, 1);
+      } else if (!Down(VK_SHIFT) && !Down(VK_LWIN) && !Down(VK_RWIN) &&
+                 (key == 'C' || key == 'V')) {
+        if (key == 'C')
+          Invoke(FolioArmConnection, smooth ? 1 : 0);
+        else
+          Tool(FolioSelect);
       } else if (key == VK_DELETE || key == VK_BACK) {
         Invoke(FolioDelete, 1);
-      } else if (key == VK_RETURN) {
+      } else if (key == VK_RETURN && tool != FolioArmConnection) {
         BeginText();
         if (editor)
           Notify(1);
@@ -966,6 +1163,12 @@ class FolioCanvas {
         case WM_MOUSEMOVE:
           if (!first_id && drag != Drag::kNone)
             Move(Point(data));
+          else if (drag == Drag::kNone)
+            Hover(Point(data));
+          return 0;
+        case WM_MOUSELEAVE:
+        case WM_POINTERLEAVE:
+          Leave();
           return 0;
         case WM_LBUTTONUP:
         case WM_MBUTTONUP:
@@ -993,11 +1196,13 @@ class FolioCanvas {
           return 0;
         case WM_KILLFOCUS:
           space = false;
+          Leave();
           Cancel();
           break;
         case WM_CANCELMODE:
         case WM_DPICHANGED_AFTERPARENT:
         case WM_SIZE:
+          Leave();
           Cancel();
           Redraw();
           break;
@@ -1032,6 +1237,8 @@ class FolioCanvas {
           return 0;
         case WM_DESTROY:
           Cancel();
+          Disarm();
+          ClearPreview();
           EndText();
           surface.reset();
           break;
@@ -1137,6 +1344,11 @@ class FolioCanvas {
       session->Tool(event);
   }
   FolioEvent tool() const { return session_ ? session_->tool : FolioSelect; }
+  bool smoothConnections() const { return session_ && session_->smooth; }
+  bool ConnectionStyle(uint32_t id, const std::string& json, bool preview) {
+    const auto session = session_;
+    return session && session->ConnectionStyle(id, json, preview);
+  }
   bool Format(double x, double y, const std::string& json) {
     const auto session = session_;
     return session && session->Format(x, y, json);
