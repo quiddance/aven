@@ -1,0 +1,208 @@
+diff --git a/chrome/browser/webauthn/authenticator_request_dialog_model.h b/chrome/browser/webauthn/authenticator_request_dialog_model.h
+--- a/chrome/browser/webauthn/authenticator_request_dialog_model.h
++++ b/chrome/browser/webauthn/authenticator_request_dialog_model.h
+@@ -31,6 +31,10 @@
+ #include "device/fido/public/fido_constants.h"
+ #include "device/fido/public/fido_types.h"
+ #include "device/fido/public/public_key_credential_user_entity.h"
++
++namespace aven {
++class WindowsPasskeyChooser;
++}
+
+ namespace content {
+ class RenderFrameHost;
+@@ -429,6 +433,9 @@
+   // from different request generations can be distinguished.
+   int generation = 0;
+
++  // Captured before any deferred dialog step. Outlives view_controller_.
++  std::unique_ptr<aven::WindowsPasskeyChooser> aven_chooser;
++
+   // The following methods and fields are read by views and both read and
+   // written by controllers. Views use these values to determine what
+   // information to show.
+diff --git a/chrome/browser/webauthn/authenticator_request_dialog_model.cc b/chrome/browser/webauthn/authenticator_request_dialog_model.cc
+--- a/chrome/browser/webauthn/authenticator_request_dialog_model.cc
++++ b/chrome/browser/webauthn/authenticator_request_dialog_model.cc
+@@ -10,6 +10,7 @@
+ #include <string_view>
+ #include <utility>
+
++#include "aven_desktop/passkey_chooser.h"
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/functional/callback.h"
+ #include "base/observer_list.h"
+@@ -136,7 +137,8 @@
+
+ AuthenticatorRequestDialogModel::AuthenticatorRequestDialogModel(
+     content::RenderFrameHost* render_frame_host)
+-    : frame_host_id(FrameHostIdFromMaybeNull(render_frame_host)) {}
++    : aven_chooser(aven::WindowsPasskeyChooser::Capture(render_frame_host)),
++      frame_host_id(FrameHostIdFromMaybeNull(render_frame_host)) {}
+
+ AuthenticatorRequestDialogModel::~AuthenticatorRequestDialogModel() {
+   for (auto& observer : observers) {
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
+@@ -7,6 +7,9 @@
+ #include <memory>
+ #include <utility>
+
++#include "aven_desktop/passkey_chooser.h"
++#include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h"
+@@ -34,7 +37,7 @@
+   // should audit this.
+   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(
+       constrained_window::GetTopLevelWebContents(web_contents));
+-  if (!manager) {
++  if (!manager && !model->aven_chooser) {
+     return nullptr;
+   }
+
+@@ -46,13 +49,38 @@
+     AuthenticatorRequestDialogViewControllerViews(
+         content::WebContents* web_contents,
+         AuthenticatorRequestDialogModel* model)
+-    : model_(model),
+-      view_(new AuthenticatorRequestDialogView(web_contents, model_)) {
++    : model_(model), view_(nullptr) {
+   CHECK(model_, base::NotFatalUntil::M162);
+   CHECK(!model_->should_dialog_be_closed(), base::NotFatalUntil::M162);
+
+-  widget_ = constrained_window::ShowWebModalDialogViewsOwned(
+-      view_, web_contents, views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  if (auto* chooser = model->aven_chooser.get()) {
++    auto* parent = chooser->Begin(
++        model->generation,
++        base::BindOnce(
++            [](AuthenticatorRequestDialogModel* request, int generation) {
++              if (request->generation == generation) {
++                // Cancellation may release the delegate's reference.
++                scoped_refptr<AuthenticatorRequestDialogModel> keep_alive(request);
++                request->OnCancelRequest();
++              }
++            },
++            base::Unretained(model)));
++    if (!parent) {
++      return;
++    }
++    view_ = new AuthenticatorRequestDialogView(web_contents, model_);
++    view_->SetModalType(ui::mojom::ModalType::kWindow);
++    view_->set_use_desktop_widget_override(true);
++    widget_.reset(views::DialogDelegate::CreateDialogWidget(
++        view_, gfx::NativeWindow(), parent->GetNativeView()));
++    if (!chooser->Attach(widget_.get())) {
++      return;
++    }
++  } else {
++    view_ = new AuthenticatorRequestDialogView(web_contents, model_);
++    widget_ = constrained_window::ShowWebModalDialogViewsOwned(
++        view_, web_contents, views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  }
+   extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+       widget_.get());
+
+@@ -60,18 +88,41 @@
+ }
+
+ AuthenticatorRequestDialogViewControllerViews::
+-    ~AuthenticatorRequestDialogViewControllerViews() = default;
++    ~AuthenticatorRequestDialogViewControllerViews() {
++  if (auto* chooser = model_->aven_chooser.get()) {
++    observation_.Reset();
++    view_ = nullptr;
++    chooser->Finish(
++        model_->step() == AuthenticatorRequestDialogModel::Step::kPasskeyAutofill,
++        std::move(widget_));
++  }
++}
+
+ void AuthenticatorRequestDialogViewControllerViews::OnStepTransition() {
+   CHECK(!model_->should_dialog_be_closed(), base::NotFatalUntil::M162);
++  if (model_->aven_chooser &&
++      !model_->aven_chooser->CurrentStep(model_->generation)) {
++    return;
++  }
++  const auto widget = widget_->GetWeakPtr();
+   view_->ReplaceCurrentSheetWith(CreateSheetViewForCurrentStepOf(model_));
+-  view_->Show();
++  if (widget && !widget->IsClosed() &&
++      (!model_->aven_chooser ||
++       (!widget->IsVisible() && model_->aven_chooser->Current()))) {
++    view_->Show();
++  }
+ }
+
+ void AuthenticatorRequestDialogViewControllerViews::OnSheetModelChanged() {
++  if (model_->aven_chooser && !model_->aven_chooser->Current()) {
++    return;
++  }
+   view_->UpdateUIForCurrentSheet();
+ }
+
+ void AuthenticatorRequestDialogViewControllerViews::OnButtonsStateChanged() {
++  if (model_->aven_chooser && !model_->aven_chooser->Current()) {
++    return;
++  }
+   view_->DialogModelChanged();
+ }
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+@@ -275,21 +275,25 @@
+     return;
+   }
+
+-  // The |dialog_manager| might temporarily be unavailable while the tab is
+-  // being dragged from one browser window to the other.
+-  auto* dialog_manager =
+-      web_modal::WebContentsModalDialogManager::FromWebContents(
+-          constrained_window::GetTopLevelWebContents(web_contents()));
+-  if (!dialog_manager) {
+-    return;
+-  }
+-
+-  // Update the dialog size and position, as the preferred size of the sheet
+-  // might have changed.
+-  constrained_window::UpdateWebContentsModalDialogPosition(
+-      GetWidget(),
+-      dialog_manager->delegate()->GetWebContentsModalDialogHost(
+-          constrained_window::GetTopLevelWebContents(web_contents())));
++  if (GetModalType() == ui::mojom::ModalType::kWindow) {
++    GetWidget()->CenterWindow(GetWidget()->GetRootView()->GetPreferredSize({}));
++  } else {
++    // The |dialog_manager| might temporarily be unavailable while the tab is
++    // being dragged from one browser window to the other.
++    auto* dialog_manager =
++        web_modal::WebContentsModalDialogManager::FromWebContents(
++            constrained_window::GetTopLevelWebContents(web_contents()));
++    if (!dialog_manager) {
++      return;
++    }
++
++    // Update the dialog size and position, as the preferred size of the sheet
++    // might have changed.
++    constrained_window::UpdateWebContentsModalDialogPosition(
++        GetWidget(),
++        dialog_manager->delegate()->GetWebContentsModalDialogHost(
++            constrained_window::GetTopLevelWebContents(web_contents())));
++  }
+
+   // Reset focus to the highest priority control on the new/updated sheet.
+   if (GetInitiallyFocusedView()) {
+@@ -380,5 +384,9 @@
+
+ void AuthenticatorRequestDialogView::OnVisibilityChanged(
+     content::Visibility visibility) {
++  // Aven dismisses its window-modal dialog permanently on hide.
++  if (GetModalType() == ui::mojom::ModalType::kWindow) {
++    return;
++  }
+   const bool web_contents_was_hidden = web_contents_hidden_;
+   web_contents_hidden_ = visibility == content::Visibility::HIDDEN;

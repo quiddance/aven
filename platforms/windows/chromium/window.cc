@@ -81,6 +81,7 @@
 #include "aven_desktop/site_permission.h"
 #include "aven_desktop/device_capture_bridge.h"
 #include "aven_desktop/device_capture_request.h"
+#include "aven_desktop/passkey_chooser.h"
 #include "aven_desktop/password_prompt.h"
 #include "aven_desktop/local_form_offers.h"
 #include "aven_desktop/local_form_policy.h"
@@ -157,6 +158,7 @@
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/case_conversion.h"
 #include "base/logging.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_native_library.h"
 #include "content/public/browser/javascript_dialog_manager.h"
@@ -923,6 +925,244 @@ PinnedDownloads::PinnedDownloads(base::RepeatingClosure refresh, Scope scope)
 
 PinnedDownloads::~PinnedDownloads() = default;
 
+struct WindowsPasskeyChooser::Binding final : base::SupportsUserData::Data {
+  explicit Binding(Parent parent);
+  ~Binding() override;
+
+  static inline constexpr char key = 0;
+  Parent parent;
+  base::WeakPtr<WindowsPasskeyChooser> active;
+  uint64_t focus_serial = 0;
+  base::WeakPtrFactory<Binding> weak{this};
+};
+
+WindowsPasskeyChooser::Binding::Binding(Parent callback)
+    : parent(std::move(callback)) {}
+
+WindowsPasskeyChooser::Binding::~Binding() {
+  // Configure runs again on transfer, even when the same page moves back.
+  weak.InvalidateWeakPtrs();
+  if (active)
+    active->Invalidate();
+}
+
+void WindowsPasskeyChooser::Configure(content::WebContents* page,
+                                      Parent parent) {
+  page->SetUserData(&Binding::key,
+                    std::make_unique<Binding>(std::move(parent)));
+}
+
+std::unique_ptr<WindowsPasskeyChooser> WindowsPasskeyChooser::Capture(
+    content::RenderFrameHost* frame) {
+  auto* page =
+      frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+  auto* binding =
+      page ? static_cast<Binding*>(page->GetUserData(&Binding::key)) : nullptr;
+  if (!binding)
+    return nullptr;
+  return base::WrapUnique(new WindowsPasskeyChooser(page, frame, *binding));
+}
+
+WindowsPasskeyChooser::WindowsPasskeyChooser(content::WebContents* page,
+                                             content::RenderFrameHost* frame,
+                                             Binding& binding)
+    : WebContentsObserver(page),
+      main_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      frame_(frame->GetWeakDocumentPtr()),
+      binding_(binding.weak.GetWeakPtr()) {
+  ++binding.focus_serial;
+  if (auto* parent = binding.parent.Run(page, Phase::kCapture, {})) {
+    parent_ = parent->GetWeakPtr();
+    owner_ = GetAncestor(views::HWNDForWidget(parent), GA_ROOT);
+  }
+}
+
+WindowsPasskeyChooser::~WindowsPasskeyChooser() = default;
+
+namespace {
+bool ChooserDocumentsCurrent(content::WebContents* page,
+                             const content::WeakDocumentPtr& main,
+                             const content::WeakDocumentPtr& initiator) {
+  auto* frame = initiator.AsRenderFrameHostIfValid();
+  return page && !page->IsBeingDestroyed() &&
+         page->GetVisibility() == content::Visibility::VISIBLE &&
+         main.AsRenderFrameHostIfValid() &&
+         main.AsRenderFrameHostIfValid() == page->GetPrimaryMainFrame() &&
+         frame && frame->IsActive() && frame->IsRenderFrameLive() &&
+         content::WebContents::FromRenderFrameHost(frame) == page;
+}
+}  // namespace
+
+views::Widget* WindowsPasskeyChooser::Begin(
+    int generation,
+    base::OnceCallback<void(int)> cancel) {
+  generation_ = generation;
+  cancel_ = std::move(cancel);
+  auto* page = web_contents();
+  if (!invalidated_ && binding_ && !binding_->active && parent_ &&
+      ChooserDocumentsCurrent(page, main_, frame_)) {
+    focus_serial_ = ++binding_->focus_serial;
+    const auto parent = binding_->parent;
+    const auto alive = weak_.GetWeakPtr();
+    auto* widget = parent.Run(page, Phase::kPresent, alive);
+    if (!alive)
+      return nullptr;
+    if (parent_ && widget == parent_.get() && binding_ && !invalidated_ &&
+        owner_ &&
+        GetAncestor(views::HWNDForWidget(widget), GA_ROOT) == owner_ &&
+        ChooserDocumentsCurrent(web_contents(), main_, frame_)) {
+      opening_ = true;
+      binding_->active = weak_.GetWeakPtr();
+      return parent_.get();
+    }
+  }
+  Invalidate();
+  return nullptr;
+}
+
+bool WindowsPasskeyChooser::Attach(views::Widget* dialog) {
+  opening_ = false;
+  dialog_ = dialog->GetWeakPtr();
+  if (!Current())
+    return false;
+  // WinUI can change the window's availability without a navigation event.
+  watch_.Start(FROM_HERE, base::Milliseconds(125), this,
+               &WindowsPasskeyChooser::CheckOwner);
+  return true;
+}
+
+bool WindowsPasskeyChooser::CurrentStep(int generation) {
+  // Start Over can move directly between two dialog steps. Keep the original
+  // modal parent instead of requiring it to regain activation between steps.
+  if (generation_ != generation) {
+    generation_ = generation;
+    if (invalidated_) {
+      invalidated_ = false;
+      const HWND foreground = GetForegroundWindow();
+      if (dialog_ && !dialog_->IsClosed() && foreground &&
+          (foreground == owner_ ||
+           foreground == views::HWNDForWidget(dialog_.get())))
+        return Attach(dialog_.get());
+      Invalidate();
+      return false;
+    }
+  }
+  return Current();
+}
+
+bool WindowsPasskeyChooser::Current(bool allow_opening) {
+  if (invalidated_ || !cancel_)
+    return false;
+  auto* page = web_contents();
+  if (binding_ && binding_->active.get() == this && parent_ &&
+      ChooserDocumentsCurrent(page, main_, frame_)) {
+    const auto parent = binding_->parent;
+    const auto alive = weak_.GetWeakPtr();
+    auto* widget = parent.Run(page, Phase::kCurrent, alive);
+    if (!alive)
+      return false;
+    if (parent_ && widget == parent_.get() && binding_ && !invalidated_ &&
+        GetAncestor(views::HWNDForWidget(widget), GA_ROOT) == owner_ &&
+        ChooserDocumentsCurrent(web_contents(), main_, frame_)) {
+      // EnableWindow can trigger a synchronous layout inside widget creation.
+      if (allow_opening && opening_)
+        return true;
+      if (dialog_ && !dialog_->IsClosed()) {
+        const auto owner =
+            GetWindow(views::HWNDForWidget(dialog_.get()), GW_OWNER);
+        if (owner && GetAncestor(owner, GA_ROOT) == owner_)
+          return true;
+      }
+    }
+  }
+  Invalidate();
+  return false;
+}
+
+void WindowsPasskeyChooser::CheckOwner() {
+  // Widget creation can reenter WindowsWindow::Update before Attach.
+  if (watch_.IsRunning())
+    Current();
+}
+
+void WindowsPasskeyChooser::OnVisibilityChanged(
+    content::Visibility visibility) {
+  if (visibility != content::Visibility::VISIBLE && cancel_)
+    Invalidate();
+}
+
+void WindowsPasskeyChooser::PrimaryPageChanged(content::Page&) {
+  Invalidate();
+}
+
+void WindowsPasskeyChooser::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (navigation->HasCommitted() && !frame_.AsRenderFrameHostIfValid())
+    Invalidate();
+}
+
+void WindowsPasskeyChooser::WebContentsDestroyed() {
+  Invalidate();
+}
+
+void WindowsPasskeyChooser::Invalidate() {
+  if (invalidated_ || !cancel_)
+    return;
+  invalidated_ = true;
+  watch_.Stop();
+  // Never destroy a controller from its own constructor or an observer
+  // callback.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&WindowsPasskeyChooser::Cancel,
+                                weak_.GetWeakPtr(), generation_));
+  if (dialog_ && !dialog_->IsClosed())
+    dialog_->Hide();
+}
+
+void WindowsPasskeyChooser::Cancel(int generation) {
+  if (cancel_ && generation == generation_)
+    std::move(cancel_).Run(generation);
+}
+
+void WindowsPasskeyChooser::Finish(bool restore_focus,
+                                   std::unique_ptr<views::Widget> widget) {
+  watch_.Stop();
+  opening_ = false;
+  weak_.InvalidateWeakPtrs();
+  cancel_.Reset();
+  dialog_.reset();
+  base::OnceClosure restore;
+  if (restore_focus && !invalidated_ && binding_ && web_contents()) {
+    restore = base::BindOnce(
+        [](base::WeakPtr<Binding> binding,
+           base::WeakPtr<content::WebContents> page,
+           content::WeakDocumentPtr main, content::WeakDocumentPtr frame,
+           base::WeakPtr<views::Widget> original, HWND owner, uint64_t serial) {
+          if (!binding || binding->focus_serial != serial || !original ||
+              !ChooserDocumentsCurrent(page.get(), main, frame))
+            return;
+          const auto parent = binding->parent;
+          if (parent.Run(page.get(), Phase::kRestore, {}) == original.get() &&
+              binding && binding->focus_serial == serial && original &&
+              GetAncestor(views::HWNDForWidget(original.get()), GA_ROOT) ==
+                  owner &&
+              ChooserDocumentsCurrent(page.get(), main, frame) &&
+              page->GetFocusedFrame() == frame.AsRenderFrameHostIfValid())
+            page->Focus();
+        },
+        binding_, web_contents()->GetWeakPtr(), main_, frame_, parent_, owner_,
+        focus_serial_);
+  }
+  invalidated_ = false;
+  // Client-owned Widget destruction queues HWNDMessageHandler::CloseNow.
+  // Queue focus after it, once the native owner can regain activation. Closing
+  // may reenter or destroy this request, so only use locals after reset.
+  widget.reset();
+  if (restore)
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(restore));
+}
+
 PinnedFileInput::PinnedFileInput() = default;
 PinnedFileInput::~PinnedFileInput() = default;
 
@@ -1547,6 +1787,12 @@ class WindowsWindow final : public Desktop,
                                          : primary_context_.get())
       context->retiring = true;
     CancelArchiveDecision();
+    if (passkey_chooser_) {
+      const auto window = weak_factory_.GetWeakPtr();
+      passkey_chooser_->Invalidate();
+      if (!window)
+        return;
+    }
     CancelWebPrompt(web_prompt_.id());
   }
 
@@ -5102,6 +5348,10 @@ class WindowsWindow final : public Desktop,
     const auto resize_window = weak_factory_.GetWeakPtr();
     if (capture_ && !CurrentCapture(capture_->serial))
       EndDeveloperCapture();
+    if (!resize_window)
+      return;
+    if (passkey_chooser_)
+      passkey_chooser_->CheckOwner();
     if (!resize_window)
       return;
     ValidateWebPrompt();
@@ -21255,11 +21505,55 @@ class WindowsWindow final : public Desktop,
 #include "aven_desktop/web_prompt_native.h"
 #include "aven_desktop/local_form_native.h"
 
+  base::WeakPtr<WindowsPasskeyChooser> passkey_chooser_;
+
+  views::Widget* PasskeyParent(content::WebContents* page,
+                               WindowsPasskeyChooser::Phase phase,
+                               base::WeakPtr<WindowsPasskeyChooser> chooser) {
+    using Phase = WindowsPasskeyChooser::Phase;
+    if (phase == Phase::kCapture)
+      return renderer_.get();
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto source = page->GetWeakPtr();
+    if (!can_use_page_history_ || !can_use_page_history_(host_) || !window ||
+        !source || page != active() || !RegularPageMounted(page) ||
+        !IsPinnedRegularOwner() || !IsWorkspacePageAccessible(page) ||
+        command_open_ || pinned_library_ || pinned_quick_view_surface_ ||
+        web_prompt_.id() || web_prompt_opening_ ||
+        page->IsShowingContextMenu() ||
+        javascript_dialogs::AppModalDialogQueue::GetInstance()
+            ->HasActiveDialog())
+      return nullptr;
+    // A native modal widget disables its owner and takes foreground itself.
+    if (phase == Phase::kCurrent)
+      return chooser && passkey_chooser_.get() == chooser.get()
+                 ? renderer_.get()
+                 : nullptr;
+    if (passkey_chooser_ || GetForegroundWindow() != host_ ||
+        !IsWindowEnabled(host_) || GetCapture())
+      return nullptr;
+    if (phase == Phase::kPresent) {
+      page_focus_handoff_.Cancel();
+      passkey_chooser_ = chooser;
+    }
+    return renderer_.get();
+  }
+
   void ConfigureCredentialPage(content::WebContents* page) override {
     auto* profile =
         page ? Profile::FromBrowserContext(page->GetBrowserContext()) : nullptr;
     if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
       return;
+    WindowsPasskeyChooser::Configure(
+        page,
+        base::BindRepeating(
+            [](base::WeakPtr<WindowsWindow> window,
+               content::WebContents* source, WindowsPasskeyChooser::Phase phase,
+               base::WeakPtr<WindowsPasskeyChooser> chooser) {
+              return window ? window->PasskeyParent(source, phase, chooser)
+                            : nullptr;
+            },
+            weak_factory_.GetWeakPtr()));
     if (set_web_prompt_) {
       WebPromptPage::Configure(
           page,
@@ -26734,6 +27028,19 @@ class WindowsWindow final : public Desktop,
       website_fullscreen_.Exit();
   }
 
+  bool RetainPasskeyViewport(HWND viewport, const NativeLayout& layout) {
+    // An unchanged title/loading refresh does not need to present a new page.
+    // Leave the existing WinUI cutout and native child alone while the modal
+    // disables the owner. Never grant input or relax the WinUI paint gate.
+    const auto window = weak_factory_.GetWeakPtr();
+    return passkey_chooser_ && layout.visible && !IsWindowEnabled(host_) &&
+           passkey_chooser_->Current(/*allow_opening=*/true) && window &&
+           renderer_ && views::HWNDForWidget(renderer_.get()) == viewport &&
+           library_page_fade_.ready() && !library_page_fade_.painting() &&
+           !sidebar_page_shape_ && !sidebar_clip_left_ &&
+           !sidebar_clip_right_ && ReadSettingsDockLayout(viewport) == layout;
+  }
+
   bool ApplyLayout(const NativeLayout& layout) {
     const HWND viewport = views::HWNDForWidget(renderer_.get());
     const bool island = pinned_api_ || regular_child_handle_;
@@ -26761,6 +27068,13 @@ class WindowsWindow final : public Desktop,
       return false;
     if (pinned_library_serial_ != library_serial)
       return false;
+    if (passkey_chooser_) {
+      const bool retain = RetainPasskeyViewport(viewport, layout);
+      if (!owns_viewport() || pinned_library_serial_ != library_serial)
+        return false;
+      if (retain)
+        return true;
+    }
     const auto owns = base::BindRepeating(
         [](base::WeakPtr<WindowsWindow> window,
            base::WeakPtr<views::Widget> widget, HWND owner) {
