@@ -48,7 +48,6 @@
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/mojom/view_type.mojom.h"
 #include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
@@ -274,42 +273,20 @@ class PopupView final : public ExtensionViewViews {
  public:
   PopupView(Profile* profile,
             extensions::ExtensionViewHost* host,
-            base::OnceClosure ready)
-      : ExtensionViewViews(profile, host), ready_(std::move(ready)) {}
+            base::OnceClosure ready);
+  ~PopupView() override;
   void ResizeDueToAutoResize(content::WebContents* source,
-                             const gfx::Size& size) override {
-    if (source != web_contents() || size.IsEmpty())
-      return;
-    if (ready_)
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, std::exchange(ready_, {}));
-    views::WebView::ResizeDueToAutoResize(source, size);
-  }
+                             const gfx::Size& size) override;
 
  private:
   base::OnceClosure ready_;
 };
 
-BEGIN_METADATA(PopupView)
-END_METADATA
-
 class PopupBubble final : public views::BubbleDialogDelegate {
  public:
-  explicit PopupBubble(content::WebContents* page)
-      : BubbleDialogDelegate(nullptr,
-                             views::BubbleBorder::TOP_RIGHT,
-                             views::BubbleBorder::DIALOG_SHADOW,
-                             /*autosize=*/true),
-        page_(page->GetWeakPtr()) {}
-  gfx::Rect GetBubbleBounds() override {
-    auto bounds = BubbleDialogDelegate::GetBubbleBounds();
-    if (page_) {
-      const auto available = page_->GetContainerBounds();
-      if (!available.IsEmpty())
-        bounds.AdjustToFit(available);
-    }
-    return bounds;
-  }
+  explicit PopupBubble(content::WebContents* page);
+  ~PopupBubble() override;
+  gfx::Rect GetBubbleBounds() override;
 
  private:
   base::WeakPtr<content::WebContents> page_;
@@ -335,12 +312,12 @@ class ExtensionPanel final : public content::WebContentsObserver,
   void Reset() {
     weak_.InvalidateWeakPtrs();
     layout_timeout_.Stop();
-    closing_ = false;
     registry_.Reset();
     Observe(nullptr);
     widget_.reset();
     delegate_.reset();
     host_.reset();
+    closing_ = false;
   }
   bool ActiveFor(content::WebContents* page) const {
     return !closing_ && page && page == web_contents() && host_ && widget_ &&
@@ -384,11 +361,16 @@ class ExtensionPanel final : public content::WebContentsObserver,
                ? web_contents()
                : nullptr;
   }
-  bool TakeFocusReturn(const std::string& id) {
+  enum class FocusReturn { kNone, kWaiting, kReady };
+  FocusReturn TakeFocusReturn(const std::string& id) {
     if (id.empty() || return_focus_ != id)
-      return false;
+      return FocusReturn::kNone;
+    // A toolbar tick can run before the posted Reset, or reenter while
+    // tearing down the foreground widget. Keep polling until it releases.
+    if (closing_)
+      return FocusReturn::kWaiting;
     return_focus_.clear();
-    return true;
+    return FocusReturn::kReady;
   }
   bool Anchor(content::WebContents* page,
               const std::string& id,

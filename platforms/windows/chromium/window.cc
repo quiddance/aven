@@ -263,6 +263,49 @@
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(aven::tools::Players);
 
+namespace aven::tools {
+
+PopupView::PopupView(Profile* profile,
+                     extensions::ExtensionViewHost* host,
+                     base::OnceClosure ready)
+    : ExtensionViewViews(profile, host), ready_(std::move(ready)) {}
+
+PopupView::~PopupView() = default;
+
+void PopupView::ResizeDueToAutoResize(content::WebContents* source,
+                                      const gfx::Size& size) {
+  if (source != web_contents() || size.IsEmpty())
+    return;
+  if (ready_)
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::exchange(ready_, {}));
+  views::WebView::ResizeDueToAutoResize(source, size);
+}
+
+BEGIN_METADATA(PopupView)
+END_METADATA
+
+PopupBubble::PopupBubble(content::WebContents* page)
+    : BubbleDialogDelegate(nullptr,
+                           views::BubbleBorder::TOP_RIGHT,
+                           views::BubbleBorder::DIALOG_SHADOW,
+                           /*autosize=*/true),
+      page_(page->GetWeakPtr()) {}
+
+PopupBubble::~PopupBubble() = default;
+
+gfx::Rect PopupBubble::GetBubbleBounds() {
+  auto bounds = BubbleDialogDelegate::GetBubbleBounds();
+  if (page_) {
+    const auto available = page_->GetContainerBounds();
+    if (!available.IsEmpty())
+      bounds.AdjustToFit(available);
+  }
+  return bounds;
+}
+
+}  // namespace aven::tools
+
 namespace aven {
 WebsiteFullscreen::WebsiteFullscreen() = default;
 WebsiteFullscreen::~WebsiteFullscreen() = default;

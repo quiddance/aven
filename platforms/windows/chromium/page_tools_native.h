@@ -655,10 +655,18 @@ bool PerformPageTool(uint64_t token,
     return false;
   switch (command) {
     case PageTool::kExtensionAnchor: {
-      if (enabled && sink && extension_panel_.TakeFocusReturn(text)) {
-        static_cast<ExtensionAnchor*>(sink)->restore_focus =
-            GetForegroundWindow() == owner;
-        return false;
+      if (enabled && sink) {
+        using FocusReturn = tools::ExtensionPanel::FocusReturn;
+        switch (extension_panel_.TakeFocusReturn(text)) {
+          case FocusReturn::kWaiting:
+            return true;
+          case FocusReturn::kReady:
+            static_cast<ExtensionAnchor*>(sink)->restore_focus =
+                GetForegroundWindow() == owner;
+            return false;
+          case FocusReturn::kNone:
+            break;
+        }
       }
       return extension_panel_.Anchor(page, text, current->viewport,
                                      static_cast<const POINT*>(sink));

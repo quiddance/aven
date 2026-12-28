@@ -401,6 +401,8 @@ int main(){
     def test_popup_waits_for_layout_and_resizes_while_loading(self):
         header = (ROOT / "page_tools.h").read_text()
         popup = header[header.index("class PopupView final") : header.index("// Own the extension renderer")]
+        window = (ROOT / "window.cc").read_text()
+        popup += window[window.index("PopupView::PopupView(") : window.index("}  // namespace aven::tools")]
         fixture = r"""
 #include <algorithm>
 #include <cassert>
@@ -486,7 +488,6 @@ int main(){
     def test_popup_focus_and_hidden_consent_retire_with_owner(self):
         header = (ROOT / "page_tools.h").read_text()
         live = header[header.index("  bool ActiveFor") : header.index("  content::WebContents* ConsentParent")]
-        focus = header[header.index("  bool TakeFocusReturn") : header.index("  bool Anchor(")]
         show = header[
             header.index("  void Show(base::OnceCallback") : header.index("  base::OneShotTimer layout_timeout_;")
         ]
@@ -529,7 +530,6 @@ struct ExtensionPanel {
   auto* web_contents() const {return &source;}
   struct {bool waiting=true; void Stop(){waiting=false;}} layout_timeout_;
   bool closing_=false;
-  std::string return_focus_="ext";
   bool Source(const std::string&) const {return !closing_ && source.frame==1;}
   struct Widget {
     int shown=0;
@@ -550,7 +550,6 @@ struct ExtensionPanel {
   Delegate* delegate_=&delegate;
   void Reset(){weak_.self=nullptr;widget_=nullptr;host_=nullptr;}
   LIVE
-  FOCUS
   SHOW
 };
 int main(){
@@ -574,11 +573,79 @@ int main(){
   assert(!cancelled.widget.shown);
   cancelled.widget.active=true;
   assert(!cancelled.ActiveFor(&cancelled.source));
-  assert(!cancelled.TakeFocusReturn("foreign"));
-  assert(cancelled.TakeFocusReturn("ext"));
-  assert(!cancelled.TakeFocusReturn("ext"));
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("LIVE", live).replace("SHOW", show))
+
+    def test_popup_focus_tick_waits_for_widget_release(self):
+        header = (ROOT / "page_tools.h").read_text()
+        native = (ROOT / "page_tools_native.h").read_text()
+        start = header.index("  void Reset() {", header.index("class ExtensionPanel final"))
+        reset = header[start : header.index("  bool ActiveFor", start)]
+        focus = header[header.index("  enum class FocusReturn") : header.index("  bool Anchor(")]
+        start = native.index("    case PageTool::kExtensionAnchor: {")
+        tick = native[start : native.index("    case PageTool::kReadStreaming:", start)]
+        fixture = r"""
+#include <cassert>
+#include <functional>
+#include <string>
+struct POINT {};
+struct ExtensionAnchor {POINT center; bool restore_focus=false;};
+enum class PageTool {kExtensionAnchor};
+int foreground=2;
+int GetForegroundWindow(){return foreground;}
+namespace tools {
+struct ExtensionPanel {
+  struct {void InvalidateWeakPtrs(){}} weak_;
+  struct {void Stop(){}} layout_timeout_;
+  struct {void Reset(){}} registry_;
+  struct {void reset(){}} delegate_,host_;
+  struct {std::function<void()> reset;} widget_;
+  void Observe(void*){}
+  bool closing_=true;
+  std::string return_focus_="ext";
+  bool Anchor(int,const std::string&,int,const POINT*){return false;}
+  RESET
+  FOCUS
+};
+}
+struct Window {
+  tools::ExtensionPanel extension_panel_;
+  int owner=1,page=1,viewport=1;
+  bool poll(std::string text,ExtensionAnchor& anchor) {
+    bool enabled=true;
+    void* sink=&anchor;
+    auto* current=this;
+    switch(PageTool::kExtensionAnchor) {
+      TICK
+    }
+    return false;
+  }
+};
+int main(){
+  Window w;
+  ExtensionAnchor anchor;
+  // The close callback has run but its posted Reset hasn't.
+  assert(!w.poll("foreign",anchor));
+  assert(w.poll("ext",anchor) && !anchor.restore_focus);
+  w.extension_panel_.widget_.reset=[&]{
+    // Destruction can pump messages before the browser regains activation.
+    assert(w.poll("ext",anchor) && !anchor.restore_focus);
+    foreground=w.owner;
+  };
+  w.extension_panel_.Reset();
+  assert(!w.poll("ext",anchor) && anchor.restore_focus);
+  anchor.restore_focus=false;
+  assert(!w.poll("ext",anchor) && !anchor.restore_focus);
+  // Switching away does not let a delayed tick steal focus later.
+  Window away;
+  away.extension_panel_.widget_.reset=[]{foreground=3;};
+  away.extension_panel_.Reset();
+  assert(!away.poll("ext",anchor) && !anchor.restore_focus);
+  foreground=away.owner;
+  assert(!away.poll("ext",anchor) && !anchor.restore_focus);
 }
 """
         links_settings_test.LinksSettingsTests.compile_run(
-            self, fixture.replace("LIVE", live).replace("FOCUS", focus).replace("SHOW", show)
+            self, fixture.replace("RESET", reset).replace("FOCUS", focus).replace("TICK", tick)
         )
