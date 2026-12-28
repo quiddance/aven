@@ -311,9 +311,9 @@ function Invoke-PinnedFeatureWitness {
             $current.viewport -eq $Before.viewport -and $current.value -ceq $Before.value) 'The fixture document or draft changed.'
         $current
     }
-    function Feature-Command {
+    function Feature-Command([string]$Name = 'Search or Enter URL') {
         Wait-For 'unique owned focused command Edit' {
-            $field = Feature-One 'Search or Enter URL' $featureEdit
+            $field = Feature-One $Name $featureEdit
             $focus = Feature-Focus
             if ($field -and $focus -and $focus.id -ceq ($field.GetRuntimeId() -join ',')) { $field }
         }
@@ -888,8 +888,8 @@ function Invoke-PinnedFeatureWitness {
                 Feature-CreationDelta -BeforeState $beforeSpace -AfterState (Saved-Workspace) -CreatedKind Space -CreatedName 'Feature Space'
                 # Open the real empty-Space search before Escape and the physical Create handoff.
                 $feature.phase = 'empty_space_close_to_create'
-                Feature-Button 'Search or enter a URL (Ctrl+T)'
-                $null = Feature-Command
+                Feature-Button 'Search or enter a URL'
+                $null = Feature-Command 'Search or enter a URL'
                 Feature-Key Escape
                 Feature-Button 'Create New'
                 $null = Wait-For 'owned populated menu after the empty command exit' { Feature-One ('New Profile' + [char]0x2026) $featureMenuItem }
@@ -1347,7 +1347,7 @@ function Invoke-PinnedFeatureWitness {
                     if($snapshot.alive -and [AvenPinnedInput]::Owner($owner) -eq $featurePid) {
                         try {
                             $root=[Windows.Automation.AutomationElement]::FromHandle($owner)
-                            foreach($spec in @(@('Search or Enter URL',$featureEdit),@('Search or enter a URL (Ctrl+T)',$featureButton))) {
+                            foreach($spec in @(@('Search or Enter URL',$featureEdit),@('Search or enter a URL',$featureButton))) {
                                 $query=[Windows.Automation.AndCondition]::new(
                                     (Property ([Windows.Automation.AutomationElement]::NameProperty) $spec[0]),
                                     (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $spec[1]))
@@ -1379,7 +1379,7 @@ function Invoke-PinnedFeatureWitness {
             $featurePid=$reopened.pid; $featureOwner=$reopened.owner; $featurePrimary=$featureOwner
             try {
                 $null=Wait-For 'the exact ready empty primary search button after relaunch' {
-                    $empty=Feature-One 'Search or enter a URL (Ctrl+T)' $featureButton
+                    $empty=Feature-One 'Search or enter a URL' $featureButton
                     $focus=Feature-Focus
                     try {
                         $native=[AvenPinnedInput]::FocusedWindow($featureOwner)
@@ -1390,7 +1390,7 @@ function Invoke-PinnedFeatureWitness {
                             normal_input_idle=[AvenPinnedInput]::NormalInputIdle($featureOwner,$featurePid);gate_found=[bool]$empty;empty=@{found=$false}}
                         $feature.relaunch_empty_wait_last=$sample
                         $observedEmpty=$empty
-                        if(!$observedEmpty){$observedEmpty=Find-Named ([Windows.Automation.AutomationElement]::FromHandle($featureOwner)) 'Search or enter a URL (Ctrl+T)' $featureButton}
+                        if(!$observedEmpty){$observedEmpty=Find-Named ([Windows.Automation.AutomationElement]::FromHandle($featureOwner)) 'Search or enter a URL' $featureButton}
                         if($observedEmpty) {
                             $bounds=$observedEmpty.Current.BoundingRectangle
                             $sample.empty=@{found=$true;id=($observedEmpty.GetRuntimeId() -join ',');pid=$observedEmpty.Current.ProcessId;enabled=$observedEmpty.Current.IsEnabled;

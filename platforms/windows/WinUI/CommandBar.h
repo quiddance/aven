@@ -24,6 +24,7 @@
 #include "../../desktop/chromium/prepared_close.h"
 #include "../chromium/command_presentation_bridge.h"
 #include "CommandScrim.h"
+#include "EmptySearch.h"
 #include "SidebarIcons.h"
 #include "SidebarMotion.h"
 #include "SidebarStyle.h"
@@ -133,7 +134,7 @@ class CommandBar {
 
     StackPanel fields;
     panel_.Child(fields);
-    Grid entry;
+    auto& entry = entry_;
     entry.Height(appearance::kCommandBarInputHeight);
     entry.Padding({10, 0, 10, 0});
     entry.ColumnSpacing(10);
@@ -372,7 +373,7 @@ class CommandBar {
     split_notice_.Children().Append(split_warning_);
     fields.Children().Append(entry);
 
-    Border divider;
+    auto& divider = divider_;
     divider.Height(0.5);
     divider.Background(style.divider());
     fields.Children().Append(divider);
@@ -382,7 +383,7 @@ class CommandBar {
     frequent_.Visibility(Visibility::Collapsed);
     fields.Children().Append(frequent_);
 
-    Grid results;
+    auto& results = results_;
     const double padding = appearance::kCommandBarResultsPadding;
     results.Padding({padding, padding, padding, padding});
     hint_.Text(L"Enter a web address or search.");
@@ -510,6 +511,23 @@ class CommandBar {
   Grid Root() const { return host_; }
   bool presented() const { return presented_; }
   bool composing() const { return composing_; }
+  bool empty_search() const { return presented_ && empty_search_; }
+  bool from_empty_page() const { return empty_search_; }
+
+  void StyleEmptySearch(const Button& button) const {
+    button.Background(panel_.Background());
+    button.BorderBrush(panel_border_);
+    button.Resources().Insert(box_value(L"ButtonBackgroundPointerOver"),
+                              panel_.Background());
+    button.Resources().Insert(box_value(L"ButtonBorderBrushPointerOver"),
+                              panel_border_);
+  }
+
+  void PlaceEmptySearch(EmptySearchLayout field) {
+    empty_field_ = field;
+    if (empty_search())
+      Resize(window_width_, window_height_);
+  }
 
   bool covers_page() const {
     return popup_ && popup_.IsOpen() && !popup_.IsConstrainedToRootBounds();
@@ -611,20 +629,25 @@ class CommandBar {
     native_scrim_.SetTopInset(scrim_top_inset);
     const bool resized = width != window_width_ || height != window_height_;
     window_width_ = width;
-    panel_.Width(appearance::CommandBarWidth(width));
+    const bool anchored = empty_search_ && empty_field_.anchored();
+    panel_.Width(anchored ? empty_field_.width
+                          : appearance::CommandBarWidth(width));
+    entry_.Height(anchored ? EmptySearchLayout::kHeight - 1
+                           : appearance::kCommandBarInputHeight);
     provider_badge_.MaxWidth(
         std::max(0.0, panel_.Width() - 30 - input_.MinWidth()));
     for (const auto& entry : controls_)
       ConstrainRow(entry.second);
     window_height_ = height;
-    if (resized)
+    if (resized || empty_search_)
       LayoutOverlay();
     ResizeResults();
   }
 
   void Open(const wchar_t* text,
             bool inline_overlay = false,
-            HWND island_owner = nullptr) {
+            HWND island_owner = nullptr,
+            bool empty_search = false) {
     if (quit_key_)
       return;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
@@ -639,12 +662,33 @@ class CommandBar {
     opening_mouse_position_ = ReadMousePosition();
     CancelPendingInlineFocus();
     CancelPopupFocus();
-    if (!presented_)
+    const bool was_empty = empty_search_;
+    const bool child_focus = inline_overlay && island_owner;
+    empty_search_ = empty_search;
+    empty_lookup_ = EmptyLookup::kBlank;
+    inline_overlay = inline_overlay || empty_search_;
+    if (empty_search_) {
+      StopTransition();
+      native_scrim_.CloseAfterInput();
+      scrim_opacity_ = 0;
+      root_.Opacity(1);
+      offset_.Y(0);
+    } else if (!presented_ || was_empty) {
       PrepareOpening();
+    }
     if (inline_overlay && popup_ && popup_.Child())
       UseInlineOverlay(true);
     presented_ = true;
     ClearCompletion();
+    if (was_empty || empty_search_) {
+      scrim_.Opacity(empty_search_ ? 0 : 1);
+      Resize(window_width_, window_height_);
+      LayoutOverlay();
+      ResetEmptyRows();
+      SetResultsVisible(!empty_search_);
+      if (!current())
+        return;
+    }
     rendered_query_.reset();
     split_warning_.Text(L"");
     input_.ApplyTemplate();
@@ -670,7 +714,14 @@ class CommandBar {
         return;
     }
     // The pinned child enters its own Island after this field is laid out.
-    if (island_owner && !inline_overlay && covers_page()) {
+    if (empty_search_ && !child_focus) {
+      FocusInlineInput([island_owner] {
+        return !island_owner ||
+               (GetForegroundWindow() == island_owner &&
+                IsWindowEnabled(island_owner) &&
+                IsWindowVisible(island_owner) && !IsIconic(island_owner));
+      });
+    } else if (island_owner && !inline_overlay && covers_page()) {
       RequestPopupFocus(island_owner);
     } else if (!(inline_overlay && island_owner) &&
                (!island_owner || GetForegroundWindow() == island_owner)) {
@@ -774,7 +825,7 @@ class CommandBar {
       return false;
     // Only a passive dimmer may outlive the command session. Never defer
     // renderer focus, command dispatch or accessibility to a rendering tick.
-    if (!animate || !FadeScrim())
+    if (empty_search_ || !animate || !FadeScrim())
       native_scrim_.CloseAfterInput();
     if (!current())
       return false;
@@ -784,6 +835,11 @@ class CommandBar {
                         input_.Text() == *legacy_query;
     if (submit)
       callbacks_.submit(callbacks_.context);
+    if (current() && empty_search_) {
+      ResetEmptyRows();
+      if (current())
+        input_.Text(L"");
+    }
     if (current())
       visibility_changed_(false, restore_focus);
     return submit;
@@ -883,6 +939,12 @@ class CommandBar {
 
   void UpdateInputPlaceholder() {
     const auto provider = provider_.Text();
+    if (empty_search_ && provider.empty()) {
+      input_.PlaceholderText(L"Search or enter a URL");
+      Name(input_, L"Search or enter a URL");
+      hint_.Text(L"Enter a web address or search.");
+      return;
+    }
     const auto placeholder =
         provider.empty() ? hstring(adding_split_ ? L"Add a Tab to Split View…"
                                                  : L"Search or Enter URL…")
@@ -1005,7 +1067,13 @@ class CommandBar {
 
   void LayoutOverlay() {
     const double top = appearance::CommandBarTopInset(window_height_);
-    if (native_scrim_.visible()) {
+    const bool anchored = empty_search_ && empty_field_.anchored();
+    panel_.HorizontalAlignment(anchored ? HorizontalAlignment::Left
+                                        : HorizontalAlignment::Center);
+    if (anchored) {
+      scrim_.Visibility(Visibility::Visible);
+      panel_.Margin({empty_field_.x, empty_field_.y, 0, 0});
+    } else if (native_scrim_.visible()) {
       constexpr double kShadowSpace = 20;
       const double width =
           appearance::CommandBarWidth(window_width_) + 2 * kShadowSpace;
@@ -1053,8 +1121,13 @@ class CommandBar {
 
   void EditorChanged(bool composition_ended = false) {
     // Intermediate IME text is neither a new lookup nor a rejected preview.
-    if (composing_)
+    // If it erases the empty-page field, cancel the old request immediately
+    // without accepting, rewriting or reranking the in-progress edit.
+    if (composing_) {
+      if (empty_search_ && EmptySearchBlank(input_.Text()))
+        Resolve();
       return;
+    }
     const auto text = input_.Text();
     if (editor_write_ && text == *editor_write_) {
       if (composition_ended)
@@ -1150,6 +1223,36 @@ class CommandBar {
     return true;
   }
 
+  void SetResultsVisible(bool visible) {
+    const auto value = visible ? Visibility::Visible : Visibility::Collapsed;
+    divider_.Visibility(value);
+    results_.Visibility(value);
+  }
+
+  void ResetEmptyRows(const hstring& provider = {}) {
+    if (!composing_)
+      ClearCompletion();
+    ClearFrequent();
+    presentation_ticket_ = 0;
+    rendered_query_.reset();
+    icons_.Clear();
+    controls_.clear();
+    ranked_.Children().Clear();
+    provider_image_ = {};
+    provider_icon_slot_.Children().Clear();
+    provider_icon_slot_.Visibility(Visibility::Collapsed);
+    provider_color_.reset();
+    provider_.Text(provider);
+    provider_.Margin({0, 0, 0, 0});
+    ApplyProviderColors();
+    UpdateProviderHeader();
+    split_hint_.Visibility(Visibility::Collapsed);
+    split_warning_.Text(L"");
+    ranked_scroll_.Visibility(Visibility::Collapsed);
+    hint_.Visibility(Visibility::Collapsed);
+    result_.Visibility(Visibility::Collapsed);
+  }
+
   void Resolve(int move = 0,
                bool clear_provider = false,
                uint64_t refresh_ticket = 0) {
@@ -1177,6 +1280,34 @@ class CommandBar {
       } projection{this,       lifetime,
                    generation, binding_generation_,
                    Query(),    move != 0 && move != kResetSelection};
+      if (empty_search_) {
+        const bool blank = EmptySearchBlank(projection.text);
+        SetResultsVisible(!blank);
+        if (!projection.Current())
+          return;
+        if (blank) {
+          const auto next =
+              composing_ ? EmptyLookup::kPaused : EmptyLookup::kBlank;
+          if (!clear_provider &&
+              (empty_lookup_ == EmptyLookup::kBlank || empty_lookup_ == next))
+            return;
+          // A blank preedit hides rows and stops pending work. Only a
+          // committed blank may discard the original draft and selection.
+          empty_lookup_ = next;
+          hstring provider;
+          callbacks_.command_results(
+              callbacks_.context, nullptr, composing_ ? kPauseEmptySearch : 0,
+              clear_provider, &provider,
+              [](void* context, const CommandRowDisplay*, size_t,
+                 const wchar_t* name) {
+                *static_cast<hstring*>(context) = name ? name : L"";
+              });
+          if (projection.Current())
+            ResetEmptyRows(provider);
+          return;
+        }
+        empty_lookup_ = EmptyLookup::kActive;
+      }
       if (presentation_callbacks_.query) {
         // An invalidated owner may refuse the query without invoking its sink.
         ClearFrequent();
@@ -1256,6 +1387,7 @@ class CommandBar {
               std::optional<uint64_t> shown_ticket = {},
               bool split = false) {
     if (!presented_ || composing_ || !lifetime_ ||
+        (empty_search_ && EmptySearchBlank(Query())) ||
         (split && (!presentation_callbacks_.submit ||
                    !presentation_callbacks_.split_state)))
       return false;
@@ -1979,6 +2111,13 @@ class CommandBar {
     const auto count = frequent_.Children().Size();
     const double strip = frequent_.Height() + frequent_.Margin().Top;
     const double padding = 2 * appearance::kCommandBarResultsPadding;
+    if (empty_search_) {
+      frequent_.Visibility(Visibility::Collapsed);
+      ranked_scroll_.MaxHeight(std::max(
+          0.0,
+          empty_field_.ResultsHeight(window_height_, row_count_) - padding));
+      return;
+    }
     const double available = std::min(
         window_height_ * 0.54,
         window_height_ - appearance::CommandBarTopInset(window_height_) -
@@ -2120,6 +2259,12 @@ class CommandBar {
   CommandScrim native_scrim_;
   double scrim_opacity_ = 0;
   Grid host_, root_, leading_, provider_icon_slot_;
+  Grid entry_, results_;
+  Border divider_;
+  EmptySearchLayout empty_field_;
+  bool empty_search_ = false;
+  enum class EmptyLookup { kBlank, kActive, kPaused };
+  EmptyLookup empty_lookup_ = EmptyLookup::kBlank;
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
   Microsoft::UI::Xaml::Controls::Primitives::Popup::Opened_revoker
       popup_opened_;

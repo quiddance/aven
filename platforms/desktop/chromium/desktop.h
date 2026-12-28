@@ -374,6 +374,7 @@ class Desktop : public content::WebContentsDelegate {
   bool CommandHistoryUnavailable() const;
   std::vector<CommandRow> CommandRows(bool frequent = false) const;
 #if BUILDFLAG(IS_WIN)
+  void ResetEmptySearch(bool pause, bool clear_provider);
   bool SupportsCommandDecorations() const;
   void ConfigureCommandCatalog(int32_t capabilities);
   std::pair<int32_t, std::string> SubmitCatalogCommand(
