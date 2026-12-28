@@ -4910,17 +4910,28 @@ class WindowsWindow final : public Desktop,
     // extension resizing, split navigation and configurable browser shortcuts.
     if (!prompt_visible && pinned_library_ &&
         pinned_library_->section == LibrarySection::kFolios &&
-        message.message == WM_KEYDOWN && message.hwnd &&
-        message.hwnd == GetFocus() && IsChild(host_, message.hwnd) &&
-        (!(GetKeyState(VK_CONTROL) & 0x8000) || message.wParam < 'A' ||
-         message.wParam > 'Z' ||
-         std::wstring_view(L"ABCIUVXYZ")
-                 .find(static_cast<wchar_t>(message.wParam)) !=
-             std::wstring_view::npos)) {
+        (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) &&
+        message.hwnd && message.hwnd == GetFocus() &&
+        IsChild(host_, message.hwnd)) {
       const auto canvas = [](HWND hwnd) {
         return hwnd && GetPropW(hwnd, L"Aven.FolioCanvas") == hwnd;
       };
-      if (canvas(message.hwnd) || canvas(GetParent(message.hwnd)))
+      const bool drawing = canvas(message.hwnd);
+      if (drawing &&
+          SendMessageW(message.hwnd, kFolioClaimsShortcut, message.wParam, 0))
+        return false;
+      // Ctrl+Shift+= normally belongs to Add Split. Leave it to the browser
+      // unless the active workspace explicitly assigns it to the drawing.
+      const bool split =
+          drawing && message.wParam == VK_OEM_PLUS &&
+          (GetKeyState(VK_CONTROL) & GetKeyState(VK_SHIFT) & 0x8000);
+      if (!split && message.message == WM_KEYDOWN &&
+          (drawing || canvas(GetParent(message.hwnd))) &&
+          (!(GetKeyState(VK_CONTROL) & 0x8000) || message.wParam < 'A' ||
+           message.wParam > 'Z' ||
+           std::wstring_view(L"ABCIUVXYZ")
+                   .find(static_cast<wchar_t>(message.wParam)) !=
+               std::wstring_view::npos))
         return false;
     }
     if (!prompt_visible && message.message == WM_KEYDOWN &&

@@ -42,13 +42,18 @@ struct MSG { HWND hwnd; int message, wParam; bool ctrl=false; };
 HWND GetForegroundWindow(){return 1;}
 HWND GetAncestor(HWND,int){return 1;}
 enum class LibrarySection { kFolios, kArchive };
-constexpr int VK_CONTROL = 17;
+constexpr int VK_CONTROL = 17, VK_SHIFT = 16, VK_OEM_PLUS = 187, WM_SYSKEYDOWN = 260, kFolioClaimsShortcut = 0x8269;
+bool shifted=false;
+int SendMessageW(HWND target,int message,int key,int unused) {
+  assert(target==5 && message==kFolioClaimsShortcut && !unused);
+  return key=='G' || key=='K';
+}
 HWND focus = 0;
 bool control = false;
 HWND GetFocus(){return focus;}
 HWND GetParent(HWND h){return h==6 ? 5 : 1;}
 HWND GetPropW(HWND h, std::wstring_view name){return h==5 && name==L"Aven.FolioCanvas" ? h : 0;}
-int GetKeyState(int key){return key==VK_CONTROL && control ? 0x8000 : 0;}
+int GetKeyState(int key){return (key==VK_CONTROL && control) || (key==VK_SHIFT && shifted) ? 0x8000 : 0;}
 bool IsChild(HWND parent,HWND child){return parent==1 ? child>1 : parent==2 && child==3;}
 bool IsWindowEnabled(HWND){return true;}
 namespace views { HWND HWNDForWidget(int* widget){return *widget;} }
@@ -154,6 +159,12 @@ int main(){
     control=true;
     assert(!w.PreTranslate({focus,WM_KEYDOWN,'Z'}));
     assert(w.PreTranslate({focus,WM_KEYDOWN,'T'}));
+    assert(w.PreTranslate({focus,WM_KEYDOWN,'G'}) == (focus==6));
+    assert(w.PreTranslate({focus,WM_KEYDOWN,'K'}) == (focus==6));
+    assert(w.PreTranslate({focus,WM_SYSKEYDOWN,'K'}) == (focus==6));
+    shifted=true;
+    assert(w.PreTranslate({focus,WM_KEYDOWN,VK_OEM_PLUS}) == (focus==5));
+    shifted=false;
   }
   focus=5;
   library.section=LibrarySection::kArchive;

@@ -3,6 +3,46 @@
     import CAvenFolio
     import Foundation
 
+    private struct FolioShortcut: Encodable {
+        let action: String
+        let key: String
+        let modifiers: UInt
+        let display: String
+
+        init(_ action: String, _ binding: ShortcutBinding) {
+            self.action = action
+            key = binding.key
+            modifiers = binding.modifiers
+            display = desktopShortcutDisplay(binding)
+        }
+
+        static func resolve(_ overrides: [String: ShortcutOverride]?) -> [Self] {
+            let controller = desktopWindowsShortcutController(overrides, scope: .regular)
+            let shortcuts = FolioShortcuts(controller)
+            // Stable native action IDs, independent of the displayed tool names.
+            // This local editor cannot import files or insert links.
+            let tools: [(FolioAction, String)] = [
+                (.select, "select"), (.hand, "hand"), (.text, "text"), (.note, "note"),
+                (.rectangle, "rectangle"), (.oval, "oval"), (.diamond, "diamond"), (.pen, "pen"),
+                (.arrow, "arrow"), (.connect, "connect"), (.snap, "snap"), (.fit, "fit"),
+                (.group, "group"), (.ungroup, "ungroup"), (.undo, "undo"), (.redo, "redo"),
+                (.delete, "delete"), (.zoomIn, "zoomIn"), (.zoomOut, "zoomOut"),
+                (.actualSize, "actualSize"), (.recenter, "recenter"),
+            ]
+            // As on macOS, workspace Paste has first refusal on a focused drawing.
+            let paste = controller.bindings[.paste] ?? []
+            var rows = paste.map { Self("paste", $0) }
+            for (action, id) in tools {
+                for binding in shortcuts.bindings[action] ?? [] {
+                    if !paste.contains(binding), shortcuts.action(for: binding) == action {
+                        rows.append(Self(id, binding))
+                    }
+                }
+            }
+            return rows
+        }
+    }
+
     /// One writer per local document. A second window can edit a different document.
     @MainActor
     final class DesktopFolios {
@@ -12,6 +52,27 @@
         }
 
         fileprivate var editing = [UUID: Writer]()
+
+        // Info is also read for caret and pointer updates. Resolve and encode
+        // shortcuts once per workspace, invalidating only for changed overrides.
+        private static var nextShortcutVersion: UInt32 = 0
+        private var shortcutRevision: UInt64?
+        private var shortcutOverrides: [String: ShortcutOverride]?
+        private var shortcuts: (version: UInt32, json: Data)?
+
+        fileprivate func shortcuts(for owner: DesktopWorkspace) -> (version: UInt32, json: Data)? {
+            if let shortcuts, shortcutRevision == owner.revision { return shortcuts }
+            guard let workspace = owner.rawSnapshot else { return nil }
+            let overrides = workspace.shortcutOverrides(for: .windows)
+            if shortcuts == nil || shortcutOverrides != overrides {
+                guard let data = try? JSONEncoder().encode(FolioShortcut.resolve(overrides)) else { return nil }
+                Self.nextShortcutVersion &+= 1
+                shortcuts = (Self.nextShortcutVersion, data)
+                shortcutOverrides = overrides
+            }
+            shortcutRevision = owner.revision
+            return shortcuts
+        }
 
         // Scope confirmations to the window and its current Space without
         // disclosing workspace metadata in the listing. Switching away and
@@ -327,12 +388,13 @@
     @c(aven_core_folio_info)
     public func desktopFolioInfo(_ handle: UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>? {
         guard let pane = FolioPane.get(handle), pane.current, let entry = pane.library.entry(pane.id),
+            let owner = pane.access.owner, let shortcuts = pane.access.folios.shortcuts(for: owner),
             let bytes = DesktopFolios.bytes(pane.canvas, status: true),
             let status = try? JSONSerialization.jsonObject(with: bytes)
         else { return nil }
         var info: [String: Any] = [
             "id": pane.id.uuidString, "title": entry.title, "name": entry.name,
-            "status": status, "unsaved": pane.unsaved,
+            "status": status, "unsaved": pane.unsaved, "shortcutsVersion": shortcuts.version,
         ]
         var navigation = [Double](repeating: 0, count: 3)
         if aven_folio_navigation(pane.canvas, &navigation), navigation[0].isFinite, navigation[0] > 0 {
@@ -342,7 +404,13 @@
         if aven_folio_text_frame(pane.canvas, &frame), frame.allSatisfy(\.isFinite) {
             info["textFrame"] = frame
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: info) else { return nil }
+        // Both fragments are encoder output. Append the cached array without
+        // serializing every binding on each status read.
+        guard var data = try? JSONSerialization.data(withJSONObject: info), data.last == 0x7D else { return nil }
+        data.removeLast()
+        data.append(contentsOf: ",\"shortcuts\":".utf8)
+        data.append(shortcuts.json)
+        data.append(0x7D)
         return copyString(String(decoding: data, as: UTF8.self))
     }
 

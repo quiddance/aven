@@ -34,7 +34,10 @@ AvenCoreFolio aven_core_folio_open(AvenCoreWorkspaceHandle workspace,
                                    AvenCoreRegularWindowHandle child,
                                    const char* id,
                                    int32_t recovery);
-// {id,title,unsaved,status}. Status is the current Canvas status object.
+// {id,title,unsaved,status,shortcutsVersion?,shortcuts?}. Status is the
+// current Canvas status object. Each focused Windows binding is an
+// {action,key,modifiers,display} row, in hint order for that action.
+// Disabled actions have no rows. Cache bindings until the version changes.
 char* aven_core_folio_info(AvenCoreFolio pane);
 // Edit/rename return 0 for refusal, 1 for transient or unchanged, 2 for a
 // saved edit, 3 for a Canvas interaction and 4 for an edit pending retry.

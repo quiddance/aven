@@ -31,6 +31,8 @@ double dpi_scale;
 int edits, compositions, detachments;
 bool available = true, typing;
 bool link_selected, previewing;
+bool moving_objects, refuse_copy, transforming, recognize;
+unsigned multiple;
 unsigned objects = 1, connect_result = 1, info_reads;
 
 aven::FolioApi Callbacks() {
@@ -43,7 +45,9 @@ aven::FolioApi Callbacks() {
   api.info = [](AvenCoreFolio) {
     ++info_reads;
     const std::string json =
-        R"({"status":{"count":)" + std::to_string(objects) + R"(,"link":)" +
+        R"({"status":{"count":)" + std::to_string(objects) + R"(,"multiple":)" +
+        std::to_string(multiple) + R"(,"movingObjects":)" +
+        (moving_objects ? "true" : "false") + R"(,"link":)" +
         (link_selected ? "{}" : "null") + R"(,"canUndo":true,"text":")" +
         contents +
         R"(","selection":1,"angle":null},"textFrame":[20,20,100,120,1]})";
@@ -56,6 +60,16 @@ aven::FolioApi Callbacks() {
                 double factor, const uint8_t* data,
                 intptr_t length) -> uint32_t {
     actions.push_back({event, x, y, factor});
+    if (event == FolioSelect && factor != 0)
+      return 1;  // Ctrl-click toggles without starting a drag.
+    if (event == FolioClearSelection)
+      multiple = 0;
+    if (event == FolioBeginTransform)
+      return transforming ? 3 : 1;
+    if (event == FolioBeginCopy)
+      return refuse_copy ? 1 : 3;
+    if (event == FolioRecognize || event == FolioMorph)
+      return recognize ? 3 : 1;
     if (event == FolioConnect) {
       link_selected = connect_result == 2 || connect_result == 4;
       return connect_result;
@@ -111,6 +125,176 @@ aven::FolioApi Callbacks() {
     return typing;
   };
   return api;
+}
+
+void CopyDrag(aven::winui::FolioCanvas& canvas) {
+  const auto child = canvas.window();
+  const auto send = [child](UINT event, int x) {
+    SendMessageW(child, event, event == WM_LBUTTONUP ? 0 : MK_LBUTTON,
+                 MAKELPARAM(x, 80));
+  };
+  BYTE prior[256]{}, keys[256]{};
+  REQUIRE(GetKeyboardState(prior));
+  const auto alt_down = [&] {
+    keys[VK_MENU] = 0x80;
+    REQUIRE(SetKeyboardState(keys));
+    send(WM_LBUTTONDOWN, 100);
+    keys[VK_MENU] = 0;
+    REQUIRE(SetKeyboardState(keys));
+  };
+  moving_objects = true;
+  const int threshold = static_cast<int>(std::ceil(3 * dpi_scale));
+  alt_down();
+  const auto click = actions.size();
+  send(WM_LBUTTONUP, 100 + threshold - 1);
+  REQUIRE(actions.size() == click + 1 && actions.back().event == FolioCommit);
+
+  // Releasing Alt before moving must not turn a copy into an ordinary move.
+  // Mouse-up can supply the first coordinate across the threshold.
+  alt_down();
+  const auto copy = actions.size();
+  send(WM_MOUSEMOVE, 100 + threshold - 1);
+  REQUIRE(actions.size() == copy);
+  send(WM_LBUTTONUP, 100 + threshold);
+  REQUIRE(actions.size() == copy + 3 && actions[copy].event == FolioBeginCopy &&
+          actions[copy].x == 100 / dpi_scale &&
+          actions[copy].y == 80 / dpi_scale &&
+          actions[copy + 1].event == FolioMove &&
+          actions[copy + 1].x == (100 + threshold) / dpi_scale &&
+          actions.back().event == FolioCommit && !GetCapture());
+  alt_down();
+  const auto drag = actions.size();
+  send(WM_MOUSEMOVE, 170);
+  send(WM_MOUSEMOVE, 210);
+  REQUIRE(actions.size() == drag + 3 && actions[drag].event == FolioBeginCopy &&
+          actions.back().event == FolioMove);
+  REQUIRE(canvas.Escape());
+  send(WM_LBUTTONUP, 210);
+  REQUIRE(actions.back().event == FolioCancel && !GetCapture());
+  refuse_copy = true;
+  alt_down();
+  send(WM_LBUTTONUP, 200);
+  REQUIRE(actions[actions.size() - 2].event == FolioBeginCopy &&
+          actions.back().event == FolioCancel && !GetCapture());
+  refuse_copy = false;
+
+  transforming = true;
+  alt_down();
+  send(WM_LBUTTONUP, 200);
+  REQUIRE(actions[actions.size() - 2].event == FolioMoveTransform);
+  transforming = false;
+  moving_objects = false;
+  alt_down();  // Empty canvas starts a marquee, even with Alt.
+  const auto marquee = actions.size();
+  send(WM_LBUTTONUP, 200);
+  REQUIRE(actions.size() == marquee + 2 && actions[marquee].event == FolioMove);
+  keys[VK_CONTROL] = 0x80;
+  REQUIRE(SetKeyboardState(keys));
+  send(WM_LBUTTONDOWN, 120);
+  send(WM_LBUTTONUP, 120);
+  REQUIRE(SetKeyboardState(prior));
+  REQUIRE(actions.back().event == FolioSelect && actions.back().factor == 1 &&
+          !GetCapture());
+  multiple = 2;
+  REQUIRE(canvas.Escape() && actions.back().event == FolioClearSelection &&
+          !canvas.Escape());
+}
+
+// Pull only this canvas's timers. Keep an already queued timer to prove that
+// a retired hold cannot change the next stroke or an in-progress pinch.
+MSG NextTimer(HWND child) {
+  MSG message{};
+  const auto start = GetTickCount64();
+  while (!PeekMessageW(&message, child, WM_TIMER, WM_TIMER, PM_REMOVE)) {
+    REQUIRE(GetTickCount64() - start < 4000);
+    MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_TIMER, MWMO_INPUTAVAILABLE);
+  }
+  return message;
+}
+
+void Pencil(aven::winui::FolioCanvas& canvas) {
+  const auto child = canvas.window();
+  const auto send = [child](UINT event, int x) {
+    SendMessageW(child, event, event == WM_LBUTTONUP ? 0 : MK_LBUTTON,
+                 MAKELPARAM(x, 80));
+  };
+  const auto stroke = [&] {
+    canvas.Tool(FolioPen);
+    send(WM_LBUTTONDOWN, 100);
+    send(WM_MOUSEMOVE, 180);
+    REQUIRE(canvas.manipulating() && actions.back().event == FolioMove);
+    const auto samples = actions.size();
+    SendMessageW(child, WM_MOUSEMOVE, 0, MAKELPARAM(10, 30));
+    REQUIRE(actions.size() == samples);
+  };
+  const auto tick = [child] {
+    const auto message = NextTimer(child);
+    DispatchMessageW(&message);
+  };
+  stroke();
+  tick();
+  REQUIRE(actions.back().event == FolioRecognize);
+  send(WM_LBUTTONUP, 180);
+  REQUIRE(canvas.tool() == FolioPen && actions.back().event == FolioCommit);
+
+  recognize = true;
+  stroke();
+  const auto stale = NextTimer(child);
+  const int radius = static_cast<int>(std::floor(4 * dpi_scale));
+  send(WM_MOUSEMOVE, 180 + radius);
+  send(WM_MOUSEMOVE, 181 + radius);
+  const auto resumed = actions.size();
+  DispatchMessageW(&stale);
+  REQUIRE(actions.size() == resumed && actions.back().event == FolioMove);
+  tick();
+  REQUIRE(actions[resumed].event == FolioRecognize);
+  const auto preview = actions.size();
+  send(WM_MOUSEMOVE, 182 + radius);
+  REQUIRE(actions.size() == preview);  // Ignore jitter over the fitted shape.
+  send(WM_MOUSEMOVE, 300);
+  REQUIRE(actions.back().event == FolioMove);
+  send(WM_LBUTTONUP, 300);
+  REQUIRE(actions.back().event == FolioCommit && canvas.tool() == FolioPen);
+
+  stroke();
+  tick();
+  const auto release = actions.size();
+  send(WM_LBUTTONUP, 181);
+  REQUIRE(canvas.tool() == FolioSelect && actions.size() == release + 1 &&
+          actions.back().event == FolioCommit);
+  stroke();
+  tick();
+  BOOL animate = FALSE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) &&
+      animate) {
+    REQUIRE(actions.back().event == FolioMorph && actions.back().factor == 0);
+    const auto start = GetTickCount64();
+    while (actions.back().factor < 1) {
+      const auto prior = actions.back().factor;
+      tick();
+      REQUIRE(actions.back().event == FolioMorph &&
+              actions.back().factor >= prior && actions.back().factor <= 1 &&
+              GetTickCount64() - start < 4000);
+    }
+  } else {
+    REQUIRE(actions.back().event == FolioRecognize);
+  }
+  REQUIRE(canvas.Escape() && actions.back().event == FolioCancel &&
+          canvas.tool() == FolioSelect);
+  canvas.Tool(FolioPen);
+  SendMessageW(child, WM_POINTERDOWN, 8, MAKELPARAM(100, 80));
+  SendMessageW(child, WM_POINTERUPDATE, 8, MAKELPARAM(180, 80));
+  const auto interrupted = NextTimer(child);
+  SendMessageW(child, WM_POINTERDOWN, 9, MAKELPARAM(240, 80));
+  REQUIRE(actions.back().event == FolioCancel);
+  const auto pinch = actions.size();
+  DispatchMessageW(&interrupted);
+  REQUIRE(actions.size() == pinch && canvas.manipulating());
+  SendMessageW(child, WM_POINTERUP, 9, MAKELPARAM(240, 80));
+  SendMessageW(child, WM_POINTERUP, 8, MAKELPARAM(180, 80));
+  REQUIRE(!canvas.manipulating());
+  canvas.Tool(FolioSelect);
+  recognize = false;
 }
 
 // Check native dispatch and lifetime only. The fake bridge supplies hits
@@ -291,6 +475,10 @@ int main() {
   const auto up = [&] {
     SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(154, 125));
   };
+  canvas.Focus();
+  SendMessageW(child, WM_KEYDOWN, VK_SPACE, 0);
+  // Releasing Space while Alt is held delivers a system key-up.
+  SendMessageW(child, WM_SYSKEYUP, VK_SPACE, 1L << 29);
   canvas.Tool(FolioPen);
   down();
   REQUIRE(actions.back().event == FolioPen &&
@@ -323,6 +511,8 @@ int main() {
   const auto before_release = notifications;
   SendMessageW(child, WM_POINTERUP, 2, MAKELPARAM(190, 90));
   REQUIRE(notifications == before_release + 1);
+  CopyDrag(canvas);
+  Pencil(canvas);
   Connections(canvas, notifications);
   canvas.Tool(FolioPlaceText);
   down();
@@ -396,7 +586,8 @@ int main() {
   REQUIRE(DestroyWindow(parent));
   winrt::uninit_apartment();
   std::cout
-      << "Folio canvas connections, drag, cancel, input, Unicode, IME cancel, "
+      << "Folio canvas copies, held strokes, connections, drag, cancel, input, "
+         "Unicode, IME cancel, "
          "styling, retry, "
          "focus and retirement passed"
       << std::endl;

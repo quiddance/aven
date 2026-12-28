@@ -17,7 +17,7 @@ package struct FolioShortcuts: Equatable, Sendable {
         let keys: [FolioAction: String] = [
             .select: "v", .hand: "h", .text: "t", .note: "n", .rectangle: "r", .oval: "o",
             .diamond: "d", .pen: "p", .arrow: "a", .connect: "c", .addFile: "i", .addLink: "l",
-            .snap: "g", .fit: "f", .recenter: ".", .delete: "\u{7f}",
+            .snap: "g", .fit: "f", .recenter: ".", .delete: controller.platform == .windows ? "\u{8}" : "\u{7f}",
         ]
         var result = keys.mapValues { [ShortcutBinding($0, modifiers: 0)] }
         result[.delete]?.append(ShortcutBinding("\u{f728}", modifiers: 0))
