@@ -5950,7 +5950,11 @@ shortcut at startup, release it there or assign a different key in
 **Open Glance** remains available independently. The conflict appears once
 in the existing polite status region. If Aven could not save the switch as
 off and a later registration succeeds, the old failure clears. Changing
-unrelated link preferences keeps an unresolved conflict visible.
+unrelated link preferences keeps an unresolved conflict visible. Both the
+full Links editor and compact launcher refresh the shortcut label and
+recording status while open. Ending recording clears the pause message
+even when global registration is off. If Windows cannot release the key,
+the warning takes priority until release succeeds.
 
 When the active Windows keyboard layout changes, Aven rechecks the shortcut
 on the next native message in the browser UI loop. Returning to a supported

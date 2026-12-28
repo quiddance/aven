@@ -97,6 +97,9 @@ int main() {
         refresh = method(native, "  void RefreshLinksEffects(")
         layout = method(native, "  void RefreshLinksLayout(")
         publish = method(native, "  void PublishLinksSettings(")
+        refresh_bound = method(native, "  void RefreshBoundLinksSettings(")
+        full_read = method(native, "  bool ReadPinnedLinks(")
+        compact_read = method(native, "  bool ReadGlanceShortcut(")
         windows = r"""
 #pragma once
 #include <cstdint>
@@ -190,7 +193,22 @@ using aven::GlobalGlanceHotKey;
 unsigned keepalives=0;
 enum class KeepAliveOrigin { BROWSER }; enum class KeepAliveRestartOption { DISABLED };
 struct ScopedKeepAlive { ScopedKeepAlive(KeepAliveOrigin,KeepAliveRestartOption){++keepalives;} ~ScopedKeepAlive(){--keepalives;} };
-struct Values { std::array<bool,4> flags{}; };
+struct Values { std::array<bool,4> flags{}; int archive_hours=6; };
+struct LinksSettingsDisplay {
+  bool global_glance,modifier_glance,external_glance,pinned_quick_view;
+  int archive_hours;
+  bool can_open_glance,can_use_global;
+  const wchar_t* shortcut_label;
+  const wchar_t* status;
+};
+enum class LinksSettingsAction {kRead};
+using LinksSettingsSnapshot=void(*)(void*,const LinksSettingsDisplay&);
+using GlanceShortcutSnapshot=void(*)(void*,bool,bool,const wchar_t*,const wchar_t*);
+struct Binding { int id; std::u16string key; uint64_t modifiers; };
+namespace base { std::u16string UTF8ToUTF16(std::u16string key){return key;} }
+std::wstring DesktopShortcutText(Binding binding) {
+  return std::wstring(binding.key.begin(),binding.key.end());
+}
 struct Core { void* workspace; int(*set)(void*,int,int,int,char**); void(*dispose)(char*); };
 constexpr int AVEN_LINKS_GLOBAL_GLANCE=0,AVEN_WORKSPACE_OK=0;
 bool global_preference=true, refuse=false; unsigned writes=0;
@@ -201,29 +219,57 @@ struct WindowsWindow {
   std::wstring links_status_; unsigned notifications=0,publications=0;
   HKL links_layout_=0;
   bool links_unsupported_status_=false;
+  bool links_recording_=false;
+  uint64_t links_shortcut_generation_=0, policy=7;
   bool links_syncing_=false, recording=false, quitting=false;
   WindowsWindow* primary=this;
-  WindowsWindow* ApplicationPrimaryOwner() {return primary;}
-  bool ShortcutRecording(){return recording;}
-  bool ApplicationQuitPending(){return quitting;}
-  std::optional<GlobalGlanceHotKey::Chord> GlobalGlanceChord(){
-    if(layout==3)return std::nullopt;
-    return GlobalGlanceHotKey::Chord{layout==1 ? 78u : 89u,3,7};
+  WindowsWindow* ApplicationPrimaryOwner()const {return primary;}
+  bool ShortcutRecording()const{return primary->recording;}
+  uint64_t ShortcutGeneration()const{return primary->policy;}
+  std::optional<Binding> GlobalGlanceBinding()const{
+    return Binding{0,ShortcutGeneration()==7?u"N":u"Y",3};
   }
-  std::optional<Core> GetLinksPreferencesCore() {
+  bool ApplicationQuitPending(){return quitting;}
+  std::optional<GlobalGlanceHotKey::Chord> GlobalGlanceChord()const{
+    if(layout==3)return std::nullopt;
+    return GlobalGlanceHotKey::Chord{layout==1 && ShortcutGeneration()==7 ? 78u : 89u,3,ShortcutGeneration()};
+  }
+  bool full_core=true, pinned_glance_bound_=true, pinned_glance_ui_=true;
+  bool pinned_glance_factory_=true, pinned_traffic_=true;
+  bool SupportsGlobalGlanceShortcut()const{return true;}
+  bool SupportsPinnedGlance()const{return true;}
+  bool SupportsBrowserShortcuts()const{return true;}
+  bool AdmitLinksSettings(HWND,LinksSettingsAction)const{return full_core;}
+  std::optional<Core> GetLinksSettingsCore()const{
+    return full_core?GetLinksPreferencesCore():std::nullopt;
+  }
+  std::optional<Core> GetLinksPreferencesCore()const {
     return Core{nullptr,+[](void*,int,int expected,int value,char**){++writes;if(refuse||global_preference!=bool(expected))return 1;global_preference=value;return 0;},+[](char*){}};
   }
   void NotifyOtherWindowOfWorkspaceChange(){++notifications;}
   struct Editor {
     bool available=false, enabled=false;
-    std::wstring status;
-    void refresh(int, WindowsWindow* owner){
-      available=owner->GlobalGlanceChord().has_value();
-      enabled=global_preference;
-      status=owner->primary->links_status_;
+    std::wstring status,label;
+    int reads=0;
+    static void display(void* sink,bool enabled,bool available,const wchar_t* key,const wchar_t* text){
+      auto* editor=static_cast<Editor*>(sink);
+      ++editor->reads;
+      editor->available=available;
+      editor->enabled=enabled;
+      editor->status=text;
+      editor->label=key;
+    }
+    void refresh(HWND hwnd, WindowsWindow* owner){
+      if(this==owner->pinned_settings_links_) {
+        assert(owner->ReadPinnedLinks(hwnd,this,[](void* sink,const LinksSettingsDisplay& value){
+          display(sink,value.global_glance,value.can_use_global,value.shortcut_label,value.status);
+        }));
+      } else {
+        assert(owner->ReadGlanceShortcut(this,display));
+      }
     }
   } *pinned_settings_links_=nullptr, *glance_launcher_settings_api_=nullptr;
-  int host_=1;
+  HWND host_=&owned_window;
   WindowsWindow* PinnedSettingsContext(){return this;}
   struct Owner {
     WindowsWindow* window;
@@ -236,6 +282,12 @@ struct WindowsWindow {
             + lease
             + "\n"
             + publish
+            + "\n"
+            + refresh_bound
+            + "\n"
+            + full_read
+            + "\n"
+            + compact_read
             + "\n"
             + failure
             + "\n"
@@ -324,8 +376,11 @@ int main() {
   // Both editors stay open while another layout needs an extra modifier.
   WindowsWindow secondary;
   secondary.primary=owner.get();
-  WindowsWindow::Editor full,launcher;
+  WindowsWindow::Editor full,launcher,unbound;
   owner->pinned_settings_links_=&full;
+  owner->glance_launcher_settings_api_=&unbound;
+  secondary.full_core=false;
+  secondary.pinned_settings_links_=&unbound;
   secondary.glance_launcher_settings_api_=&launcher;
   owner->owners={{owner.get()},{&secondary}};
   for(bool refuse_off:{false,true}){
@@ -359,6 +414,40 @@ int main() {
     assert(os_registered && registers==before+1);
     refuse=false;global_preference=false;owner->RefreshLinksEffects();
   }
+  for(bool enabled:{false,true}){
+    global_preference=enabled;owner->RefreshLinksEffects();
+    owner->recording=true;owner->RefreshLinksEffects();
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status==L"The global shortcut is paused while recording a shortcut.");
+    layout=2;owner->RefreshLinksLayout();
+    assert(!os_registered && full.status.find(L"paused")!=std::wstring::npos);
+    owner->recording=false;owner->RefreshLinksEffects();
+    assert(os_registered==enabled && full.status.empty() && launcher.status.empty());
+    const auto reads=full.reads;
+    owner->RefreshLinksEffects();
+    assert(full.reads==reads && launcher.reads==reads);
+    layout=1;owner->RefreshLinksLayout();
+  }
+  global_preference=false;owner->RefreshLinksEffects();
+  ++owner->policy;owner->RefreshLinksEffects();
+  assert(full.label==L"Y" && launcher.label==L"Y" && !os_registered);
+  for(bool refuse_off:{false,true}){
+    global_preference=true;refuse=refuse_off;owner->RefreshLinksEffects();
+    fail_unregister=true;owner->recording=true;owner->RefreshLinksEffects();
+    assert(!hotkey.registered() && !hotkey.released());
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status.find(L"could not release")!=std::wstring::npos);
+    layout=2;owner->RefreshLinksLayout();
+    assert(!hotkey.released() && full.status.find(L"could not release")!=std::wstring::npos);
+    fail_unregister=false;owner->RefreshLinksEffects();
+    assert(hotkey.released() && !os_registered);
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status.find(L"paused")!=std::wstring::npos);
+    owner->recording=false;owner->RefreshLinksEffects();
+    assert(os_registered==refuse_off && full.status.empty() && launcher.status.empty());
+    global_preference=refuse=false;layout=1;owner->RefreshLinksEffects();
+  }
+  assert(!unbound.reads && full.reads==launcher.reads && full.reads>0);
   // The bounded application ID range rolls over only on a fresh message target.
   const auto original_windows=windows_created;
   for(uint64_t i=1;i<=0xbfff;++i)

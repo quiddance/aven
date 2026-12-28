@@ -7181,8 +7181,7 @@ class WindowsWindow final : public Desktop,
       pinned_traffic_->refresh(host_, PinnedSettingsContext());
     if (pinned_settings_profiles_)
       pinned_settings_profiles_->refresh(host_, PinnedSettingsContext());
-    if (pinned_settings_links_)
-      pinned_settings_links_->refresh(host_, PinnedSettingsContext());
+    RefreshBoundLinksSettings();
     RefreshLinksEffects();
   }
 
@@ -9000,15 +8999,18 @@ class WindowsWindow final : public Desktop,
                               weak_factory_.GetWeakPtr()));
     RefreshLinksEffects();
   }
+  void RefreshBoundLinksSettings() {
+    // The WinUI module can export both APIs while Core only supports the
+    // compact launcher. Refresh the same editor that was bound for this owner.
+    if (pinned_settings_links_ && GetLinksSettingsCore())
+      pinned_settings_links_->refresh(host_, PinnedSettingsContext());
+    else if (glance_launcher_settings_api_)
+      glance_launcher_settings_api_->refresh(host_, PinnedSettingsContext());
+  }
   void PublishLinksSettings() {
     for (const auto& owner : RegularWindowOwners()) {
-      auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
-      if (window && window->pinned_settings_links_)
-        window->pinned_settings_links_->refresh(
-            window->host_, window->PinnedSettingsContext());
-      else if (window && window->glance_launcher_settings_api_)
-        window->glance_launcher_settings_api_->refresh(
-            window->host_, window->PinnedSettingsContext());
+      if (owner)
+        static_cast<WindowsWindow*>(owner.get())->RefreshBoundLinksSettings();
     }
   }
   void GlobalGlanceRegistrationFailed(const wchar_t* text) {
@@ -9048,13 +9050,21 @@ class WindowsWindow final : public Desktop,
       return;
     links_syncing_ = true;
     const auto layout = GetKeyboardLayout(0);
-    const bool layout_changed = links_layout_ != layout;
+    const bool recording = ShortcutRecording();
+    const auto generation = ShortcutGeneration();
+    // Both the paused status and the shortcut label are derived by the
+    // readers, even when no global registration is requested.
+    const bool display_changed = links_layout_ != layout ||
+                                 links_recording_ != recording ||
+                                 links_shortcut_generation_ != generation;
     links_layout_ = layout;
+    links_recording_ = recording;
+    links_shortcut_generation_ = generation;
     const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     auto chord = GlobalGlanceChord();
-    const bool requested = value && value->flags[0] && !ShortcutRecording() &&
-                           !ApplicationQuitPending();
+    const bool requested =
+        value && value->flags[0] && !recording && !ApplicationQuitPending();
     const bool unsupported = requested && !chord;
     if (unsupported) {
       GlobalGlanceRegistrationFailed(
@@ -9067,9 +9077,8 @@ class WindowsWindow final : public Desktop,
     if (!requested)
       chord.reset();
     const bool registering = chord && !links_hotkey_->Matches(chord);
-    const bool retrying_release = value && !value->flags[0] &&
-                                  !links_hotkey_->registered() &&
-                                  !links_hotkey_->released();
+    const bool retrying_release =
+        !links_hotkey_->registered() && !links_hotkey_->released();
     // Failure already publishes its status. On recovery refresh both editor
     // variants even if the persisted switch is off and there is no retry.
     if (links_hotkey_->Sync(chord) && !unsupported) {
@@ -9080,7 +9089,7 @@ class WindowsWindow final : public Desktop,
         links_unsupported_status_ = false;
         links_status_.clear();
       }
-      if (layout_changed || recovered)
+      if (display_changed || recovered)
         PublishLinksSettings();
     }
     const auto fresh = core ? ReadLinksSettings(*core) : std::nullopt;
@@ -27581,8 +27590,10 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedSettingsLinksApi> pinned_settings_links_ = nullptr;
   std::unique_ptr<GlobalGlanceHotKey> links_hotkey_;
   HKL links_layout_ = nullptr;
+  uint64_t links_shortcut_generation_ = 0;
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_;
+  bool links_recording_ = false;
   bool links_unsupported_status_ = false;
   bool links_syncing_ = false;
   std::array<PinnedProfileSettingsState,
