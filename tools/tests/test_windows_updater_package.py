@@ -99,6 +99,25 @@ class WindowsReleaseTests(unittest.TestCase):
                     self.assertIn("Custos/licenses/THIRD_PARTY.md", archive.getnames())
                     self.assertIn("ContentBlockingNotices.txt", archive.getnames())
 
+    def test_packaged_update_preserves_launcher_and_selectable_icon_artwork(self):
+        assets = package_update.ROOT / "platforms/windows/Assets"
+        names = ["Aven.ico"] + [
+            f"AvenIcons/{variant}.{extension}"
+            for variant in ("ivory", "cobalt", "midnight", "ember")
+            for extension in ("ico", "png")
+        ]
+        for arch in ("arm64", "amd64"):
+            with self.subTest(arch=arch), redirect_stdout(StringIO()):
+                args = self.candidate(arch)
+                (args.root / "AvenIcons").mkdir()
+                for name in names:
+                    shutil.copyfile(assets / name, args.root / name)
+                package_update.pack(args)
+                with tarfile.open(args.output) as archive:
+                    for name in names:
+                        with archive.extractfile(name) as bundled:
+                            self.assertEqual(bundled.read(), (assets / name).read_bytes(), name)
+
     def test_rejects_mixed_or_malformed_images_before_replacing_an_archive(self):
         args = self.candidate()
         args.output.write_bytes(b"previous")
