@@ -1,44 +1,35 @@
-use adblock::{
-    Engine,
-    lists::{FilterSet, ParseOptions, RuleTypes},
-    request::Request,
-};
+use lorica::{Categories, EASYLIST, EASYPRIVACY, Filter, Snapshot};
 use std::{
     ffi::{CStr, c_char},
     sync::OnceLock,
 };
 
-fn engine(rules: &str) -> Engine {
-    let mut filters = FilterSet::new(false);
-    filters.add_filter_list(
-        rules.to_owned(),
-        ParseOptions {
-            rule_types: RuleTypes::NetworkOnly,
-            ..ParseOptions::default()
-        },
-    );
-    Engine::new_with_filter_set(filters)
-}
+#[cfg(feature = "list-updates")]
+mod updates;
 
-fn engines() -> &'static [Engine; 2] {
-    // shortcut: lists update with browser builds; add verified downloads for independent list updates.
-    static ENGINES: OnceLock<[Engine; 2]> = OnceLock::new();
-    ENGINES.get_or_init(|| {
-        [
-            engine(include_str!("../lists/easylist.txt")),
-            engine(include_str!("../lists/easyprivacy.txt")),
-        ]
+fn filter() -> &'static Filter {
+    static FILTER: OnceLock<Filter> = OnceLock::new();
+    FILTER.get_or_init(|| {
+        let base = Snapshot::bundled([
+            (EASYLIST, include_str!("../lists/easylist.txt")),
+            (EASYPRIVACY, include_str!("../lists/easyprivacy.txt")),
+        ])
+        .expect("the two packaged network lists must pass the packaging fixtures");
+        Filter::new(base)
     })
 }
 
-fn match_categories(engines: &[Engine; 2], request: &Request, ads: bool, trackers: bool) -> u8 {
-    u8::from(ads && engines[0].check_network_request(request).should_block())
-        | (u8::from(trackers && engines[1].check_network_request(request).should_block()) << 1)
+fn mask(result: Categories) -> u8 {
+    u8::from(result.ads) | (u8::from(result.trackers) << 1)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aven_adblock_initialize() {
-    let _ = engines();
+    let _filter = filter();
+    #[cfg(feature = "list-updates")]
+    if !cfg!(test) {
+        updates::start(_filter);
+    }
 }
 
 /// # Safety
@@ -76,10 +67,11 @@ pub unsafe extern "C" fn aven_adblock_matches(
     ) else {
         return 0;
     };
-    let Ok(request) = Request::new(url, source, kind, method) else {
-        return 0;
-    };
-    match_categories(engines(), &request, ads, trackers)
+    mask(
+        filter()
+            .current()
+            .check(url, source, kind, method, Categories { ads, trackers }),
+    )
 }
 
 #[cfg(test)]
@@ -137,10 +129,18 @@ mod tests {
             for host in ["example.test", "sub.example.test", "localhost", "127.0.0.1"] {
                 let source = format!("http://{host}:63486/");
                 let url = format!("{source}{path}");
-                let request = Request::new(&url, &source, "script", "GET").unwrap();
                 for mask in 0..4 {
                     assert_eq!(
-                        match_categories(engines(), &request, mask & 1 != 0, mask & 2 != 0),
+                        super::mask(filter().current().check(
+                            &url,
+                            &source,
+                            "script",
+                            "GET",
+                            Categories {
+                                ads: mask & 1 != 0,
+                                trackers: mask & 2 != 0
+                            }
+                        )),
                         expected & mask,
                         "{url}, enabled mask {mask}"
                     );
@@ -152,9 +152,16 @@ mod tests {
     #[test]
     fn youtube_blocks_ad_only_requests_but_preserves_playback() {
         let category = |url, kind, method, ads| {
-            let request =
-                Request::new(url, "https://www.youtube.com/watch?v=fixture", kind, method).unwrap();
-            match_categories(engines(), &request, ads, false)
+            mask(filter().current().check(
+                url,
+                "https://www.youtube.com/watch?v=fixture",
+                kind,
+                method,
+                Categories {
+                    ads,
+                    trackers: false,
+                },
+            ))
         };
         let ad = "https://www.youtube.com/youtubei/v1/player/ad_break";
         assert_eq!(category(ad, "xmlhttprequest", "POST", true), 1);
@@ -187,13 +194,18 @@ mod tests {
 
     #[test]
     fn upstream_exceptions_and_resource_types() {
-        let engine = engine("||ads.example^$script\n@@||ads.example/allowed.js$script");
+        let engine = Snapshot::bundled([(
+            lorica::Source {
+                minimum: 1,
+                ..EASYLIST
+            },
+            "||ads.example^$script\n@@||ads.example/allowed.js$script",
+        )])
+        .unwrap();
         let check = |url, kind| {
             engine
-                .check_network_request(
-                    &Request::new(url, "https://example.org/", kind, "GET").unwrap(),
-                )
-                .should_block()
+                .check(url, "https://example.org/", kind, "GET", Categories::ALL)
+                .blocked()
         };
         assert!(check("https://ads.example/ad.js", "script"));
         assert!(!check("https://ads.example/allowed.js", "script"));
@@ -202,20 +214,38 @@ mod tests {
 
     #[test]
     fn reports_each_enabled_matching_category() {
-        let engines = [
-            engine("||ads.example^$script"),
-            engine("||ads.example^$script"),
-        ];
-        let request = Request::new(
-            "https://ads.example/ad.js",
-            "https://example.org/",
-            "script",
-            "GET",
-        )
-        .unwrap();
-        assert_eq!(match_categories(&engines, &request, true, true), 3);
-        assert_eq!(match_categories(&engines, &request, true, false), 1);
-        assert_eq!(match_categories(&engines, &request, false, true), 2);
-        assert_eq!(match_categories(&engines, &request, false, false), 0);
+        let url = c"https://example.test/banner-ads-rotator/a8c-analytics.js";
+        for bits in 0..4 {
+            let actual = unsafe {
+                aven_adblock_matches(
+                    url.as_ptr(),
+                    c"https://example.test/".as_ptr(),
+                    c"script".as_ptr(),
+                    c"GET".as_ptr(),
+                    bits & 1 != 0,
+                    bits & 2 != 0,
+                )
+            };
+            assert_eq!(actual, bits);
+        }
+    }
+
+    #[test]
+    fn malformed_ffi_inputs_fail_open() {
+        for input in [std::ptr::null(), c"\xff".as_ptr()] {
+            assert_eq!(
+                unsafe {
+                    aven_adblock_matches(
+                        input,
+                        c"https://example.test/".as_ptr(),
+                        c"script".as_ptr(),
+                        c"GET".as_ptr(),
+                        true,
+                        true,
+                    )
+                },
+                0
+            );
+        }
     }
 }
