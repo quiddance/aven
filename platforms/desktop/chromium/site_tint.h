@@ -3,6 +3,7 @@
 
 #include <charconv>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 namespace aven {
@@ -16,10 +17,10 @@ inline uint32_t TakeSiteTint(std::string_view& css) {
       css.substr(end, 2) != "*/")
     return 0;
   const auto digits = css.substr(prefix.size(), 8);
+  const auto* last = std::to_address(digits.end());
   uint32_t value = 0;
-  const auto result =
-      std::from_chars(digits.data(), digits.data() + digits.size(), value, 16);
-  if (result.ec != std::errc{} || result.ptr != digits.data() + digits.size())
+  const auto result = std::from_chars(digits.data(), last, value, 16);
+  if (result.ec != std::errc{} || result.ptr != last)
     return 0;
   css.remove_prefix(end + 2);
   return value;

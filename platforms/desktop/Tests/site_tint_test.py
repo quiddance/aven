@@ -28,7 +28,18 @@ def build(executable, program):
         + program
     )
     subprocess.run(
-        ["clang++", "-std=c++20", "-I", CHROMIUM, "-x", "c++", "-", "-o", executable],
+        [
+            "clang++",
+            "-std=c++20",
+            "-Werror=unsafe-buffer-usage",
+            "-I",
+            CHROMIUM,
+            "-x",
+            "c++",
+            "-",
+            "-o",
+            executable,
+        ],
         input=source,
         text=True,
         check=True,
