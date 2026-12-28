@@ -705,23 +705,26 @@ void PublishNativeSpaces() {
           display.split_pane_count = panes.size();
         }
         uint64_t capabilities = 0;
-        for (auto action :
-             {SpacesManagerAction::kSelectTab, SpacesManagerAction::kCloseTab,
-              SpacesManagerAction::kChangeTabIcon,
-              SpacesManagerAction::kRenameTab, SpacesManagerAction::kToggleMute,
-              SpacesManagerAction::kOpenSplit,
-              SpacesManagerAction::kDuplicateTab,
-              SpacesManagerAction::kShowTabInWindow,
-              SpacesManagerAction::kCheckMoveTab, SpacesManagerAction::kPinTab,
-              SpacesManagerAction::kUnpinTab,
-              SpacesManagerAction::kMakeEssential,
-              SpacesManagerAction::kToggleFolder,
-              SpacesManagerAction::kRenameFolder,
-              SpacesManagerAction::kChangeFolderIcon,
-              SpacesManagerAction::kRemoveFolder,
-              SpacesManagerAction::kDissolveSplit,
-              SpacesManagerAction::kCheckGroupTabs,
-              SpacesManagerAction::kGroupTabs})
+        for (auto action : {SpacesManagerAction::kSelectTab,
+                            SpacesManagerAction::kCloseTab,
+                            SpacesManagerAction::kCloseLiveTab,
+                            SpacesManagerAction::kChangeTabIcon,
+                            SpacesManagerAction::kRenameTab,
+                            SpacesManagerAction::kToggleMute,
+                            SpacesManagerAction::kOpenSplit,
+                            SpacesManagerAction::kDuplicateTab,
+                            SpacesManagerAction::kShowTabInWindow,
+                            SpacesManagerAction::kCheckMoveTab,
+                            SpacesManagerAction::kPinTab,
+                            SpacesManagerAction::kUnpinTab,
+                            SpacesManagerAction::kMakeEssential,
+                            SpacesManagerAction::kToggleFolder,
+                            SpacesManagerAction::kRenameFolder,
+                            SpacesManagerAction::kChangeFolderIcon,
+                            SpacesManagerAction::kRemoveFolder,
+                            SpacesManagerAction::kDissolveSplit,
+                            SpacesManagerAction::kCheckGroupTabs,
+                            SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
@@ -1212,7 +1215,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
                                 bool command) const {
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       static_cast<uint32_t>(request.action) >
-          static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
+          static_cast<uint32_t>(SpacesManagerAction::kCloseLiveTab) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1654,26 +1657,36 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     ClearSidebarTabs(std::move(*clear), valid, valid);
     return true;
   }
-  if (request.action == SpacesManagerAction::kCloseTab) {
-    if (record == column->rows.end())
+  if (request.action == SpacesManagerAction::kCloseTab ||
+      request.action == SpacesManagerAction::kCloseLiveTab) {
+    if (!NativeSpacesCurrent() || record == column->rows.end() ||
+        (request.action == SpacesManagerAction::kCloseLiveTab &&
+         !HasLiveTabInAnyWindow(row)))
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
+    const auto opening = native_spaces_.opening;
     return CloseManagerTab(
         snapshot, space, row,
         base::BindRepeating(
-            [](base::WeakPtr<WindowsWindow> owner, std::string space) {
-              return owner && owner->NativeSpacesCurrent() &&
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t opening,
+               const std::string& space) {
+              // Desktop checks the exact pending page while consent is open.
+              return owner && owner->NativeSpacesOwner() &&
+                     owner->native_spaces_.open &&
+                     owner->native_spaces_.opening == opening &&
                      owner->IsWorkspaceSpaceAccessible(space);
             },
-            weak, space),
+            weak, opening, space),
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, bool, std::u16string error) {
-              if (owner) {
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t opening, bool,
+               std::u16string error) {
+              if (owner && owner->native_spaces_.open &&
+                  owner->native_spaces_.opening == opening) {
                 owner->native_spaces_.error = base::UTF16ToWide(error);
                 owner->Update();
               }
             },
-            weak));
+            weak, opening));
   }
   if (native_spaces_.busy || native_spaces_.selection_pending)
     return false;

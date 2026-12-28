@@ -1572,6 +1572,8 @@ class SpacesManager {
                      ? SpacesManagerAction::kSelectTab
                  : action == PinnedSidebarAction::kToggleFolder
                      ? SpacesManagerAction::kToggleFolder
+                 : action == PinnedSidebarAction::kCloseLive
+                     ? SpacesManagerAction::kCloseLiveTab
                      : SpacesManagerAction::kCloseTab,
                  std::string(row), {}, {}, {},
                  SpacesManagerProtectionMethod::kNone, ticket);
@@ -1737,6 +1739,8 @@ class SpacesManager {
                      ? SpacesManagerAction::kSelectTab
                  : action == PinnedSidebarAction::kToggleFolder
                      ? SpacesManagerAction::kToggleFolder
+                 : action == PinnedSidebarAction::kCloseLive
+                     ? SpacesManagerAction::kCloseLiveTab
                      : SpacesManagerAction::kCloseTab,
                  row->id);
         },
@@ -1757,7 +1761,20 @@ class SpacesManager {
     const auto column = entries_.find(space);
     if (!bound() || column == entries_.end())
       return false;
-    const auto found = std::ranges::find(column->second->rows, row, &Row::id);
+    auto found = std::ranges::find(column->second->rows, row, &Row::id);
+    if (action == SpacesManagerAction::kCloseLiveTab &&
+        (found == column->second->rows.end() ||
+         found->kind == SidebarRowKind::kSidebar ||
+         found->ticket != expected_ticket)) {
+      // A non-anchor pane also has a hidden fact with its own ticket. Only
+      // accept the visible wrapper we pressed, preserving the pane ID.
+      found = std::ranges::find_if(column->second->rows, [&](const Row& item) {
+        return item.kind == SidebarRowKind::kSplit &&
+               item.ticket == expected_ticket &&
+               std::ranges::find(item.panes, row, &Row::Pane::id) !=
+                   item.panes.end();
+      });
+    }
     const uint64_t ticket = row.empty() ? column->second->ticket
                             : found == column->second->rows.end()
                                 ? 0

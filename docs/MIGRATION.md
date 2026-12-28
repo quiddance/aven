@@ -56,6 +56,19 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   symbols and tabs where supplied by the format. Passwords, cookies and
   extensions are excluded.
 
+Windows skips saved passwords and cookies. You may need to sign in again.
+Existing passwords stay unchanged.
+
+For new Chromium and Opera profiles in Advanced, optionally check **Review
+extension links for new profiles**. This reads the extension list from the
+preferences of each selected profile included with bookmarks or history.
+Expand **Extension links** in review. Check individual items or use
+**Select all**. After import, open each new Web Store tab in its destination
+profile to check the publisher and permissions. You can decline and return
+to the listing later. Importing links does not install or enable extensions,
+transfer settings or restore accounts. Setup and bookmark-only destinations
+skip extension links.
+
 Close the source browser first. For profile folders, Aven can read matching
 site icons and Zen bookmarks. Choose **Include browsing history for new
 profiles** to include available visits. Zen history and bookmarks belong to

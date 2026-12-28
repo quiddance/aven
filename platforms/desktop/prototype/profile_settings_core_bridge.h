@@ -178,6 +178,27 @@ typedef void (*AvenBrowserSpace)(void*,
                                  int32_t total_profiles,
                                  int32_t duplicates,
                                  int32_t skipped);
+// Opt-in listing links only. The worker supplies bounded Chromium metadata
+// immediately after an accepted source. UI choices replace the selection
+// on a live reviewed draft. Neither operation installs or enables software.
+typedef void (*AvenExtensionListing)(void*,
+                                     int32_t index,
+                                     const char* id,
+                                     const char* name,
+                                     int32_t enabled,  // -1 when unknown
+                                     int32_t eligible);
+int32_t aven_core_browser_import_extension_listings(void* draft,
+                                                    const uint8_t* preferences,
+                                                    int32_t size,
+                                                    const uint8_t* overrides,
+                                                    int32_t override_size,
+                                                    void*,
+                                                    AvenExtensionListing);
+int32_t aven_core_browser_import_extension_choices(void* draft,
+                                                   const int32_t* indices,
+                                                   int32_t count,
+                                                   void*,
+                                                   AvenBrowserSpace);
 int32_t aven_core_browser_import_setup(void* workspace);
 int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
 enum AvenBrowserAddResult {
@@ -235,6 +256,26 @@ int32_t aven_core_browser_import_dia_profiles(void* draft,
                                               void* sink,
                                               AvenDiaProfile row,
                                               AvenBrowserSpace summary);
+// -1 selects or clears all Spaces, 0 reads, positive rows are one-based.
+typedef void (*AvenBrowserSpaceChoice)(void*,
+                                       int32_t position,
+                                       int32_t included);
+int32_t aven_core_browser_import_spaces(void* draft,
+                                        int32_t position,
+                                        int32_t checked,
+                                        void* sink,
+                                        AvenBrowserSpaceChoice row,
+                                        AvenBrowserSpace summary);
+// A separately chosen portable file produces a browser draft. Release it
+// with aven_core_browser_import_close. No live browser stores are consulted.
+void* aven_core_browser_import_archive(int32_t format,
+                                       const uint8_t* bytes,
+                                       int32_t count);
+int32_t aven_core_browser_import_layout(void* draft,
+                                        int32_t* preserved,
+                                        int32_t* separate,
+                                        int32_t* archived,
+                                        int32_t* excess);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,

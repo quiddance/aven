@@ -185,6 +185,21 @@ public struct BookmarkImport: Sendable {
         return additions.summary
     }
 
+    // A portable list has no reliable close times or profile identities.
+    // Flatten in export order, keeping the first label for a repeated URL.
+    func archivePlan() -> (tabs: [AvenTab], duplicates: Int, skipped: Int, excess: Int) {
+        var seen = Set<String>(), tabs = [AvenTab]()
+        var duplicates = 0, skipped = self.skipped, excess = 0
+        for entry in entries {
+            guard CollectionDocument.allowed(entry.url.absoluteString), !entry.title.utf8.contains(0)
+            else { skipped += 1; continue }
+            guard seen.insert(entry.key).inserted else { duplicates += 1; continue }
+            guard tabs.count < 500 else { excess += 1; continue }
+            tabs.append(AvenTab(url: entry.url, title: entry.title))
+        }
+        return (tabs, duplicates, skipped, excess)
+    }
+
     private static func urlKey(_ url: URL) -> String {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
         parts.scheme = parts.scheme?.lowercased()

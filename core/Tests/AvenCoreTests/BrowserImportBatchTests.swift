@@ -94,12 +94,40 @@ final class BrowserImportBatchTests: XCTestCase {
         XCTAssertNil(space.tabs.first?.icon)
     }
 
+    func testSpaceSelectionRetainsSharedProfilesAndZenTabOwners() throws {
+        var batch = BrowserImportBatch()
+        try batch.add(format: .arc, name: "Sidebar.json", data: testFixtureData())
+        XCTAssertTrue(batch.selectSpace(3, included: false))
+        XCTAssertEqual(batch.selectedProfiles.map(\.id), [batch.spaces[0].profileID])
+        XCTAssertEqual(batch.spacesForImport(pinning: []).map(\.name), ["Personal", "Reading"])
+        XCTAssertTrue(batch.selectSpace(1, included: false))
+        XCTAssertEqual(batch.spacesForImport(pinning: []).map(\.name), ["Reading"])
+        XCTAssertEqual(batch.selectedProfiles.map(\.id), [batch.spaces[1].profileID])
+        XCTAssertTrue(batch.selectSpace(-1, included: false))
+        XCTAssertFalse(batch.canAppend(to: Workspace()))
+        XCTAssertTrue(batch.selectSpace(-1, included: true))
+        XCTAssertEqual(batch.spacesForImport(pinning: []), batch.spaces)
+
+        batch = BrowserImportBatch()
+        let session = Data(
+            """
+            {"spaces":[{"uuid":"one","name":"Home"},{"uuid":"two","name":"Work","containerTabId":4}],
+             "tabs":[{"zenWorkspace":"two","userContextId":0,"entries":[{"url":"https://example.test/"}]}]}
+            """.utf8)
+        try batch.add(format: .zen, name: "Zen", data: session)
+        XCTAssertTrue(batch.selectSpace(1, included: false))
+        XCTAssertEqual(batch.spacesForImport(pinning: []).map(\.name), ["Work"])
+        XCTAssertEqual(batch.selectedProfiles.map(\.id), batch.profiles.map(\.id))
+        XCTAssertEqual(batch.spaces[1].tabs.first?.profileID, batch.profiles[0].id)
+    }
+
     func testArcAndDiaOrganizationBackedByIndependentFreshProfiles() throws {
         var batch = BrowserImportBatch()
         try batch.add(format: .arc, name: "Sidebar.json", data: testFixtureData())
         try batch.add(
             format: .dia, name: "Spaces.md",
             data: Data("# One\n## Favorites\n- https://news.test\n# Two\n## Tabs\n- https://mail.test\n".utf8))
+        XCTAssertFalse(batch.selectSpace(-1, included: false))
         XCTAssertEqual(batch.profiles.count, 4)
         XCTAssertEqual(batch.spaces.map(\.name), ["Personal", "Reading", "Work", "One", "Two"])
         XCTAssertEqual(batch.spaces[0].profileID, batch.spaces[1].profileID)

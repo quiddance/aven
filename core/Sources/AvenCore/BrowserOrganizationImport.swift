@@ -5,6 +5,7 @@ package struct BrowserOrganizationImport: Sendable {
     package struct Space: Sendable {
         package var space: AvenSpace
         package let profile: String
+        package var separateGroups = Set<String>()
         package var tabProfiles: [UUID: String] = [:]
 
         package init(space: AvenSpace, profile: String, tabProfiles: [UUID: String] = [:]) {
@@ -12,6 +13,26 @@ package struct BrowserOrganizationImport: Sendable {
             self.profile = profile
             self.tabProfiles = tabProfiles
         }
+    }
+
+    // Only complete groups of peers are representable. Never infer a
+    // missing pane or move tabs across a source profile or pin boundary.
+    static func split(
+        _ tabs: [AvenTab], expected: Int, layout: Any?, profiles: [UUID: String] = [:]
+    ) -> AvenSplit? {
+        guard (2...SplitLayout.limit).contains(expected), tabs.count == expected, let first = tabs.first,
+            tabs.allSatisfy({
+                !$0.isEssential && $0.pinned == first.pinned && $0.folderID == first.folderID
+                    && profiles[$0.id] == profiles[first.id]
+            })
+        else { return nil }
+        var destination = SplitLayout.automatic(tileCount: expected)
+        if let layout {
+            guard let raw = layout as? String, let explicit = SplitLayout(rawValue: raw), explicit.tileCount == expected
+            else { return nil }
+            destination = explicit
+        }
+        return AvenSplit(tabIDs: tabs.map(\.id), layout: destination, anchor: first.id)
     }
 
     package var spaces: [Space]
@@ -59,6 +80,11 @@ package struct BrowserOrganizationImport: Sendable {
                     case .tab(let id): tabIDs[id].map(AvenSpace.PinnedItem.tab)
                     case .folder(let id): folderIDs[id].map(AvenSpace.PinnedItem.folder)
                     }
+                }
+                space.splits = imported.space.splits.compactMap { split in
+                    let ids = split.tabIDs.compactMap { tabIDs[$0] }
+                    guard ids.count == split.tabIDs.count, let anchor = tabIDs[split.anchor] else { return nil }
+                    return AvenSplit(tabIDs: ids, layout: split.layout, anchor: anchor, sizing: split.sizing)
                 }
                 space.pinnedOrder = imported.space.pinnedOrder?.compactMap(remap)
                 space.nestedOrder = imported.space.nestedOrder?.compactMap(remap)

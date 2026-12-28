@@ -562,7 +562,8 @@ enum class RecentTabsAction {
   kCommit,
   kCancel,
   kChoose,
-  kClose
+  kClose,
+  kCloseLive
 };
 using RecentTabsActionCallback = void (*)(void*, RecentTabsAction, const char*);
 struct RecentTabDisplay {
