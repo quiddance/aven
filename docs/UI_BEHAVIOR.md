@@ -904,6 +904,12 @@ presentation and VoiceOver were not exercised in this change.
 - On macOS, a single middle-click on a tab row, Essential, split segment or recent tab switcher item closes only the pointed tab, even within a multi-selection or inactive split. It never activates a background tab first. The normal close flow honors page cancellation, archives ordinary tabs, removes live folder items and chooses a successor when the active tab closes. Saved pins and Essentials keep their shortcuts. Middle-click has no effect on an unloaded shortcut, a row being renamed or a drop preview. Existing keyboard shortcuts, accessible close controls, focus rules, appearance and reduced-motion behavior are unchanged. There is no new animation.
 - The middle-click behavior follows the 21 December 2026 Aven request and the existing Aven close flow at `64d2c0f8`. The [AppKit recognizer](../platforms/macos/Sources/AvenUI/TabSelection.swift) uses the middle button mask documented in the macOS 26.5 SDK’s `NSClickGestureRecognizer.h`. [Sidebar targets](../platforms/macos/Sources/AvenUI/TabSidebar.swift) and [switcher items](../platforms/macos/Sources/AvenUI/TabSwitcher.swift) use SwiftUI gesture integration on macOS 26 and a filtered AppKit overlay on earlier versions. [Focused tests](../platforms/macos/Tests/AvenUITests/TabMiddleClickTests.swift) cover the button mask, individual targeting, split handling, cancellation and saved pins through [AvenStore](../platforms/macos/Sources/AvenKit/AvenStore.swift#L1504). Physical mouse delivery and the older OS fallback remain unverified.
 
+On Windows, press and release the middle mouse button over the same live sidebar row, Essential tile, split segment or Recent Tabs choice. Aven asks to close that single page without first selecting it, including when it belongs to a multi-selection or an inactive split. Private rows stay in their own window. Spaces manager sends the visible split’s ticket with the exact pane ID, even when that pane has its own hidden record. A pending close can finish only for the original manager session, accessible Space and unchanged page, with no competing close. Refusing leaves the tab open. The switcher keeps its existing close and resume behavior, with Ctrl+W still targeting the highlighted entry. The normal page close can be refused. On success ordinary tabs follow the usual archive policy, while pins and Essentials keep their saved shortcuts. The foreground tab keeps focus and its current-item announcement unless it closes, in which case normal successor selection applies.
+
+Leaving the target, losing capture, a canceled press, an intervening target change, an inline tab rename or drag cancels the sidebar gesture. Sleeping shortcuts and inert previews do nothing. A row with no authorized live page cannot close a saved record. Page link gestures, visible close controls, keyboard actions and accessible names are unchanged. There is no new layout, feedback layer or motion. Normal close reflow honors reduced motion.
+
+Windows provenance for QUI-24, 28 December 2026. The Aven requirement above and Aven at `9334e76f` informed the [WinUI gesture](../platforms/windows/WinUI/TabMiddleClick.h), using [Windows App SDK pointer updates](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.input.pointerupdatekind?view=windows-app-sdk-1.8). [Sidebar rows](../platforms/windows/WinUI/SidebarSpaces.h), [classic rows](../platforms/windows/WinUI/TabSidebar.h) and [Recent Tabs](../platforms/windows/WinUI/RecentTabs.h) route to [native window checks](../platforms/windows/chromium/window.cc) and the [shared desktop close flow](../platforms/desktop/chromium/desktop.cc). [Host tests](../platforms/windows/Tests/tab_middle_click_test.py) exercise synthetic pointer events, ticket replacement, explicit ID dispatch and unload refusal, then approval. The [WinUI component fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) uses `--middle-click` and synthetic callbacks. Neither test establishes physical mouse delivery, Narrator output, actual page prompts or reduced-motion rendering.
+
 The native Chromium Windows sidebar uses custom icon → current live favicon → saved favicon → globe for ordinary rows, pins, folder tabs, Essentials, Split panes, drag previews and outgoing Space snapshots. Icons remain decorative; row names, focus, menus and target identities are unchanged. Page-owned handlers reuse Chromium’s standard/touch largest-icon lookup, including manifest candidates, up to 192 physical pixels. Regular saved images use existing Core tab data and atomic navigation saves with owner, profile, document and prior-URL checks; profile HTTP caching handles repeat requests. Private pages use memory only and never read regular saved icons. Existing smaller saved icons upgrade when their site becomes live again; inactive tabs are not fetched in the background. A fresh smaller live icon may briefly precede a larger touch icon.
 
 Invalid or unsupported images fall through to the next source. Copied images are limited to 1 MiB each and 64 MiB per sidebar update; source dimensions must fit 4096 pixels per axis and 16 million pixels. The UI retains original encoded bytes and decodes the natural longest axis, capped at 256 physical pixels, preserving aspect ratio without requesting enlargement of smaller sources. Copied memory streams support saved TIFF, disable automatic animation and reject stale owner/row/ticket results.
@@ -2931,6 +2937,8 @@ Zen container IDs reject JSON booleans, including false, while accepting numeric
 On macOS, **Dia** is a source choice in both onboarding and standalone import, with installed detection through `company.thebrowser.dia`. The existing chooser may scroll with the additional source tile. Selecting Dia detects standard local data without requesting credentials. **Choose Dia Export…** opens a native Markdown file picker; **Change Dia Export…** replaces a selected file. The filename is visible with its full path in a tooltip. Cancelling keeps the prior choice; picker errors use the existing alert. Dia Settings → Advanced → Export Data is named beside the optional picker. Continuing without a file can import other readable data; choosing an invalid file leaves those categories available and adds a recovery note. A source change clears the export, and detection checks both source and export identity before accepting a result. Security-scoped access lasts only for the read.
 
 A valid export adds **Spaces & tabs** to the existing tile review. Visual profiles become Spaces, Favorites become Essentials (overflow remains pinned), groups become collapsed pinned folders, empty groups survive, and ungrouped links default to ordinary tabs. Only safe web URLs are retained, including complete queries; source pages remain unloaded. Tab titles, ordinary pin flags, collapse state and website-data identifiers are absent from the observed export, so Aven uses host titles and exposes the limits in Import notes. Reserved Pull Requests/GitHub Pull Requests groups are skipped, including descendants; a manually named group with the same name is also skipped because the export has no live-folder marker. Other live-group types cannot be identified reliably. Nested groups retain their parent folders. File/count/path limits and exceptional states are documented in [browser migration](BROWSER_IMPORT.md#dia).
+
+On macOS and Windows the shared Dia parser accepts empty Space and group headings. When an export contains list entries, at least one must include a URL scheme. A plain task list under **Tabs** now follows the existing unsupported export path. Unsupported individual links in a mixed export still count as skipped. See [QUI-325](https://linear.app/quiddance/issue/QUI-325) and [parser tests](../core/Tests/AvenCoreTests/DiaMarkdownImportTests.swift).
 
 **Choose tabs to pin** (macOS, 25 December 2026). In both import flows, a valid Dia export with ungrouped tabs adds a collapsed disclosure after **Profiles for your Spaces** when **Spaces & tabs** is checked. Its label includes the selected count, initially zero. Opening it explains that the export lacks pin flags. Entries appear in file order, ten per page. **Previous** and **Next** appear for longer lists, disabled at either end. Each numbered row shows the web address above the destination Space name and a trailing native checkbox. Truncated labels have tooltips. The list and accessible labels omit queries and fragments. The saved URL retains both. Repeated entries are independent. Groups, Essentials, overflow pins and skipped entries never appear as choices.
 
@@ -6962,7 +6970,7 @@ unsupported layout or a folder with too many profiles gives an inline retry
 message. A missing profile-import capability leaves the bookmark picker usable.
 
 One to three columns of named profile tiles fit the available width. A trailing
-check shows selection. One available profile starts checked. With several,
+check shows selection. A single profile starts checked except for Firefox. With several,
 choose one or more before continuing. Selected profiles are added in display
 order as new profiles, with Spaces in source order. A selected profile with
 a local History or places.sqlite file offers **Include browsing history for
@@ -6971,8 +6979,8 @@ Only a checked selection reads visits. A closed Zen places database can also
 supply bookmarks for the default profile. Container Spaces stay separate.
 Aven reads available site icons for exact imported URLs in each selected
 profile. Open or unsupported databases can yield partial results. Explicit
-exports give no permission to inspect sibling files. Passwords, cookies,
-sign-ins and extensions are excluded. A
+exports give no permission to inspect sibling files. Windows skips passwords,
+cookies, sign-ins, extension installation and settings. A
 single standard Chromium profile can instead add bookmarks to an existing
 Space. The **Bookmark file** choice always uses an existing Space.
 **Destination Space and profile** lists only regular, unprotected destinations
@@ -7030,6 +7038,67 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
+**Windows sign-ins and extension links, 28 December 2026.** Setup and
+Advanced explain that saved passwords and cookies stay behind. Existing
+passwords stay unchanged. Review and results remind the user that websites
+may require another sign-in. Windows has no protected import adapter, so
+it offers no password prompt or authorization step. Setup directs users
+with a compatible build to Advanced for extension links.
+
+In Advanced, **Review extension links for new profiles** starts unchecked.
+It applies to Chromium and Opera folders included through bookmarks or
+history, including selections under **Installed browsers**. A different
+source, profile selection or existing-Space destination clears the opt-in.
+Exports, Zen, existing-Space import, setup and older builds without both
+Core callbacks skip these links. Extension metadata alone creates no
+profile. Only after opt-in and **Review** does the worker read preference
+metadata in accepted folders. Unavailable, malformed or over-limit input
+leaves other categories available. Limits are 16 MiB per preference file,
+64 MiB total and 256 listing rows. There is no package, artwork, extension
+storage or account transfer.
+
+Expand **Extension links** to see source profile, extension name, ID and
+source status. An empty disable-reasons list, zero mask or explicit enabled
+state indicates enabled. An explicit disabled state or positive disable
+reasons take precedence. Missing status or malformed fields leave the
+source status unknown. Unavailable rows explain why and stay disabled.
+Available rows start unchecked. **Select all** and **Clear selection** affect only
+available rows. The header and reviewed tab count update immediately.
+Use Tab and Space or the pointer. Native controls expose their labels and
+states. A warning takes focus first, otherwise the disclosure receives
+focus when available. Back retains the opt-in and restores choices only
+for matching reviewed rows. Cancel saves nothing. Stale and busy actions
+cannot select links. No new keyboard shortcut or animation is added.
+The existing wrapping, scrolling, themes and reduced-motion transition apply.
+
+**Import** saves one unloaded Web Store tab per chosen listing in its new
+profile. The results disclosure reports added tabs, deliberate skips and
+unavailable entries. No extension is installed or enabled during import,
+including source-disabled entries. Open the tab to check the publisher
+and permissions, then approve or decline in the store. Reopen the listing
+to retry independently of import. Store availability is unknown until opened.
+
+**Basis and checks.** [QUI-143](https://linear.app/quiddance/issue/QUI-143)
+and Aven at `b363bb26` supplied the scope and existing Mac eligibility
+rules. [Chrome’s public store link example](https://developer.chrome.com/blog/extension-news-october-2023)
+supplied the listing address format on 28 December 2026.
+[Shared metadata](../core/Sources/AvenCore/ChromiumExtensionMetadata.swift)
+also serves the [Mac adapter](../platforms/macos/Sources/AvenKit/ChromiumExtensionImport.swift).
+[Core review](../core/Sources/AvenCore/BrowserExtensionReview.swift),
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift),
+[Windows reader](../platforms/windows/WinUI/BrowserProfileSources.h) and
+[editor](../platforms/windows/WinUI/BrowserImport.h) use Aven-owned code.
+[Synthetic Core tests](../core/Tests/AvenCoreTests/BrowserExtensionReviewTests.swift),
+[workspace tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+and [host reader tests](../platforms/windows/Tests/history_import_window_test.py)
+cover filtering, cancellation, review and saved destinations. The
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+passed twice on Windows 11 ARM64 with synthetic entries. A separate
+ARM64 Core check verified enabled, disabled and unknown source states,
+rejection of unavailable entries and persistence of only the chosen link.
+Physical keyboard, Narrator, narrow width, appearance,
+motion and store approval, cancellation and retry remain unverified.
+
 **Windows import warnings and results, 28 December 2026.** In setup
 and Advanced, a partial review puts keyboard focus on **Some data is
 unavailable** above the counts. The heading and first warning wrap in a
@@ -7037,9 +7106,9 @@ single tab stop with the system focus outline. Its accessible name includes
 both lines. The counts remain a polite live region. A named expander lists
 any remaining warnings. Tab to it and use the native disclosure keys or
 click its header. Its state persists through saving.
-A clean review keeps focus on **Import**. A failed read with no usable
-data keeps the source controls available for retry. Back, Cancel and
-a fresh scan clear the previous report. Review still ignores stale reads
+A clean review focuses **Extension links** when offered, otherwise **Import**.
+A failed read with no usable data keeps the source controls available for
+retry. Back, Cancel and a fresh scan clear the previous report. Review still ignores stale reads
 and disables repeat submissions while applying.
 
 For supported profile folders, a rejected bookmark file or saved Zen
@@ -7221,8 +7290,10 @@ Live source compatibility, physical keyboard and Narrator are unverified.
 change the checkmarks and selected count together. Setup still appends bookmarks from a
 single source to one existing Space. Installed and folder imports remain
 profile-wide so their bookmark, icon and optional history destinations
-stay together. Extensions and their settings are unavailable in this
-Windows importer. It offers no extension selection, approval or install.
+stay together. Changing the profile selection, including with either
+button, clears the opt-in to review extension links. Eligible new profiles
+can receive unopened store tabs. Extension installation and settings
+are excluded.
 
 In Advanced, review an **Arc sidebar export**, **Zen session export** or
 **Dia Markdown export**. Setup also supports the Dia export. Expand
@@ -7260,6 +7331,45 @@ covers bulk choices, empty review totals, keyboard focus, menu dismissal
 and stale rows. Physical keyboard, Narrator, narrow layout and reduced-motion
 checks remain pending.
 
+**Firefox tabs on Windows, 28 December 2026.** In first-run setup or
+**Settings → Advanced → Import Browser Data**, close Firefox and select
+**Firefox profile folder** for saved tabs. **Firefox recovery folder** is
+a separate choice for a potentially older recovery copy. Both accept a local
+Firefox folder, Profiles folder or single profile. Aven never searches installed
+browsers for these files or switches to another copy automatically. These
+choices require a matching desktop Core and are absent from private windows.
+
+Choose one or more named profile tiles by clicking or using Tab and Space.
+Even a single profile starts unchecked. Switching sources clears selection.
+**Review** reads just the selected snapshots and available container labels.
+Regular web tabs retain their selected address, title and pin status. Each
+window, group and container combination gets its own Space. Each source
+profile and each container gets its own Aven profile by default. Private
+tabs, unsafe links, closed tabs, bookmarks, browsing history, extensions and
+sign-ins are excluded. No login or session is restored.
+
+In Advanced, when one source is selected, **Use the selected Space’s profile
+for the new Spaces** offers an existing unprotected destination. Aven creates
+new Spaces and keeps that Space intact. A selection containing eligible
+container tabs requires separate profiles. A refused review explains how to
+retry. Expand **Review Spaces** to check Space and profile names, pins and
+ordinary tab counts. The summary identifies saved or recovery data and the
+skipped total. **Back** keeps the choices and discards the scan. **Cancel**
+leaves the workspace unchanged. **Import** saves the reviewed additions
+once. Repeating the import creates new Spaces. **Done** returns to the
+launcher. The existing scrolling layout, named controls, polite status,
+warning focus and reduced-motion transitions apply.
+
+The [Windows picker](../platforms/windows/WinUI/BrowserImport.h) and
+[shared plan](../core/Sources/AvenCore/BrowserImportBatch.swift) follow
+[QUI-321](https://linear.app/quiddance/issue/QUI-321). Synthetic [parser](../core/Tests/AvenCoreTests/FirefoxSessionImportTests.swift),
+[bridge](../core/Tests/AvenCoreDesktopBridgeTests/DesktopFirefoxImportTests.swift)
+and [folder](../platforms/windows/Tests/firefox_profile_sources_test.py) tests
+cover privacy filtering, scope, isolation, stale destinations and reopening.
+The [WinUI component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+uses synthetic callbacks in both modes. Installed Firefox compatibility,
+physical keyboard, Narrator and reduced motion remain unverified.
+[Source limits and provenance](BROWSER_IMPORT.md#windows-profile-review).
 **Split Views and archived links on Windows.** In Advanced → Import
 Browser Data, review an Arc sidebar export or a Zen session. Zen profiles
 with a supported session use the same conversion. The summary shows how
@@ -7319,6 +7429,27 @@ prefix. **Remove folder** returns to the export alone. An unreadable folder
 or too many profiles prompts another selection or removal. An invalid
 export needs a new file. The Windows flow has no other category switches
 and copies no site data, extensions or sign-ins from these folders.
+
+In both flows, the source explains that the folder alone cannot supply
+Spaces. The native file picker offers Dia Markdown files (.md and
+.markdown) and **All files**. Cancel returns to the current selection.
+An unreadable, oversized or unsupported export gives distinct guidance
+to choose a readable copy, a smaller file or a fresh Markdown export.
+Review and results explain host names as titles, repeated tabs kept
+separately, and unavailable archived links, icons, group expansion and
+pin flags. The existing wrapping status region also explains that skipped
+items can include unsupported links and entire **Pull Requests** or
+**GitHub Pull Requests** groups. A manually named group can be renamed
+in a copy and reviewed again before import. The same keyboard navigation,
+focus, announcements and reduced-motion behavior apply.
+
+[QUI-325](https://linear.app/quiddance/issue/QUI-325), 28 December 2026.
+[Export evidence and limits](BROWSER_IMPORT.md#windows-profile-review) ·
+[picker](../platforms/windows/WinUI/BrowserImport.h) ·
+[read errors](../platforms/windows/WinUI/BrowserProfileSources.h) ·
+[adapter test](../platforms/windows/Tests/history_import_window_test.py) ·
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) ·
+[desktop bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift).
 
 **Profiles for your Spaces** shows each Space, its reviewed destination and
 live counts above **Choose tabs to pin**. The export omits icons, so the

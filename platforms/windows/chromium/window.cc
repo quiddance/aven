@@ -12516,6 +12516,34 @@ class WindowsWindow final : public Desktop,
       return;
     }
     const auto& row = target->second;
+    if (action == PinnedSidebarAction::kCloseLive) {
+      // Only the normal row ticket is accepted. Never invoke a saved close,
+      // the unloaded-pin removal command or the current batch selection.
+      if (old->second.ticket != ticket ||
+          row.action != PinnedSidebarAction::kSelect)
+        return;
+      if (row.kind == SidebarRowKind::kPin ||
+          row.kind == SidebarRowKind::kEssential ||
+          row.kind == SidebarRowKind::kFolderTab) {
+        if (row.pin_page && row.pin_action == SidebarPinAction::kReset &&
+            FinishPinnedSpaceEdit())
+          RunSidebarPinAction(row.pin_page, current->space,
+                              SidebarPinAction::kReset);
+      } else if ((row.kind == SidebarRowKind::kRegular ||
+                  row.kind == SidebarRowKind::kSplit) &&
+                 row.local && IsLiveSidebarPage(row.page.get()) &&
+                 FinishPinnedSpaceEdit()) {
+        if (row.kind == SidebarRowKind::kSplit) {
+          if (row.page && row.page->GetPrimaryMainFrame())
+            CloseSplitPane(
+                row.page,
+                row.page->GetPrimaryMainFrame()->GetWeakDocumentPtr());
+        } else {
+          CloseSidebarPage(row.page);
+        }
+      }
+      return;
+    }
     if (action == PinnedSidebarAction::kClose && row.pin_action &&
         old->second.pin_close_ticket == ticket) {
       if (FinishPinnedSpaceEdit()) {
@@ -16524,9 +16552,13 @@ class WindowsWindow final : public Desktop,
       case aven::RecentTabsAction::kCancel:
         ClosePinnedRecentTabs(true);
         break;
+      case aven::RecentTabsAction::kCloseLive:
       case aven::RecentTabsAction::kClose: {
-        const auto target = RecentTabsChoice();
-        if (target.empty())
+        const bool pointed = action == aven::RecentTabsAction::kCloseLive;
+        const auto target = pointed ? RecentTabsChoice(id) : RecentTabsChoice();
+        if (target.empty() ||
+            (pointed && (target != id || (!pinned_recent_->private_key.window &&
+                                          !HasLiveTabInAnyWindow(target)))))
           return;
         const auto serial = pinned_recent_->serial;
         const bool closing_source = RecentCloseTargetsSource(target);
@@ -16556,10 +16588,14 @@ class WindowsWindow final : public Desktop,
           CloseRecentTab(
               target,
               base::BindRepeating(
-                  [](base::WeakPtr<WindowsWindow> owner, uint64_t serial) {
-                    return owner && owner->MatchesRecentTabsOwner(serial, true);
+                  [](base::WeakPtr<WindowsWindow> owner, uint64_t serial,
+                     const std::string& live_id) {
+                    return owner &&
+                           owner->MatchesRecentTabsOwner(serial, true) &&
+                           (live_id.empty() ||
+                            owner->HasLiveTabInAnyWindow(live_id));
                   },
-                  window, serial),
+                  window, serial, pointed ? target : std::string()),
               base::BindOnce(&WindowsWindow::ResumePinnedRecentTabs, window,
                              serial, target));
         }

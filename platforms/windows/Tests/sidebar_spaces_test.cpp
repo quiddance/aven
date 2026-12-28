@@ -52,6 +52,7 @@
 #include "../WinUI/GlanceQuickView.h"
 #include "../WinUI/SiteTransparencySettings.h"
 #include "../WinUI/QuitConfirmation.h"
+#include "../WinUI/RecentTabs.h"
 #include "../WinUI/TabSidebar.h"
 
 // Keep the substituted inline class distinct from the product DLL's type.
@@ -179,6 +180,8 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool getting_started_only = false;
+    bool firefox_import_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
     bool chromium_tabs_only = false;
@@ -187,6 +190,7 @@ struct SidebarSpacesTest {
     bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
+    bool middle_click_only = false;
     bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
@@ -1821,6 +1825,161 @@ struct SidebarSpacesTest {
     Check(sidebar.controls_[1].pane_buttons[0] == first,
           "Equivalent private publication recreated a pane control");
     std::puts("sidebar_component=private_split_shared_rows_and_scope_checked");
+  }
+
+  static void MiddleClickControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    SidebarStyle style;
+    SidebarSpaces sidebar(
+        style, [](auto, auto, auto) { Check(false, "Unexpected selection"); },
+        [] {}, [] { return true; }, [](bool) {}, {}, false, nullptr);
+    SplitPaneDisplay panes[] = {{"a", L"Current", true},
+                                {"b", L"Other", false}};
+    SidebarRowDisplay rows[] = {
+        {SidebarRowKind::kEssential, "tile", L"Essential", L"", false, false,
+         true},
+        {SidebarRowKind::kSpace, "space", L"Space", L"", true, false, false},
+        {SidebarRowKind::kPin, "pin", L"Saved", L"", false, false, true},
+        {SidebarRowKind::kSplit, "a", L"Split", L"", true, false, false,
+         "profile", "split", panes, 2},
+        {SidebarRowKind::kRegular, "draft", L"Draft", L"", false, false,
+         false}};
+    const auto remove = PinnedSidebarPinCloseID("pin", true);
+    PinnedSidebarTarget targets[] = {
+        {"tile", 1}, {"space", 2}, {"pin", 3},  {remove.c_str(), 4},
+        {"a", 5},    {"b", 6},     {"draft", 7}};
+    std::vector<uint64_t> closes;
+    auto dispatch = [&](PinnedSidebarAction action, uint64_t ticket) {
+      Check(action == PinnedSidebarAction::kCloseLive,
+            "Used selection or shortcut command");
+      closes.push_back(ticket);
+    };
+    sidebar.Update(rows, targets, dispatch);
+    Grid mounted;
+    mounted.Children().Append(sidebar.Root());
+    owner.value.Content(mounted);
+    PumpUntil([&] { return sidebar.controls_[4].button.IsLoaded(); });
+    auto click = [](TabMiddleClick gesture) {
+      Check(gesture.Press(1), "No middle-click target");
+      gesture.Release(1);
+      gesture.Release(1);
+    };
+    auto draft = sidebar.MiddleClickFor(sidebar.controls_[4].button, "draft");
+    auto pin = sidebar.MiddleClickFor(sidebar.controls_[2].button, "pin");
+    const auto current = sidebar.controls_[3].pane_buttons[0];
+    Check(current.Focus(FocusState::Keyboard), "Current pane lost focus");
+    sidebar.batch_ids_ = {"a", "draft"};
+    click(draft);
+    click(sidebar.MiddleClickFor(sidebar.controls_[3].pane_buttons[1], "b"));
+    click(sidebar.MiddleClickFor(sidebar.controls_[0].button, "tile"));
+    Check(!pin.Press(1) && closes == std::vector<uint64_t>{7, 6, 1} &&
+              sidebar.batch_ids_.size() == 2 &&
+              current.FocusState() != FocusState::Unfocused,
+          "Pointed close selected, duplicated or removed a saved item");
+    sidebar.batch_ids_.clear();
+    sidebar.inline_rename_.emplace();
+    Check(!draft.Press(1), "Rename admitted a middle click");
+    sidebar.inline_rename_.reset();
+    sidebar.drag_ = SidebarSpaces::Drag{"draft", 1, {}, {}, 1, 1};
+    Check(!draft.Press(1), "Drag admitted a middle click");
+    sidebar.drag_.reset();
+    Check(draft.Press(1), "Draft did not arm");
+    targets[6].ticket = 8;
+    sidebar.Update(rows, targets, dispatch);
+    draft.Release(1);
+    Check(closes.size() == 3, "Stale ticket dispatched");
+
+    size_t index = 0;
+    TabSidebar classic(style, [&](Action action, size_t target) {
+      Check(action == Action::kClose, "Classic selected before closing");
+      index = target;
+    });
+    const TabDisplay tabs[] = {{L"Current", true, 10}, {L"Draft", false, 20}};
+    classic.Update(tabs, 2);
+    owner.value.Content(classic.Root());
+    PumpUntil([&] { return classic.Root().IsLoaded(); });
+    click(classic.MiddleClickFor(classic.rows_[1]));
+    Check(index == 1 && classic.SelectedIndex() == 0,
+          "Classic close moved selection");
+
+    RecentTabs recent(style, nullptr);
+    std::vector<std::string> ids;
+    recent.context_ = &ids;
+    recent.action_ = [](void* context, RecentTabsAction action,
+                        const char* id) {
+      Check(action == RecentTabsAction::kCloseLive,
+            "Switcher used highlighted tab");
+      static_cast<std::vector<std::string>*>(context)->push_back(id);
+    };
+    const RecentTabDisplay choices[] = {{"a", L"Current", L"Space", true},
+                                        {"b", L"Draft", L"Space", false}};
+    recent.Update(choices);
+    auto other = recent.MiddleClickFor("b");
+    click(other);
+    Check(other.Press(1), "Switcher did not arm");
+    recent.Close();
+    other.Release(1);
+    Check(ids == std::vector<std::string>{"b"}, "Stale recent tab dispatched");
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    unsigned manager_closes = 0;
+    SpacesManager manager(style);
+    manager.Bind(
+        hwnd, &manager_closes,
+        [](void* context, const SpacesManagerRequest& request) {
+          Check(request.action == SpacesManagerAction::kCloseLiveTab &&
+                    std::string_view(request.row) == "b" &&
+                    request.ticket == 11,
+                "Manager pane targeted the group, hidden fact or batch");
+          ++*static_cast<unsigned*>(context);
+          return true;
+        },
+        nullptr);
+    SpacesManagerProfile profile{"profile", L"Profile", L""};
+    SpacesManagerRow facts[2]{};
+    facts[0].display = rows[3];
+    facts[0].ticket = 11;
+    facts[1].display = {SidebarRowKind::kSidebar,
+                        "b",
+                        L"Other",
+                        L"",
+                        false,
+                        false,
+                        false,
+                        profile.id};
+    facts[1].ticket = 12;
+    SpacesManagerColumn column{};
+    column.id = "space";
+    column.name = L"Space";
+    column.symbol = L"circle.fill";
+    column.tint = L"";
+    column.profile_id = profile.id;
+    column.profile_name = profile.name;
+    column.style = {column.id, column.name, column.symbol, column.tint};
+    column.ticket = 10;
+    column.selected = true;
+    column.rows = facts;
+    column.row_count = 2;
+    Check(manager.Update(std::span(&column, 1), std::span(&profile, 1), {}, {},
+                         L""),
+          "Manager split did not publish");
+    owner.value.Content(manager.Root());
+    PumpUntil([&] { return manager.Root().IsLoaded(); });
+    auto& managed = *manager.entries_.at("space")->sidebar;
+    auto& pane = managed.controls_.at(1).pane_buttons.at(1);
+    managed.batch_ids_ = {"a", "b"};
+    click(managed.MiddleClickFor(pane, "b"));
+    Check(
+        manager_closes == 1 && managed.batch_ids_.size() == 2 &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 99) &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 12) &&
+            manager_closes == 1,
+        "Manager accepted a stale or hidden pane ticket");
+    managed.batch_ids_.clear();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !manager.Root().IsLoaded(); });
   }
 
   static void SplitVisualControls(OwnedWindow& owner,
@@ -8826,6 +8985,160 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !root.IsLoaded(); });
   }
 
+  static void FirefoxImportControls(OwnedWindow& owner,
+                                    const Grid& application_host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    struct Selection {
+      bool existing = false;
+    };
+    int imports = 0;
+    BookmarkImportCallbacks callbacks{};
+    callbacks.targets = [](void*, HWND, void* sink,
+                           AvenBookmarkDestination visit) {
+      visit(sink, "space", "profile", "Research", "Work");
+      return true;
+    };
+    callbacks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    callbacks.add = [](auto...) -> int32_t { return 0; };
+    callbacks.release = [](void*) {};
+    callbacks.apply_profiles = [](void* context, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      if (commit) {
+        ++*static_cast<int*>(context);
+        return true;
+      }
+      const auto existing = static_cast<Selection*>(draft)->existing;
+      visit(sink, "Firefox — Research · Window 1",
+            existing ? "Work" : "Firefox — Research · Default", 0, 1, 3, 0,
+            existing ? 0 : 1, 0, 1);
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    for (const auto scope :
+         {BrowserImport::Scope::kAll, BrowserImport::Scope::kSetup}) {
+      auto picker = std::make_shared<BrowserImport>(hwnd, &imports, callbacks,
+                                                    lifetime, scope);
+      Check(!picker->firefox_,
+            "Foreign callbacks acquired a Core Firefox adapter");
+      picker->firefox_ = [](void* draft, const char* space,
+                            const char* profile) -> int32_t {
+        if (std::string_view(space) != "space" ||
+            std::string_view(profile) != "profile")
+          return 0;
+        static_cast<Selection*>(draft)->existing = true;
+        return 1;
+      };
+      StackPanel section;
+      section.Width(460);
+      ScrollViewer scroll;
+      scroll.Content(section);
+      owner.value.Content(scroll);
+      picker->Mount(section);
+      Check(picker->Begin(), "Could not open Firefox import");
+      PumpUntil([&] { return picker->source_.IsLoaded(); });
+      picker->source_.SelectedIndex(picker->firefox_index_);
+      Check(picker->Choice() == BrowserImport::Source::kFirefox &&
+                picker->Folder() && !picker->Existing(),
+            "Firefox folder was mapped to bookmarks");
+      const auto sources = [] {
+        return BrowserSources{
+            {{L"Firefox — Research", L"", AVEN_BROWSER_FIREFOX, {}},
+             {L"Firefox — Personal", L"", AVEN_BROWSER_FIREFOX, {}}},
+            {}};
+      };
+      picker->ShowSources(sources());
+      Check(picker->checks_.size() == 2 && picker->Chosen().empty() &&
+                !picker->action_.IsEnabled(),
+            "Firefox selected profiles without consent");
+      auto first = picker->checks_.front();
+      PumpUntil([&] { return first.IsLoaded() && first.ActualWidth() > 0; });
+      Check(first.Focus(FocusState::Keyboard) &&
+                Properties::GetName(first) == L"Firefox — Research",
+            "Firefox selection lacked keyboard focus or an accessible name");
+      first.IsChecked(true);
+      picker->checks_[1].IsChecked(true);
+      Check(picker->Chosen().size() == 2 && picker->action_.IsEnabled() &&
+                picker->existing_.Visibility() == Visibility::Collapsed &&
+                picker->history_.Visibility() == Visibility::Collapsed,
+            "Firefox multi-profile selection lost its isolation");
+      picker->checks_[1].IsChecked(false);
+      const bool setup = scope == BrowserImport::Scope::kSetup;
+      Check(picker->existing_.Visibility() ==
+                    (setup ? Visibility::Collapsed : Visibility::Visible) &&
+                !picker->ReuseFirefoxProfile(),
+            "Firefox reused a profile by default");
+      section.UpdateLayout();
+      std::puts("QUI-321 picker ready");
+      // Inject only the detached scan result. Reader tests own the file
+      // fixtures.
+      const auto review = [&] {
+        picker->firefox_target_ = picker->ReuseFirefoxProfile()
+                                      ? picker->targets_.front()
+                                      : BrowserImport::Target{};
+        picker->StartReading(L"Reading selected profiles");
+        picker->draft_ = std::make_shared<Selection>();
+        picker->Apply(false);
+      };
+      review();
+      Check(picker->Reviewing("") && picker->profile_counts_.profiles == 1 &&
+                picker->profile_counts_.tabs == 3 &&
+                picker->profile_counts_.counts.pins == 1 &&
+                picker->profile_counts_.counts.skipped == 1 && !imports,
+            "Firefox review wrote data or lost its counts");
+      picker->disclosure_.IsExpanded(true);
+      PumpUntil([&] {
+        return picker->details_.IsLoaded() &&
+               picker->details_.ActualHeight() > 0;
+      });
+      section.UpdateLayout();
+      std::puts("QUI-321 review ready");
+      ButtonAutomationPeer(picker->back_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return picker->Editing(); });
+      Check(!picker->draft_ && picker->Chosen().size() == 1 &&
+                picker->Chosen().front().name == L"Firefox — Research" &&
+                !imports,
+            "Back lost the Firefox selection or imported it");
+      if (!setup) {
+        picker->existing_.IsChecked(true);
+        Check(picker->ReuseFirefoxProfile() && picker->action_.IsEnabled(),
+              "Explicit Firefox destination unavailable");
+        review();
+        Check(picker->profile_counts_.profiles == 0 &&
+                  std::wstring_view(picker->message_.Text()).find(L"Work") !=
+                      std::wstring_view::npos,
+              "Firefox did not name the existing destination");
+        Check(picker->Dismiss() && !picker->draft_ && !imports,
+              "Cancel retained or applied the Firefox review");
+      } else {
+        picker->source_.SelectedIndex(picker->firefox_index_ + 1);
+        Check(picker->Choice() == BrowserImport::Source::kFirefoxRecovery &&
+                  picker->Chosen().empty() && !picker->action_.IsEnabled(),
+              "Switching to recovery retained saved-tab consent");
+        auto single = sources();
+        single.rows.pop_back();
+        picker->ShowSources(std::move(single));
+        Check(picker->Chosen().empty(), "Recovery preselected a source");
+        picker->checks_.front().IsChecked(true);
+        review();
+        picker->Advance();
+        Check(imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
+                  !picker->draft_,
+              "Setup did not apply the reviewed Firefox tabs exactly once");
+        picker->Advance();
+        Check(!picker->Open() && imports == 1, "Done repeated Firefox import");
+      }
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !section.IsLoaded(); });
+    }
+  }
+
   // No real profile, registry writes or browser import. Core separately tests
   // which pages are reachable and how their choices persist.
   static void ChromiumTabControls(OwnedWindow& owner,
@@ -9302,6 +9615,7 @@ struct SidebarSpacesTest {
       Check(picker->rows_.size() == 1 && picker->action_.IsEnabled() &&
                 picker->existing_.Visibility() == Visibility::Collapsed &&
                 picker->history_.Visibility() == Visibility::Collapsed &&
+                picker->review_links_.Visibility() == Visibility::Collapsed &&
                 picker->spaces_.Visibility() == Visibility::Visible,
             "Setup must append one supported source to an existing Space");
       picker->Advance();
@@ -9438,6 +9752,80 @@ struct SidebarSpacesTest {
             "Clear profiles left an eligible selection");
       picker->Dismiss(false);
     }
+    // Exercise the Advanced opt-in without consulting a source browser,
+    // launching the store or installing anything.
+    {
+      auto picker = std::make_shared<BrowserImport>(shown, &state, bookmarks,
+                                                    setup->life_);
+      picker->listing_reader_.read = [](auto...) -> int32_t { return 0; };
+      picker->listing_reader_.choose = [](void*, const int32_t* ids,
+                                          int32_t count, void* sink,
+                                          AvenBrowserSpace visit) -> int32_t {
+        if (count && (count != 1 || *ids != 0))
+          return 0;
+        visit(sink, "Source", "Source", 0, 1, count, 1, 1, 0, 0);
+        return 1;
+      };
+      setup->import_section_.Children().Clear();
+      setup->import_ = picker;
+      picker->Mount(setup->import_section_);
+      Check(picker->Begin(), "Extension review fixture failed to open");
+      picker->source_.SelectedIndex(1);
+      picker->ShowSources({{{L"Alpha", L"a", AVEN_BROWSER_CHROMIUM, L"a"},
+                            {L"Beta", L"b", AVEN_BROWSER_CHROMIUM, L"b"}},
+                           {}});
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(true);
+      Check(picker->Chosen().size() == 2 &&
+                picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Selecting all profiles inherited extension access");
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(false);
+      Check(picker->Chosen().empty() &&
+                !picker->review_links_.IsChecked().Value() &&
+                picker->review_links_.Visibility() == Visibility::Collapsed,
+            "Clearing profiles retained extension access");
+      picker->ShowSources({{{L"Source", L"Bookmarks", AVEN_BROWSER_CHROMIUM,
+                             L"Fixture", false, true}},
+                           {}});
+      Check(picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Extension review must start off");
+      picker->review_links_.IsChecked(true);
+      picker->checks_.front().IsChecked(false);
+      Check(!picker->review_links_.IsChecked().Value(),
+            "A changed selection inherited extension access");
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->draft_ = std::make_shared<int>(0);
+      picker->extras_ = std::make_shared<BrowserExtras>();
+      picker->extras_->review_listings = true;
+      picker->extras_->listings.rows = {
+          {L"Source", 0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Fixture", 0,
+           true},
+          {L"Source", 1, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Unavailable", 1,
+           false}};
+      picker->ShowResult(false, {});
+      Check(picker->link_checks_.size() == 2 && !picker->selected_links_ &&
+                !picker->link_checks_[1].IsEnabled(),
+            "Unchecked and unavailable entries lost their state");
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->profile_counts_.tabs == 1,
+            "Select all included an unavailable listing");
+      picker->link_checks_[0].IsChecked(false);
+      Check(!picker->selected_links_ && !picker->profile_counts_.tabs,
+            "Clearing a listing retained a tab");
+      picker->link_checks_[0].IsChecked(true);
+      picker->ShowResult(true, {});
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->links_.IsEnabled() &&
+                picker->link_rows_.Children().Size() == 2,
+            "Results lost per-extension status or accepted a stale update");
+      std::puts("Extension listing opt-in and review passed");
+      picker->Dismiss(false);
+    }
     // Mount a deterministic two-page Dia review, including in standalone
     // component tests that have no desktop Core DLL loaded.
     {
@@ -9524,12 +9912,19 @@ struct SidebarSpacesTest {
       picker->Mount(setup->import_section_);
       Check(picker->Begin(), "Dia fixture failed to open");
       picker->source_.SelectedIndex(3);
+      Check(std::wstring(picker->file_.Text()).find(L"Markdown in Dia") !=
+                std::wstring::npos,
+            "Dia did not explain the export fallback");
       picker->ShowSources({{{L"Dia.md", L"Dia.md", AVEN_BROWSER_DIA, {}}}, {}});
       Check(!picker->Existing() && picker->action_.IsEnabled(),
             "Dia setup cannot preview its own Spaces");
       picker->saved_export_ = scan;
       picker->Advance();
       PumpUntil([&] { return picker->pins_.IsLoaded(); });
+      const auto review = std::wstring(picker->message_.Text());
+      Check(review.find(L"Repeated tabs") != std::wstring::npos &&
+                review.find(L"Archived links") != std::wstring::npos,
+            "Dia did not disclose duplicate behavior and unavailable data");
       Check(!picker->pins_.IsExpanded() &&
                 picker->pin_rows_.Children().Size() == 10 &&
                 !picker->previous_.IsEnabled() && picker->next_.IsEnabled(),
@@ -13265,6 +13660,13 @@ struct SidebarSpacesTest {
           std::puts("QUI-136 general settings passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->firefox_import_only) {
+          FirefoxImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-321 Firefox import passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->search_providers_only) {
           SearchProviderControls(owner, application_host);
           owner.Close();
@@ -13292,8 +13694,21 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->middle_click_only) {
+          MiddleClickControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Middle-click tests passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->resize_pointer_only) {
           SplitResizeControlsFixture(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->getting_started_only) {
+          GettingStartedControls(owner);
           owner.Close();
           PumpUntil([&] { return *closed; });
           return 0;
@@ -16121,10 +16536,13 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--chromium-tabs" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
+                     std::wstring_view(argv[3]) != L"--middle-click" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
+                     std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
         "Pass the absolute AvenWinUI.dll path and owned fixtures directory");
@@ -16144,6 +16562,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.firefox_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
   fixtures.search_providers_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =
@@ -16154,8 +16574,12 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
+  fixtures.middle_click_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
+  fixtures.getting_started_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-drag";
   const std::filesystem::path root(argv[2]);

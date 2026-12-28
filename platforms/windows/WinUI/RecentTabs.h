@@ -13,6 +13,7 @@
 
 #include "../chromium/ui_bridge.h"
 #include "CommandScrim.h"
+#include "TabMiddleClick.h"
 
 namespace aven::winui {
 
@@ -242,6 +243,19 @@ class RecentTabs {
   bool open() const { return action_ != nullptr; }
 
  private:
+  friend struct SidebarSpacesTest;
+
+  TabMiddleClick MiddleClickFor(std::string id) {
+    return TabMiddleClick(
+        [this, life = std::weak_ptr<int>(lifetime_),
+         generation = generation_]() -> uint64_t {
+          return !life.expired() && open() && generation == generation_ ? 1 : 0;
+        },
+        [this, id = std::move(id)](uint64_t) {
+          Send(RecentTabsAction::kCloseLive, id.c_str());
+        });
+  }
+
   Button BuildRow(const RecentTabDisplay& tab) {
     auto label = hstring(std::wstring(tab.title) + L", " + tab.space);
     auto row = style_.MakeButton(label);
@@ -276,6 +290,7 @@ class RecentTabs {
     Grid::SetColumn(text, 1);
     content.Children().Append(text);
     row.Content(content);
+    MiddleClickFor(tab.id).Attach(row);
     row.Click([this, generation = generation_, id = std::string(tab.id)](
                   auto&&, auto&&) {
       if (generation == generation_)
@@ -301,6 +316,7 @@ class RecentTabs {
   void* context_ = nullptr;
   RecentTabsActionCallback action_ = nullptr;
   uint64_t generation_ = 0;
+  std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   bool handle_keys_ = true;
   std::optional<std::string> highlighted_;
   std::vector<TextBlock> titles_, spaces_;

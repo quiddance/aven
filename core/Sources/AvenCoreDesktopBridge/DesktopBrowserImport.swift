@@ -5,8 +5,11 @@ private final class DesktopBrowserImport {
     var additions = BrowserImportBatch()
     weak var owner: DesktopWorkspace?
     var sealed = false
+    var firefoxTarget: (space: UUID, profile: UUID)?
+    var setup = false
     var diaReview: DiaPinReview?
     var selectedPins = Set<UUID>()
+    var extensionReview = BrowserExtensionReview()
     var diaProfiles: DiaProfileReview?
     var assignments = [UUID: String]()
     weak var committed: DesktopWorkspace?
@@ -54,13 +57,14 @@ public func desktopBrowserImportAdd(
         let name, let label = String(validatingCString: name),
         (format == .database || format == .databaseWithVisits) ? count == 0 : (bytes != nil && count > 0),
         prefsCount >= 0, containersCount >= 0,
+        format != .firefox || (gecko == nil && prefs == nil && prefsCount == 0),
         format != .chromiumTabs
             || (gecko == nil && prefs == nil && prefsCount == 0 && containers == nil && containersCount == 0)
     else { return 0 }
     let draft =
         output.pointee.map { Unmanaged<DesktopBrowserImport>.fromOpaque($0).takeUnretainedValue() }
         ?? DesktopBrowserImport()
-    guard !draft.sealed, draft.diaProfiles == nil else { return 0 }
+    guard !draft.sealed, draft.diaProfiles == nil, draft.firefoxTarget == nil else { return 0 }
     do {
         try draft.additions.add(
             format: format, name: label, data: bytes.map { Data(bytes: $0, count: Int(count)) } ?? Data(),
@@ -144,6 +148,57 @@ public func desktopBrowserBookmarkSummary(
     return 1
 }
 
+public typealias DesktopExtensionListing =
+    @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32, Int32) -> Void
+
+// Called on the detached worker for a newly accepted Chromium source.
+// Only projected labels and identifiers survive this call.
+@c(aven_core_browser_import_extension_listings)
+public func desktopBrowserExtensionListings(
+    _ handle: UnsafeMutableRawPointer?, _ first: UnsafePointer<UInt8>?, _ firstSize: Int32,
+    _ second: UnsafePointer<UInt8>?, _ secondSize: Int32, _ sink: UnsafeMutableRawPointer?,
+    _ visit: DesktopExtensionListing?
+) -> Int32 {
+    guard let handle, let visit, firstSize > 0 || secondSize > 0 else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, let profile = draft.additions.historyDestination else { return 0 }
+    var entries = [String: [String: Any]]()
+    for (bytes, size) in [(first, firstSize), (second, secondSize)] {
+        if bytes == nil && size == 0 { continue }
+        guard let bytes, (1...16 * 1024 * 1024).contains(size),
+            ChromiumExtensionMetadata.merge(Data(bytes: bytes, count: Int(size)), into: &entries)
+        else { return 0 }
+    }
+    let listings = ChromiumExtensionMetadata.listings(entries)
+    let start = draft.extensionReview.rows.count
+    guard draft.extensionReview.append(listings, to: profile) else { return 0 }
+    for (offset, item) in listings.enumerated() {
+        item.id.withCString { id in
+            item.listingName.withCString { name in
+                visit(
+                    sink, Int32(start + offset), id, name, item.stateKnown ? (item.disabled ? 0 : 1) : -1,
+                    item.storeEligible ? 1 : 0)
+            }
+        }
+    }
+    return 1
+}
+
+@c(aven_core_browser_import_extension_choices)
+public func desktopBrowserExtensionChoices(
+    _ handle: UnsafeMutableRawPointer?, _ positions: UnsafePointer<Int32>?, _ count: Int32,
+    _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBrowserSpace?
+) -> Int32 {
+    guard let handle, let visit, (0...256).contains(count), count == 0 || positions != nil else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard draft.sealed, let owner = draft.owner, !owner.visiting, !draft.extensionReview.rows.isEmpty else { return 0 }
+    let selected = Array(UnsafeBufferPointer(start: positions, count: Int(count)))
+    guard draft.extensionReview.select(selected, in: draft.additions.spaces) else { return 0 }
+    owner.visiting = true
+    defer { owner.visiting = false }
+    return visitSpaces(draft, sink, visit)
+}
+
 @c(aven_core_browser_import_icon)
 public func desktopBrowserImportIcon(
     _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ png: UnsafePointer<UInt8>?, _ count: Int32
@@ -185,6 +240,21 @@ public func desktopBrowserImportSpaces(
     return visitSpaces(draft, sink, summary, selectedOnly: true)
 }
 
+// Set a destination before review. No binding can be changed after sealing.
+@c(aven_core_browser_import_firefox_target)
+public func desktopBrowserImportFirefoxTarget(
+    _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let handle, let space, let profile,
+        let spaceID = String(validatingCString: space).flatMap(UUID.init(uuidString:)),
+        let profileID = String(validatingCString: profile).flatMap(UUID.init(uuidString:))
+    else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, draft.firefoxTarget == nil, draft.additions.canReuseFirefoxProfile else { return 0 }
+    draft.firefoxTarget = (spaceID, profileID)
+    return 1
+}
+
 @c(aven_core_browser_import_apply)
 public func desktopBrowserImportApply(
     _ workspace: UnsafeMutableRawPointer?, _ handle: UnsafeMutableRawPointer?, _ commit: Int32,
@@ -194,21 +264,34 @@ public func desktopBrowserImportApply(
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
     let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
     guard !owner.visiting, let workspace = owner.snapshot, !draft.additions.spaces.isEmpty else { return 0 }
-    // Setup may create profiles only from one explicitly selected Dia export.
+    // Setup creates isolated profiles only from a Dia export or Firefox selection.
     let setup = commit == 2 || commit == 3
-    guard !setup || draft.additions.diaLayout != nil else { return 0 }
+    guard !setup || draft.additions.diaLayout != nil || (draft.additions.firefoxOnly && draft.firefoxTarget == nil)
+    else { return 0 }
+    if let target = draft.firefoxTarget {
+        guard
+            DesktopBookmarkImport.destinations(in: owner).contains(where: {
+                $0.0.id == target.space && $0.1.id == target.profile
+            })
+        else { return 0 }
+    }
     let action = setup ? commit - 2 : commit
     if action == 1 {
         let batch = draft.additions
-        guard draft.owner === owner, !batch.selectedProfiles.isEmpty else { return 0 }
+        guard draft.owner === owner, !batch.firefoxOnly || draft.setup == setup,
+            !batch.selectedProfiles.isEmpty || batch.firefoxDestination != nil
+        else { return 0 }
         draft.owner = nil
         do {
             try owner.mutate { state in
                 guard batch.canAppend(to: owner.protectedAccess.presentation(state)) else {
                     throw WorkspaceStatus.invalid
                 }
+                guard
+                    let spaces = draft.extensionReview.applying(to: batch.spacesForImport(pinning: draft.selectedPins))
+                else { throw WorkspaceStatus.invalid }
                 state.profiles += batch.selectedProfiles
-                state.spaces += batch.spacesForImport(pinning: draft.selectedPins)
+                state.spaces += spaces
                 if batch.archiveCount > 0 {
                     if state.archivedTabs == nil { state.archivedTabs = [] }
                     state.archivedTabs?.append(contentsOf: batch.archivedTabs())
@@ -225,6 +308,10 @@ public func desktopBrowserImportApply(
         guard draft.additions.allowsSpaceSelection || draft.additions.archiveCount > 0, draft.owner === owner
         else { return 0 }
     } else {
+        if let target = draft.firefoxTarget {
+            guard draft.additions.assignFirefoxProfile(space: target.space, profile: target.profile, in: workspace)
+            else { return 0 }
+        }
         draft.additions.prepareNames(in: workspace)
         if let layout = draft.additions.diaLayout {
             draft.diaReview = DiaPinReview(layout)
@@ -235,6 +322,7 @@ public func desktopBrowserImportApply(
     owner.visiting = true
     defer { owner.visiting = false }
     guard visitSpaces(draft, sink, visit) == 1 else { return 0 }
+    draft.setup = setup
     draft.owner = owner
     return 1
 }
@@ -244,8 +332,9 @@ private func visitSpaces(
     selectedOnly: Bool = false
 ) -> Int32 {
     let batch = draft.additions
+    guard let spaces = draft.extensionReview.applying(to: batch.spaces) else { return 0 }
     let profileCount = selectedOnly ? batch.selectedProfiles.count : batch.profiles.count
-    for (index, space) in batch.spaces.enumerated() {
+    for (index, space) in spaces.enumerated() {
         if selectedOnly, batch.excludedSpaces.contains(space.id) { continue }
         // Full review rows must retain pin counts for unchecked Spaces even
         // while those occurrences are absent from the editable pin list.
@@ -253,10 +342,13 @@ private func visitSpaces(
             batch.diaLayout?.spaces[index].space.tabs.lazy.filter {
                 draft.selectedPins.contains($0.id)
             }.count ?? 0
-        guard let profile = batch.profiles.first(where: { $0.id == space.profileID }) else { return 0 }
+        guard
+            let profileName = batch.firefoxDestination?.profileName
+                ?? batch.profiles.first(where: { $0.id == space.profileID })?.name
+        else { return 0 }
         let counts = BrowserSpaceCounts(space)
         space.name.withCString { title in
-            profile.name.withCString { name in
+            profileName.withCString { name in
                 visit(
                     sink, title, name, Int32(counts.essentials), Int32(counts.pins + added), Int32(counts.tabs - added),
                     Int32(counts.folders), Int32(profileCount), Int32(batch.duplicates), Int32(batch.skipped))

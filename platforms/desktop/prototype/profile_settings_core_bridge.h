@@ -167,6 +167,7 @@ enum AvenBrowserFormat {
   AVEN_BROWSER_DIA,
   AVEN_BROWSER_DATABASE,
   AVEN_BROWSER_DATABASE_WITH_VISITS,
+  AVEN_BROWSER_FIREFOX = 7,
   AVEN_BROWSER_CHROMIUM_TABS = 8,
 };
 typedef void (*AvenBrowserSpace)(void*,
@@ -179,6 +180,27 @@ typedef void (*AvenBrowserSpace)(void*,
                                  int32_t total_profiles,
                                  int32_t duplicates,
                                  int32_t skipped);
+// Opt-in listing links only. The worker supplies bounded Chromium metadata
+// immediately after an accepted source. UI choices replace the selection
+// on a live reviewed draft. Neither operation installs or enables software.
+typedef void (*AvenExtensionListing)(void*,
+                                     int32_t index,
+                                     const char* id,
+                                     const char* name,
+                                     int32_t enabled,  // -1 when unknown
+                                     int32_t eligible);
+int32_t aven_core_browser_import_extension_listings(void* draft,
+                                                    const uint8_t* preferences,
+                                                    int32_t size,
+                                                    const uint8_t* overrides,
+                                                    int32_t override_size,
+                                                    void*,
+                                                    AvenExtensionListing);
+int32_t aven_core_browser_import_extension_choices(void* draft,
+                                                   const int32_t* indices,
+                                                   int32_t count,
+                                                   void*,
+                                                   AvenBrowserSpace);
 int32_t aven_core_browser_import_setup(void* workspace);
 int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
 // Optional saved-tab capability. Zero excludes this filename.
@@ -202,7 +224,12 @@ int32_t aven_core_browser_import_add(void** draft,
                                      const uint8_t* containers,
                                      int32_t containers_size,
                                      void* detached_bookmarks);
-// Preview/commit (0/1) or setup-only Dia preview/commit (2/3).
+// Optionally request an existing regular profile for one container-free
+// Firefox source. Only the reviewing workspace may authorize this binding.
+int32_t aven_core_browser_import_firefox_target(void* draft,
+                                                const char* space,
+                                                const char* profile);
+// Preview/commit (0/1) or setup-only Dia / Firefox preview/commit (2/3).
 enum AvenDiaImportAction { AVEN_DIA_PREVIEW = 2, AVEN_DIA_COMMIT = 3 };
 typedef void (*AvenDiaPin)(void*,
                            int32_t position,

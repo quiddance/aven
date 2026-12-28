@@ -44,7 +44,8 @@ inline bool LocalBookmarkPath(const std::wstring& path, bool folder = false) {
 inline HRESULT PickImportPath(HWND owner,
                               std::wstring& selected,
                               bool folder,
-                              bool organization) {
+                              bool organization,
+                              bool dia = false) {
   winrt::com_ptr<IFileOpenDialog> dialog;
   HRESULT result =
       CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
@@ -52,11 +53,15 @@ inline HRESULT PickImportPath(HWND owner,
   if (FAILED(result))
     return result;
   const COMDLG_FILTERSPEC filters[] = {
-      {organization ? L"Arc, Zen or Dia export" : L"Bookmark files",
-       organization ? L"*.json;*.jsonlz4;*.md;*.markdown"
-                    : L"*.html;*.htm;*.md;*.markdown;*.json"},
+      {dia            ? L"Dia Markdown export"
+       : organization ? L"Arc or Zen export"
+                      : L"Bookmark files",
+       dia            ? L"*.md;*.markdown"
+       : organization ? L"*.json;*.jsonlz4;*.md;*.markdown"
+                      : L"*.html;*.htm;*.md;*.markdown;*.json"},
       {L"All files", L"*.*"}};
   dialog->SetTitle(folder         ? L"Choose a browser data or profile folder"
+                   : dia          ? L"Choose a Dia Markdown export"
                    : organization ? L"Choose a browser organization export"
                                   : L"Choose a bookmark export");
   if (!folder)
