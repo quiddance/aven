@@ -64,6 +64,7 @@ private final class DesktopCommandBar {
     private let initialSplit: AvenSplit?
     private var workflow = CommandBarSession()
     private var shownResults: [CommandCatalogRow] = []
+    private var shownLookup: CommandBarSession.Lookup?
     private var catalog: DesktopCommandCatalog?
     private var actionsAllowed: Bool { catalog != nil && !addingSplit && workflow.provider == nil }
     var commandsOnly: Bool {
@@ -147,7 +148,12 @@ private final class DesktopCommandBar {
         if editCurrent, let tab { workflow.query = tab.url.absoluteString }
     }
 
-    var providerName: String? { revisions == nil ? nil : workflow.provider?.name }
+    var providerName: String? {
+        guard let provider = workflow.provider, revisions != nil,
+            current()?.preferences.searchProviders.contains(provider) == true
+        else { return nil }
+        return provider.name
+    }
     private var revisions: DesktopWorkspace.Revisions? {
         isPrivate ? privateWindow?.commandRevisions : workspace?.commandRevisions(in: child)
     }
@@ -160,6 +166,7 @@ private final class DesktopCommandBar {
     func setQuery(_ query: String) {
         guard !visiting, query != workflow.query else { return }
         workflow.query = query
+        shownLookup = nil
         workflow.queryChanged()
         invalidateNativeSearch()
         clearSuggestions()
@@ -225,6 +232,8 @@ private final class DesktopCommandBar {
         guard !visiting else { return nil }
         guard !commandsOnly, nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
             let revisions, nativeContextRevision == revisions.context,
+            let nativeSearch, nativeSearch.state == 1, nativeSearch.revision == revisions.rows,
+            nativeSearch.query == workflow.query,
             lookup.canRequestSuggestions(isPrivate: isPrivate),
             case .search = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
         else { return nil }
@@ -432,10 +441,15 @@ private final class DesktopCommandBar {
 
     func visit(_ visitor: CommandBarVisitor, context: UnsafeMutableRawPointer?) {
         guard !visiting else { return }
+        let previousLookup = shownLookup
+        let previous = shownResults
+        let selectedDocument = shownNewDocument && workflow.selectedIndex == shownResults.count
         shownRevision = nil
+        shownLookup = nil
         shownResults = []
         shownNewDocument = false
         guard let revisions, let contextValues = current() else { return }
+        if workflow.retireMissingProvider(in: contextValues.preferences.searchProviders) { clearHistory() }
         if let historyContextRevision, historyContextRevision != revisions.context { clearHistory() }
         var actions: [CommandAction] = []
         if actionsAllowed, var available = catalog {
@@ -452,6 +466,14 @@ private final class DesktopCommandBar {
                 workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences))
         shownRevision = revisions.rows
         shownNewDocument = offersNewDocument(in: contextValues)
+        shownLookup = lookup
+        if previousLookup == shownLookup {
+            if selectedDocument && shownNewDocument {
+                workflow.selectedIndex = shownResults.count
+            } else {
+                workflow.retainSelection(from: previous, in: shownResults)
+            }
+        }
         workflow.clampSelection(rowCount: shownResults.count + (shownNewDocument ? 1 : 0))
         visiting = true
         defer { visiting = false }

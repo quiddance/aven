@@ -40,10 +40,12 @@
 #include "../WinUI/SpacePicker.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
+#include "../WinUI/SettingsParity.h"
 #include "../WinUI/ContentBlockingSettings.h"
 #include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
+#include "../WinUI/ProfileSearchSettings.h"
 #include "../WinUI/AutofillSettings.h"
 #include "../WinUI/LinksSettings.h"
 #include "../WinUI/GlanceQuickView.h"
@@ -178,6 +180,8 @@ struct SidebarSpacesTest {
     bool protection_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
+    bool general_settings_only = false;
+    bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     bool resize_pointer_only = false;
@@ -7610,6 +7614,101 @@ struct SidebarSpacesTest {
                 int(contrast));
   }
 
+  static void SearchProviderControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      bool readable = true, managed = true, suggestions = true;
+      unsigned writes = 0;
+      std::string profile = "first";
+    } state;
+    NativeSearchSettingsCallbacks callbacks{};
+    callbacks.read = [](void* context, const char*, void* sink,
+                        NativeSearchSettingsSnapshot visit) {
+      const auto& state = *static_cast<State*>(context);
+      if (!state.readable)
+        return false;
+      const WebsiteProfileOption profiles[] = {{"first", L"First"},
+                                               {"second", L"Second"}};
+      const NativeSearchEngineDisplay engines[] = {{L"one", L"One", true},
+                                                   {L"two", L"Two", true}};
+      const auto& engine = engines[state.profile == "first" ? 0 : 1];
+      const NativeSearchSettingsDisplay snapshot{
+          1,
+          NativeSearchAvailability::kReady,
+          state.managed,
+          state.managed,
+          true,
+          true,
+          true,
+          false,
+          state.suggestions,
+          engine.keyword,
+          engine.name,
+          L"",
+          NativeSearchMirrorStatus::kSynced,
+          L""};
+      visit(sink, profiles, 2, state.profile.c_str(), snapshot, engines, 2);
+      return true;
+    };
+    callbacks.set_engine = [](void* context, const char*, uint64_t,
+                              const wchar_t*, void* sink,
+                              void (*error)(void*, const wchar_t*)) {
+      ++static_cast<State*>(context)->writes;
+      error(sink, L"Fixture engine refused");
+      return false;
+    };
+    callbacks.set_suggestions = [](void* context, const char*, uint64_t,
+                                   bool value, void*,
+                                   void (*)(void*, const wchar_t*)) {
+      auto& state = *static_cast<State*>(context);
+      ++state.writes;
+      state.suggestions = value;
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    ProfileSearchSettings search(
+        &state, callbacks, lifetime,
+        [&](const std::string& id) { return id == state.profile; },
+        [&] { search.Refresh(state.profile); });
+    owner.value.Content(search.root());
+    PumpUntil([&] { return search.root().IsLoaded(); });
+    Check(search.Refresh("first") && !search.engine_.IsEnabled() &&
+              !search.suggestions_.IsEnabled() && search.suggestions_.IsOn() &&
+              !search.status_.Text().empty(),
+          "Managed values were editable or missing their status");
+    search.engine_.SelectedIndex(1);
+    search.suggestions_.IsOn(false);
+    Check(!state.writes && search.engine_.SelectedIndex() == 0 &&
+              search.suggestions_.IsOn(),
+          "Managed changes escaped policy or left false values");
+    state.managed = false;
+    Check(search.Refresh("first") && search.engine_.IsEnabled(),
+          "Removing policy did not restore editing");
+    search.engine_.SelectedIndex(1);
+    Check(state.writes == 1 && search.engine_.SelectedIndex() == 0 &&
+              search.error_.Text() == L"Fixture engine refused",
+          "Refused selection replaced the effective default");
+    search.suggestions_.IsOn(false);
+    Check(
+        state.writes == 2 && !state.suggestions && search.error_.Text().empty(),
+        "Suggestion consent did not read back");
+    Check(!search.Refresh("second") && !search.engine_.IsEnabled() &&
+              !search.engine_.Items().Size() && search.status_.Text().empty(),
+          "Mismatched owner exposed the previous profile's engine");
+    state.profile = "second";
+    Check(search.Refresh("second") && search.engine_.SelectedIndex() == 1,
+          "The scoped profile did not recover after a stale read");
+    state.readable = false;
+    Check(!search.Refresh("second") && !search.engine_.Items().Size() &&
+              !search.suggestions_.IsEnabled(),
+          "An unavailable snapshot retained search choices");
+    lifetime.reset();
+    Check(!search.Refresh("second") && state.writes == 2,
+          "Retired owner accepted a search update");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !search.root().IsLoaded(); });
+  }
+
   static void SiteTransparencyControls(OwnedWindow& owner,
                                        const Grid& application_host) {
     struct State {
@@ -9383,19 +9482,21 @@ struct SidebarSpacesTest {
   }
 
   static void GeneralSettingsControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool opening_only = false) {
     struct State {
       bool restore = true, warning = true, automatic = true, allowed = true,
            refuse = false, duplicate = false, omit_status = false,
            update_capable = true, ready = false;
-      unsigned writes = 0, quit_writes = 0, auto_writes = 0, checks = 0,
-               restarts = 0, defaults = 0;
+      unsigned reads = 0, writes = 0, quit_writes = 0, auto_writes = 0,
+               checks = 0, restarts = 0, defaults = 0;
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
     const GeneralSettingsCallbacks callbacks{
         +[](void* context, HWND, void* sink, GeneralSettingsSnapshot visit) {
-          const auto& state = *static_cast<State*>(context);
+          auto& state = *static_cast<State*>(context);
+          ++state.reads;
           const GeneralSettingsDisplay display{
               state.restore,
               true,
@@ -9469,11 +9570,52 @@ struct SidebarSpacesTest {
     StackPanel sections;
     sections.Children().Append(general.root());
     sections.Children().Append(general.updates());
-    owner.value.Content(sections);
+    ListView navigation;
+    navigation.MaxHeight(120);
+    navigation.SelectedItem(AppendSettingsSections(navigation));
+    StackPanel settings;
+    settings.Children().Append(navigation);
+    SettingsCapabilities capabilities;
+    capabilities.general = capabilities.default_apps = capabilities.updates =
+        true;
+    settings.Children().Append(SettingsPlaceholders(SettingsSection::kGeneral,
+                                                    capabilities, sections));
+    owner.value.Content(settings);
     PumpUntil([&] { return general.root().IsLoaded(); });
     Check(general.Refresh() && general.restore_.IsOn() &&
               general.restore_.IsEnabled() && general.default_.IsEnabled(),
           "General controls did not read actual preferences/capabilities");
+    Check(general.Refresh() && state.reads == 2 && !state.writes &&
+              !state.quit_writes && !state.auto_writes && !state.checks &&
+              !state.restarts && !state.defaults,
+          "Opening or refreshing General invoked a host action");
+    using Properties = Automation::AutomationProperties;
+    Check(navigation.SelectedIndex() == 0 &&
+              Properties::GetName(
+                  navigation.SelectedItem().as<ListViewItem>()) == L"General",
+          "Settings did not open on General");
+    for (const auto& item : navigation.Items()) {
+      const auto title = Properties::GetName(item.as<ListViewItem>());
+      Check(title != L"Account" && title != L"Your Aven",
+            "Standalone Settings exposed an account section");
+    }
+    const auto check_general = [&](auto&& self,
+                                   const DependencyObject& node) -> void {
+      const auto text = node.try_as<TextBlock>();
+      const auto label = text ? text.Text() : Properties::GetName(node);
+      Check(label != L"Account" && label != L"Your Aven",
+            "Standalone General exposed an account placeholder");
+      for (int index = 0; index < VisualTreeHelper::GetChildrenCount(node);
+           ++index)
+        self(self, VisualTreeHelper::GetChild(node, index));
+    };
+    settings.UpdateLayout();
+    check_general(check_general, settings);
+    if (opening_only) {
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !general.root().IsLoaded(); });
+      return;
+    }
     general.restore_.IsOn(false);
     PumpUntil([&] { return state.writes == 1; });
     Check(!state.restore && !general.restore_.IsOn(),
@@ -12686,6 +12828,20 @@ struct SidebarSpacesTest {
           std::puts("QUI-156 update ready passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->general_settings_only) {
+          GeneralSettingsControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-136 general settings passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->search_providers_only) {
+          SearchProviderControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-44 search providers passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->site_appearance_only) {
           SiteTransparencyControls(owner, application_host);
           owner.Close();
@@ -15532,6 +15688,8 @@ int wmain(int argc, wchar_t** argv) {
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
@@ -15548,6 +15706,10 @@ int wmain(int argc, wchar_t** argv) {
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
   fixtures.update_ready_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
+  fixtures.general_settings_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.search_providers_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
   fixtures.sidebar_only =

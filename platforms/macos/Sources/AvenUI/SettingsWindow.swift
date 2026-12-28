@@ -19,7 +19,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         openGlance: @escaping () -> Void
     ) {
         self.store = store
-        let navigation = SettingsNavigation()
+        let navigation = SettingsNavigation(provider: accountProvider)
         self.navigation = navigation
         #if DEBUG
             account = AccountSession(
@@ -63,7 +63,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     #if DEBUG
         func mountHiddenAccount() {
             precondition(store.engine == nil && NSApp.activationPolicy() == .prohibited && window?.isVisible == false)
-            navigation.section = .account
+            navigation.select(.account)
             navigation.isPresented = true
         }
     #endif
@@ -71,7 +71,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     #if AVEN_EXAMPLE_MODULES
         func mountHiddenGeneral() {
             precondition(EngineSmoke.isHeadless && window?.isVisible == false)
-            navigation.section = .general
+            navigation.select(.general)
             navigation.isPresented = true
         }
 
@@ -114,8 +114,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func select(_ section: SettingsSection, migration: WorkspaceMigrationMode? = nil) {
-        guard window?.attachedSheet == nil else { return }
-        navigation.section = section
+        guard window?.attachedSheet == nil, navigation.select(section) else { return }
         navigation.migration = migration
     }
     required init?(coder: NSCoder) { fatalError("Not used") }
@@ -140,14 +139,37 @@ extension SettingsSection {
 }
 
 @Observable
-private final class SettingsNavigation {
+final class SettingsNavigation {
+    private let provider: any ManagedProvider
+
+    init(provider: any ManagedProvider) {
+        self.provider = provider
+    }
+
+    static func accountStatus(_ provider: @autoclosure () -> any ManagedProvider) -> ManagedServiceStatus {
+        #if AVEN_MODULES && DEBUG
+            provider().availability
+        #else
+            .excluded
+        #endif
+    }
+
+    func isAvailable(_ section: SettingsSection) -> Bool {
+        section.isAvailable(account: Self.accountStatus(provider))
+    }
+
     var browserID: UUID?
     var isPresented = false
     private var location = SettingsLocation()
-    var section: SettingsSection {
-        get { location.section }
-        set { location.section = newValue }
+    var section: SettingsSection { location.section }
+
+    @discardableResult
+    func select(_ section: SettingsSection) -> Bool {
+        guard isAvailable(section) else { return false }
+        location.section = section
+        return true
     }
+
     var showsSiteTransparency: Bool {
         get { location.showsSiteTransparency }
         set { location.showsSiteTransparency = newValue }
@@ -193,7 +215,7 @@ private struct AvenSettings: View {
                         }
                     case .account:
                         #if AVEN_MODULES && DEBUG
-                            if navigation.isPresented && account.provider.availability != .excluded {
+                            if navigation.isPresented && navigation.isAvailable(.account) {
                                 ScrollView { ManagedServicesSettings(session: account).settingsPaneInsets() }
                             }
                         #else
@@ -268,13 +290,11 @@ private struct AvenSettings: View {
             List(
                 selection: Binding<SettingsSection?>(
                     get: { navigation.section },
-                    set: { if let section = $0 { navigation.section = section } }
+                    set: { if let section = $0 { navigation.select(section) } }
                 )
             ) {
                 sectionRow(.general)
-                #if AVEN_MODULES && DEBUG
-                    if account.provider.availability != .excluded { sectionRow(.account) }
-                #endif
+                if navigation.isAvailable(.account) { sectionRow(.account) }
                 Section {
                     sectionRow(.privacy)
                     sectionRow(.profiles)
@@ -399,7 +419,7 @@ private struct AvenSettings: View {
                         guard navigation.isPresented, navigation.section == .general,
                             !navigation.showsSiteTransparency, store.isProfileAccessible(store.selectedProfileID)
                         else { return }
-                        navigation.section = .shortcuts
+                        navigation.select(.shortcuts)
                     }
                 }
                 SettingsGroup("Updates") {

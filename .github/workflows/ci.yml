@@ -10,12 +10,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: aven-ci-${{ github.event.pull_request.number || github.ref }}
+  group: aven-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.run_attempt > 1 && github.run_id || 'current' }}
   cancel-in-progress: true
 
 jobs:
   plan:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 6
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
@@ -31,6 +34,7 @@ jobs:
       - id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 tools/ci_plan.py
 
   core:
@@ -80,12 +84,7 @@ jobs:
       - name: Build the locked Custos library
         working-directory: custos
         run: cargo build --locked --release
-      - name: Build the macOS client and guardian without Chromium
-        working-directory: aven
-        run: |
-          swift build -c release --product AvenUI
-          swift build -c release --product CustosGuardian
-      - name: Run the full macOS test suite
+      - name: Build the macOS client, guardian and test bundle, then run the full suite
         working-directory: aven
         run: |
           mkdir -p .local

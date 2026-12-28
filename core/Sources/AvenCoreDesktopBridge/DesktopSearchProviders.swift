@@ -43,9 +43,9 @@ public func validateDesktopSearchProvider(
     var result = WorkspaceStatus.invalid
     owner.visitSnapshot { workspace in
         guard let profile = workspace.profiles.first(where: { $0.id == id }) else { return }
-        let exists = (profile.preferences ?? ProfilePreferences()).hasSearchProvider(named: title)
-        duplicate.pointee = exists ? 1 : 0
-        canAdd.pointee = !exists && SearchProvider(name: title, queryURL: address) != nil ? 1 : 0
+        let preferences = profile.preferences ?? ProfilePreferences()
+        duplicate.pointee = preferences.hasSearchProvider(named: title) ? 1 : 0
+        canAdd.pointee = preferences.validatedProvider(title, address: address, editing: nil) != nil ? 1 : 0
         result = .ok
     }
     return result.rawValue
@@ -60,15 +60,16 @@ public func addDesktopSearchProvider(
     do {
         guard let handle, let profile, let id = String(validatingCString: profile).flatMap(UUID.init(uuidString:)),
             let name, let title = String(validatingCString: name),
-            let queryURL, let address = String(validatingCString: queryURL),
-            let provider = SearchProvider(name: title, queryURL: address)
+            let queryURL, let address = String(validatingCString: queryURL)
         else { throw WorkspaceStatus.invalid }
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-        try owner.mutate { workspace in
+        let provider = try owner.mutate { workspace in
             guard let profile = workspace.profiles.first(where: { $0.id == id }),
-                !(profile.preferences ?? ProfilePreferences()).hasSearchProvider(named: provider.name),
+                let provider = (profile.preferences ?? ProfilePreferences()).validatedProvider(
+                    title, address: address, editing: nil),
                 workspace.updateProfilePreferences(id, { $0.searchProviders.append(provider) })
             else { throw WorkspaceStatus.invalid }
+            return provider
         }
         outcome(.ok, status: status, error: error)
         return copyString(provider.id.uuidString)
