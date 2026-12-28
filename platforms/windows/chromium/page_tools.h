@@ -47,6 +47,9 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/mojom/view_type.mojom.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
 namespace aven::tools {
@@ -217,7 +220,6 @@ inline void ActionUpdates::OnShuttingDown() {
 class PopupDelegate final : public extensions::ExtensionViewHost::Delegate {
  public:
   ~PopupDelegate() override;
-  PopupDelegate(content::WebContents* page, Profile* profile);
   explicit PopupDelegate(
       base::RepeatingCallback<content::WebContents*()> source);
   content::WebContents* OpenURL(
@@ -236,21 +238,6 @@ class PopupDelegate final : public extensions::ExtensionViewHost::Delegate {
 };
 
 inline PopupDelegate::~PopupDelegate() = default;
-inline PopupDelegate::PopupDelegate(content::WebContents* page,
-                                    Profile* profile)
-    : source_(base::BindRepeating(
-          [](base::WeakPtr<content::WebContents> page,
-             content::WeakDocumentPtr document,
-             bool matching_context) -> content::WebContents* {
-            return matching_context && page &&
-                           document.AsRenderFrameHostIfValid() ==
-                               page->GetPrimaryMainFrame()
-                       ? page.get()
-                       : nullptr;
-          },
-          page->GetWeakPtr(),
-          page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
-          page->GetBrowserContext() == profile)) {}
 inline PopupDelegate::PopupDelegate(
     base::RepeatingCallback<content::WebContents*()> source)
     : source_(std::move(source)) {}
@@ -277,6 +264,57 @@ inline extensions::WindowController*
 PopupDelegate::GetExtensionWindowController() {
   return nullptr;
 }
+// Chromium normally holds the preferred size until load stops. An extension
+// can already be interactive while a subresource is still pending. Let the
+// WebView follow the primary renderer, but keep the widget offscreen until
+// the first real layout. Later sizes use the bubble's ordinary autosizing.
+class PopupView final : public ExtensionViewViews {
+  METADATA_HEADER(PopupView, ExtensionViewViews)
+
+ public:
+  PopupView(Profile* profile,
+            extensions::ExtensionViewHost* host,
+            base::OnceClosure ready)
+      : ExtensionViewViews(profile, host), ready_(std::move(ready)) {}
+  void ResizeDueToAutoResize(content::WebContents* source,
+                             const gfx::Size& size) override {
+    if (source != web_contents() || size.IsEmpty())
+      return;
+    if (ready_)
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::exchange(ready_, {}));
+    views::WebView::ResizeDueToAutoResize(source, size);
+  }
+
+ private:
+  base::OnceClosure ready_;
+};
+
+BEGIN_METADATA(PopupView)
+END_METADATA
+
+class PopupBubble final : public views::BubbleDialogDelegate {
+ public:
+  explicit PopupBubble(content::WebContents* page)
+      : BubbleDialogDelegate(nullptr,
+                             views::BubbleBorder::TOP_RIGHT,
+                             views::BubbleBorder::DIALOG_SHADOW,
+                             /*autosize=*/true),
+        page_(page->GetWeakPtr()) {}
+  gfx::Rect GetBubbleBounds() override {
+    auto bounds = BubbleDialogDelegate::GetBubbleBounds();
+    if (page_) {
+      const auto available = page_->GetContainerBounds();
+      if (!available.IsEmpty())
+        bounds.AdjustToFit(available);
+    }
+    return bounds;
+  }
+
+ private:
+  base::WeakPtr<content::WebContents> page_;
+};
+
 // Own the extension renderer independently of the WinUI panel. Never load an
 // extension's popup URL as an ordinary browser tab.
 class ExtensionPanel final : public content::WebContentsObserver,
@@ -296,6 +334,8 @@ class ExtensionPanel final : public content::WebContentsObserver,
   void OnShutdown(extensions::ExtensionRegistry*) override;
   void Reset() {
     weak_.InvalidateWeakPtrs();
+    layout_timeout_.Stop();
+    closing_ = false;
     registry_.Reset();
     Observe(nullptr);
     widget_.reset();
@@ -303,20 +343,26 @@ class ExtensionPanel final : public content::WebContentsObserver,
     host_.reset();
   }
   bool ActiveFor(content::WebContents* page) const {
-    return page && page == web_contents() && host_ && widget_ &&
+    return !closing_ && page && page == web_contents() && host_ && widget_ &&
            !widget_->IsClosed() && widget_->IsActive() &&
+           !page->GetController().GetPendingEntry() &&
            document_.AsRenderFrameHostIfValid() == page->GetPrimaryMainFrame();
   }
-  base::OnceClosure HideForConsent() {
+  base::OnceCallback<void(bool)> HideForConsent() {
     delegate_->set_close_on_deactivate(false);
     auto weak = weak_.GetWeakPtr();
     widget_->Hide();
     return base::BindOnce(
-        [](base::WeakPtr<ExtensionPanel> current) {
-          if (current && current->widget_ && !current->widget_->IsClosed()) {
-            current->delegate_->set_close_on_deactivate(true);
-            current->widget_->Show();
+        [](base::WeakPtr<ExtensionPanel> current, bool resume) {
+          if (!current || current->closing_ || !current->widget_ ||
+              current->widget_->IsClosed())
+            return;
+          if (!resume) {
+            current->widget_->Close();
+            return;
           }
+          current->delegate_->set_close_on_deactivate(true);
+          current->widget_->Show();
         },
         weak);
   }
@@ -331,12 +377,18 @@ class ExtensionPanel final : public content::WebContentsObserver,
     return sender && host_ && host_->host_contents() == sender;
   }
   content::WebContents* Source(const std::string& id) const {
-    return host_ && widget_ && !widget_->IsClosed() &&
+    return !closing_ && host_ && widget_ && !widget_->IsClosed() &&
                    host_->extension_id() == id && web_contents() &&
                    document_.AsRenderFrameHostIfValid() ==
                        web_contents()->GetPrimaryMainFrame()
                ? web_contents()
                : nullptr;
+  }
+  bool TakeFocusReturn(const std::string& id) {
+    if (id.empty() || return_focus_ != id)
+      return false;
+    return_focus_.clear();
+    return true;
   }
   bool Anchor(content::WebContents* page,
               const std::string& id,
@@ -362,6 +414,7 @@ class ExtensionPanel final : public content::WebContentsObserver,
   }
   bool Run(content::WebContents* page,
            const std::string& id,
+           base::OnceCallback<bool()> can_show,
            base::OnceCallback<bool(const extensions::Extension&)> toggle) {
     auto* context = page->GetBrowserContext();
     auto* registry = extensions::ExtensionRegistry::Get(context);
@@ -377,6 +430,7 @@ class ExtensionPanel final : public content::WebContentsObserver,
     if (!action || !action->GetIsVisible(tab) || !runner)
       return false;
     Reset();
+    return_focus_.clear();
     auto weak = weak_.GetWeakPtr();
     auto source = page->GetWeakPtr();
     auto document = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
@@ -403,21 +457,31 @@ class ExtensionPanel final : public content::WebContentsObserver,
       profile = profile->GetOriginalProfile();
     host_ = std::make_unique<extensions::ExtensionViewHost>(
         ext, profile, url, extensions::mojom::ViewType::kExtensionPopup,
-        std::make_unique<PopupDelegate>(page, profile));
-    auto panel = std::make_unique<ExtensionViewViews>(profile, host_.get());
+        std::make_unique<PopupDelegate>(base::BindRepeating(
+            [](base::WeakPtr<ExtensionPanel> self,
+               bool same_profile) -> content::WebContents* {
+              auto* page = self ? self->web_contents() : nullptr;
+              return same_profile && page && self->ActiveFor(page) ? page
+                                                                   : nullptr;
+            },
+            weak, context == profile)));
+    auto panel = std::make_unique<PopupView>(
+        profile, host_.get(),
+        base::BindOnce(&ExtensionPanel::Show, weak, std::move(can_show)));
     panel->SetContainer(this);
     panel->Init();
-    delegate_ = std::make_unique<views::BubbleDialogDelegate>(
-        nullptr, views::BubbleBorder::TOP_RIGHT,
-        views::BubbleBorder::DIALOG_SHADOW, true);
+    delegate_ = std::make_unique<PopupBubble>(page);
     delegate_->SetButtons(0);
+    delegate_->set_margins(gfx::Insets());
+    delegate_->SetAccessibleTitle(base::UTF8ToUTF16(ext->name()));
+    delegate_->SetInitiallyFocusedView(panel.get());
     delegate_->set_parent_window(page->GetNativeView());
     auto bounds = page->GetContainerBounds();
     delegate_->SetAnchorRect(gfx::Rect(bounds.right() - 36, bounds.y(), 1, 1));
     delegate_->SetContentsView(std::move(panel));
     host_->SetCloseHandler(base::BindOnce(
         [](base::WeakPtr<ExtensionPanel> self, extensions::ExtensionHost*) {
-          if (self && self->widget_)
+          if (self && self->widget_ && !self->closing_)
             self->widget_->Close();
         },
         weak));
@@ -425,16 +489,54 @@ class ExtensionPanel final : public content::WebContentsObserver,
         delegate_.get(),
         base::BindOnce(
             [](base::WeakPtr<ExtensionPanel> self,
-               views::Widget::ClosedReason) {
+               views::Widget::ClosedReason reason) {
+              if (!self)
+                return;
+              // CreateBubble intercepts Close before Widget::IsClosed
+              // changes. Refuse requests immediately, then release the
+              // renderer after the originating callback unwinds.
+              self->closing_ = true;
+              if (self->host_ && self->widget_ && self->widget_->IsActive() &&
+                  (reason == views::Widget::ClosedReason::kEscKeyPressed ||
+                   reason == views::Widget::ClosedReason::kUnspecified))
+                self->return_focus_ = self->host_->extension_id();
               base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
                   FROM_HERE, base::BindOnce(&ExtensionPanel::Reset, self));
             },
             weak));
-    widget_->Show();
+    widget_->SetVisibilityChangedAnimationsEnabled(
+        gfx::Animation::ShouldRenderRichAnimation());
+    widget_->SetVisibilityAnimationDuration(base::Milliseconds(120));
+    // A hung or failed renderer must not leave an invisible extension alive.
+    layout_timeout_.Start(FROM_HERE, base::Seconds(10),
+                          base::BindOnce(&ExtensionPanel::Reset, weak));
+    // Only the child participates in layout. Keep the bubble hidden while
+    // WinUI supplies the actual button position and the renderer starts.
+    delegate_->GetContentsView()->SetVisible(true);
     return true;
   }
 
  private:
+  void Show(base::OnceCallback<bool()> can_show) {
+    layout_timeout_.Stop();
+    if (closing_ || !widget_ || widget_->IsClosed())
+      return;
+    auto weak = weak_.GetWeakPtr();
+    if (!std::move(can_show).Run() || !weak || !host_ ||
+        !Source(host_->extension_id())) {
+      if (weak)
+        Reset();
+      return;
+    }
+    delegate_->SizeToContents();
+    if (weak && !closing_)
+      widget_->Show();
+    if (weak && !closing_ && widget_->IsActive())
+      host_->host_contents()->Focus();
+  }
+  base::OneShotTimer layout_timeout_;
+  bool closing_ = false;
+  std::string return_focus_;
   content::WeakDocumentPtr document_;
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
@@ -474,7 +576,7 @@ inline void ExtensionPanel::WebContentsDestroyed() {
 }
 inline void ExtensionPanel::OnVisibilityChanged(
     content::Visibility visibility) {
-  if (visibility == content::Visibility::HIDDEN && widget_)
+  if (visibility == content::Visibility::HIDDEN && widget_ && !closing_)
     widget_->Close();
 }
 // This state belongs to the opener document, never the window or child.

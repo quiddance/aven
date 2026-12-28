@@ -12,6 +12,7 @@ size_t extension_capacity_ = 3;
 std::function<void()> pending_extension_;
 std::wstring popup_key_;
 bool popup_from_pin_ = false;
+bool popup_from_page_actions_ = false;
 Microsoft::UI::Dispatching::DispatcherQueueTimer popup_timer_{nullptr};
 struct LauncherRow {
   std::wstring key;
@@ -61,14 +62,14 @@ void ForgetPopup() {
 void FollowPopup() {
   if (popup_key_.empty())
     return;
-  auto source = launcher_;
+  auto source = popup_from_page_actions_ ? anchor_ : launcher_;
   if (popup_from_pin_) {
     source = nullptr;
     for (size_t i = 0; i < extension_capacity_; ++i)
       if (pin_keys_[i] == popup_key_)
         source = extension_pins_[i];
   }
-  POINT center{};
+  ExtensionAnchor anchor{};
   bool fits = source && source.IsLoaded() &&
               source.Visibility() == Visibility::Visible &&
               source.ActualWidth() > 0;
@@ -76,8 +77,8 @@ void FollowPopup() {
     const auto point = source.TransformToVisual(nullptr).TransformPoint(
         {static_cast<float>(source.ActualWidth() / 2),
          static_cast<float>(source.ActualHeight())});
-    center = {static_cast<LONG>(std::lround(point.X)),
-              static_cast<LONG>(std::lround(point.Y))};
+    anchor.center = {static_cast<LONG>(std::lround(point.X)),
+                     static_cast<LONG>(std::lround(point.Y))};
   }
   const auto binding = toolbar_tools_;
   const auto key = popup_key_;
@@ -85,9 +86,28 @@ void FollowPopup() {
   const bool active = binding.perform &&
                       binding.perform(binding.owner, binding.generation,
                                       PageTool::kExtensionAnchor, key.c_str(),
-                                      false, fits ? &center : nullptr, nullptr);
-  if (!life.expired() && binding.generation == extension_owner_ && !active)
+                                      true, fits ? &anchor : nullptr, nullptr);
+  if (life.expired() || binding.generation != extension_owner_ ||
+      popup_key_ != key || active)
+    return;
+  if (anchor.restore_focus && fits && !open_ && !menu_owner_ &&
+      !permission_token_ && !password_token_ &&
+      (!can_use_extensions || can_use_extensions()) && !life.expired() &&
+      binding.generation == extension_owner_ && popup_key_ == key &&
+      GetForegroundWindow() == owner_ && source.IsEnabled())
+    source.Focus(FocusState::Keyboard);
+  if (!life.expired() && binding.generation == extension_owner_ &&
+      popup_key_ == key)
     ForgetPopup();
+}
+
+void TrackPopup(const std::wstring& key, bool pin, bool page_actions) {
+  popup_key_ = key;
+  popup_from_pin_ = pin;
+  popup_from_page_actions_ = page_actions;
+  RevealLauncher();
+  popup_timer_.Start();
+  FollowPopup();
 }
 
 void InvokeExtension(uint64_t token,
@@ -116,11 +136,7 @@ void InvokeExtension(uint64_t token,
   }
   if (command == PageTool::kToolbarExtension ||
       command == PageTool::kRunExtension) {
-    popup_key_ = key;
-    popup_from_pin_ = command == PageTool::kToolbarExtension;
-    RevealLauncher();
-    popup_timer_.Start();
-    FollowPopup();
+    TrackPopup(key, command == PageTool::kToolbarExtension, false);
   }
 }
 
