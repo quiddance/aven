@@ -171,6 +171,15 @@ public struct EssentialSource: Equatable, Sendable {
     public let service: EssentialService
     public let url: URL
     public let settings: EssentialPreviewSettings
+
+    public var previewHeading: String {
+        switch settings.filter {
+        case .all: "Inbox"
+        case .starred: "Starred"
+        default: service.heading
+        }
+    }
+
     public init?(tab: AvenTab) {
         var settings = tab.essentialPreview ?? EssentialPreviewSettings()
         let url = settings.source ?? tab.pinnedURL ?? tab.url

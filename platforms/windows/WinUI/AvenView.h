@@ -561,7 +561,8 @@ class AvenView {
       if (FolderEditor())
         return;
       if (args.Key() == VirtualKey::Escape &&
-          downloads_.DismissFocusedHover()) {
+          (downloads_.DismissFocusedHover() ||
+           spaces_.DismissEssentialPreview())) {
         args.Handled(true);
         return;
       }
@@ -983,6 +984,8 @@ class AvenView {
         return true;
       if (library_.SpacesModalPresented())
         return library_.DismissSpacesModal();
+      if (spaces_.DismissEssentialPreview())
+        return true;
       if (quick_view_.presented())
         quick_view_.Close();
       else if (command_bar_.presented())

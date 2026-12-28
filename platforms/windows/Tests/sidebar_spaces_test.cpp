@@ -5206,6 +5206,83 @@ struct SidebarSpacesTest {
     }
   }
 
+  static void EssentialFlyout(const Grid& host) {
+    SidebarStyle style;
+    style.Apply({255, 235, 235, 235}, false);
+    Grid cell;
+    Button anchor;
+    anchor.Content(box_value(L"Mail"));
+    cell.Children().Append(anchor);
+    cell.VerticalAlignment(VerticalAlignment::Center);
+    host.Children().Append(cell);
+    auto preview = std::make_shared<integrations::Preview>(
+        style, Windows::UI::Color{255, 35, 39, 46});
+    auto data = integrations::Object::Parse(
+        LR"({"title":"Mail","heading":"Unread mail","count":0,"message":"No items available.","checked":1700000000})");
+    int selections = 0;
+    hstring opened;
+    preview->Attach(
+        anchor, cell, L"test",
+        [data, &opened](const integrations::Object& request) {
+          if (integrations::Text(request, L"op") == L"open")
+            opened = integrations::Text(request, L"url");
+          return data;
+        },
+        [&](const Button& button) {
+          if (button == anchor)
+            ++selections;
+        });
+    data.Remove(L"count");
+    preview->Badge(L"Mail");
+    Check(ToolTipService::GetToolTip(anchor) != nullptr,
+          "Disabled preview lost the tile tooltip");
+    data.SetNamedValue(L"count", integrations::Value::CreateNumberValue(0));
+    for (bool right : {false, true}) {
+      if (right) {
+        data.SetNamedValue(
+            L"items",
+            Windows::Data::Json::JsonArray::Parse(
+                LR"([{"name":"Design review","subtitle":"Project team","url":"https://example.test/"}])"));
+        integrations::Put(data, L"message", L"");
+      }
+      cell.HorizontalAlignment(right ? HorizontalAlignment::Right
+                                     : HorizontalAlignment::Left);
+      host.UpdateLayout();
+      PumpUntil([&] { return anchor.IsLoaded() && anchor.ActualWidth() > 0; });
+      preview->Enter();
+      PumpUntil([&] { return preview->body_.IsLoaded(); });
+      Check(!ToolTipService::GetToolTip(anchor),
+            "Re-enabled preview retained the competing tile tooltip");
+      Check(!preview->flyout_.IsConstrainedToRootBounds() &&
+                preview->flyout_.Placement() ==
+                    (right ? Primitives::FlyoutPlacementMode::Left
+                           : Primitives::FlyoutPlacementMode::Right),
+            "Essential preview is clipped or opens toward the sidebar edge");
+      const auto children = preview->body_.Children();
+      Check(children.Size() == 5 && !preview->age_.Text().empty(),
+            "Essential preview lost header, dividers, body or footer");
+      const auto scroll = children.GetAt(2).as<ScrollViewer>();
+      const auto first = scroll.Content().as<StackPanel>().Children().GetAt(0);
+      Check(right ? first.try_as<Button>() != nullptr
+                  : first.try_as<TextBlock>() != nullptr,
+            "Preview failed to switch between empty and populated views");
+      Check(preview->Render(false) && children.GetAt(2) == scroll,
+            "Clock tick replaced the preview scroll position");
+      using namespace Microsoft::UI::Xaml::Automation::Peers;
+      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+      auto open = children.GetAt(4).as<Grid>().Children().GetAt(0);
+      FrameworkElementAutomationPeer::CreatePeerForElement(right ? first : open)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return !children.Size(); });
+      Check(selections == 1 &&
+                (right ? opened == L"https://example.test/" : opened.empty()),
+            "Opening the Essential and opening an item must stay distinct");
+    }
+    host.Children().RemoveAtEnd();
+  }
+
   static void FolderSnapshots() {
     constexpr const char* folder = "11111111-1111-1111-1111-111111111111";
     constexpr const char* space = "22222222-2222-2222-2222-222222222222";
@@ -12099,6 +12176,7 @@ struct SidebarSpacesTest {
         FolderIcons();
         std::puts("sidebar_component=folder_snapshots");
         FolderSnapshots();
+        EssentialFlyout(application_host);
         std::puts("sidebar_component=folder_composition");
         FolderComposition(application_host);
         std::puts("sidebar_component=drag_faces_before");

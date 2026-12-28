@@ -116,6 +116,11 @@ final class IntegrationSettingsTests: XCTestCase {
             let api = owner.integrations
             let tab = try XCTUnwrap(owner.snapshot?.spaces.first?.tabs.first)
             let job = try api.perform(["op": "poll"], owner: owner)
+            let query = ["op": "preview", "id": tab.id.uuidString]
+            let loading = try api.perform(query, owner: owner)
+            XCTAssertEqual(loading.string("heading"), "Unread mail")
+            XCTAssertEqual(loading["refreshing"] as? Bool, true)
+            XCTAssertNil(loading["checked"])
             let snapshot: IntegrationData = [
                 "url": job.string("url"), "title": "Inbox", "signedOut": false,
                 "items": [
@@ -124,20 +129,32 @@ final class IntegrationSettingsTests: XCTestCase {
                 ],
             ]
             _ = try api.perform(["op": "result", "ticket": job.string("ticket"), "snapshot": snapshot], owner: owner)
-            let query = ["op": "preview", "id": tab.id.uuidString]
             let response = try api.perform(query, owner: owner)
+            let checked = try XCTUnwrap(response["checked"] as? Double)
+            XCTAssertGreaterThan(checked, 0)
+            XCTAssertNil(response["refreshing"])
+            XCTAssertEqual(response["stale"] as? Bool, false)
+            _ = try api.perform(["op": "retry", "id": tab.id.uuidString], owner: owner)
+            let retry = try api.perform(["op": "poll"], owner: owner)
+            _ = try api.perform(["op": "result", "ticket": retry.string("ticket")], owner: owner)
+            let stale = try api.perform(query, owner: owner)
+            XCTAssertEqual(stale["checked"] as? Double, checked)
+            XCTAssertEqual(stale["stale"] as? Bool, true)
             XCTAssertEqual((response["items"] as? [IntegrationData])?.map { $0.string("name") }, ["Scoped mail"])
             var edit = scope
             edit["op"] = "customize"
             edit["id"] = tab.id.uuidString
-            edit["filter"] = "automatic"
+            edit["filter"] = "all"
             edit["limit"] = 12
             edit["enabled"] = true
             XCTAssertThrowsError(try api.perform(edit, owner: owner))
             edit["limit"] = 3
             _ = try api.perform(edit, owner: owner)
             XCTAssertEqual(owner.snapshot?.spaces[0].tabs.first?.essentialPreview?.limit, 3)
-            XCTAssertEqual((try api.perform(query, owner: owner)["items"] as? [IntegrationData])?.count, 0)
+            let updated = try api.perform(query, owner: owner)
+            XCTAssertEqual((updated["items"] as? [IntegrationData])?.count, 0)
+            XCTAssertEqual(updated.string("heading"), "Inbox")
+            XCTAssertNil(updated["checked"])
         }
     }
 
