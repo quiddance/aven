@@ -7520,6 +7520,53 @@ Nick confirmed G08 on 15 December 2026 after a normal Windows relaunch.
 The confirmation covers the Settings change. Release distribution and
 end-to-end Windows replacement still need a configured release.
 
+### Windows Update Ready badge — 28 December 2026
+
+**Aven Update Ready** appears below playback and above the footer in the
+main regular window when the staged offer is live and the window can
+request restart. The sidebar uses the same browser-wide preference and
+guarded restart as General. Secondary and private windows have no badge.
+Older Windows presentations without the optional badge interface retain
+General. The existing update watch checks the live offer and restart
+eligibility every second. An invalid offer disappears as soon as detected.
+Activation rechecks the exact window, foreground state and offer before
+accepting an action. If Glance keeps Aven open while the main window
+closes, a reopened main window shows the still-live offer. Use General to
+check again after expiry.
+
+Click the named button or press Enter or Space to toggle details. Hover
+opens them after 240 ms and leaving closes them after 90 ms unless the
+keyboard is still operating the badge. Collapsing after a pointer action
+preserves pointer focus so the next hover can close normally. Reversing
+direction cancels the pending change. Tab and Shift+Tab move through the
+native controls.
+Escape from expanded controls returns focus to the button. Hiding the
+sidebar resets the disclosure. A new offer requests one accessibility
+announcement without taking focus. If the offer disappears while focused,
+focus returns to the sidebar toggle when the window is still active.
+
+**Automatic Updates** mirrors General. A failed save restores the saved
+value and shows a retry message. **Restart to Update** uses ordinary quit
+warnings and page checks. Pending restart disables both actions. If quit
+is cancelled or refused, a still-valid offer supports another attempt.
+The card uses wrapping text, a measured height with a short damped spring
+and 180 ms opening and 100 ms closing fades. Disabled animations apply
+the final layout and opacity immediately.
+
+[QUI-156](https://linear.app/quiddance/issue/QUI-156) and Aven's
+[macOS badge](../platforms/macos/Sources/AvenUI/BrowserUpdates.swift)
+at `93036594` supplied the behavior. Windows uses
+[UpdateReadyBadge.h](../platforms/windows/WinUI/UpdateReadyBadge.h),
+`AvenView.h`, `window.cpp` and the existing
+[update owner](../platforms/windows/chromium/browser_updates.h) and
+[quit integration](../platforms/windows/chromium/window.cc).
+[Mounted controls](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+use synthetic callbacks with `--update-ready`.
+[Host checks](../platforms/windows/Tests/application_quit_restart_test.py)
+exercise generation, ownership, preference, veto and shutdown guards.
+Physical input, Narrator and a configured release restart remain unverified.
+Linux integration is tracked by [QUI-157](https://linear.app/quiddance/issue/QUI-157).
+
 ## Windows App Icon — 15 December 2026
 
 Open **Settings → App Icon** from a regular window. The two-column grid

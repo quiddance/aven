@@ -176,6 +176,7 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool update_ready_only = false;
     bool site_appearance_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
@@ -9208,6 +9209,179 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void UpdateReadyControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    using namespace Automation::Peers;
+    struct State {
+      HWND hwnd = nullptr;
+      UpdateReadyDisplay display{11, true, true, false};
+      int writes = 0, restarts = 0;
+      bool refuse = true, allowed = true;
+      std::function<void()> publish;
+    } state;
+    check_hresult(
+        owner.value.as<::IWindowNative>()->get_WindowHandle(&state.hwnd));
+    SidebarStyle style;
+    style.Apply({255, 235, 235, 235}, false);
+    StackPanel sidebar;
+    sidebar.Width(168);
+    Button fallback;
+    fallback.Content(box_value(L"Sidebar"));
+    UpdateReadyBadge badge;
+    sidebar.Children().Append(fallback);
+    sidebar.Children().Append(badge.Root());
+    owner.value.Content(sidebar);
+    PumpUntil([&] { return fallback.IsLoaded(); });
+    Check(fallback.Focus(FocusState::Keyboard) &&
+              badge.Root().Visibility() == Visibility::Collapsed,
+          "Update fixture did not start hidden");
+    const UpdateReadyRequest request =
+        +[](void* context, HWND owner, uint64_t offer, UpdateReadyAction action,
+            bool enabled) {
+          auto& state = *static_cast<State*>(context);
+          Check(owner == state.hwnd && offer && offer == state.display.offer,
+                "Update action did not belong to this owner and offer");
+          if (action == UpdateReadyAction::kAutomatic) {
+            ++state.writes;
+            if (state.refuse)
+              return false;
+            state.display.automatic = enabled;
+          } else {
+            ++state.restarts;
+            state.display.restarting = true;
+          }
+          state.publish();
+          return true;
+        };
+    state.publish = [&] {
+      badge.Update(
+          style, state.hwnd, &state, state.display, request,
+          [&] { return state.allowed; }, fallback);
+    };
+    state.publish();
+    auto row = badge.row_;
+    PumpUntil(
+        [&] { return row && row->announced && row->header.ActualWidth() > 0; });
+    Check(!row->expanded && !row->Focused() && badge.last_announced_ == 11 &&
+              Automation::AutomationProperties::GetName(row->header) ==
+                  L"Aven Update Ready",
+          "Showing Update Ready stole focus or lost its accessible name");
+    row->Hover(true);
+    Check(row->dwell && row->dwell.Interval() == std::chrono::milliseconds(240),
+          "Update hover dwell changed");
+    row->Hover(false);
+    Check(!row->dwell && !row->expanded, "Rapid leave did not cancel dwell");
+    row->Hover(true);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    row->Hover(false);
+    Check(row->dwell && row->dwell.Interval() == std::chrono::milliseconds(90),
+          "Update exit dwell changed");
+    row->Hover(true);
+    Check(!row->dwell && row->expanded, "Rapid return collapsed details");
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; });
+    Check(row->header.Focus(FocusState::Keyboard), "Update focus failed");
+    const auto invoke = [](const Button& button) {
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+    };
+    invoke(row->header);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    Check(row->restart.ActualWidth() <= row->card.ActualWidth() &&
+              row->automatic.ActualWidth() <= row->card.ActualWidth() &&
+              row->restart.ActualHeight() > 0 &&
+              row->reveal.ActualHeight() + 1 >= row->details.ActualHeight() &&
+              row->automatic.Focus(FocusState::Keyboard),
+          "Update controls clipped or could not take keyboard focus");
+    row->Hover(false);
+    PumpUntil([&] { return !row->dwell; });
+    Check(row->expanded, "Hover exit interrupted keyboard interaction");
+    const auto toggle = [&] {
+      CheckBoxAutomationPeer(row->automatic)
+          .GetPattern(PatternInterface::Toggle)
+          .as<Automation::Provider::IToggleProvider>()
+          .Toggle();
+    };
+    toggle();
+    PumpUntil([&] { return state.writes == 1; });
+    Check(row->automatic.IsChecked().Value() && !row->message.Text().empty(),
+          "Update write failure lost the saved value or retry feedback");
+    state.refuse = false;
+    toggle();
+    PumpUntil([&] { return state.writes == 2; });
+    Check(!state.display.automatic && !row->automatic.IsChecked().Value() &&
+              row->message.Text().empty(),
+          "Update write retry did not reflect the saved state");
+    state.display.automatic = true;
+    state.publish();
+    Check(row == badge.row_ && row->automatic.IsChecked().Value() &&
+              row->Focused(true),
+          "General refresh replaced the focused badge");
+    row->Hover(true);
+    Check(row->header.Focus(FocusState::Pointer) &&
+              row->automatic.Focus(FocusState::Pointer),
+          "Automatic Updates could not take pointer focus");
+    toggle();
+    PumpUntil([&] { return state.writes == 3; });
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; },
+              "Pointer exit did not collapse after toggling updates");
+    Check(row->header.FocusState() == FocusState::Pointer,
+          "Collapse converted pointer focus to keyboard focus");
+    row->Hover(true);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; },
+              "Second pointer exit left Update Ready expanded");
+    Check(row->header.Focus(FocusState::Keyboard), "Update refocus failed");
+    invoke(row->header);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    state.allowed = false;
+    row->Act(UpdateReadyAction::kRestart);
+    Check(!state.restarts, "Inactive owner initiated restart");
+    state.allowed = true;
+    invoke(row->restart);
+    PumpUntil([&] { return state.restarts == 1; });
+    row->Act(UpdateReadyAction::kRestart);
+    Check(!row->restart.IsEnabled() && state.restarts == 1,
+          "Pending restart accepted a second action");
+    state.display.restarting = false;
+    state.publish();
+    Check(row->restart.IsEnabled() && !row->message.Text().empty(),
+          "Restart veto did not restore retry");
+    Check(row->restart.Focus(FocusState::Keyboard) && badge.DismissFocused() &&
+              !row->expanded &&
+              row->header.FocusState() != FocusState::Unfocused,
+          "Dismissing update details lost focus");
+    row->Expand(true, false);
+    Check(!row->motion && row->details.Opacity() == 1 &&
+              row->restart.Focus(FocusState::Keyboard),
+          "Immediate expansion did not settle");
+    row->Hover(false);
+    state.display = {};
+    state.publish();
+    Check(!badge.row_ && !row->dwell && !row->motion &&
+              badge.Root().Visibility() == Visibility::Collapsed &&
+              fallback.FocusState() != FocusState::Unfocused,
+          "Invalidation retained update UI or lost fallback focus");
+    state.display = {12, false, true, false};
+    state.publish();
+    row->Act(UpdateReadyAction::kRestart);
+    Check(state.restarts == 1 && badge.row_ != row &&
+              badge.last_announced_ == 12 && !badge.row_->expanded,
+          "Retired controls targeted a replacement offer");
+    badge.row_->Expand(true, false);
+    badge.row_->Act(UpdateReadyAction::kRestart);
+    Check(state.restarts == 2 && state.display.restarting,
+          "Fresh offer did not accept restart");
+    state.display = {};
+    state.publish();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !sidebar.IsLoaded(); });
+  }
+
   static void GeneralSettingsControls(OwnedWindow& owner,
                                       const Grid& application_host) {
     struct State {
@@ -12505,6 +12679,13 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
+        if (static_cast<Fixtures*>(context)->update_ready_only) {
+          UpdateReadyControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-156 update ready passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->site_appearance_only) {
           SiteTransparencyControls(owner, application_host);
           owner.Close();
@@ -12581,6 +12762,7 @@ struct SidebarSpacesTest {
           ShortcutHints();
           ShortcutSettingsControls(owner, application_host);
           GeneralSettingsControls(owner, application_host);
+          UpdateReadyControls(owner, application_host);
           GettingStartedControls(owner);
           ProfilesSettingsControls(owner, application_host);
           LinksSettingsControls(owner, application_host);
@@ -15348,6 +15530,7 @@ struct SidebarSpacesTest {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
+                     std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
@@ -15363,6 +15546,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.update_ready_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
   fixtures.site_appearance_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
   fixtures.sidebar_only =

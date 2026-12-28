@@ -29,6 +29,7 @@
 #include "DeveloperCapture.h"
 #include "DeviceCaptureList.h"
 #include "SidebarPlayback.h"
+#include "UpdateReadyBadge.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -234,7 +235,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 6; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -333,7 +334,9 @@ class AvenView {
     sidebar_.Children().Append(captures_.Root());
     Grid::SetRow(playback_.Root(), 3);
     sidebar_.Children().Append(playback_.Root());
-    Grid::SetRow(footer_, 4);
+    Grid::SetRow(update_ready_.Root(), 4);
+    sidebar_.Children().Append(update_ready_.Root());
+    Grid::SetRow(footer_, 5);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -562,7 +565,8 @@ class AvenView {
         return;
       if (args.Key() == VirtualKey::Escape &&
           (downloads_.DismissFocusedHover() ||
-           spaces_.DismissEssentialPreview())) {
+           spaces_.DismissEssentialPreview() ||
+           update_ready_.DismissFocused())) {
         args.Handled(true);
         return;
       }
@@ -682,6 +686,7 @@ class AvenView {
                     space_picker_.SettleMotion();
                   if (!life.expired() &&
                       !sidebar_motion_settings_.AnimationsEnabled()) {
+                    update_ready_.SettleMotion();
                     background_.SettleMotion();
                     PreviewDrawer(0);
                     library_.CancelReturn();
@@ -999,7 +1004,8 @@ class AvenView {
       else if (spaces_.CancelDrag() || spaces_.DismissFolderPreview())
         return true;
       else if (!find_open_ &&
-               (page_actions_.DismissReader() || spaces_.DeselectTabs() ||
+               (page_actions_.DismissReader() ||
+                update_ready_.DismissFocused() || spaces_.DeselectTabs() ||
                 DismissSidebarReveal()))
         return true;
       else if (callbacks_.dismiss_find)
@@ -1958,6 +1964,21 @@ class AvenView {
         args.Handled(true);
       }
     });
+  }
+
+  void SetUpdateReady(void* context,
+                      const UpdateReadyDisplay& display,
+                      UpdateReadyRequest request) {
+    update_ready_.Update(
+        background_.style(), native_, context, display, request,
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
+          return !life.expired() && !regular_child_ && !application_quit_key_ &&
+                 native_ && GetForegroundWindow() == native_ &&
+                 IsWindowVisible(native_) && IsWindowEnabled(native_) &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+                 BrowsingFocusAvailable(true);
+        },
+        sidebar_toggle_);
   }
 
   void SetPlayback(void* owner,
@@ -3756,6 +3777,8 @@ class AvenView {
   void SetSidebarInteraction(bool shown) {
     sidebar_host_.IsHitTestVisible(shown);
     sidebar_.IsHitTestVisible(shown);
+    if (!shown)
+      update_ready_.Collapse();
     sidebar_host_.IsEnabled(shown);
     Automation::AutomationProperties::SetAccessibilityView(
         sidebar_host_, shown ? Automation::Peers::AccessibilityView::Content
@@ -5078,6 +5101,7 @@ class AvenView {
   TabSidebar tabs_;
   DeviceCaptureList captures_;
   SidebarPlayback playback_;
+  UpdateReadyBadge update_ready_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;
