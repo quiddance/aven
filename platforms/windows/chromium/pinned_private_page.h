@@ -433,6 +433,14 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     return widget_ ? widget_->GetWeakPtr() : nullptr;
   }
   bool CanOpenRecentTabs() const {
+    return !recent_presented_ && RecentTabsOwnerReady();
+  }
+  bool CanRestoreRecentFind() const {
+    return recent_presented_ && find_ &&
+           find_->web_contents() == CurrentPage() && page_visible_ &&
+           !page_library_ && !command_open_ && RecentTabsOwnerReady();
+  }
+  bool RecentTabsOwnerReady() const {
     auto* page = CurrentPage();
     if (page && (page->IsBeingDestroyed() || page->IsCrashed() ||
                  page->GetDelegate() != this ||
@@ -440,10 +448,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
       return false;
     return tabs_ && !tabs_->busy() && !tabs_->closing() &&
            !tabs_presentation_failed_ && !tabs_close_dispatched_ &&
-           IsOwnedWindow() && !recent_presented_ && !close_requested_ &&
-           !close_pending_ && !dialog_ &&
-           GetForegroundWindow() == key_.window && !IsIconic(key_.window) &&
-           IsWindowVisible(key_.window) && IsWindowEnabled(key_.window);
+           IsOwnedWindow() && !close_requested_ && !close_pending_ &&
+           !dialog_ && GetForegroundWindow() == key_.window &&
+           !IsIconic(key_.window) && IsWindowVisible(key_.window) &&
+           IsWindowEnabled(key_.window);
   }
   bool RecentTabsComposition() const {
     auto* root =

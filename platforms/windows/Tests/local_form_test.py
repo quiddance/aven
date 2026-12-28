@@ -263,7 +263,22 @@ struct Peer{
 };
 struct View{
  int native_=1;
- Peer root_,command_bar_,spaces_,recent_tabs_,library_,page_actions_,toast_,split_board_,split_resize_,find_bar_;
+ Peer root_,command_bar_,spaces_,library_,page_actions_,toast_,split_board_,split_resize_;
+ struct OverlayPeer:Peer{
+   UIElement panel_{};
+   struct {
+     bool shown=false;
+     bool IsOpen()const{return shown;}
+     explicit operator bool()const{return true;}
+   } popup_;
+ };
+ struct Recent:OverlayPeer{
+   bool open()const{return popup_.shown;}
+   RECENT_POPUP
+ } recent_tabs_;
+ struct Find:OverlayPeer{
+   FIND_POPUP
+ } find_bar_;
  Peer store_,space_editor_;
  struct {bool OwnsPopup(UIElement child) const {return child.id==91;}} website;
  bool pinned_sidebar_pointer_=true,resizing_=false,application_quit_key_=false;
@@ -291,6 +306,24 @@ struct View{
 int main(){
  View view;
  assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ // A held chooser above Find can keep painting without granting navigation.
+ view.find_open_=true;
+ view.find_bar_.panel_={94};
+ view.find_bar_.popup_.shown=true;
+ popups.push_back({{94}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ view.recent_tabs_.panel_={95};
+ view.recent_tabs_.popup_.shown=true;
+ popups.push_back({{95}});
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ view.find_open_=false;
+ assert(!view.CanPresentRegularPages());
+ popups.erase(popups.begin());
+ assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
+ popups.push_back({{96}});
+ assert(!view.CanPresentRegularPages());
+ popups.clear();
+ view.recent_tabs_.popup_.shown=view.find_bar_.popup_.shown=false;
  // Only the browser-owned fullscreen exit can coexist with page paint.
  popups.push_back({{91}});
  assert(view.CanPresentRegularPages()&&!view.CanUsePageHistory());
@@ -389,6 +422,8 @@ int main(){
             fixture = Path(directory) / "layout.cc"
             fixture.write_text(
                 code.replace("OWNERSHIP", body(overlay, "bool OwnsLocalFormPopup("))
+                .replace("RECENT_POPUP", body((ui / "RecentTabs.h").read_text(), "bool OwnsPopup("))
+                .replace("FIND_POPUP", body((ui / "PageFindBar.h").read_text(), "bool OwnsPopup("))
                 .replace("METHODS", methods)
                 .replace("MOTION_HEADER", str(ui / "SidebarMotion.h"))
             )

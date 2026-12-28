@@ -219,6 +219,9 @@ class RecentTabs {
   }
 
   UIElement Root() const { return popup_; }
+  bool OwnsPopup(const UIElement& child) const {
+    return open() && popup_ && popup_.IsOpen() && child == panel_;
+  }
   void Cancel() { Send(RecentTabsAction::kCancel); }
   bool OwnsForeground() const {
     const HWND foreground = GetForegroundWindow();

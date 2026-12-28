@@ -15823,24 +15823,33 @@ class WindowsWindow final : public Desktop,
   static bool CanRestoreRecentFind(void* context, PinnedRecentTabsKey key) {
     const auto* saved = static_cast<const PinnedRecentTabsState*>(context);
     auto* window = saved ? saved->window.get() : nullptr;
-    if (!window || key != saved->key || saved->private_key.window ||
+    if (!window || key != saved->key || key.owner != saved->owner ||
         window->pinned_recent_ ||
         window->pinned_recent_serial_ != saved->serial + 1 ||
         window->pinned_recent_input_ != saved->input_at_close ||
-        window->host_ != saved->owner || !window->IsPinnedRegularOwner() ||
-        !window->CanBeginRecentTabs(saved->source.get()) ||
         GetForegroundWindow() != saved->owner ||
         !IsWindowVisible(saved->owner) || !IsWindowEnabled(saved->owner) ||
         IsIconic(saved->owner) || GetCapture() || !saved->source ||
-        window->active() != saved->source.get() ||
         saved->source->IsBeingDestroyed() || saved->source->IsCrashed() ||
         !saved->document.AsRenderFrameHostIfValid() ||
         saved->document.AsRenderFrameHostIfValid() !=
             saved->source->GetPrimaryMainFrame() ||
-        !saved->widget || saved->widget->IsClosed() ||
-        window->renderer_.get() != saved->widget.get())
+        !saved->widget || saved->widget->IsClosed())
       return false;
-    return true;
+    if (saved->private_key.window) {
+      return saved->private_key.window == saved->owner &&
+             window->private_key_ == saved->private_key &&
+             window->private_page_ && window->private_session_ &&
+             window->private_tab_context_ &&
+             window->private_page_->RecentTabsPage().get() ==
+                 saved->source.get() &&
+             window->private_page_->RecentTabsWidget().get() ==
+                 saved->widget.get() &&
+             window->private_page_->CanRestoreRecentFind();
+    }
+    return window->host_ == saved->owner && window->IsPinnedRegularOwner() &&
+           window->renderer_.get() == saved->widget.get() &&
+           window->CanBeginRecentTabs(saved->source.get());
   }
 
   bool ClosePinnedRecentTabs(bool restore_focus) {
@@ -15858,8 +15867,7 @@ class WindowsWindow final : public Desktop,
         !saved.key.generation ||
         pinned_recent_api_->close(
             context, saved.key, restore_focus ? &saved : nullptr,
-            restore_focus && !saved.private_key.window ? &CanRestoreRecentFind
-                                                       : nullptr);
+            restore_focus ? &CanRestoreRecentFind : nullptr);
     if (!window)
       return false;
     EndRecentTabs();
@@ -15867,14 +15875,18 @@ class WindowsWindow final : public Desktop,
       return false;
     saved.ax.clear();
     saved.input.clear();
+    if (!window || pinned_recent_serial_ != saved.serial + 1)
+      return closed;
     if (saved.private_key.window && private_page_ &&
         saved.private_key == private_key_)
       private_page_->SetRecentTabsPresented(false);
-    if (!closed || !restore_focus || !RecentTabsForeground(saved.owner) ||
-        GetCapture())
+    if (!closed || !restore_focus ||
+        pinned_recent_input_ != saved.input_at_close ||
+        !RecentTabsForeground(saved.owner) || GetCapture())
       return closed;
     if (saved.private_key.window) {
-      if (private_page_ && saved.private_key == private_key_)
+      if (private_page_ && saved.private_key == private_key_ &&
+          !private_page_->FindOpen())
         private_page_->FocusAfterRecentTabs(saved.source, saved.document);
     } else if (host_ == saved.owner && !command_open_ && !pinned_library_ &&
                saved.widget && renderer_.get() == saved.widget.get() &&

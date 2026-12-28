@@ -8343,8 +8343,8 @@ const PinnedRecentTabsApi pinned_recent_tabs_api = {
       try {
         if (const auto target = FindPinnedRegularOwner(owner, context))
           return target->OpenPinnedRecentTabs(owner, context, action);
-        if (private_window && private_window->OwnsRecentOwner(owner, context))
-          return private_window->OpenPinnedRecentTabs(owner, context, action);
+        if (const auto child = private_window)
+          return child->OpenPinnedRecentTabs(owner, context, action);
       } catch (const hresult_error&) {
       }
       return PinnedRecentTabsKey{};
@@ -8372,9 +8372,10 @@ const PinnedRecentTabsApi pinned_recent_tabs_api = {
         if (const auto target = FindPinnedRegularOwner(key.owner, context))
           return target->ClosePinnedRecentTabs(context, key, focus_context,
                                                can_restore);
-        return private_window &&
-               private_window->OwnsRecentOwner(key.owner, context) &&
-               private_window->ClosePinnedRecentTabs(context, key);
+        const auto child = private_window;
+        return child && child->OwnsRecentOwner(key.owner, context) &&
+               child->ClosePinnedRecentTabs(context, key, focus_context,
+                                            can_restore);
       } catch (const hresult_error&) {
         return false;
       }
