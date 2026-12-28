@@ -36,6 +36,35 @@ inline Windows::UI::Color SpaceHue(double hue,
   return {255, component(5), component(3), component(1)};
 }
 
+inline Imaging::WriteableBitmap SpaceThemeWheel() {
+  constexpr double kTurn = 6.283185307179586;
+  // Rasterize the two rings once. Only the handles and preview brushes
+  // move while dragging, with the same polar coordinates as SpaceGradient.
+  constexpr int size = 648;
+  Imaging::WriteableBitmap bitmap(size, size);
+  auto* out = bitmap.PixelBuffer().data();
+  for (int j = 0; j < size; ++j) {
+    for (int i = 0; i < size; ++i) {
+      const double x = (i + .5) / 2 - 162, y = (j + .5) / 2 - 162;
+      const double radius = std::hypot(x, y);
+      const double angle = std::atan2(y, x) / kTurn + .25;
+      const double hue = angle - std::floor(angle);
+      const bool inner = radius < 100;
+      const double distance =
+          std::abs(radius - (inner ? 143.0 * 25 / 59 : 143.0));
+      const double alpha = inner ? (std::fmod(hue * 54, 1.0) < .31 ? .24 : 0) *
+                                       std::clamp(.75 - distance, 0., 1.)
+                                 : .78 * std::clamp(1.35 - distance, 0., 1.);
+      const auto rgb = SpaceHue(hue, inner ? 0 : .8, inner ? .58 : .94);
+      *out++ = static_cast<uint8_t>(rgb.B * alpha);
+      *out++ = static_cast<uint8_t>(rgb.G * alpha);
+      *out++ = static_cast<uint8_t>(rgb.R * alpha);
+      *out++ = Byte(alpha);
+    }
+  }
+  return bitmap;
+}
+
 // Blend the resolved paint, never the hue angles or the web page.
 // A solid uses the same color at both ends of the diagonal.
 struct BackdropFrame {

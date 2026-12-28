@@ -39,6 +39,7 @@
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
 #include "../WinUI/SpacePicker.h"
+#include "../WinUI/AppRelease.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
 #include "../WinUI/SettingsParity.h"
@@ -180,6 +181,7 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool site_editor_only = false;
     bool getting_started_only = false;
     bool firefox_import_only = false;
     bool update_ready_only = false;
@@ -190,10 +192,12 @@ struct SidebarSpacesTest {
     bool general_settings_only = false;
     bool profile_autofill_only = false;
     bool search_providers_only = false;
+    bool command_preview_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     bool frequent_sites_only = false;
     bool middle_click_only = false;
+    bool application_icons_only = false;
     bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
@@ -1841,6 +1845,7 @@ struct SidebarSpacesTest {
       bool empty = false;
       bool stale = false;
       bool only_tiles = false;
+      bool preview = false;
       bool accept = false;
       std::vector<size_t> submitted;
     } state;
@@ -1875,7 +1880,9 @@ struct SidebarSpacesTest {
                                                               : 3;
       const size_t skip = source.only_tiles && count ? 1 : 0;
       results(sink,
-              {ticket, rows + skip, count - skip, nullptr, source.unavailable});
+              {ticket, rows + skip, count - skip, nullptr, source.unavailable,
+               source.preview ? L"https://fixture.test/edit" : nullptr,
+               source.preview});
     };
     presentation.split_state = [](void*) { return CommandSplitState::kReady; };
     presentation.hover = [](void*, uint64_t, size_t) { return false; };
@@ -1926,10 +1933,19 @@ struct SidebarSpacesTest {
               bar.FrequentKey(VirtualKey::Number2, true) &&
               state.submitted.empty(),
           "Undisplayed or repeated tile activated");
+    state.preview = true;
+    bar.RefreshResults();
+    Check(bar.Query().empty() &&
+              bar.input_.Text() == L"https://fixture.test/edit" &&
+              bar.frequent_.Children().Size() == 2,
+          "An empty-draft preview hid the numbered shortcuts");
     Check(!bar.TryFrequentShortcut(state.ticket + 1, '2', false) &&
               bar.TryFrequentShortcut(state.ticket, '2', false) &&
               state.submitted == std::vector<size_t>{2} && bar.presented(),
           "Tile cancellation changed selection or closed the editor");
+    state.preview = false;
+    bar.RefreshResults();
+    Check(bar.input_.Text().empty(), "Restoring an empty draft failed");
     bar.Resize(320, 190);
     Check(bar.frequent_.Visibility() == Visibility::Collapsed &&
               !bar.FrequentKey(VirtualKey::Number1, false) &&
@@ -8038,12 +8054,18 @@ struct SidebarSpacesTest {
   }
 
   static void SiteTransparencyControls(OwnedWindow& owner,
-                                       const Grid& application_host) {
+                                       const Grid& application_host,
+                                       bool unified = false) {
     struct State {
       bool readable = true, allowed = true, transparent = false,
            automatic = false, updating = false, refuse = false, exact = false;
       unsigned writes = 0, updates = 0, saves = 0, closes = 0;
       bool appearance = false;
+      bool stale = false, script_enabled = false, preview = false;
+      bool pending_revocation = false, preview_allowed = false;
+      unsigned runs = 0, script_writes = 0;
+      std::wstring script;
+      double hue = 0, strength = 0;
       double checked = 0;
       const char* update_error = "";
       std::string saved_css;
@@ -8056,7 +8078,8 @@ struct SidebarSpacesTest {
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    SiteStyleSettingsCallbacks callbacks{
+    SiteStyleSettingsCallbacks callbacks{};
+    static_cast<SiteStyleSettingsCallbacksV2&>(callbacks) = {
         +[](void* context, HWND, const char* query, void* sink,
             AvenCoreSiteStyleStateVisitor state_visit,
             AvenCoreSiteStyleRowVisitor row) {
@@ -8126,11 +8149,13 @@ struct SidebarSpacesTest {
           }
           ++draft.state->saves;
           draft.state->saved_css = reset ? "" : draft.css;
+          draft.css = draft.state->saved_css;
           draft.state->exact = !reset;
           return true;
         },
         +[](void* value) {
           auto* draft = static_cast<State::Draft*>(value);
+          draft->state->preview = false;
           ++draft->state->closes;
           delete draft;
         },
@@ -8153,6 +8178,61 @@ struct SidebarSpacesTest {
              std::exchange(draft.hidden, false);
     };
     callbacks.preview = [](void*, bool) { return true; };
+    if (unified) {
+      state.appearance = true;
+      callbacks.editor = [](void* opaque, void* sink,
+                            void (*visit)(void*, const SiteEditorDisplay&)) {
+        const auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (!item.allowed)
+          return false;
+        visit(sink,
+              {L"https://example.test:8443", L"Work · fixture-profile",
+               item.script.c_str(), !item.script.empty(), item.script_enabled,
+               item.stale ? L"Document changed." : L"", !item.stale, item.hue,
+               item.strength, item.preview_allowed && !item.stale,
+               item.pending_revocation});
+        return true;
+      };
+      callbacks.set_tint = [](void* opaque, double hue, double strength) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.hue = hue;
+        item.strength = strength;
+        return true;
+      };
+      callbacks.preview = [](void* opaque, bool start) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.preview = start && item.preview_allowed && !item.stale;
+        return !start || item.preview;
+      };
+      callbacks.preview_active = [](void* opaque) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        return item.preview && !item.stale;
+      };
+      callbacks.script = [](void* opaque, SiteScriptAction action,
+                            const wchar_t* source, bool confirm, void* sink,
+                            void (*error)(void*, const wchar_t*)) {
+        using Action = SiteScriptAction;
+        using Result = SiteScriptResult;
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (item.stale || item.refuse) {
+          error(sink, L"Fixture script write refused");
+          return Result::kRefused;
+        }
+        if (!confirm && (action == Action::kEnable || action == Action::kRun) &&
+            (!item.script_enabled || item.script != source))
+          return Result::kNeedsConfirmation;
+        if (action == Action::kRun) {
+          ++item.runs;
+        } else {
+          ++item.script_writes;
+          item.pending_revocation = false;
+          item.script_enabled = action == Action::kEnable;
+          if (action != Action::kDisable)
+            item.script = action == Action::kDelete ? L"" : source;
+        }
+        return Result::kAccepted;
+      };
+    }
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
@@ -8168,6 +8248,216 @@ struct SidebarSpacesTest {
     Check(styles.Refresh() && styles.rows_.size() == 1 &&
               !styles.transparent_.IsOn(),
           "Style controls did not read real effective callback values");
+    if (unified) {
+      using namespace Automation::Peers;
+      using Action = SiteScriptAction;
+      using Page = SiteTransparencySettings::Page;
+      const auto invoke = [](const Button& button) {
+        Check(button.IsEnabled() && button.Focus(FocusState::Keyboard),
+              "Site editor button did not accept keyboard focus");
+        ButtonAutomationPeer(button)
+            .GetPattern(PatternInterface::Invoke)
+            .as<Automation::Provider::IInvokeProvider>()
+            .Invoke();
+      };
+      invoke(styles.launcher_);
+      PumpUntil([&] { return nested && styles.current_.IsLoaded(); });
+      invoke(styles.current_);
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      Check(styles.script_ && styles.tint_ && styles.page_ == Page::kColors &&
+                styles.hidden_.Children().Size() == 2,
+            "Settings did not open Colors and existing cleanup controls");
+      auto& tint = *styles.tint_;
+      auto& script = *styles.script_;
+      Check(Automation::AutomationProperties::GetName(tint.hue_) ==
+                    L"Page tint hue" &&
+                Automation::AutomationProperties::GetName(tint.strength_) ==
+                    L"Page tint strength",
+            "Page tint sliders have no accessible names");
+      // The draft became eligible since the last script snapshot.
+      Check(!script.can_preview(), "Fixture expected an ineligible snapshot");
+      tint.strength_.Value(10);
+      Check(!state.preview && !styles.editor_error_.Text().empty(),
+            "Tint bypassed a refused preview");
+      state.preview_allowed = true;
+      tint.Drag({148, 74});
+      Check(
+          state.preview && state.strength == 1 &&
+              std::abs(state.hue - .25) < .001 &&
+              Canvas::GetLeft(tint.primary_) > Canvas::GetLeft(tint.opposite_),
+          "Wheel did not map hue, opposite handle and outward strength");
+      tint.strength_.Value(48);
+      Check(std::abs(state.strength - .48) < .001,
+            "Strength slider did not preview");
+      invoke(tint.reset_);
+      PumpUntil([&] { return state.strength == 0; });
+      Check(styles.hidden_.Children().Size() == 2 && styles.enabled_.IsOn(),
+            "Reset tint changed other appearance choices");
+      const auto open = [&](Page page) {
+        invoke(styles.tabs_[static_cast<size_t>(page)]);
+        PumpUntil([&] { return styles.page_ == page; });
+      };
+      open(Page::kCSS);
+      styles.css_.Text(L"main { color: blue; }");
+      PumpUntil([&] { return !state.preview; });
+      invoke(styles.preview_);
+      PumpUntil([&] { return state.preview; });
+      open(Page::kScript);
+      Check(styles.dialog_.PrimaryButtonText().empty() &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"https://example.test:8443") !=
+                    std::wstring_view::npos &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"fixture-profile") != std::wstring_view::npos,
+            "Script scope was missing or had an appearance save action");
+      Check(script.code_.Focus(FocusState::Keyboard), "JS field lost focus");
+      script.code_.Text(L"// local draft");
+      PumpUntil([&] { return script.run_.IsEnabled(); });
+      for (auto theme : {ElementTheme::Dark, ElementTheme::Light}) {
+        host.RequestedTheme(theme);
+        PumpUntil([&] { return styles.dialog_.ActualTheme() == theme; });
+        Check(script.code_.Text() == L"// local draft" &&
+                  script.code_.FocusState() != FocusState::Unfocused,
+              "Theme change replaced the JS draft or moved focus");
+      }
+      for (size_t i = 0; i < styles.tabs_.size(); ++i) {
+        const auto button = styles.tabs_[i];
+        const auto text = unbox_value<hstring>(button.Content());
+        const bool selected = static_cast<Page>(i) == Page::kScript;
+        Check(std::wstring_view(text).starts_with(L"\u2713 ") == selected &&
+                  (Automation::AutomationProperties::GetItemStatus(button) ==
+                   L"Selected") == selected,
+              "Site tab selection disappeared when the field took focus");
+      }
+      styles.editor_.Width(260);
+      PumpUntil([&] {
+        return script.manage_row_.Orientation() == Orientation::Vertical;
+      });
+      Check(script.run_row_.Orientation() == Orientation::Vertical &&
+                script.decisions_.Orientation() == Orientation::Vertical,
+            "Narrow script actions did not stack");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(!state.runs && !state.script_writes && script.code_.IsReadOnly(),
+            "Run dispatched without approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      Check(!state.runs && !state.script_writes,
+            "Cancellation ran or saved a script");
+      styles.editor_.ClearValue(FrameworkElement::WidthProperty());
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      // Do not pump or change HWND admission during this background round trip.
+      Check(state.preview, "CSS preview ended before Settings deactivation");
+      styles.WindowActivationChanged(false);
+      Check(!state.preview && !styles.previewing_ && !script.pending_ &&
+                script.code_.Text().empty() && script.confirmed_.empty() &&
+                script.warning_.Text().empty() &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                !script.Read(),
+            "Deactivation left the preview, source or permission active");
+      styles.WindowActivationChanged(true);
+      script.Act(Action::kRun, true);
+      Check(!state.preview && !state.runs && !state.script_writes &&
+                !script.pending_ && script.code_.Text() == L"// local draft" &&
+                !script.code_.IsReadOnly() && script.dirty(),
+            "Quick reactivation restored a confirmation or lost the draft");
+      state.allowed = false;
+      Check(!script.Read() &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.code_.Text().empty(),
+            "Inactive Settings exposed the bound site or its script");
+      state.allowed = true;
+      Check(script.Read() && script.code_.Text() == L"// local draft" &&
+                script.dirty(),
+            "Re-admission lost the script draft");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.runs == 1; });
+      Check(!state.script_enabled && !state.script_writes && script.dirty(),
+            "Run changed persistent approval");
+      open(Page::kCSS);
+      Check(styles.css_.Text() == L"main { color: blue; }" && !state.saves,
+            "Switching tabs changed CSS");
+      Check(
+          !styles.Save(false) && state.saves == 1 && styles.dialog_ &&
+              script.code_.Text() == L"// local draft" && state.preview &&
+              styles.page_ == Page::kScript,
+          "Appearance save discarded the JS draft or failed to resume preview");
+      open(Page::kColors);
+      styles.ConfirmReset();
+      Check(styles.reset_confirm_ && !styles.Save(true) &&
+                styles.page_ == Page::kScript && styles.css_.Text().empty() &&
+                state.saved_css.empty() && state.saves == 2 &&
+                script.code_.Text() == L"// local draft" && state.preview,
+            "Appearance reset discarded the JS draft or left stale CSS");
+      state.refuse = true;
+      invoke(script.save_);
+      PumpUntil([&] {
+        return script.feedback_.Text() == L"Fixture script write refused";
+      });
+      Check(!state.script_writes && script.dirty(), "Refusal erased the draft");
+      state.refuse = false;
+      invoke(script.save_);
+      PumpUntil([&] { return state.script_writes == 1; });
+      Check(!state.script_enabled && !script.dirty(), "Saving enabled a draft");
+      invoke(script.enable_);
+      PumpUntil([&] { return script.pending_ == Action::kEnable; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script_enabled; });
+      script.code_.Text(L"// edited");
+      PumpUntil([&] { return script.enable_.IsEnabled(); });
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(state.runs == 1, "Changed code inherited approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      state.pending_revocation = true;
+      state.script_enabled = false;
+      Check(script.Read() && script.disable_.IsEnabled() &&
+                std::wstring_view(script.status_.Text())
+                        .find(L"this session only") != std::wstring_view::npos,
+            "A failed revocation looked durable or removed the retry action");
+      invoke(script.disable_);
+      PumpUntil([&] { return !state.pending_revocation; });
+      Check(script.code_.Text() == L"// edited" &&
+                state.script == L"// local draft",
+            "Disable saved unsaved edits");
+      invoke(script.remove_);
+      PumpUntil([&] { return script.pending_ == Action::kDelete; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script.empty(); });
+      Check(script.code_.Text().empty() && state.script_writes == 4,
+            "Delete retained the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      Check(!state.preview && state.closes == 1,
+            "Dismissal retained the preview");
+      Check(styles.EditCurrent(), "Page Actions entry failed");
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      open(Page::kScript);
+      auto& reopened = *styles.script_;
+      reopened.code_.Text(L"// another draft");
+      PumpUntil([&] { return reopened.run_.IsEnabled(); });
+      invoke(reopened.run_);
+      PumpUntil([&] { return reopened.pending_ == Action::kRun; });
+      state.stale = true;
+      reopened.Act(Action::kRun, true);
+      Check(state.runs == 1 && !reopened.pending_ &&
+                reopened.code_.Text().empty() &&
+                reopened.warning_.Text().empty() &&
+                reopened.scope_.Text() == L"Local JavaScript" &&
+                reopened.body_.Visibility() == Visibility::Collapsed,
+            "Stale document could still dispatch or reveal the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !styles.root().IsLoaded(); });
+      return;
+    }
     const auto first_style_item = styles.sites_.Items().GetAt(0);
     styles.Refresh();
     Check(styles.sites_.Items().GetAt(0) == first_style_item,
@@ -8858,13 +9148,26 @@ struct SidebarSpacesTest {
   }
 
   static void ApplicationIconControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool packaged = false) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Media::Imaging::BitmapImage;
+    const auto invoke = [](const Button& button) {
+      Check(button.Focus(FocusState::Keyboard), "App Icon button lost focus");
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+    };
     struct State {
       std::string selected = "ivory";
       std::wstring status;
       bool allowed = true, refuse = false, readable = true;
+      bool packaged = false;
+      std::string missing;
       unsigned saves = 0;
     } state;
+    state.packaged = packaged;
     auto life = std::make_shared<int>(0);
     const SettingsShortcutIconCallbacks callbacks{
         +[](void* context, HWND, void* sink, ApplicationIconSnapshot visit) {
@@ -8881,14 +9184,43 @@ struct SidebarSpacesTest {
             report(sink, L"The icon could not be saved.");
             return false;
           }
+          if (state.packaged && (!ApplicationIcons().windows.empty() ||
+                                 !ApplyApplicationIcon(choice)))
+            return false;
           state.selected = choice;
           ++state.saves;
           return true;
         }};
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    ApplicationIconSettings icons(&state, hwnd, callbacks, life,
-                                  [&state] { return state.allowed; });
+    ApplicationIconSettings icons(
+        &state, hwnd, callbacks, life, [&state] { return state.allowed; },
+        [&](std::string_view name) {
+          return name != state.missing &&
+                 (!packaged || ValidateApplicationIcon(name));
+        });
+    Image about{nullptr};
+    if (packaged) {
+      Check(ApplicationIcons().windows.empty() &&
+                ApplicationIcons().selected == "ivory",
+            "Icon fixture must have no shell window targets");
+      about = ReleaseArtwork();
+      icons.root().Children().Append(about);
+    }
+    const auto verify_about = [&](std::wstring_view filename) {
+      if (!packaged)
+        return;
+      PumpUntil(
+          [&] {
+            const auto source = about.Source().try_as<BitmapImage>();
+            return source && source.PixelWidth() > 0 &&
+                   std::wstring_view(source.UriSource().AbsoluteUri())
+                       .ends_with(filename);
+          },
+          "Open About artwork did not follow the saved choice");
+      Check(about.Width() == 72 && about.Height() == 72,
+            "The About artwork changed its dimensions");
+    };
     owner.value.Content(icons.root());
     PumpUntil([&] { return icons.root().IsLoaded(); },
           "Application Icon controls did not load");
@@ -8897,34 +9229,112 @@ struct SidebarSpacesTest {
     Check(Automation::AutomationProperties::GetItemStatus(icons.buttons_[0]) ==
               L"Selected",
           "Application Icon selection was not accessible");
-    icons.Choose("cobalt");
-    Check(state.saves == 1 && icons.selected_ == "cobalt" &&
+    if (packaged) {
+      for (const auto& button : icons.buttons_) {
+        Check(button.IsEnabled() && button.Visibility() == Visibility::Visible,
+              "A packaged application icon failed ICO validation");
+        auto content =
+            button.Content().as<Grid>().Children().GetAt(0).as<StackPanel>();
+        auto art = content.Children().GetAt(0).as<Grid>();
+        auto image = art.Children().GetAt(0).as<Image>();
+        auto bitmap = image.Source().as<BitmapImage>();
+        PumpUntil([&] { return bitmap.PixelWidth() > 0; },
+                  "A packaged application icon preview did not decode");
+        Check(image.Width() == 56 && image.Height() == 56,
+              "Application icon preview size changed");
+      }
+    }
+    verify_about(L"ivory.png");
+    icons.root().UpdateLayout();
+    const auto height = icons.grid_.ActualHeight();
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    icons.root().UpdateLayout();
+    Check(state.saves == 0 && icons.selected_ == "ivory" &&
               icons.indicators_[0].Visibility() == Visibility::Collapsed &&
-              icons.indicators_[1].Visibility() == Visibility::Visible,
-          "Application Icon did not publish a successful callback result");
+              icons.indicators_[1].Visibility() == Visibility::Visible &&
+              icons.buttons_[1].FocusState() != FocusState::Unfocused &&
+              icons.grid_.ActualHeight() == height &&
+              Automation::AutomationProperties::GetItemStatus(
+                  icons.buttons_[1]) == L"Selected",
+          "Preview changed the saved icon, focus, layout or accessible "
+          "selection");
+    verify_about(L"ivory.png");
+    Check(icons.Refresh() && icons.preview_ == "ivory" && !state.saves,
+          "Reopening App Icon retained an unapplied preview");
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "cobalt"; });
+    Check(
+        state.saves == 1 && icons.apply_.FocusState() != FocusState::Unfocused,
+        "Apply lost focus or saved more than once");
+    verify_about(L"cobalt.png");
     state.refuse = true;
-    icons.Choose("ember");
+    invoke(icons.buttons_[3]);
+    PumpUntil([&] { return icons.preview_ == "ember"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return !icons.error_text_.empty(); });
     Check(state.saves == 1 && icons.selected_ == "cobalt" &&
-              !icons.error_text_.empty(),
+              icons.preview_ == "cobalt" &&
+              icons.error_.Visibility() == Visibility::Visible,
           "Application Icon optimistically selected a refused choice");
+    verify_about(L"cobalt.png");
     state.refuse = false;
+    icons.Preview(3);
+    state.selected = "midnight";
+    if (packaged)
+      Check(ApplicationIcons().windows.empty() &&
+                ApplyApplicationIcon("midnight"),
+            "Concurrent icon change failed");
+    icons.Apply();
+    Check(state.saves == 1 && icons.preview_ == "midnight" &&
+              icons.selected_ == "midnight" && !icons.error_text_.empty(),
+          "Stale Apply replaced a newer choice");
+    verify_about(L"midnight.png");
+    state.missing = "midnight";
     state.status = L"Artwork is unavailable. Reinstall Aven and try again.";
-    Check(icons.Refresh() && icons.status_.Visibility() == Visibility::Visible,
-          "Application Icon lost the missing-artwork explanation");
+    Check(icons.Refresh() &&
+              icons.status_.Visibility() == Visibility::Visible &&
+              icons.buttons_[2].Visibility() == Visibility::Collapsed &&
+              !icons.apply_.IsEnabled(),
+          "Missing artwork retained an actionable choice");
+    icons.Preview(2);
+    icons.Apply();
+    Check(state.saves == 1, "Unavailable icon was saved");
+    state.status.clear();
+    state.missing.clear();
+    Check(icons.Refresh(), "Restored choices did not return");
+    invoke(icons.reset_);
+    PumpUntil([&] { return icons.preview_ == "ivory"; });
+    Check(state.saves == 1 && icons.selected_ == "midnight",
+          "Reset wrote the choice before Apply");
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "ivory"; });
+    Check(state.saves == 2 && icons.error_text_.empty() &&
+              icons.indicators_[0].Visibility() == Visibility::Visible,
+          "Apply did not restore the default icon");
+    icons.Preview(3);
+    verify_about(L"ivory.png");
     state.allowed = false;
-    icons.Choose("midnight");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Inactive Application Icon controls retained write authority");
     state.allowed = true;
     state.readable = false;
-    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled(),
+    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled() &&
+              !icons.apply_.IsEnabled() && !icons.reset_.IsEnabled() &&
+              !icons.status_text_.empty(),
           "Application Icon controls stayed enabled after a refused read");
     state.readable = true;
+    Check(icons.Refresh(),
+          "Application Icon did not recover after read refusal");
+    icons.Preview(3);
     life.reset();
     Check(!icons.Refresh(),
           "Retired Application Icon controls retained read authority");
-    icons.Choose("ivory");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Retired Application Icon controls retained write authority");
     owner.value.Content(application_host);
     PumpUntil([&] { return !icons.root().IsLoaded(); });
@@ -13953,6 +14363,208 @@ struct SidebarSpacesTest {
     std::puts("Spaces manager distinct targets and away-pin binding passed");
   }
 
+  static void CommandPreviewControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      std::wstring query;
+      bool selected = false;
+      bool available = true;
+      bool stale = false;
+      bool suggestion = false;
+      unsigned submits = 0;
+      std::wstring address =
+          L"https://example.test/docs/a-long-page-name/with-a-long-path"
+          L"?query=one%20two&sort=recent#heading";
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.action = [](void*, Action, size_t) {};
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    SidebarStyle style;
+    CommandBar bar(callbacks, style, [](bool, bool) {}, hwnd);
+    style.Apply({255, 26, 32, 43}, false);
+    bar.ApplyTheme({255, 248, 249, 252});
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &state;
+    presentation.query = [](void* context, const wchar_t* query, int move, bool,
+                            void* sink, CommandPresentationResults show) {
+      auto& data = *static_cast<State*>(context);
+      if (data.stale)
+        return;
+      if (data.query != query || move < 0 || !data.available)
+        data.selected = false;
+      if (move > 0 && data.available)
+        data.selected = true;
+      data.query = query;
+      const auto offered =
+          data.suggestion ? L"docs guide" : data.address.c_str();
+      const CommandPresentationRow rows[] = {
+          {"input",
+           CommandPresentationKind::kNavigation,
+           query,
+           L"",
+           L"Search",
+           !data.selected,
+           true,
+           {"input", 0, 1}},
+          {"match",
+           data.suggestion ? CommandPresentationKind::kSuggestion
+                           : CommandPresentationKind::kOpenTab,
+           data.suggestion ? offered : L"Documentation",
+           L"",
+           L"Open",
+           data.selected,
+           true,
+           {"match", 0, 1}}};
+      show(sink, {1, rows, data.available ? 2u : 1u, nullptr, false,
+                  data.selected ? offered : nullptr, data.selected});
+    };
+    presentation.hover = [](void* context, uint64_t, size_t index) {
+      static_cast<State*>(context)->selected = index == 1;
+      return true;
+    };
+    presentation.submit = [](void* context, uint64_t, size_t, bool,
+                             bool provider_only, bool) {
+      auto& data = *static_cast<State*>(context);
+      if (!provider_only && data.query == L"docs") {
+        Check(data.selected, "Return submitted the fallback search");
+        ++data.submits;
+        return CommandResult::kDismiss;
+      }
+      return CommandResult::kNone;
+    };
+    presentation.split_state = [](void*) { return CommandSplitState::kFull; };
+    Check(bar.BindPresentation(presentation), "Could not bind preview fixture");
+    owner.value.Content(bar.Root());
+    PumpUntil([&] { return bar.Root().IsLoaded(); });
+    bar.Resize(510, 480);
+    bar.Open(L"docs", true);
+    bar.SettleOpening();
+    auto field = bar.input_;
+    PumpUntil([&] { return field.FocusState() != FocusState::Unfocused; });
+    bar.Resolve(1);
+    Check(field.Text() == state.address &&
+              field.SelectedText() == field.Text() && state.query == L"docs" &&
+              bar.Query() == L"docs" && !state.submits,
+          "Preview replaced the draft or failed to select the long address");
+    bar.Root().UpdateLayout();
+    std::puts("Command URL preview ready");
+    bar.Resolve(-1);
+    state.address = L"https://example.test/docs#guide";
+    bar.Resolve(1);
+    Check(field.Text() == state.address && bar.Query() == L"docs",
+          "A second URL preview changed the lookup");
+    bar.Root().UpdateLayout();
+    std::puts("Command short URL preview ready");
+    field.Select(3, 0);
+    bar.RefreshResults();
+    Check(field.SelectionStart() == 3 && !bar.AcceptCompletion(false),
+          "A refresh or Right displaced a native caret");
+    bar.Resolve(-1);
+    Check(field.Text() == L"docs", "Returning to input lost the draft");
+    state.suggestion = true;
+    bar.Resolve(1);
+    Check(field.Text() == L"docs guide" && field.SelectedText() == L" guide",
+          "Exact query prefix was replaced");
+    // Simulate preedit and cancellation with the real TextChanged handler.
+    const auto edits = std::make_shared<unsigned>(0);
+    auto observe =
+        field.TextChanged(auto_revoke, [edits](auto&&, auto&&) { ++*edits; });
+    const auto type = [&](const wchar_t* text) {
+      const auto before = *edits;
+      field.Text(text);
+      PumpUntil([&] { return *edits != before; });
+    };
+    bar.composing_ = true;
+    Check(!bar.AcceptCompletion(true), "Tab overrode composition");
+    type(L"docs preedit");
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Intermediate IME text discarded the draft");
+    type(L"docs guide");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Cancelling composition committed a preview");
+    bar.composing_ = true;
+    type(L"docs preedit");
+    type(L"docs");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && !state.selected && !bar.preview_draft_ &&
+              field.Text() == L"docs",
+          "Completing the original draft restored its rejected suffix");
+    bar.Resolve(1);
+    bar.composing_ = true;
+    type(L"docs edited");
+    bar.FinishComposition();
+    Check(state.query == L"docs edited" && !state.selected,
+          "Committed IME text did not become the next query");
+    type(L"docs");
+    bar.Resolve(1);
+    field.SelectedText(L"");
+    PumpUntil([&] { return !state.selected && field.Text() == L"docs"; });
+    bar.Resolve(1);
+    Check(bar.Submit({}, false, {}, {}, true) && !state.submits &&
+              !bar.split_warning_.Text().empty() && bar.split_notice_.Parent(),
+          "A full split failed to warn before completion");
+    Check(bar.AcceptCompletion(false) && field.SelectionStart() == 10 &&
+              !field.SelectionLength() && state.query == L"docs guide",
+          "Right did not accept the suggested query for editing");
+    Check(bar.split_warning_.Text().empty() && !bar.split_notice_.Parent(),
+          "Accepted completion retained the previous split warning");
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    state.suggestion = false;
+    Check(presentation.hover(&state, 1, 1), "Pointer selection failed");
+    bar.RefreshResults();
+    Check(
+        bar.AcceptCompletion(true) && state.query == state.address &&
+            field.SelectionStart() == static_cast<int>(state.address.size()) &&
+            !field.SelectionLength(),
+        "Tab failed to accept the pointer-selected address");
+    field.SelectedText(L"-edited");
+    PumpUntil([&] { return state.query == state.address + L"-edited"; });
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    bar.Resolve(1);
+    state.available = false;
+    bar.AcceptCompletion(true);
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits,
+          "Accepted a stale completion");
+    state.available = true;
+    bar.Resolve(1);
+    const auto row = bar.controls_.at("match");
+    state.stale = true;
+    bar.RefreshResults();
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits &&
+              !bar.AcceptCompletion(true),
+          "An inactive owner retained its preview");
+    state.stale = false;
+    Check(bar.CurrentRow(row) &&
+              bar.Submit(row->index, false, row->query, row->ticket) &&
+              state.submits == 1 && !bar.presented(),
+          "A refused background refresh disabled the displayed row");
+    Check(!bar.CurrentRow(row), "A closed command bar accepted a row");
+    bar.Open(L"docs", true);
+    bar.Resolve(1);
+    state.stale = true;
+    bar.RefreshResults();
+    bar.RefreshResults();
+    state.stale = false;
+    state.available = false;
+    Check(!bar.Submit() && bar.presented() && state.submits == 1 &&
+              field.Text() == L"docs",
+          "Return replaced an unavailable preview with the default result");
+    state.available = true;
+    bar.Resolve(1);
+    Check(field.FocusState() != FocusState::Unfocused && bar.Submit() &&
+              state.submits == 2 && !bar.presented() && !bar.preview_draft_,
+          "Return changed the target or left a preview open");
+    bar.Open(L"other", true);
+    Check(field.Text() == L"other", "Reopening restored a stale completion");
+    bar.Dismiss(false, false);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !bar.Root().IsLoaded(); });
+  }
+
   static int Run(void* context) {
     std::puts("sidebar_component=run_entered");
     try {
@@ -14009,6 +14621,13 @@ struct SidebarSpacesTest {
           owner.Close();
           PumpUntil([&] { return *closed; });
           std::puts("QUI-323 split import passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->command_preview_only) {
+          CommandPreviewControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Command preview passed");
           return 0;
         }
         if (static_cast<Fixtures*>(context)->profile_autofill_only) {
@@ -14073,10 +14692,24 @@ struct SidebarSpacesTest {
           std::puts("Middle-click tests passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->application_icons_only) {
+          ApplicationIconControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Application icons passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->resize_pointer_only) {
           SplitResizeControlsFixture(owner, application_host, true);
           owner.Close();
           PumpUntil([&] { return *closed; });
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->site_editor_only) {
+          SiteTransparencyControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Site editor passed");
           return 0;
         }
         if (static_cast<Fixtures*>(context)->getting_started_only) {
@@ -16908,6 +17541,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--chromium-tabs" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
+                     std::wstring_view(argv[3]) != L"--command-preview" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
                      std::wstring_view(argv[3]) != L"--profile-autofill" &&
                      std::wstring_view(argv[3]) != L"--firefox-import" &&
@@ -16916,7 +17550,9 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--frequent-sites" &&
                      std::wstring_view(argv[3]) != L"--middle-click" &&
+                     std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
+                     std::wstring_view(argv[3]) != L"--site-editor" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
@@ -16937,6 +17573,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--chromium-tabs";
   fixtures.split_import_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
+  fixtures.command_preview_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--command-preview";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
   fixtures.profile_autofill_only =
@@ -16957,8 +17595,12 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--frequent-sites";
   fixtures.middle_click_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
+  fixtures.application_icons_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--application-icons";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
+  fixtures.site_editor_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--site-editor";
   fixtures.getting_started_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =

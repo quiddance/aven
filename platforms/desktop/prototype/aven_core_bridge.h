@@ -2332,6 +2332,12 @@ int32_t aven_core_command_finish_counted_history(
     const int32_t* counts,
     int32_t count);
 int32_t aven_core_command_history_unavailable(AvenCoreCommandBarHandle session);
+// Optional. The selected row's editable text after the latest visit, or
+// null. Release with aven_core_dispose_string. Preview is 1 only after an
+// explicit selection. With this capability, INT32_MIN resets the selection
+// to the unchanged draft without issuing another lookup.
+char* aven_core_command_completion(AvenCoreCommandBarHandle session,
+                                   int32_t* preview);
 void aven_core_command_move_selection(AvenCoreCommandBarHandle session,
                                       int32_t offset);
 typedef void (*AvenCoreCommandBarVisitor)(void* context,

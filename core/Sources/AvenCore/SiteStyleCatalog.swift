@@ -54,7 +54,10 @@ public struct SiteStyleCatalog: Equatable, Sendable {
             parts += elements.map { "\($0.selector) { display: none !important; }" }
         }
         if rule.appliesCustomCSS(transparent: transparent) { parts.append(rule.css) }
-        return parts.joined(separator: "\n")
+        let sheet = parts.joined(separator: "\n")
+        if let tint = rule.tint?.directive { return tint + sheet }
+        // Keep a comment in authored CSS from becoming a browser directive.
+        return sheet.hasPrefix("/*aven-tint:") ? "\n" + sheet : sheet
     }
 
     public var defaultStyles: [String: String] {

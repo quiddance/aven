@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,7 +52,9 @@ inline bool ValidateApplicationIcon(std::string_view name) {
     return false;
   }
 }
+using ApplicationArtwork = std::function<void(std::string_view)>;
 struct ApplicationIconWindows {
+  std::vector<std::weak_ptr<ApplicationArtwork>> artwork;
   std::map<uint64_t, winrt::Microsoft::UI::Windowing::AppWindow> windows;
   std::string selected = "ivory";
   DWORD thread = 0;
@@ -58,6 +62,16 @@ struct ApplicationIconWindows {
 inline ApplicationIconWindows& ApplicationIcons() {
   static ApplicationIconWindows value;
   return value;
+}
+// XAML owns the artwork subscriptions. An open About or What's New surface
+// follows successful applies without keeping a retired image or window alive.
+inline std::shared_ptr<ApplicationArtwork> ObserveApplicationIcon(
+    ApplicationArtwork refresh) {
+  auto listener = std::make_shared<ApplicationArtwork>(std::move(refresh));
+  auto& artwork = ApplicationIcons().artwork;
+  std::erase_if(artwork, [](const auto& item) { return item.expired(); });
+  artwork.emplace_back(listener);
+  return listener;
 }
 inline void ApplyWindowIcon(
     const winrt::Microsoft::UI::Windowing::AppWindow& window,
@@ -80,6 +94,7 @@ inline bool ApplyApplicationIcon(std::string_view name) {
   std::vector<winrt::Microsoft::UI::Windowing::AppWindow> windows;
   for (const auto& item : state.windows)
     windows.push_back(item.second);
+  const auto artwork = state.artwork;
   std::vector<winrt::Microsoft::UI::Windowing::AppWindow> applied;
   try {
     for (const auto& window : windows) {
@@ -90,7 +105,6 @@ inline bool ApplyApplicationIcon(std::string_view name) {
       ApplyWindowIcon(window, path);
     }
     state.selected = name;
-    return true;
   } catch (...) {
     // Keep the prior choice if a platform setter refuses. The already-updated
     // owned windows are restored while their AppWindow references remain live.
@@ -102,6 +116,16 @@ inline bool ApplyApplicationIcon(std::string_view name) {
     }
     return false;
   }
+  for (const auto& listener : artwork) {
+    if (const auto refresh = listener.lock()) {
+      try {
+        (*refresh)(name);
+      } catch (...) {
+        // A closing view must not invalidate a completed window icon change.
+      }
+    }
+  }
+  return true;
 }
 inline void SetAppIcon(
     const winrt::Microsoft::UI::Windowing::AppWindow& window) {

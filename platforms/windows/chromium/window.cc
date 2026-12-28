@@ -140,6 +140,7 @@
 #include "aven_desktop/update_ready_bridge.h"
 #include "components/version_info/version_info.h"
 #include "aven_desktop/site_style_page.h"
+#include "aven_desktop/site_script.h"
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/settings_content_blocking_bridge.h"
 #include "aven_desktop/settings_diagnostics_bridge.h"
@@ -3441,7 +3442,8 @@ class WindowsWindow final : public Desktop,
         (((presentation->version == 2 || presentation->version == 3) &&
           presentation->size ==
               offsetof(CommandPresentationApi, frequent_shortcut)) ||
-         (presentation->version == kCommandPresentationVersion &&
+         ((presentation->version == 4 ||
+           presentation->version == kCommandPresentationVersion) &&
           presentation->size == sizeof(CommandPresentationApi) &&
           presentation->frequent_shortcut)) &&
         presentation->bind && presentation->private_bind)
@@ -3863,6 +3865,9 @@ class WindowsWindow final : public Desktop,
             general->open && general->refresh && general->close &&
             general->confirm_quit && general->edit_current)
           pinned_settings_general_ = general;
+        open_settings_with_editor_ = reinterpret_cast<OpenSettingsWithEditor>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kOpenSettingsWithEditorSymbol));
         const auto get_shortcut_icon =
             reinterpret_cast<GetPinnedSettingsShortcutIconApi>(
                 base::GetFunctionPointerFromNativeLibrary(
@@ -9068,7 +9073,15 @@ class WindowsWindow final : public Desktop,
     if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
       return;
     EnsureSiteStyles();
+    SiteStylePage::ScriptOnLoad script;
     if (!accessible) {
+      script = base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> owner,
+             base::WeakPtr<content::WebContents> page) {
+            return owner && page ? owner->PrepareApprovedSiteScript(page.get())
+                                 : base::OnceClosure{};
+          },
+          weak_factory_.GetWeakPtr(), page->GetWeakPtr());
       // Auxiliary and preview WebContents supply their own access callback.
       // Keep Chromium's own toolbar for those surfaces and older shells.
       if (set_pdf_ && pinned_page_actions_bound_ && can_use_page_history_)
@@ -9089,7 +9102,8 @@ class WindowsWindow final : public Desktop,
         styles ? styles->GetWeakPtr() : base::WeakPtr<WindowsSiteStyles>{},
         std::move(accessible),
         base::BindRepeating(&WindowsWindow::RefreshSiteStyleBackdrop,
-                            weak_factory_.GetWeakPtr()));
+                            weak_factory_.GetWeakPtr()),
+        std::move(script));
   }
 
   bool ReadPinnedSiteStyles(HWND settings,
@@ -9149,6 +9163,7 @@ class WindowsWindow final : public Desktop,
     std::optional<AppearanceTarget> target;
     base::ScopedClosureRunner preview;
     uint64_t preview_id = 0;
+    std::string script_origin;
     ~SiteStyleDraft() { service->core.draft_close(value); }
   };
   void* OpenPinnedSiteStyleDraft(HWND settings,
@@ -9169,13 +9184,18 @@ class WindowsWindow final : public Desktop,
     }
     auto service = styles->service();
     auto* value = service->core.draft_open(service->value, host);
-    return value ? new SiteStyleDraft{std::move(service),
-                                      weak_factory_.GetWeakPtr(),
-                                      settings,
-                                      value,
-                                      CurrentAppearance(),
-                                      {}}
-                 : nullptr;
+    if (!value)
+      return nullptr;
+    auto* draft = new SiteStyleDraft{std::move(service),
+                                     weak_factory_.GetWeakPtr(),
+                                     settings,
+                                     value,
+                                     CurrentAppearance(),
+                                     {},
+                                     0,
+                                     {}};
+    BindSiteScript(*draft);
+    return draft;
   }
   bool AdmitSiteStyleDraft(HWND settings, SiteStyleDraft* draft) const {
     return draft && draft->owner.get() == this && draft->settings == settings &&
@@ -9219,8 +9239,10 @@ class WindowsWindow final : public Desktop,
     return saved;
   }
 
+#include "aven_desktop/site_editor_native.h"
+
   template <typename Context>
-  static SiteStyleSettingsCallbacks MakeSiteStyleCallbacks() {
+  static SiteStyleSettingsCallbacksV2 MakeLegacySiteStyleCallbacks() {
     return {
         [](void* context, HWND settings, const char* query, void* sink,
            AvenCoreSiteStyleStateVisitor state,
@@ -9316,6 +9338,12 @@ class WindowsWindow final : public Desktop,
                  style->active_preview() == d->preview_id;
         },
     };
+  }
+
+  template <typename Context>
+  static SiteStyleSettingsCallbacks MakeSiteStyleCallbacks() {
+    return {MakeLegacySiteStyleCallbacks<Context>(), &ReadSiteEditor,
+            &EditSiteTint, &ChangeSiteScript};
   }
 
   static base::WeakPtr<WindowsWindow>& LinksEffectsOwner() {
@@ -11471,8 +11499,9 @@ class WindowsWindow final : public Desktop,
     }
     const bool opened =
         pinned_settings_general_
-            ? pinned_settings_general_->open(
-                  host_, context, ReadPinnedGeneralSettings(),
+            ? OpenCompatibleGeneralSettings(
+                  *pinned_settings_general_, SupportedSiteEditor(), host_,
+                  context, ReadPinnedGeneralSettings(),
                   PinnedSettingsControls(), apply,
                   native || downloads ? closed_native : closed,
                   !CanUsePinnedSearchProviders()
@@ -28085,6 +28114,7 @@ class WindowsWindow final : public Desktop,
   HWND shortcut_settings_window_ = nullptr;
   bool shortcut_regular_bound_ = false, shortcut_private_bound_ = false;
   bool shortcut_composing_ = false;
+  OpenSettingsWithEditor open_settings_with_editor_ = nullptr;
   raw_ptr<const PinnedSettingsGeneralApi> pinned_settings_general_ = nullptr;
   raw_ptr<const DiagnosticsSettingsApi> diagnostics_api_ = nullptr;
   raw_ptr<const ContentBlockingSettingsApi> blocking_settings_api_ = nullptr;

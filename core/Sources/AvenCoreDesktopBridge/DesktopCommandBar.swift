@@ -361,8 +361,25 @@ private final class DesktopCommandBar {
     func moveSelection(_ offset: Int) {
         guard !visiting, let revisions, shownRevision == revisions.rows else { return }
         let count = shownResults.count + (shownNewDocument ? 1 : 0)
+        // Deleting an offered suffix can restore the exact lookup draft.
+        // Reset explicit selection without restarting its pending requests.
+        if offset == Int(Int32.min) {
+            workflow.resetSelection()
+            return
+        }
         let distance = max(-count, min(offset, count))
         workflow.moveSelection(by: distance, rowCount: count)
+        if distance != 0 { workflow.previewSelection(in: shownResults) }
+    }
+
+    func completion(_ preview: UnsafeMutablePointer<Int32>) -> String? {
+        guard !visiting, let revisions, shownRevision == revisions.rows, current() != nil,
+            shownLookup == lookup,
+            case .fill(let text) = workflow.completion(in: shownResults, tab: false, input: nil),
+            !text.isEmpty, !text.utf8.contains(0)
+        else { return nil }
+        preview.pointee = workflow.previewText(in: shownResults) == nil ? 0 : 1
+        return text
     }
 
     private func current() -> (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)? {
@@ -496,7 +513,9 @@ private final class DesktopCommandBar {
         shownNewDocument = offersNewDocument(in: contextValues)
         shownLookup = lookup
         if previousLookup == shownLookup {
-            if selectedDocument && shownNewDocument {
+            if workflow.hasPreview {
+                workflow.reconcileSelection(in: shownResults)
+            } else if selectedDocument && shownNewDocument {
                 workflow.selectedIndex = shownResults.count
             } else {
                 workflow.retainSelection(from: previous, in: shownResults)
@@ -1079,6 +1098,18 @@ public func commandBarProviderName(_ session: UnsafeMutableRawPointer?) -> Unsaf
     guard let session else { return nil }
     let name = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().providerName
     return name.map(copyString)
+}
+
+@c(aven_core_command_completion)
+public func commandBarCompletion(
+    _ session: UnsafeMutableRawPointer?, _ preview: UnsafeMutablePointer<Int32>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let preview else { return nil }
+    preview.pointee = 0
+    guard let session,
+        let text = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().completion(preview)
+    else { return nil }
+    return copyString(text)
 }
 
 @c(aven_core_command_move_selection)

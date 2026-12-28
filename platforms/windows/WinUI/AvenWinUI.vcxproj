@@ -114,6 +114,9 @@
     <ClInclude Include="SidebarScroll.h" />
     <ClInclude Include="SidebarSpaces.h" />
     <ClInclude Include="SpaceEditor.h" />
+    <ClInclude Include="SiteScriptControl.h" />
+    <ClInclude Include="SiteTintControl.h" />
+    <ClInclude Include="SiteTransparencySettings.h" />
     <ClInclude Include="TabSidebar.h" />
     <ClInclude Include="..\..\desktop\prototype\appearance.h" />
     <ClInclude Include="..\..\desktop\prototype\aven_store.h" />

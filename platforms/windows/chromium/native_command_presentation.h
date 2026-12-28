@@ -144,9 +144,18 @@ class NativeCommandPresentation {
         provider_display.blue = provider_color_->at(2);
       }
     }
+    const auto selected = std::ranges::find(rows_, true, &CommandRow::selected);
+    const bool can_fill = selected != rows_.end() && selected->enabled &&
+                          !selected->completion.empty();
+    const auto completion = can_fill ? selected->completion : std::wstring();
     const CommandPresentation presentation{
-        ticket, display.data(), display.size(),
-        provider_id.empty() ? nullptr : &provider_display, history_unavailable};
+        ticket,
+        display.data(),
+        display.size(),
+        provider_id.empty() ? nullptr : &provider_display,
+        history_unavailable,
+        can_fill ? completion.c_str() : nullptr,
+        can_fill && selected->preview};
     // The sink may synchronously retire this owner. Everything it borrows is
     // local, and no member is accessed after delivery.
     const auto delivery = delivery_;

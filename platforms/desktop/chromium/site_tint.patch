@@ -1,0 +1,185 @@
+diff --git a/third_party/blink/public/web/web_document.h b/third_party/blink/public/web/web_document.h
+--- a/third_party/blink/public/web/web_document.h
++++ b/third_party/blink/public/web/web_document.h
+@@ -142,6 +142,9 @@
+
+   WebURL CompleteURL(const WebString&) const;
+   WebElement GetElementById(const WebString&) const;
++
++  // Aven appearance control, scoped to this document. Zero restores normal paint.
++  void SetAvenSiteTint(uint32_t tint);
+   WebElement FocusedElement() const;
+
+   // The unassociated form controls are form control elements that are not
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -868,6 +868,9 @@
+
+   LayoutView* GetLayoutView() const { return layout_view_.Get(); }
+
++  uint32_t AvenSiteTint() const { return aven_site_tint_; }
++  void SetAvenSiteTint(uint32_t tint) { aven_site_tint_ = tint; }
++
+   // This will return an AXObjectCache only if there's one or more
+   // AXContext associated with this document. When all associated
+   // AXContexts are deleted, the AXObjectCache will be removed.
+@@ -2734,6 +2737,7 @@
+   mutable std::optional<DocumentToken> token_;
+
+   DocumentLifecycle lifecycle_;
++  uint32_t aven_site_tint_ = 0;
+
+   bool is_initial_empty_document_;
+
+diff --git a/third_party/blink/renderer/core/exported/web_document.cc b/third_party/blink/renderer/core/exported/web_document.cc
+--- a/third_party/blink/renderer/core/exported/web_document.cc
++++ b/third_party/blink/renderer/core/exported/web_document.cc
+@@ -71,6 +71,7 @@
+ #include "third_party/blink/renderer/core/html/html_link_element.h"
+ #include "third_party/blink/renderer/core/html/plugin_document.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
++#include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/script_tools/model_context_supplement.h"
+ #include "third_party/blink/renderer/core/script_tools/script_tool_types.h"
+@@ -273,6 +274,15 @@
+
+ WebElement WebDocument::GetElementById(const WebString& id) const {
+   return WebElement(ConstUnwrap<Document>()->getElementById(id));
++}
++
++void WebDocument::SetAvenSiteTint(uint32_t tint) {
++  Document* document = Unwrap<Document>();
++  if (document->AvenSiteTint() == tint)
++    return;
++  document->SetAvenSiteTint(tint);
++  if (auto* view = document->GetLayoutView())
++    view->InvalidatePaintForViewAndDescendants();
+ }
+
+ WebElement WebDocument::FocusedElement() const {
+diff --git a/third_party/blink/renderer/core/paint/frame_painter.cc b/third_party/blink/renderer/core/paint/frame_painter.cc
+--- a/third_party/blink/renderer/core/paint/frame_painter.cc
++++ b/third_party/blink/renderer/core/paint/frame_painter.cc
+@@ -85,7 +85,14 @@
+
+   PaintLayerPainter layer_painter(*root_layer);
+
++  // Child frames can share the context. Restore the parent's tint afterwards.
++  const uint32_t previous_tint = context.AvenSiteTint();
++  uint32_t tint = document->AvenSiteTint();
++  if (tint && (document->Printing() || document->InForcedColorsMode()))
++    tint = 0;
++  context.SetAvenSiteTint(tint);
+   layer_painter.Paint(context, paint_flags);
++  context.SetAvenSiteTint(previous_tint);
+
+   if (is_top_level_painter) {
+     // Everything that happens after paintContents completions is considered
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.h b/third_party/blink/renderer/platform/graphics/graphics_context.h
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.h
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.h
+@@ -195,6 +195,9 @@
+   const PaintController& GetPaintController() const {
+     return paint_controller_;
+   }
++
++  uint32_t AvenSiteTint() const { return aven_site_tint_; }
++  void SetAvenSiteTint(uint32_t tint) { aven_site_tint_ = tint; }
+
+   DarkModeFilter* GetDarkModeFilter();
+   DarkModeFilter* GetDarkModeFilterForImage(
+@@ -570,6 +573,7 @@
+   cc::PaintCanvas* canvas_ = nullptr;
+
+   PaintController& paint_controller_;
++  uint32_t aven_site_tint_ = 0;
+
+   // Paint states stack. The state controls the appearance of drawn content, so
+   // this stack enables local drawing state changes with Save()/Restore() calls.
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.cc b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.cc
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+@@ -26,6 +26,7 @@
+
+ #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
+
++#include <algorithm>
+ #include <memory>
+ #include <optional>
+
+@@ -75,15 +76,39 @@
+
+ namespace {
+
++// Paint solid colors along a complementary ramp. The high byte is the
++// strength, RGB is the highlight hue. Preserve alpha and the ordering of
++// tones. Images and shader paints never pass through this mapping.
++SkColor4f AvenTintColor(SkColor4f color, uint32_t tint) {
++  if (!tint || color.fA == 0)
++    return color;
++  const float strength = (tint >> 24) / 255.f;
++  const float tone = std::clamp(
++      0.2126f * color.fR + 0.7152f * color.fG + 0.0722f * color.fB, 0.f, 1.f);
++  auto channel = [&](float source, uint32_t byte) {
++    const float hue = (byte & 255u) / 255.f;
++    const float shadow = 0.06f + 0.13f * (1.f - hue);
++    const float mid = 0.32f + 0.30f * hue;
++    const float light = 0.84f + 0.13f * hue;
++    const float target = tone < 0.5f
++                             ? shadow + (mid - shadow) * (2.f * tone)
++                             : mid + (light - mid) * (2.f * tone - 1.f);
++    return source + strength * (target - source);
++  };
++  return {channel(color.fR, tint >> 16), channel(color.fG, tint >> 8),
++          channel(color.fB, tint), color.fA};
++}
++
+ SkColor4f DarkModeColor(GraphicsContext& context,
+                         const SkColor4f& color,
+                         const AutoDarkMode& auto_dark_mode) {
+   if (auto_dark_mode.enabled && !context.IsAutoDarkModePaused()) {
+-    return context.GetDarkModeFilter()->InvertColorIfNeeded(
+-        color, auto_dark_mode.role,
+-        SkColor4f::FromColor(auto_dark_mode.contrast_color));
+-  }
+-  return color;
++    return AvenTintColor(context.GetDarkModeFilter()->InvertColorIfNeeded(
++                             color, auto_dark_mode.role,
++                             SkColor4f::FromColor(auto_dark_mode.contrast_color)),
++                         context.AvenSiteTint());
++  }
++  return AvenTintColor(color, context.AvenSiteTint());
+ }
+
+ InterpolationQuality ComputeInterpolationQuality(const gfx::SizeF& src,
+@@ -178,7 +203,7 @@
+
+ }  // namespace
+
+-// Helper class that copies |flags| only when dark mode is enabled.
++// Only copy flags for paints affected by dark mode or the site tint.
+ //
+ // TODO(gilmanmh): Investigate removing const from |flags| in the calling
+ // methods and modifying the variable directly instead of copying it.
+@@ -194,12 +219,14 @@
+       dark_mode_flags_ = context->GetDarkModeFilter()->ApplyToFlagsIfNeeded(
+           flags, auto_dark_mode.role,
+           SkColor4f::FromColor(auto_dark_mode.contrast_color));
+-      if (dark_mode_flags_) {
+-        flags_ = &dark_mode_flags_.value();
+-        return;
+-      }
+     }
+-    flags_ = &flags;
++    if (context->AvenSiteTint() && !flags.HasShader()) {
++      if (!dark_mode_flags_)
++        dark_mode_flags_ = flags;
++      dark_mode_flags_->setColor(AvenTintColor(dark_mode_flags_->getColor4f(),
++                                               context->AvenSiteTint()));
++    }
++    flags_ = dark_mode_flags_ ? &*dark_mode_flags_ : &flags;
+   }
+
+   // NOLINTNEXTLINE(google-explicit-constructor)

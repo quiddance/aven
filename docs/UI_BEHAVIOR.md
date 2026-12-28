@@ -1401,6 +1401,58 @@ If history arrives after a user highlights a suggestion or recently closed resul
 
 On 28 December the [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift) reproduced a deleted provider still accepting searches and a late history row taking Enter from a suggestion on Aven `ecbfc2a3`. During review of `518be114`, the same bridge tests reproduced a history URL opening instead of the first closed tab after Down then Up. The [shared session](../core/Sources/AvenCore/CommandBarSession.swift), [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift) and [macOS command bar](../platforms/macos/Sources/AvenUI/CommandBar.swift) now reconcile these changes. The Linux ranked field consumes the same desktop bridge where supported. Native iOS already follows the highlighted result by identity. The checks use synthetic addresses and responses. Physical input, live engine requests and screen reader output remain unverified.
 
+**Preview and edit results on Windows.** In New Tab, Open Location or Add
+to Split, typing leaves the draft visible. Move with Up or Down, or move
+the pointer to a different row, to preview the selected open tab, history
+entry, closed tab or search suggestion in the same field. Addresses retain
+their path, query and fragment with URL credentials removed. The field
+selects the suffix when the draft is an exact prefix. Otherwise it selects
+the entire replacement. A direct input, provider, command, unavailable row
+or missing result restores the draft. Empty and multiline suggestions have
+no completion.
+
+The original draft still drives lookups and the result list. Frequent
+site tiles and their numbered shortcuts stay available on an empty draft. Moving among
+rows does not start another search. A later history response or title or
+icon change follows the same destination. A changed or missing destination
+clears its preview. If a background refresh cannot run, the field returns
+to the draft. A click after reactivation still works when the displayed
+results match the current source. If the previewed tab has disappeared,
+Return refreshes the list without submitting the fallback result.
+Native search revalidation keeps an empty editor’s frequent sites in
+the displayed order for both normal and split activation. Return runs
+the selected action, including switching to an existing tab. Alt+Enter retains split behavior.
+Escape closes without saving the preview.
+
+Press Right at the offered selection or at the end of the original draft,
+or Tab, to fill an eligible result for editing. The caret moves to the end.
+Accepting a result clears any previous split warning, just like typing.
+Tab on a provider or direct search retains provider activation. A real
+edit becomes the new lookup. Delete the selected suffix to return to the
+original draft. Modified cursor movement, IME composition and native text
+selection take priority. Intermediate composition text leaves the draft
+intact. Canceling keeps the preview. Committing just the original draft
+removes the preview. The focused single-line field keeps its native
+horizontal scrolling and accessible selection. Only keyboard result moves
+request vertical scrolling. No extra controls, animation or changes to
+light, dark, private, narrow or reduced-motion layouts are introduced.
+Older Core or presentation adapters retain the existing draft-only editor.
+
+[QUI-301](https://linear.app/quiddance/issue/QUI-301), 28 December 2026,
+uses the shared [selection behavior](../core/Sources/AvenCore/CommandBarSession.swift)
+and [tests](../core/Tests/AvenCoreTests/CommandBarCompletionTests.swift)
+from Aven’s pending [QUI-300](https://linear.app/quiddance/issue/QUI-300)
+working copy at `255c34a3`, reconciled with `64a68daf`. The
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift)
+provides optional completion text to the
+[Windows presentation](../platforms/windows/chromium/native_command_presentation.h)
+and [WinUI editor](../platforms/windows/WinUI/CommandBar.h).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift),
+the [native search and selection checks](../platforms/windows/Tests/command_bar_selection_test.py)
+and the [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+(`--command-preview`) use synthetic results. Physical keyboard, mouse,
+IME and Narrator behavior still need live verification.
+
 **Windows command interruption, 26 December 2026 (source candidate).** Regular and private windows accept input during entry. Refreshing results or reseeding an open editor keeps its current entrance. Escape, an outside click or an accepted result removes the editor and results from keyboard, pointer and accessibility navigation immediately. Aven starts the existing guarded focus return or action handoff as soon as the popup closes. A different document, a new command or intervening input can still cancel a queued renderer focus return. The outside click stays consumed. If a press is still down when the editor closes, the native dimmer stays just visible enough for Windows to deliver the matching release or capture cancellation. Reopening before release uses the new popup’s own dimmer. The old one stays at minimum opacity and consumes the original release.
 
 Only the native dimmer fades for 90 ms. It passes new input through to the window underneath. Reopening during that fade restores the dimmer’s input handling and brightens it from the last displayed opacity. In a regular WinUI Island, Ctrl+L after Escape focuses the reopened editor and selects the address once. Aven requests native keyboard focus as soon as both the popup and text field are ready, including when the editor is already loaded. Late callbacks cannot reselect the address after typing or revive a dismissed editor. The previous close cannot dismiss the new editor. A menu can end the remaining fade. If the dimmer cannot pass input through, the window uses an inline overlay, or the animation cannot start, dismissal finishes immediately. Reduced motion uses opacity alone. Switching motion off during the entrance settles the editor in place on the next rendering tick. No outgoing page, query or result image is saved.
@@ -2676,9 +2728,25 @@ Restart is offered only for a ready release and enabled in the sole eligible pri
 
 As of 30 November, verification covered source and host checks only. Five General preference tests and four [shared-protocol adapter tests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift) pass. The existing `GeneralSettingsControls` fixture prepares automatic-write refusal/readback, missing-capability, check/ready/restart and inactive-owner assertions. [Native process host](../platforms/windows/chromium/browser_updates.h), [shared decoder](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserUpdates.swift) and native lifecycle changes have not been Windows-compiled or run. Actual helper/ACL/handle inheritance, updater cancellation and signed update/relaunch/rollback, primary/secondary/Glance/private/windowless matrices, dialog/focus/reduced-motion and assistive technology remain unverified. This is another connected source batch, not acceptance of full General or all ten Settings sections; transparency/style effects and the remaining Settings adapters remain active work.
 
-**Windows Site Appearance ([QUI-253](https://linear.app/quiddance/issue/QUI-253), 26 December 2026).** Open Custom CSS from Page Actions → Transparency and cleanup, or use General → Site Transparency and edit the current site, a selected site or a new entry. Both use a native WinUI dialog. Tab through the website host, background switch, numbered Restore buttons when present, Use custom CSS, the 104–188 DIP multiline monospaced editor, Clear CSS, Preview and the dialog actions. Text, switches and focus follow system appearance. An open editor or Reset confirmation follows the Settings theme without reopening. Changing appearance keeps the draft, selection and keyboard focus in place. The site switch exposes its full label to assistive technology. Clear and Restore change only the draft. Unchecking retains the text. Enabling web transparency globally is immediate. Save validates the domain and 100,000 UTF-8 byte limit. Cancel or Escape discards the draft. Reset asks for confirmation. Unsupported sites start opaque. New CSS is independent of transparency. Existing CSS starts with its previous effective setting. Malformed CSS is left to Chromium. The nearest saved host wins, including empty overrides. Cleanup precedes structural hiding, followed by custom CSS. There is no user script editor.
+**Windows Site Appearance ([QUI-304](https://linear.app/quiddance/issue/QUI-304), 28 December 2026).** Choose **Page Actions → Transparency and cleanup → Edit Site Appearance…** or **Settings → General → Site Transparency → Edit Current Site**. The same WinUI dialog opens on Colors. Settings also lets you add a domain or edit a selected rule. Older builds without the combined editor keep the previous CSS and transparency controls.
 
-Preview requires the same selected, settled HTTP(S) HTML document in an ordinary accessible tab outside protected Spaces and profiles, Reader, Library and Quick View. Ineligible attempts show guidance. End Preview, editing, navigation, losing ownership or closing restores saved styles. Hide Element… uses the active pane’s capture highlight and reduced-motion preference without exporting pixels. Click to preview hiding an element without activating it. Dragging makes no selection. Unsupported targets allow retry. Undo resumes selection, Cancel or Escape discards and Save applies to the site and inheriting subdomains. Explicit dismissal returns focus to the original eligible page. Selection needs a pointer. Both lists offer keyboard Restore. Up to 50 validated structural paths per site use tag names and sibling positions at up to 20 levels. Layout changes may invalidate them or match a same-shaped replacement. Changing styles during selection invalidates Save.
+Tab through the named Colors, CSS and JS buttons. Space or Enter activates a button. A checkmark and selected automation status identify the open section even when focus moves into an editor. The script actions and confirmation buttons stack below 300 DIPs of available width. Switching sections preserves drafts. The dialog follows the Settings theme without replacing the editor. Standard controls retain native keyboard focus and contrast adjustment. The editor adds no animated transitions, including with reduced motion. Cancel, Escape or closing Settings discards uncommitted edits and ends preview. The site list regains focus on normal dialog dismissal. Changes already saved, confirmed script actions and the global web transparency switch take effect independently.
+
+**Colors and CSS.** These share a host, Save and a confirmed Reset. The closest rule applies to the domain and inheriting subdomains. Empty overrides remain meaningful. Host edits never retarget a script. Colors includes the transparency switch and numbered Restore buttons for hidden elements. Global enablement is immediate. Site edits stay in the draft. Unsupported sites start opaque. CSS retains its own enable checkbox, a multiline monospaced field (104–188 DIPs), Clear CSS and Preview. Unchecking keeps the code. Save validates the host and the 100,000 UTF-8 byte CSS limit. Chromium interprets the CSS. Cleanup runs before structural hiding and custom CSS. If JavaScript has unsaved edits, saving or resetting appearance returns to that draft and resumes preview only on the eligible opening document.
+
+Drag around the Space theme wheel to change page hue and outward to increase strength. The opposite marker follows the primary handle. Keyboard users can adjust the named hue and percentage sliders. Zero strength returns to the original palette. **Reset tint** clears only the tint. Neither changes the Space theme. Tint previews as the controls move. The main document's paint mapping adjusts solid text, backgrounds and borders together, preserving alpha and tonal order without changing computed CSS. It skips photos, video and shader paints. Newly painted content uses the current setting. Printing and forced colors bypass the tint.
+
+Preview requires the same selected, settled HTTP(S) HTML document in an ordinary accessible tab outside protected Spaces and profiles, Reader, Library and Quick View. Ineligible attempts show guidance. End Preview, editing the host or CSS, navigation, losing ownership or closing restores saved styles.
+
+**Local JavaScript.** The JS section names the opening HTTPS origin, including a nondefault port, and the profile with its identifier. These are independent of the domain field. The page must still be the matching primary HTML document in an eligible regular tab, with scripts permitted by site settings and the document sandbox. Private and protected contexts, internal pages, subframes, previews and unsupported engines cannot run a script. As soon as Settings loses focus, the editor ends the preview, hides the script and scope, and cancels pending Run, Enable or Delete confirmations. Even a brief switch away requires fresh confirmation. Returning restores an unsaved draft only after the same target is admitted again. A stale or inaccessible document clears the script and scope from the editor. Feedback appears as polite status text.
+
+- Typing and previewing styles never execute code. **Run** requests the current text once, without saving or enabling it. Previously unapproved text requires confirmation. **Keep Editing** cancels without execution. The field is read-only during confirmation and the page, document, permission and exact source are checked again at dispatch.
+- **Save disabled** stores a draft. **Enable** approves the reviewed code for future eligible visits to that exact origin and profile. Edited text does not inherit approval. Old drafts without approval stay disabled. Windows stores local approvals across restarts. No sync, import or sharing is provided. The 100,000 UTF-8 byte script limit is independent of CSS. Code executes in a Chromium isolated world and can read and change the page.
+- **Disable** turns off the saved version without saving edits. **Delete** asks before removing the saved version and draft. A failed revocation disables execution for the current session and offers a retry, with a warning that the prior approval may return on restart. Other write failures leave the draft available for correction or retry.
+
+**Implementation and verification basis.** The written QUI-304 requirements and Aven sources at `789b4e3d` informed this change. The [WinUI editor](../platforms/windows/WinUI/SiteTransparencySettings.h), [tint controls](../platforms/windows/WinUI/SiteTintControl.h) and [script controls](../platforms/windows/WinUI/SiteScriptControl.h) use the existing Space wheel and [native owner checks](../platforms/windows/chromium/site_editor_native.h). [Desktop styles](../core/Sources/AvenCoreDesktopBridge/DesktopSiteStyles.swift), [script decisions](../core/Sources/AvenCore/SiteScripts.swift), [Chromium dispatch](../platforms/desktop/chromium/site_script.h) and [paint mapping](../platforms/desktop/chromium/site_tint.patch) define the behavior. The Windows ARM64 [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) exercises `--site-editor` with synthetic callbacks and `--site-appearance` for older callbacks. [Native peers](../platforms/windows/Tests/site_editor_native_test.py) and [tint tests](../platforms/desktop/Tests/site_tint_test.py) exercise the corresponding adapters. The component fixture uses simulated script outcomes. It cannot establish final Chromium rendering, browser restart behavior, printing, physical gestures or Narrator speech.
+
+**Windows Hide Element ([QUI-253](https://linear.app/quiddance/issue/QUI-253)).** Hide Element… uses the active pane’s capture highlight and reduced-motion preference without exporting pixels. Click to preview hiding an element without activating it. Dragging makes no selection. Unsupported targets allow retry. Undo resumes selection, Cancel or Escape discards and Save applies to the site and inheriting subdomains. Explicit dismissal returns focus to the original eligible page. Selection needs a pointer. Both lists offer keyboard Restore. Up to 50 validated structural paths per site use tag names and sibling positions at up to 20 levels. Layout changes may invalidate them or match a same-shaped replacement. Changing styles during selection invalidates Save.
 
 Basis and provenance, 26 December 2026. Aven’s QUI-253 requirements, macOS [PR #128](https://github.com/quiddance/aven/pull/128), shared SiteStyleCatalog, SiteElementPath and the existing page_screenshot.h probe on b62fb200, with Chromium 159.0.8154.113 WebContents and WeakDocumentPtr. Windows adapters in SiteTransparencySettings.h, PageTools.h, site_style_page.h and developer_capture.h use DesktopSiteStyles. DesktopSiteStylesTests exercise draft isolation, host matching, invalid paths, restoration and stale writes. Isolated Windows ARM64 checks on a3808e10 covered first opening, CSS preview with transparency off, clearing, saving, reload, reset, pointer selection without activation, Undo, Cancel, Save, keyboard Restore and navigation during selection. Escape initially left focus on the sidebar. The follow-up uses the native renderer focus handoff on dismissal.
 
@@ -7738,8 +7806,9 @@ suite remain unverified. Local records are in
 
 Open **Aven menu → About Aven** or **Help → Aven Info…** in the primary
 regular browser. Both commands activate the same auxiliary window. Close it
-with the native close button or Escape. Reopening uses the current app icon
-when the preview is available. The window starts at 560 × 500 DIPs, allows
+with the native close button or Escape. The 72 DIP artwork follows applied
+App Icon changes while About is open. Missing previews leave the same
+space available. The window starts at 560 × 500 DIPs, allows
 resizing and scrolls. It shows selectable Aven and Chromium versions, Windows
 architecture and copyright. Development builds without release configuration
 show a preview label. **Copy version information** copies the three build
@@ -7935,28 +8004,59 @@ Linux integration is tracked by [QUI-157](https://linear.app/quiddance/issue/QUI
 
 ## Windows App Icon — 15 December 2026
 
-Open **Settings → App Icon** from a regular window. The two-column grid
-shows Aven’s Ivory, Cobalt, Midnight and Ember artwork with a label below
-each preview. Ivory is the default. The saved option carries an accent
-outline, a check mark and selected accessibility status. Choosing a
-different option moves the indicator without moving the buttons or focus.
-The native buttons support Tab navigation and activation by Space or
-Enter. Switching sections hides the controls and returning rereads the
-choice. Escape or closing Settings leaves the choice in effect. No new
-shortcut or animation is required, including with reduced motion.
+**Preview and Apply, 28 December 2026 (QUI-153).** Open **Settings →
+App Icon** from a regular window. The labeled two-column grid shows available
+Ivory, Cobalt, Midnight and Ember icons. Each native button has a 56 DIP
+preview and a name. Click a choice or use Tab and Space or Enter. The
+accent outline, check mark and accessible selected state move together.
+A polite text summary identifies the current icon and a different preview
+so selection remains legible without color. Preview does not save, move
+focus, change a window icon or resize the grid.
 
-Aven saves the browser-wide choice and applies it immediately to registered
-windows. New windows inherit it, and Aven restores it on launch. Aven
-also requests a running taskbar icon where Windows supports it. Windows
-may keep cached artwork for pinned shortcuts. Aven leaves shortcuts,
-Start entries and file associations alone.
+Choose **Apply** to save the preview for the browser. **Reset to default**
+previews Ivory and waits for Apply. Switching sections, closing Settings or
+pressing Escape discards a pending preview. Reopening reads the saved
+choice. Native focus indicators and keyboard behavior apply. There is no
+restart or decorative animation, including with reduced motion.
 
-A missing preview is labeled. A missing ICO, stale selection or failed
-write leaves the saved choice unchanged and shows a polite error.
-A partial Windows apply failure attempts to restore the old icons and
-preference, with a warning if some windows need reopening. Failed reads
-disable selection. Older Core builds without the icon preference can still
-expose Shortcuts. Private browsing has no separate icon preference.
+Aven applies saved changes immediately to registered windows and updates
+the fixed-size artwork on open About and What’s New surfaces. New windows
+inherit the choice. Aven restores the preference at startup. Private
+browsing has no separate preference. Windows controls running taskbar
+icon support and shell caches. Start and pinned shortcuts may keep their
+original artwork. Aven keeps its app identity, launcher, registrations,
+shortcuts and file associations unchanged.
+
+A missing preview is labeled. Choices with a missing or unreadable ICO are
+hidden, including Reset if Ivory is unavailable. A failed preference read
+disables editing and shows retry guidance. A stale request or refused write
+reloads the current saved choice with a polite error. A partial Windows
+apply failure attempts to restore the prior icons and saved preference.
+The warning distinguishes a failed rollback from windows that may need
+reopening. A build without icon support retains its Settings explanation
+and independent Shortcuts capability.
+
+**Current sources and tests.** The QUI-153 requirements and Aven at
+`14fada16` informed the Windows changes. macOS reads the saved choice
+through `AboutWindow.swift`. Windows uses `ApplicationIconSettings.h`
+for preview and `AppIcon.h` for owned windows and weak artwork notifications
+to `AppRelease.h`. Existing `DesktopApplicationIcon.swift` and
+`BrowserPreferences` own validation and persistence. The four
+`ApplicationIconSettingsTests` exercise disposable workspace reload,
+refusal and default restoration. `application_icon_test.py` uses controlled
+window peers for partial failure, rollback and artwork notifications.
+`test_windows_icon.py` checks Aven’s packaged variants against their masters.
+The focused `--application-icons` mode in `sidebar_spaces_test.cpp` uses the
+packaged files beside its executable, synthetic settings callbacks, keyboard
+focus and UI Automation invocation with no registered shell targets.
+The focused Windows ARM64 fixture passed, as did the Windows Core persistence
+check with a file-sharing denial. The synthetic update test in
+`test_windows_updater_package.py` verifies that ARM64 and x64 archives keep
+the supplied launcher icon and all eight variant files byte for byte.
+These checks do not qualify shell caching through a packaged update, pinned
+shortcut display, physical input, high contrast or Narrator.
+
+**Previous selector, 15 December 2026.**
 
 **Behavioral sources.** Nick’s Windows Settings parity request, I01,
 Aven’s macOS Dock Icon settings and the Windows icon adapter reviewed on
@@ -7974,7 +8074,7 @@ The earlier Windows development build had shortcut callbacks but stubbed
 icon operations. The new build includes both the icon integration and
 the eight [packaged files](../platforms/windows/README.md#build-and-run).
 
-**Verification.** The final ARM64 build passed 14 checks across three
+**Previous verification.** The December 15 ARM64 build passed 14 checks across three
 disposable Windows launches. The checks compared the rendered large and
 small window icons of the main and Settings windows with the four ICO
 references. They covered selection by keyboard, accessible state, switching
