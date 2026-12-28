@@ -167,7 +167,8 @@ enum AvenBrowserFormat {
   AVEN_BROWSER_DIA,
   AVEN_BROWSER_DATABASE,
   AVEN_BROWSER_DATABASE_WITH_VISITS,
-  AVEN_BROWSER_FIREFOX,
+  AVEN_BROWSER_FIREFOX = 7,
+  AVEN_BROWSER_CHROMIUM_TABS = 8,
 };
 typedef void (*AvenBrowserSpace)(void*,
                                  const char* space,
@@ -202,6 +203,8 @@ int32_t aven_core_browser_import_extension_choices(void* draft,
                                                    AvenBrowserSpace);
 int32_t aven_core_browser_import_setup(void* workspace);
 int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
+// Optional saved-tab capability. Zero excludes this filename.
+int64_t aven_core_browser_import_snapshot_time(const char* name);
 enum AvenBrowserAddResult {
   AVEN_BROWSER_LIMIT = -1,
   AVEN_BROWSER_INVALID = 0,

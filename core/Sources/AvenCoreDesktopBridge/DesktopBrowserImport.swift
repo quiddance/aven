@@ -37,6 +37,12 @@ public func desktopBrowserCandidate(_ name: UnsafePointer<CChar>?, _ standard: I
     return standard == 0 || BrowserProfileSelection.standardChromiumName(entry) != nil ? 1 : 0
 }
 
+@c(aven_core_browser_import_snapshot_time)
+public func desktopBrowserImportSnapshotTime(_ name: UnsafePointer<CChar>?) -> Int64 {
+    guard let name, let entry = String(validatingCString: name) else { return 0 }
+    return ChromiumSessionImport.timestamp(entry) ?? 0
+}
+
 // Only this stage accepts source bytes. Failed reads leave earlier accepted files intact.
 @c(aven_core_browser_import_add)
 public func desktopBrowserImportAdd(
@@ -51,7 +57,9 @@ public func desktopBrowserImportAdd(
         let name, let label = String(validatingCString: name),
         (format == .database || format == .databaseWithVisits) ? count == 0 : (bytes != nil && count > 0),
         prefsCount >= 0, containersCount >= 0,
-        format != .firefox || (gecko == nil && prefs == nil && prefsCount == 0)
+        format != .firefox || (gecko == nil && prefs == nil && prefsCount == 0),
+        format != .chromiumTabs
+            || (gecko == nil && prefs == nil && prefsCount == 0 && containers == nil && containersCount == 0)
     else { return 0 }
     let draft =
         output.pointee.map { Unmanaged<DesktopBrowserImport>.fromOpaque($0).takeUnretainedValue() }

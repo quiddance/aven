@@ -4,6 +4,7 @@
 #include <map>
 
 #include "BrowserProfileSources.h"
+#include "ChromiumTabSources.h"
 #include "FirefoxProfileSources.h"
 #include "SettingsStyle.h"
 
@@ -100,6 +101,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       firefox_index_ = static_cast<int32_t>(source_.Items().Size());
       source_.Items().Append(box_value(L"Firefox profile folder"));
       source_.Items().Append(box_value(L"Firefox recovery folder"));
+    }
+    if (!setup_ && callbacks_.profiles() && snapshot_time_) {
+      snapshot_index_ = static_cast<int32_t>(source_.Items().Size());
+      source_.Items().Append(box_value(L"Chrome or Brave saved tabs"));
+      source_.Items().Append(box_value(L"Chrome or Brave previous tabs"));
     }
     for (auto combo : {source_, spaces_}) {
       combo.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -481,11 +487,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     kInstalled,
     kArcArchive,
     kFirefox,
-    kFirefoxRecovery
+    kFirefoxRecovery,
+    kSavedTabs,
+    kPreviousTabs
   };
   Source Choice() const {
     const auto index = source_.SelectedIndex();
-    if (firefox_ && firefox_index_ >= 0 && index >= firefox_index_)
+    if (snapshot_index_ >= 0 &&
+        (index == snapshot_index_ || index == snapshot_index_ + 1))
+      return index == snapshot_index_ ? Source::kSavedTabs
+                                      : Source::kPreviousTabs;
+    if (firefox_ && firefox_index_ >= 0 &&
+        (index == firefox_index_ || index == firefox_index_ + 1))
       return index == firefox_index_ ? Source::kFirefox
                                      : Source::kFirefoxRecovery;
     if (setup_ && index == 2)
@@ -497,8 +510,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   bool Firefox() const {
     return Choice() == Source::kFirefox || Choice() == Source::kFirefoxRecovery;
   }
+  bool SavedTabs() const {
+    return Choice() == Source::kSavedTabs || Choice() == Source::kPreviousTabs;
+  }
   bool Folder() const {
-    return Firefox() ||
+    return Firefox() || SavedTabs() ||
            (Choice() >= Source::kChromium && Choice() <= Source::kZen);
   }
 
@@ -574,6 +590,14 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         : Choice() == Source::kZen
             ? L"Choose Zen, Profiles or one profile. "
               L"Import sessions, bookmarks and available site icons."
+        : Choice() == Source::kSavedTabs
+            ? L"Close Chrome or Brave and choose User Data, Default or Profile "
+              L"N. "
+              L"Read the latest unencrypted regular snapshot. Bookmarks and "
+              L"history stay separate."
+        : Choice() == Source::kPreviousTabs
+            ? L"Choose User Data, Default or Profile N to recover the previous "
+              L"unencrypted regular snapshot. It may contain older pages."
         : Choice() == Source::kArcArchive
             ? L"Choose an HTML, Markdown or Chromium bookmark file containing "
               L"only archived links. The first 500 distinct eligible links go "
@@ -677,6 +701,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     LayoutTiles();
     if (!result.error.empty())
       Message(result.error);
+    else if (SavedTabs())
+      Message(
+          L"Select the profiles to review. Each gets a new Aven profile. "
+          L"Private and recently closed tabs are excluded.");
     else if (Choice() == Source::kDia && dia_reader_ && !rows_.empty())
       SetDiaFolder({});
     else if (Firefox())
@@ -852,6 +880,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                  choice == Source::kFirefoxRecovery) {
         found = FindFirefoxProfiles(path, choice == Source::kFirefoxRecovery,
                                     callbacks, cancelled);
+      } else if (!bookmarks_only && (choice == Source::kSavedTabs ||
+                                     choice == Source::kPreviousTabs)) {
+        found = FindChromiumTabProfiles(path, choice == Source::kPreviousTabs,
+                                        callbacks, cancelled);
       } else {
         const bool opera = choice == Source::kOpera;
         const bool zen = choice == Source::kZen;
@@ -1032,7 +1064,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
            std::move(file), std::move(rows), readers, cancelled_,
            history_.IsChecked() && history_.IsChecked().Value(),
            review_links_.Visibility() == Visibility::Visible &&
-               review_links_.IsChecked() && review_links_.IsChecked().Value());
+               review_links_.IsChecked() && review_links_.IsChecked().Value(),
+           Choice() == Source::kPreviousTabs);
     }
   }
 
@@ -1044,7 +1077,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                               BookmarkImportCallbacks callbacks,
                               std::shared_ptr<std::atomic_bool> cancelled,
                               bool history,
-                              bool review_links) {
+                              bool review_links,
+                              bool previous) {
     BookmarkRead result;
     auto extras = std::make_shared<BrowserExtras>();
     extras->review_listings = review_links;
@@ -1056,6 +1090,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         result = ReadBookmarks(file, callbacks);
       } else if (rows.front().format == AVEN_BROWSER_FIREFOX) {
         result = ReadFirefoxProfiles(*extras, rows, callbacks, cancelled);
+      } else if (rows.front().format == AVEN_BROWSER_CHROMIUM_TABS) {
+        result =
+            ReadChromiumTabs(*extras, rows, previous, callbacks, cancelled);
       } else if (!file.path.empty()) {
         const auto& row = rows.front();
         result = ReadChromeBookmarks(row.directory, row.chrome_stores,
@@ -2049,6 +2086,14 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       title += visible.Summary(extras_ ? extras_->unsupported_bookmarks
                                        : std::nullopt);
       title += layout_counts_.Summary();
+      if (SavedTabs()) {
+        title += Choice() == Source::kPreviousTabs
+                     ? L"\nFrom the previous snapshot."
+                     : L"\nFrom the latest snapshot.";
+        title +=
+            L" Windows and tab groups become ordered Spaces. "
+            L"Pages stay unloaded. No history or bookmarks are added.";
+      }
     }
     if (Choice() == Source::kDia) {
       title +=
@@ -2218,6 +2263,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   StackPanel profile_actions_;
   TextBlock profile_status_ = SettingsText(L"", 13);
   bool updating_profiles_ = false, refreshing_spaces_ = false;
+  int32_t snapshot_index_ = -1;
+  SnapshotTime snapshot_time_ = BrowserImportReader<SnapshotTime>(
+      callbacks_,
+      "aven_core_browser_import_snapshot_time");
   using ArchiveReader = decltype(&aven_core_browser_import_archive);
   using LayoutReader = decltype(&aven_core_browser_import_layout);
   ArchiveReader archive_reader_ =

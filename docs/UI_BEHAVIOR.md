@@ -7239,6 +7239,54 @@ pass bounded inputs to [the desktop bridge](../core/Sources/AvenCoreDesktopBridg
 [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromeBookmarkTests.swift)
 cover store isolation, review, commit and reopening a synthetic workspace.
 
+**Chrome and Brave saved tabs on Windows.** In Settings → Advanced →
+Import Browser Data, choose **Chrome or Brave saved tabs** to use the latest
+regular snapshot in each selected profile. **Chrome or Brave previous tabs**
+instead requests the previous snapshot, which may contain older pages.
+Aven never switches copies automatically. These options require a matching
+desktop Core. Setup and Installed browsers do not search for saved tabs.
+Other clients and the separate bookmark importer are unchanged.
+
+Close the source browser and select its local **User Data** directory,
+**Default** or one **Profile N** folder. Aven lists profiles with a snapshot
+for that choice. A single available profile starts checked. Multiple
+profiles start unchecked and offer the existing **Select all profiles**
+and **Clear profiles** actions. **Review** needs a selection. History and
+existing Space destinations are unavailable. Each accepted profile gets
+its own new profile. A missing, encrypted or unreadable snapshot is
+unavailable. If only some profiles can be read, a warning accompanies
+the usable results. If none can be read, return to the picker and retry.
+A failed tab review does not affect importing bookmarks separately.
+
+Review shows profile, Space, pin, tab and skipped counts. Expand **Review
+Spaces** to see the destinations. Numbered windows become Spaces in order.
+A named group gets its own Space within that sequence. Ordinary tabs
+after a group continue in another Space for the same window. Repeated
+addresses stay separate. **Back** keeps the selected rows and the next
+review reads them again. Cancel discards the draft. **Import** saves only
+the reviewed pages, preserving existing data and the selected Space.
+The new pages stay unloaded. Results show the counts and the snapshot
+choice. A failed save returns to selection. **Done** returns to the
+launcher.
+
+The existing native picker, wrapping labels, scrollable panel, theme
+and high-contrast focus visuals apply. Use Tab and Space to select rows.
+Reading focuses Cancel. Review focuses a warning or Import, and results
+focus the heading. A polite live region announces the summary. Reduced
+motion suppresses directional movement. No new transitions are added.
+
+[QUI-319](https://linear.app/quiddance/issue/QUI-319), 28 December 2026.
+[Supported snapshots and limits](BROWSER_IMPORT.md#windows-chrome-and-brave-saved-tabs)
+document the [shared reader](../core/Sources/AvenCore/ChromiumSessionImport.swift),
+[Windows adapter](../platforms/windows/WinUI/ChromiumTabSources.h) and
+[WinUI review](../platforms/windows/WinUI/BrowserImport.h).
+[Core tests](../core/Tests/AvenCoreTests/ChromiumSessionImportTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromiumSessionTests.swift)
+use synthetic inputs. The [Windows component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+has a dedicated `--chromium-tabs` check for isolated profile discovery,
+recovery, a mixed result, Back, keyboard focus and workspace reopening.
+Live source compatibility, physical keyboard and Narrator are unverified.
+
 **Choose Spaces on Windows.** In Advanced, **Select all profiles** and
 **Clear profiles** appear above a list of multiple source profiles. They
 change the checkmarks and selected count together. Setup still appends bookmarks from a

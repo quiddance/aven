@@ -22,7 +22,12 @@ package struct BrowserImportBatch {
         package let skipped: Int
     }
 
-    package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits, firefox }
+    package enum Format: Int32 {
+        case chromium, opera, zen, arc, dia, database, databaseWithVisits
+        case firefox = 7
+        case chromiumTabs = 8
+    }
+    private var importingChromiumTabs = false
 
     package private(set) var firefoxOnly = false
     package private(set) var canReuseFirefoxProfile = false
@@ -241,7 +246,8 @@ package struct BrowserImportBatch {
         format: Format, name: String, data: Data, preferences: Data? = nil, containers: Data? = nil,
         gecko: BookmarkImport? = nil
     ) throws {
-        guard archived.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
+        guard archived.isEmpty, spaces.isEmpty || importingChromiumTabs == (format == .chromiumTabs)
+        else { throw WorkspaceMigrationError.invalidBookmarks }
         guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }
         guard name.utf8.count <= 4096, !name.isEmpty,
             firefoxDestination == nil, spaces.isEmpty || firefoxOnly == (format == .firefox)
@@ -252,6 +258,12 @@ package struct BrowserImportBatch {
         let sources: [(id: String, name: String)]
         var bookmarks: BookmarkImport?
         switch format {
+        case .chromiumTabs:
+            guard preferences == nil, containers == nil, gecko == nil else {
+                throw WorkspaceMigrationError.invalidBookmarks
+            }
+            layout = try ChromiumSessionImport.read(data)
+            sources = [("regular", name)]
         case .database, .databaseWithVisits:
             // The desktop reader confirmed detached bookmarks or selected
             // history before requesting a database-only destination.
@@ -343,12 +355,13 @@ package struct BrowserImportBatch {
         switch format {
         case .chromium, .opera, .database, .databaseWithVisits: historyDestination = additions.profiles.first?.id
         case .zen: historyDestination = additions.destinations["0"]
-        case .dia, .arc, .firefox: historyDestination = nil
+        case .dia, .arc, .firefox, .chromiumTabs: historyDestination = nil
         }
         bookmarkSummary = summary
         if let historyDestination { historyProfiles.insert(historyDestination) }
         iconTargets.removeAll()
-        for (index, space) in additions.spaces.enumerated() where format != .firefox {
+        importingChromiumTabs = format == .chromiumTabs
+        for (index, space) in additions.spaces.enumerated() where format != .firefox && !importingChromiumTabs {
             for (tabIndex, tab) in space.tabs.enumerated() {
                 let address = tab.pinnedURL ?? tab.url
                 guard ["https", "http"].contains(address.scheme?.lowercased() ?? "") else { continue }
@@ -357,7 +370,7 @@ package struct BrowserImportBatch {
         }
         firefoxOnly = format == .firefox
         canReuseFirefoxProfile = firefoxOnly && spaces.isEmpty && sources.map(\.id) == ["0"]
-        allowsSpaceSelection = !firefoxOnly && spaces.isEmpty && layout != nil && gecko == nil
+        allowsSpaceSelection = !firefoxOnly && !importingChromiumTabs && spaces.isEmpty && layout != nil && gecko == nil
         diaLayout = format == .dia && spaces.isEmpty ? layout : nil
         if let layout {
             // A partial group can have eligible pages in several Spaces.
