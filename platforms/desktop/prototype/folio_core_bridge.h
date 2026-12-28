@@ -15,9 +15,20 @@ typedef struct AvenCoreFolioPane* AvenCoreFolio;
 // Optional local-only ABI, owning UI thread only. Supply a regular workspace
 // and its child window (null for primary). Never pass private window handles.
 // Free JSON results with aven_core_dispose_string. A null result is a refusal.
-// Listing: {rows: [{id,name,recovery}], failure?: string}.
+// Listing: {rows: [{id,name,recovery,generation?}], failure?: string,
+// trash: [{id,name,generation}]}. Recovery rows have no generation.
 char* aven_core_folio_list(AvenCoreWorkspaceHandle workspace,
                            AvenCoreRegularWindowHandle child);
+// Optional even on builds with the editor. Use the opaque generation from
+// this window's listing. 1 duplicate, 2 move to Trash, 3 restore, 4 delete
+// permanently. Results: {id} or {error: "stale"|"busy"|"shared"|"storage"}.
+// Duplicate returns the new ID. After moving an open Folio to Trash, close
+// its retired pane as usual. Restoring the document needs a new pane.
+char* aven_core_folio_manage(AvenCoreWorkspaceHandle workspace,
+                             AvenCoreRegularWindowHandle child,
+                             int32_t action,
+                             const char* id,
+                             const char* generation);
 // Null id creates a new document. Recovery requires an id and opens a copy.
 AvenCoreFolio aven_core_folio_open(AvenCoreWorkspaceHandle workspace,
                                    AvenCoreRegularWindowHandle child,

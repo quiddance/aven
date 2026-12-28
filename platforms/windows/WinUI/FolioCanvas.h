@@ -1314,6 +1314,11 @@ class FolioCanvas {
   }
 
   bool composing() const { return session_ && session_->composing; }
+  bool manipulating() const {
+    // Touch and pen use implicit pointer capture, invisible to GetCapture.
+    return session_ && (session_->drag != Session::Drag::kNone ||
+                        (session_->window && GetCapture() == session_->window));
+  }
   bool Escape() {
     const auto session = session_;
     return session && session->Escape();

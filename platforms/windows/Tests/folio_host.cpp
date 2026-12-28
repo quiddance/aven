@@ -43,14 +43,36 @@ std::string Read(const fs::path& path) {
   return std::string(std::istreambuf_iterator<char>(file), {});
 }
 
-std::string Identifier(AvenCoreFolio pane) {
-  const auto info = Take(aven_core_folio_info(pane));
+std::string DocumentID(const std::string& info) {
   const auto offset = info.find("\"id\":\"");
   REQUIRE(offset != std::string::npos);
   const auto id = info.substr(offset + 6, 36);
   REQUIRE(id.size() == 36 &&
           id.find_first_not_of("0123456789ABCDEF-") == std::string::npos);
   return id;
+}
+
+std::string Identifier(AvenCoreFolio pane) {
+  return DocumentID(Take(aven_core_folio_info(pane)));
+}
+
+// The fixture uses simple titles and opaque tokens. Locate the target row
+// by ID independently of key order and the order of other documents.
+std::string Generation(AvenCoreWorkspaceHandle owner,
+                       AvenCoreRegularWindowHandle child,
+                       const std::string& id) {
+  const auto list = Take(aven_core_folio_list(owner, child));
+  const auto position = list.find("\"id\":\"" + id + "\"");
+  REQUIRE(position != std::string::npos);
+  const auto begin = list.rfind('{', position);
+  const auto end = list.find('}', position);
+  constexpr std::string_view prefix = "\"generation\":\"";
+  const auto field = list.find(prefix, begin);
+  REQUIRE(field < end);
+  const auto start = field + prefix.size();
+  const auto stop = list.find('"', start);
+  REQUIRE(start < stop && stop < end);
+  return list.substr(start, stop - start);
 }
 
 bool HasRows(AvenCoreRegularWindowHandle child) {
@@ -101,6 +123,55 @@ void Render(AvenCoreFolio pane) {
             << std::endl;
 }
 #endif
+
+// Manage a child window's document from the primary. Only a successful
+// transition may retire the writer. Restoring never reactivates old handles.
+std::string ManageLibrary(AvenCoreWorkspaceHandle owner,
+                          const fs::path& storage) {
+  auto child = aven_core_regular_window_open(owner, nullptr);
+  REQUIRE(child);
+  auto pane = aven_core_folio_open(owner, child, nullptr, 0);
+  REQUIRE(pane && aven_core_folio_rename(pane, "Outline") == 2);
+  REQUIRE(Edit(pane, FolioNote) == 2);
+  const auto id = Identifier(pane);
+  const auto file = storage / (id + ".folio");
+  const auto trash = storage / (id + ".trashed");
+  const auto snapshot = Read(file);
+  const auto token = Generation(owner, nullptr, id);
+  const auto manage = [&](int action, const std::string& generation) {
+    return Take(aven_core_folio_manage(owner, nullptr, action, id.c_str(),
+                                       generation.c_str()));
+  };
+  REQUIRE(Has(manage(2, Generation(owner, child, id)), "stale"));
+  REQUIRE(Has(manage(4, token), "stale"));
+  const auto copy = DocumentID(manage(1, token));
+  REQUIRE(copy != id && Read(file) == snapshot);
+  auto other = aven_core_folio_open(owner, nullptr, copy.c_str(), 0);
+  REQUIRE(other && Has(Take(aven_core_folio_info(other)), "Outline (Copy)"));
+  REQUIRE(Has(Take(aven_core_folio_info(other)), "\"count\":1"));
+  REQUIRE(Edit(other, FolioNote) == 2 && Read(file) == snapshot);
+  std::ofstream(trash, std::ios::binary) << "conflict";
+  REQUIRE(Has(manage(2, token), "storage"));
+  REQUIRE(Read(trash) == "conflict" && Read(file) == snapshot);
+  REQUIRE(Identifier(pane) == id);
+  fs::rename(trash, storage / "conflict");
+  REQUIRE(DocumentID(manage(2, token)) == id);
+  REQUIRE(!fs::exists(file) && Read(trash) == snapshot);
+  REQUIRE(!aven_core_folio_info(pane) && Edit(pane, FolioNote) == 0);
+  REQUIRE(!aven_core_folio_open(owner, nullptr, id.c_str(), 0));
+  const auto removed = Generation(owner, nullptr, id);
+  REQUIRE(DocumentID(manage(3, removed)) == id);
+  REQUIRE(Edit(pane, FolioNote) == 0 && Has(manage(2, token), "stale"));
+  auto fresh = aven_core_folio_open(owner, nullptr, id.c_str(), 0);
+  REQUIRE(fresh && aven_core_folio_close(pane) == 1);
+  REQUIRE(!aven_core_folio_open(owner, child, id.c_str(), 0));
+  REQUIRE(aven_core_folio_close(fresh) == 1);
+  REQUIRE(DocumentID(manage(2, Generation(owner, nullptr, id))) == id);
+  REQUIRE(Has(manage(4, removed), "stale") && Read(trash) == snapshot);
+  REQUIRE(Identifier(other) == copy && aven_core_folio_close(other) == 1);
+  aven_core_regular_window_close(child);
+  return id;
+}
 
 int Run(const fs::path& directory, bool render) {
   REQUIRE(directory.is_absolute() && fs::is_directory(directory) &&
@@ -248,6 +319,33 @@ int Run(const fs::path& directory, bool render) {
   REQUIRE(pane && Has(Take(aven_core_folio_info(pane)), "\"count\":4"));
   REQUIRE(aven_core_folio_close(pane) == 1);
   aven_core_workspace_close(owner);
+
+  owner = open();
+  const auto removed = ManageLibrary(owner, storage);
+  const auto expired = Generation(owner, nullptr, removed);
+  aven_core_workspace_close(owner);
+  owner = open();
+  const auto generation = Generation(owner, nullptr, removed);
+  const auto purge = [&](const std::string& token) {
+    return Take(aven_core_folio_manage(owner, nullptr, 4, removed.c_str(),
+                                       token.c_str()));
+  };
+  const auto trash = storage / (removed + ".trashed");
+  REQUIRE(Has(purge(expired), "stale") && fs::is_regular_file(trash));
+  const auto recovery = storage / (removed + ".recovery");
+  fs::create_directories(recovery);
+
+  const auto foreign = recovery / "unrelated";
+  std::ofstream(foreign, std::ios::binary) << "keep";
+  REQUIRE(Has(purge(generation), "storage") && Read(foreign) == "keep");
+  fs::rename(foreign, storage / "kept");
+  REQUIRE(DocumentID(purge(generation)) == removed);
+  REQUIRE(!fs::exists(trash) && !fs::exists(recovery));
+  REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "Outline (Copy)"));
+  aven_core_workspace_close(owner);
+  std::cout << "Folio copy, cross-window trash, restore, stale confirmation "
+               "and removal passed"
+            << std::endl;
 
   // Damage the fixture's primary. Recovery creates a distinct private copy.
   std::ofstream(file, std::ios::binary) << "damaged";

@@ -24,6 +24,9 @@ struct FolioApi {
   decltype(&aven_core_folio_caret) caret = nullptr;
   decltype(&aven_core_folio_text_hit) text_hit = nullptr;
 
+  // Libraries built before management still support editing.
+  decltype(&aven_core_folio_manage) manage = nullptr;
+
   explicit operator bool() const {
     return list && open && info && edit && rename && paint_windows && detach &&
            flush && close && dispose && input && caret && text_hit;
@@ -60,6 +63,8 @@ inline FolioApi ResolveFolioApi(HMODULE module) {
       GetProcAddress(module, "aven_core_folio_caret"));
   api.text_hit = reinterpret_cast<decltype(api.text_hit)>(
       GetProcAddress(module, "aven_core_folio_text_hit"));
+  api.manage = reinterpret_cast<decltype(api.manage)>(
+      GetProcAddress(module, "aven_core_folio_manage"));
   return api;
 }
 

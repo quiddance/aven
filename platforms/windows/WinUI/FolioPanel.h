@@ -59,10 +59,13 @@ class FolioPanel {
       if (!life.expired())
         Hide();
     });
+    panels_.push_back({this, life});
   }
 
   ~FolioPanel() {
     life_.reset();
+    std::erase_if(panels_,
+                  [this](const auto& ref) { return ref.panel == this; });
     canvas_.Detach();
     if (pane_)
       api_.close(pane_);
@@ -95,12 +98,18 @@ class FolioPanel {
   void Hide() {
     if (!visible_)
       return;
+    const auto life = Weak();
     visible_ = false;
     placed_ = false;
     focus_canvas_ = false;
     ++generation_;
     body_.Visibility(Visibility::Collapsed);
+    DismissActions();
+    if (life.expired())
+      return;
     canvas_.Detach();
+    if (life.expired())
+      return;
     if (title_ime_)
       title_.Text(saved_title_);
     inspector_.Dismiss();
@@ -111,7 +120,12 @@ class FolioPanel {
   bool Refresh() {
     if (!workspace_)
       return false;
-    if ((pane_ && !ReadInfo(false)) || !ReadList()) {
+    const auto life = Weak();
+    const auto generation = generation_;
+    const bool ready = (!pane_ || ReadInfo(false)) && ReadList();
+    if (life.expired() || generation != generation_)
+      return false;
+    if (!ready) {
       Hide();
       return false;
     }
@@ -157,6 +171,9 @@ class FolioPanel {
     api_ = {};
     rows_.Children().Clear();
     entries_.clear();
+    trash_rows_.Children().Clear();
+    trash_.clear();
+    trash_expanded_ = false;
     search_.Text(L"");
     Message(L"");
     return true;
@@ -167,6 +184,14 @@ class FolioPanel {
       return false;
     if (composing())
       return true;
+    if (confirmation_) {
+      CancelConfirmation();
+      return true;
+    }
+    if (actions_menu_ && actions_menu_.IsOpen()) {
+      actions_menu_.Hide();
+      return true;
+    }
     if (pane_ && inspector_.Escape())
       return true;
     // WinUI can retain logical title focus while the native canvas or its
@@ -202,6 +227,29 @@ class FolioPanel {
     TextBlock label;
     TextBlock unsaved;
     FrameworkElement host{nullptr};
+    Button more{nullptr};
+    MenuFlyout menu{nullptr};
+    std::string generation;
+  };
+
+  enum class Action : int32_t {
+    Duplicate = 1,
+    Trash = 2,
+    Restore = 3,
+    Delete = 4
+  };
+  struct Request {
+    Action action;
+    std::string id;
+    std::string generation;
+    uint64_t listing;
+  };
+
+  // Window controls and their bridge calls all run on the owning UI thread.
+  // Copy weak registrations before an operation that can reenter XAML.
+  struct PanelRef {
+    FolioPanel* panel;
+    std::weak_ptr<int> life;
   };
 
   std::weak_ptr<int> Weak() const { return life_; }
@@ -291,6 +339,20 @@ class FolioPanel {
     content.Children().Append(no_results_);
     rows_.Spacing(3);
     content.Children().Append(rows_);
+    trash_toggle_ = style_.MakeButton(L"Trash");
+    trash_toggle_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    trash_toggle_.HorizontalContentAlignment(HorizontalAlignment::Left);
+    trash_toggle_.Visibility(Visibility::Collapsed);
+    trash_toggle_.Click([this, life](auto&&, auto&&) {
+      if (life.expired() || !visible_ || !api_.manage || trash_.empty() ||
+          composing())
+        return;
+      trash_expanded_ = !trash_expanded_;
+      Filter();
+    });
+    trash_rows_.Spacing(3);
+    content.Children().Append(trash_toggle_);
+    content.Children().Append(trash_rows_);
     scroll_.Content(content);
     list_.Children().Append(scroll_);
   }
@@ -339,6 +401,8 @@ class FolioPanel {
     notice_.Visibility(text.empty() ? Visibility::Collapsed
                                     : Visibility::Visible);
     CompactEmpty();
+    if (!text.empty())
+      scroll_.ChangeView(nullptr, 0.0, nullptr, true);
   }
 
   bool ReadList() {
@@ -347,21 +411,39 @@ class FolioPanel {
       if (!data)
         return false;
       auto items = data.GetNamedArray(L"rows");
+      const auto life = Weak();
+      const auto listing = list_generation_;
+      DismissActions();
+      if (life.expired() || listing + 1 != list_generation_)
+        return false;
       entries_.clear();
       rows_.Children().Clear();
-      ++list_generation_;
+      trash_.clear();
+      trash_rows_.Children().Clear();
       for (auto value : items) {
         auto row = value.GetObject();
         Entry entry{to_string(row.GetNamedString(L"id")),
                     row.GetNamedString(L"name"),
                     row.GetNamedBoolean(L"recovery")};
-        if (entry.id.empty() || entry.id.find('\0') != std::string::npos)
+        if (!ValidToken(entry.id))
           return false;
         Append(entry, row);
         entries_.push_back(std::move(entry));
       }
-      heading_.Text(entries_.empty() ? L"A little room to create."
-                                     : L"Choose a Folio or start fresh.");
+      if (api_.manage && data.HasKey(L"trash")) {
+        for (auto value : data.GetNamedArray(L"trash")) {
+          const auto row = value.GetObject();
+          Entry entry{to_string(row.GetNamedString(L"id")),
+                      row.GetNamedString(L"name"), false};
+          if (!ValidToken(entry.id))
+            return false;
+          AppendTrash(entry, row);
+          trash_.push_back(std::move(entry));
+        }
+      }
+      heading_.Text(entries_.empty() && trash_.empty()
+                        ? L"A little room to create."
+                        : L"Choose a Folio or start fresh.");
       Message(data.GetNamedString(L"failure", L""));
       Filter();
       return true;
@@ -462,6 +544,8 @@ class FolioPanel {
       content.Children().Append(captions);
       button.Content(content);
       entry.host = button;
+      if (api_.manage && row.HasKey(L"generation"))
+        AddActions(entry, row, false);
     }
     rows_.Children().Append(entry.host);
   }
@@ -471,29 +555,406 @@ class FolioPanel {
     bool any = false;
     for (auto& entry : entries_) {
       const bool selected = !entry.recovery && id_ == entry.id;
-      const auto& name = entry.name;
-      const bool match =
-          query.empty() ||
-          FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,
-                          FIND_FROMSTART | NORM_IGNORECASE, name.c_str(),
-                          static_cast<int>(name.size()), query.c_str(),
-                          static_cast<int>(query.size()), nullptr, nullptr,
-                          nullptr, 0) >= 0;
+      const bool match = Matches(entry.name, query);
       entry.host.Visibility(match ? Visibility::Visible
                                   : Visibility::Collapsed);
       any |= match;
       if (entry.recovery)
         continue;
-      entry.button.Background(selected ? style_.result() : style_.clear());
+      const auto background = selected ? style_.result() : style_.clear();
+      if (entry.more)
+        entry.host.as<Grid>().Background(background);
+      else
+        entry.button.Background(background);
       entry.unsaved.Visibility(selected && unsaved_ ? Visibility::Visible
                                                     : Visibility::Collapsed);
       Automation::AutomationProperties::SetItemStatus(
           entry.button,
           selected ? (unsaved_ ? L"Selected, not saved" : L"Selected") : L"");
     }
-    no_results_.Visibility(!any && !query.empty() ? Visibility::Visible
-                                                  : Visibility::Collapsed);
+    const auto trash_count = FilterTrash(query);
+    no_results_.Visibility(!any && !trash_count && !query.empty()
+                               ? Visibility::Visible
+                               : Visibility::Collapsed);
     CompactEmpty();
+  }
+
+  static bool ValidToken(const std::string& token) {
+    return !token.empty() && token.find('\0') == std::string::npos;
+  }
+
+  static bool Matches(const hstring& name, const hstring& query) {
+    return query.empty() ||
+           FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,
+                           FIND_FROMSTART | NORM_IGNORECASE, name.c_str(),
+                           static_cast<int>(name.size()), query.c_str(),
+                           static_cast<int>(query.size()), nullptr, nullptr,
+                           nullptr, 0) >= 0;
+  }
+
+  size_t FilterTrash(const hstring& query) {
+    size_t count = 0;
+    for (auto& entry : trash_) {
+      const bool match = Matches(entry.name, query);
+      count += match;
+      entry.host.Visibility(match ? Visibility::Visible
+                                  : Visibility::Collapsed);
+    }
+    trash_toggle_.Visibility(count ? Visibility::Visible
+                                   : Visibility::Collapsed);
+    trash_rows_.Visibility(count && trash_expanded_ ? Visibility::Visible
+                                                    : Visibility::Collapsed);
+    if (count) {
+      const auto title =
+          L"Trash (" + to_hstring(static_cast<uint32_t>(count)) + L")";
+      Name(trash_toggle_, title);
+      ToolTipService::SetToolTip(
+          trash_toggle_, box_value(trash_expanded_ ? hstring(L"Collapse Trash")
+                                                   : hstring(L"Expand Trash")));
+      Automation::AutomationProperties::SetItemStatus(
+          trash_toggle_, trash_expanded_ ? L"Expanded" : L"Collapsed");
+      trash_toggle_.Content(style_.RowLabel(
+          NamedGlyph(trash_expanded_ ? L"chevron.down" : L"chevron.right", 12),
+          title));
+    }
+    return count;
+  }
+
+  void CancelConfirmation() {
+    ++confirmation_generation_;
+    const auto popup = std::exchange(confirmation_, nullptr);
+    confirm_ = cancel_ = nullptr;
+    if (popup && popup.IsOpen())
+      popup.Hide();
+  }
+
+  void DismissActions() {
+    ++list_generation_;
+    const auto menu = std::exchange(actions_menu_, nullptr);
+    CancelConfirmation();
+    if (menu)
+      menu.Hide();
+  }
+
+  const Entry* Current(const Request& request) const {
+    if (!visible_ || !api_.manage || !workspace_ ||
+        request.listing != list_generation_ ||
+        root_.Visibility() != Visibility::Visible ||
+        list_.Visibility() != Visibility::Visible)
+      return nullptr;
+    const bool trash =
+        request.action == Action::Restore || request.action == Action::Delete;
+    if (trash && !trash_expanded_)
+      return nullptr;
+    for (const auto& entry : trash ? trash_ : entries_) {
+      if (entry.id == request.id && entry.generation == request.generation &&
+          entry.more && entry.host.Visibility() == Visibility::Visible)
+        return &entry;
+    }
+    return nullptr;
+  }
+
+  void AppendTrash(Entry& entry, const Json& row) {
+    entry.label.Text(entry.name);
+    entry.label.FontSize(13);
+    entry.label.Foreground(style_.primary());
+    entry.label.TextTrimming(TextTrimming::CharacterEllipsis);
+    entry.label.VerticalAlignment(VerticalAlignment::Center);
+    ToolTipService::SetToolTip(entry.label, box_value(entry.name));
+    entry.button = style_.MakeButton(L"Restore " + entry.name);
+    entry.button.Content(box_value(L"Restore"));
+    entry.button.Padding({6, 0, 6, 0});
+    AddActions(entry, row, true);
+    trash_rows_.Children().Append(entry.host);
+  }
+
+  void AddActions(Entry& entry, const Json& row, bool trash) {
+    entry.generation = to_string(row.GetNamedString(L"generation"));
+    if (!ValidToken(entry.generation))
+      throw hresult_invalid_argument();
+    Grid line;
+    line.CornerRadius(Radius(9));
+    line.Background(style_.clear());
+    line.ColumnSpacing(2);
+    line.ColumnDefinitions().Append(ColumnDefinition());
+    const auto extra = [&](const FrameworkElement& child) {
+      ColumnDefinition column;
+      column.Width({1, GridUnitType::Auto});
+      Grid::SetColumn(child,
+                      static_cast<int32_t>(line.ColumnDefinitions().Size()));
+      line.ColumnDefinitions().Append(column);
+      line.Children().Append(child);
+    };
+    const auto action = [this, life = Weak(), id = entry.id,
+                         generation = entry.generation,
+                         listing = list_generation_](Action kind) {
+      if (life.expired())
+        return;
+      Request request{kind, id, generation, listing};
+      if (!Current(request))
+        return;
+      // Let the native menu finish dispatching before replacing a row or
+      // presenting a second flyout on its button.
+      root_.DispatcherQueue().TryEnqueue([this, life, request] {
+        if (life.expired() || !Current(request) || composing())
+          return;
+        if (request.action == Action::Trash || request.action == Action::Delete)
+          Ask(request);
+        else
+          Manage(request);
+      });
+    };
+    if (trash) {
+      line.Padding({10, 5, 0, 5});
+      line.Children().Append(entry.label);
+      entry.button.Click([action](auto&&, auto&&) { action(Action::Restore); });
+      extra(entry.button);
+    } else {
+      line.Children().Append(entry.button);
+    }
+
+    MenuFlyout menu;
+    menu.ShouldConstrainToRootBounds(false);
+    menu.Opening([this, life = Weak(), token = list_generation_](
+                     const auto& sender, auto&&) {
+      const auto flyout = sender.template as<MenuFlyout>();
+      if (life.expired() || !visible_ || list_generation_ != token ||
+          composing()) {
+        flyout.Hide();
+        return;
+      }
+      actions_menu_ = flyout;
+    });
+    const auto add = [&](const wchar_t* label, Action kind) {
+      MenuFlyoutItem item;
+      item.Text(label);
+      item.Click([action, kind](auto&&, auto&&) { action(kind); });
+      menu.Items().Append(item);
+    };
+    if (trash) {
+      add(L"Restore", Action::Restore);
+      add(L"Delete Permanently…", Action::Delete);
+    } else {
+      add(L"Duplicate", Action::Duplicate);
+      add(L"Move to Trash…", Action::Trash);
+    }
+    entry.menu = menu;
+    entry.button.ContextFlyout(menu);
+    entry.more = style_.MakeButton(L"Actions for " + entry.name, true);
+    ToolTipService::SetToolTip(entry.more, box_value(L"Folio actions"));
+    entry.more.Content(NamedGlyph(L"ellipsis", 16));
+    entry.more.Width(28);
+    entry.more.Height(28);
+    entry.more.VerticalAlignment(VerticalAlignment::Center);
+    entry.more.Flyout(menu);
+    extra(entry.more);
+    line.ContextFlyout(menu);
+    entry.host = line;
+  }
+
+  void Ask(const Request& request) {
+    const auto life = Weak();
+    CancelConfirmation();
+    if (life.expired())
+      return;
+    const auto* entry = Current(request);
+    if (!entry)
+      return;
+    const auto anchor = entry->more;
+    const bool permanent = request.action == Action::Delete;
+    const auto title = permanent ? L"Delete “" + entry->name + L"” permanently?"
+                                 : L"Move “" + entry->name + L"” to Trash?";
+    const hstring explanation =
+        permanent
+            ? L"This removes the drawing, its local media and its recovery "
+              L"copy from this PC. You can’t undo this."
+            : L"This closes the Folio in every window. You can restore it from "
+              L"Trash. Shared links stay active. To revoke access, choose Stop "
+              L"Sharing in a sharing-enabled version of Aven first.";
+    StackPanel body;
+    body.Width(294);
+    body.Spacing(12);
+    TextBlock heading;
+    heading.Text(title);
+    heading.FontSize(16);
+    heading.FontWeight(Windows::UI::Text::FontWeight{600});
+    heading.TextWrapping(TextWrapping::Wrap);
+    heading.TextTrimming(TextTrimming::CharacterEllipsis);
+    heading.MaxLines(3);
+    body.Children().Append(heading);
+    TextBlock detail;
+    detail.Text(explanation);
+    detail.TextWrapping(TextWrapping::Wrap);
+    body.Children().Append(detail);
+    StackPanel actions;
+    actions.Orientation(Orientation::Horizontal);
+    actions.HorizontalAlignment(HorizontalAlignment::Right);
+    actions.Spacing(8);
+    const auto token = confirmation_generation_;
+    cancel_ = Button();
+    cancel_.Content(box_value(L"Cancel"));
+    cancel_.Click([this, life, token](auto&&, auto&&) {
+      if (!life.expired() && token == confirmation_generation_)
+        CancelConfirmation();
+    });
+    actions.Children().Append(cancel_);
+    confirm_ = Button();
+    confirm_.Content(box_value(permanent ? hstring(L"Delete Permanently")
+                                         : hstring(L"Move to Trash")));
+    confirm_.Click([this, life, token, request](auto&&, auto&&) {
+      if (life.expired() || token != confirmation_generation_ ||
+          !confirmation_ || !confirmation_.IsOpen())
+        return;
+      CancelConfirmation();
+      if (!life.expired() && Current(request) && !composing())
+        Manage(request);
+    });
+    actions.Children().Append(confirm_);
+    body.Children().Append(actions);
+    body.KeyDown(
+        [this, life, token](auto&&, const Input::KeyRoutedEventArgs& args) {
+          if (life.expired() || token != confirmation_generation_ ||
+              args.Key() != Windows::System::VirtualKey::Escape)
+            return;
+          args.Handled(true);
+          CancelConfirmation();
+        });
+    Flyout popup;
+    popup.ShouldConstrainToRootBounds(false);
+    Name(body, title);
+    popup.Content(body);
+    popup.Opened([this, life, token](auto&&, auto&&) {
+      if (!life.expired() && token == confirmation_generation_ && visible_)
+        cancel_.Focus(FocusState::Programmatic);
+    });
+    popup.Closed([this, life, token](auto&&, auto&&) {
+      if (!life.expired() && token == confirmation_generation_)
+        CancelConfirmation();
+    });
+    confirmation_ = popup;
+    popup.ShowAt(anchor);
+  }
+
+  void Problem(Action action, const hstring& error) {
+    if (error == L"stale") {
+      if ((pane_ && !ReadInfo(false)) || !ReadList()) {
+        Hide();
+        return;
+      }
+      Message(L"This Folio changed. Choose it again to continue.");
+    } else if (error == L"busy") {
+      Message(
+          L"Finish editing or retry the save in the open Folio, then try "
+          L"again.");
+    } else if (error == L"shared") {
+      Message(
+          L"Sharing status is unavailable. Use a sharing-enabled version of "
+          L"Aven to check access.");
+    } else if (action == Action::Duplicate) {
+      Message(
+          L"Couldn’t copy this Folio. Check its media and the free space on "
+          L"this PC.");
+    } else if (action == Action::Restore) {
+      Message(L"Couldn’t restore this Folio. Check file access and try again.");
+    } else if (action == Action::Delete) {
+      Message(L"Couldn’t delete this Folio. Check sharing and file access.");
+    } else {
+      Message(
+          L"Couldn’t save this Folio or move it to Trash. Your edits are still "
+          L"open.");
+    }
+  }
+
+  void Manage(const Request& request) {
+    const auto life = Weak();
+    const auto workspace = workspace_;
+    const auto peers = panels_;
+    const auto action = request.action;
+    const bool opens = action == Action::Duplicate || action == Action::Restore;
+    // The inline editor sends committed input directly to Canvas. Never
+    // finalize preedit text or interrupt a pointer gesture for a file action.
+    // Keep every pane attached until the bridge confirms the file change.
+    for (const auto& ref : peers) {
+      auto* panel = ref.panel;
+      if (ref.life.expired() || panel->workspace_ != workspace || !panel->pane_)
+        continue;
+      const bool source =
+          (action == Action::Trash || action == Action::Duplicate) &&
+          panel->id_ == request.id;
+      if (!source && !(panel == this && opens))
+        continue;
+      if (panel->composing() || panel->canvas_.manipulating() ||
+          !panel->Flush()) {
+        if (!life.expired() && Current(request))
+          Problem(action, L"busy");
+        return;
+      }
+      if (life.expired() || !Current(request))
+        return;
+    }
+    if (!Current(request) || composing())
+      return;
+    std::string result;
+    try {
+      const auto data =
+          Take(api_.manage(workspace, child_, static_cast<int32_t>(action),
+                           request.id.c_str(), request.generation.c_str()));
+      if (!data) {
+        Hide();
+        return;
+      }
+      if (data.HasKey(L"error")) {
+        Problem(action, data.GetNamedString(L"error"));
+        return;
+      }
+      result = to_string(data.GetNamedString(L"id"));
+      if (!ValidToken(result) ||
+          (action != Action::Duplicate && result != request.id)) {
+        Hide();
+        return;
+      }
+    } catch (const hresult_error&) {
+      Hide();
+      return;
+    }
+
+    // A confirmed trash operation retires the writer in the shared store.
+    // Close that handle even if its window is hidden. Never re-present a
+    // concealed panel to synchronize its list: reactivation reloads it.
+    if (action == Action::Trash) {
+      for (const auto& ref : peers) {
+        auto* panel = ref.panel;
+        if (ref.life.expired() || panel->workspace_ != workspace ||
+            !panel->pane_ || panel->id_ != request.id)
+          continue;
+        if (!panel->RetirePane() && !ref.life.expired())
+          panel->Hide();
+      }
+    }
+    for (const auto& ref : peers) {
+      auto* panel = ref.panel;
+      if (ref.life.expired() || panel == this ||
+          panel->workspace_ != workspace || !panel->visible_ ||
+          panel->composing())
+        continue;
+      panel->Refresh();
+    }
+    if (life.expired() || !visible_ || workspace_ != workspace ||
+        request.listing != list_generation_)
+      return;
+    if (opens) {
+      search_.Text(L"");
+      Select(result, false);
+      return;
+    }
+    if (action == Action::Trash)
+      trash_expanded_ = true;
+    if (Refresh() && !life.expired()) {
+      if (trash_toggle_.Visibility() == Visibility::Visible)
+        trash_toggle_.Focus(FocusState::Programmatic);
+      else
+        search_.Focus(FocusState::Programmatic);
+    }
   }
 
   void BuildEditor() {
@@ -687,6 +1148,8 @@ class FolioPanel {
           entry.name = name;
           entry.label.Text(name);
           Name(entry.button, L"Open " + name);
+          if (entry.more)
+            Name(entry.more, L"Actions for " + name);
           ToolTipService::SetToolTip(entry.button, box_value(L"Open " + name));
           Filter();
           break;
@@ -695,7 +1158,11 @@ class FolioPanel {
       SaveStatus(info.GetNamedBoolean(L"unsaved"));
       const auto state = info.GetNamedObject(L"status");
       tools_.Update(state);
-      tools_.ZoomLevel(info.GetNamedNumber(L"zoom", 0));
+      // Setting the title can synchronously lay out and fit the drawing.
+      // Position owns the initial readback. Never replace it with the
+      // pre-layout camera from the opening snapshot.
+      if (!initial)
+        tools_.ZoomLevel(info.GetNamedNumber(L"zoom", 0));
       inspector_.Update(state);
       inspector_.Layout(stage_.ActualWidth(), tools_.Height());
       return true;
@@ -707,18 +1174,33 @@ class FolioPanel {
   bool ReleasePane() {
     if (!pane_)
       return true;
-    if (!Flush())
+    const auto life = Weak();
+    const auto pane = pane_;
+    if (!Flush() || life.expired() || pane_ != pane)
       return false;
-    ++generation_;
+    return RetirePane();
+  }
+
+  bool RetirePane() {
+    const auto life = Weak();
+    const auto close = api_.close;
+    const auto token = ++generation_;
     placed_ = false;
     focus_canvas_ = false;
     // A native child losing focus can synchronously trigger LayoutUpdated.
     // Prevent a new surface from attaching to the pane being retired.
     const auto pane = std::exchange(pane_, nullptr);
     canvas_.Detach();
+    const bool closed = close(pane) == 1;
+    if (life.expired() || token != generation_)
+      return false;
     inspector_.Dismiss();
+    if (life.expired() || token != generation_)
+      return false;
     tools_.Dismiss();
-    if (api_.close(pane) != 1) {
+    if (life.expired() || token != generation_)
+      return false;
+    if (!closed) {
       pane_ = pane;
       SaveStatus(true);
       return false;
@@ -812,7 +1294,8 @@ class FolioPanel {
     // The compact Library has one column. Use the vacant list area below New
     // Folio for the same illustration, without obscuring errors or results.
     const bool show = compact_ && !pane_ && entries_.empty() &&
-                      notice_.Text().empty() && search_.Text().empty();
+                      trash_.empty() && notice_.Text().empty() &&
+                      search_.Text().empty();
     if (show != compact_empty_) {
       compact_empty_ = show;
       empty_create_.Visibility(show ? Visibility::Collapsed
@@ -995,7 +1478,14 @@ class FolioPanel {
   TextBox search_, title_;
   TextBlock heading_, notice_, no_results_, saved_, placeholder_;
   Button back_, retry_, retry_canvas_, empty_create_;
-  std::vector<Entry> entries_;
+  inline static thread_local std::vector<PanelRef> panels_;
+  std::vector<Entry> entries_, trash_;
+  StackPanel trash_rows_;
+  Button trash_toggle_{nullptr}, confirm_{nullptr}, cancel_{nullptr};
+  Flyout confirmation_{nullptr};
+  MenuFlyout actions_menu_{nullptr};
+  uint64_t confirmation_generation_ = 0;
+  bool trash_expanded_ = false;
   std::string id_;
   hstring saved_title_;
 };

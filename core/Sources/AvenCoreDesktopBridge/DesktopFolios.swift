@@ -7,7 +7,33 @@
     @MainActor
     final class DesktopFolios {
         let library: LocalFolioLibrary
-        var editing = Set<UUID>()
+        fileprivate struct Writer {
+            weak var pane: FolioPane?
+        }
+
+        fileprivate var editing = [UUID: Writer]()
+
+        // Scope confirmations to the window and its current Space without
+        // disclosing workspace metadata in the listing. Switching away and
+        // back, locking, or reopening the workspace invalidates the nonce.
+        private struct Context {
+            let space: UUID
+            let revision: UInt64
+            let nonce = UUID()
+        }
+
+        private var contexts = [UUID?: Context]()
+
+        fileprivate func context(_ owner: DesktopWorkspace, window: UUID?, space: UUID) -> UUID? {
+            guard let revision = owner.commandRevisions(in: window)?.context else { return nil }
+            if let current = contexts[window], current.space == space, current.revision == revision {
+                return current.nonce
+            }
+            contexts = contexts.filter { owner.commandRevisions(in: $0.key) != nil }
+            let next = Context(space: space, revision: revision)
+            contexts[window] = next
+            return next.nonce
+        }
 
         init(workspace: URL) {
             library = LocalFolioLibrary(workspace: workspace) { data in
@@ -36,12 +62,20 @@
         let space: UUID
         let accessRevision: UInt64
         let folios: DesktopFolios
+        private let context: UUID
+
+        func generation(_ id: UUID) -> String {
+            context.uuidString + "." + folios.library.generation(id).uuidString
+        }
 
         init?(_ workspace: UnsafeMutableRawPointer?, _ child: OpaquePointer?) {
             guard let workspace else { return nil }
             let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
             let window = child.flatMap(owner.regularWindow(for:))?.id
-            guard child == nil || window != nil, let space = Self.allowed(owner, window) else { return nil }
+            guard child == nil || window != nil, let space = Self.allowed(owner, window),
+                let context = owner.file.folios.context(owner, window: window, space: space)
+            else { return nil }
+            self.context = context
             self.owner = owner
             self.window = window
             self.space = space
@@ -72,7 +106,11 @@
         let canvas: OpaquePointer
         private var retryFile: WorkspaceFile?
         private var needsSnapshot = false
-        var unsaved: Bool { needsSnapshot || library.unsaved.contains(id) }
+        // Only the registered writer may act on this ID. A restored Folio can
+        // already have a new writer when the old window finally releases ours.
+        var registered: Bool { access.folios.editing[id]?.pane === self }
+        var current: Bool { registered && access.current }
+        var unsaved: Bool { registered && (needsSnapshot || library.unsaved.contains(id)) }
         private var surface: OpaquePointer?
         private var window: UnsafeMutableRawPointer?
         private var instance: UnsafeMutableRawPointer?
@@ -85,7 +123,7 @@
             let library = access.folios.library
             if let id {
                 let target = try recover ? library.recover(id) : id
-                guard !access.folios.editing.contains(target), let entry = library.entry(target),
+                guard access.folios.editing[target]?.pane == nil, let entry = library.entry(target),
                     try !library.needsSharingClient(entry), let canvas = DesktopFolios.open(entry.drawing)
                 else { return nil }
                 self.id = target
@@ -101,7 +139,7 @@
                     throw error
                 }
             }
-            access.folios.editing.insert(self.id)
+            access.folios.editing[self.id] = .init(pane: self)
         }
 
         static func get(_ handle: UnsafeMutableRawPointer?) -> FolioPane? {
@@ -111,7 +149,7 @@
         // A failed write alone keeps the exclusive file lock. Retrying an accepted edit
         // never keeps the browser session, its windows or their access rights alive.
         private func save(_ update: () -> Void) -> Bool {
-            guard let file = retryFile ?? access.owner?.file else { return false }
+            guard registered, let file = retryFile ?? access.owner?.file else { return false }
             update()
             retryFile = unsaved ? file : nil
             return !unsaved
@@ -149,7 +187,7 @@
             _ instance: UnsafeMutableRawPointer, _ window: UnsafeMutableRawPointer, width: UInt16, height: UInt16,
             scale: Double
         ) -> Bool {
-            guard access.current, width >= 2, height >= 2, (0.1...8).contains(scale) else {
+            guard current, width >= 2, height >= 2, (0.1...8).contains(scale) else {
                 detach()
                 return false
             }
@@ -187,11 +225,18 @@
             let id: UUID
             let name: String
             let recovery: Bool
+            var generation: String?
             var recoveryDate: TimeInterval?
             var recoveryReason: String?
         }
+        struct Trashed: Encodable {
+            let id: UUID
+            let name: String
+            let generation: String
+        }
         struct Listing: Encodable {
             let rows: [Row]
+            let trash: [Trashed]
             let failure: String?
         }
         guard let access = FolioAccess(workspace, child) else { return nil }
@@ -204,8 +249,64 @@
                     ? "missingMedia" : item.incompatible ? "incompatible" : "unreadable"
             )
         }
-        let current = library.entries.map { Row(id: $0.id, name: $0.name, recovery: false) }
-        return folioJSON(Listing(rows: recovered + current, failure: library.failure))
+        let current = library.entries.map {
+            Row(id: $0.id, name: $0.name, recovery: false, generation: access.generation($0.id))
+        }
+        let trash = library.trash.map { Trashed(id: $0.id, name: $0.name, generation: access.generation($0.id)) }
+        return folioJSON(Listing(rows: recovered + current, trash: trash, failure: library.failure))
+    }
+
+    private enum FolioManagement: Int32 {
+        case duplicate = 1
+        case trash
+        case restore
+        case delete
+
+        @MainActor
+        func perform(_ id: UUID, in folios: DesktopFolios) -> [String: String] {
+            let library = folios.library
+            let active = self == .duplicate || self == .trash
+            let item = active ? library.entry(id) : library.trash.first { $0.id == id }
+            guard let item else { return ["error": "stale"] }
+            // This local-only client cannot inspect a sealed ownership journal.
+            // Unknown status must never authorize a file operation.
+            guard (try? library.needsSharingClient(item)) == false else { return ["error": "shared"] }
+            let writer = folios.editing[id]?.pane
+            if active, writer?.flush() == false { return ["error": "busy"] }
+            do {
+                switch self {
+                case .duplicate:
+                    return ["id": try library.duplicate(id).uuidString]
+                case .trash:
+                    try library.moveToTrash(id)
+                    folios.editing[id] = nil
+                    writer?.detach()
+                case .restore:
+                    try library.restore(id)
+                case .delete:
+                    try library.deletePermanently(id, generation: library.generation(id)) {
+                        try library.needsSharingClient(item)
+                    }
+                }
+                return ["id": id.uuidString]
+            } catch {
+                return ["error": "storage"]
+            }
+        }
+    }
+
+    @MainActor
+    @c(aven_core_folio_manage)
+    public func desktopFolioManage(
+        _ workspace: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ action: Int32,
+        _ document: UnsafePointer<CChar>?, _ generation: UnsafePointer<CChar>?
+    ) -> UnsafeMutablePointer<CChar>? {
+        guard let access = FolioAccess(workspace, child) else { return nil }
+        guard let operation = FolioManagement(rawValue: action),
+            let document, let text = String(validatingCString: document), let id = UUID(uuidString: text),
+            let generation, String(validatingCString: generation) == access.generation(id)
+        else { return folioJSON(["error": "stale"]) }
+        return folioJSON(operation.perform(id, in: access.folios))
     }
 
     @MainActor
@@ -225,7 +326,7 @@
     @MainActor
     @c(aven_core_folio_info)
     public func desktopFolioInfo(_ handle: UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>? {
-        guard let pane = FolioPane.get(handle), pane.access.current, let entry = pane.library.entry(pane.id),
+        guard let pane = FolioPane.get(handle), pane.current, let entry = pane.library.entry(pane.id),
             let bytes = DesktopFolios.bytes(pane.canvas, status: true),
             let status = try? JSONSerialization.jsonObject(with: bytes)
         else { return nil }
@@ -251,7 +352,7 @@
         _ handle: UnsafeMutableRawPointer?, _ event: UInt32, _ x: Double, _ y: Double, _ factor: Double,
         _ bytes: UnsafePointer<UInt8>?, _ length: Int
     ) -> UInt32 {
-        guard let pane = FolioPane.get(handle), pane.access.current, length >= 0, length == 0 || bytes != nil
+        guard let pane = FolioPane.get(handle), pane.current, length >= 0, length == 0 || bytes != nil
         else { return 0 }
         let action = FolioEvent(rawValue: event)
         // No media insertion until the host can stage referenced files in the Library.
@@ -268,7 +369,7 @@
         _ handle: UnsafeMutableRawPointer?, _ ranges: UnsafePointer<Int>?, _ bytes: UnsafePointer<UInt8>?,
         _ length: Int, _ reveal: Bool, _ upstream: Bool
     ) -> Bool {
-        guard let pane = FolioPane.get(handle), pane.access.current, let ranges,
+        guard let pane = FolioPane.get(handle), pane.current, let ranges,
             ranges[0] >= 0, ranges[0] <= ranges[1], ranges[2] >= 0, ranges[2] <= ranges[3],
             length >= 0, length == 0 || bytes != nil
         else { return false }
@@ -278,7 +379,7 @@
     @MainActor
     @c(aven_core_folio_caret)
     public func desktopFolioCaret(_ handle: UnsafeMutableRawPointer?, _ rect: UnsafeMutablePointer<Double>?) -> Bool {
-        guard let pane = FolioPane.get(handle), pane.access.current, let rect else { return false }
+        guard let pane = FolioPane.get(handle), pane.current, let rect else { return false }
         return aven_folio_caret(pane.canvas, rect)
     }
 
@@ -288,7 +389,7 @@
         _ handle: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ clicks: Int,
         _ result: UnsafeMutablePointer<Int>?
     ) -> Bool {
-        guard let pane = FolioPane.get(handle), pane.access.current, let result,
+        guard let pane = FolioPane.get(handle), pane.current, let result,
             x.isFinite, y.isFinite, (1...3).contains(clicks)
         else { return false }
         return aven_folio_text_hit(pane.canvas, x, y, clicks, result)
@@ -297,7 +398,7 @@
     @MainActor
     @c(aven_core_folio_rename)
     public func desktopFolioRename(_ handle: UnsafeMutableRawPointer?, _ title: UnsafePointer<CChar>?) -> UInt32 {
-        guard let pane = FolioPane.get(handle), pane.access.current,
+        guard let pane = FolioPane.get(handle), pane.current,
             let title = title.flatMap({ String(validatingCString: $0) })
         else { return 0 }
         return pane.rename(title)
@@ -335,7 +436,7 @@
         guard let handle, let pane = FolioPane.get(handle), pane.flush() else { return 0 }
         pane.detach()
         aven_folio_close(pane.canvas)
-        pane.access.folios.editing.remove(pane.id)
+        if pane.registered { pane.access.folios.editing[pane.id] = nil }
         Unmanaged<FolioPane>.fromOpaque(handle).release()
         return 1
     }
