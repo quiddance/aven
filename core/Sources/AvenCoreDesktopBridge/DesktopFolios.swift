@@ -187,6 +187,8 @@
             let id: UUID
             let name: String
             let recovery: Bool
+            var recoveryDate: TimeInterval?
+            var recoveryReason: String?
         }
         struct Listing: Encodable {
             let rows: [Row]
@@ -194,7 +196,14 @@
         }
         guard let access = FolioAccess(workspace, child) else { return nil }
         let library = access.folios.library
-        let recovered = library.recoveries.map { Row(id: $0.id, name: $0.entry.name, recovery: true) }
+        let recovered = library.recoveries.map { item in
+            Row(
+                id: item.id, name: item.entry.name, recovery: true,
+                recoveryDate: item.entry.modified.timeIntervalSince1970,
+                recoveryReason: library.entry(item.id) != nil
+                    ? "missingMedia" : item.incompatible ? "incompatible" : "unreadable"
+            )
+        }
         let current = library.entries.map { Row(id: $0.id, name: $0.name, recovery: false) }
         return folioJSON(Listing(rows: recovered + current, failure: library.failure))
     }
@@ -220,9 +229,18 @@
             let bytes = DesktopFolios.bytes(pane.canvas, status: true),
             let status = try? JSONSerialization.jsonObject(with: bytes)
         else { return nil }
-        let info: [String: Any] = [
-            "id": pane.id.uuidString, "title": entry.title, "status": status, "unsaved": pane.unsaved,
+        var info: [String: Any] = [
+            "id": pane.id.uuidString, "title": entry.title, "name": entry.name,
+            "status": status, "unsaved": pane.unsaved,
         ]
+        var navigation = [Double](repeating: 0, count: 3)
+        if aven_folio_navigation(pane.canvas, &navigation), navigation[0].isFinite, navigation[0] > 0 {
+            info["zoom"] = navigation[0]
+        }
+        var frame = [Double](repeating: 0, count: 5)
+        if aven_folio_text_frame(pane.canvas, &frame), frame.allSatisfy(\.isFinite) {
+            info["textFrame"] = frame
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: info) else { return nil }
         return copyString(String(decoding: data, as: UTF8.self))
     }
@@ -240,6 +258,40 @@
         guard action != FolioMediaChange, action != FolioDropMedia else { return 0 }
         let result = aven_folio_event(pane.canvas, action, x, y, factor, bytes, length)
         return result == 2 && !pane.commit() ? 4 : result
+    }
+
+    // Mirror the platform text client into Canvas without storing preedit text.
+    // A FolioPane is never passed directly to a raw Canvas ABI.
+    @MainActor
+    @c(aven_core_folio_input)
+    public func desktopFolioInput(
+        _ handle: UnsafeMutableRawPointer?, _ ranges: UnsafePointer<Int>?, _ bytes: UnsafePointer<UInt8>?,
+        _ length: Int, _ reveal: Bool, _ upstream: Bool
+    ) -> Bool {
+        guard let pane = FolioPane.get(handle), pane.access.current, let ranges,
+            ranges[0] >= 0, ranges[0] <= ranges[1], ranges[2] >= 0, ranges[2] <= ranges[3],
+            length >= 0, length == 0 || bytes != nil
+        else { return false }
+        return aven_folio_input(pane.canvas, ranges, bytes, length, reveal, upstream)
+    }
+
+    @MainActor
+    @c(aven_core_folio_caret)
+    public func desktopFolioCaret(_ handle: UnsafeMutableRawPointer?, _ rect: UnsafeMutablePointer<Double>?) -> Bool {
+        guard let pane = FolioPane.get(handle), pane.access.current, let rect else { return false }
+        return aven_folio_caret(pane.canvas, rect)
+    }
+
+    @MainActor
+    @c(aven_core_folio_text_hit)
+    public func desktopFolioTextHit(
+        _ handle: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ clicks: Int,
+        _ result: UnsafeMutablePointer<Int>?
+    ) -> Bool {
+        guard let pane = FolioPane.get(handle), pane.access.current, let result,
+            x.isFinite, y.isFinite, (1...3).contains(clicks)
+        else { return false }
+        return aven_folio_text_hit(pane.canvas, x, y, clicks, result)
     }
 
     @MainActor

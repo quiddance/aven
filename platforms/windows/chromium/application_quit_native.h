@@ -219,7 +219,8 @@ bool CollectApplicationQuitParticipants(
     std::vector<ApplicationQuitParticipant>& result) override {
   if (application_quit_key_ && !application_quit_ui_ready_)
     return false;
-  if (!Desktop::CollectApplicationQuitParticipants(result))
+  if (!FlushLocalFolios() ||
+      !Desktop::CollectApplicationQuitParticipants(result))
     return false;
   const auto weak = weak_factory_.GetWeakPtr();
   if (private_session_ && !private_key_.window)

@@ -2318,6 +2318,19 @@ class AvenView {
         });
   }
 
+  bool BindFolios(HWND owner,
+                  void* context,
+                  HMODULE module,
+                  FolioOwner resolve) {
+    return library_.BindFolios(owner, context, module, resolve);
+  }
+
+  bool FlushFolios() { return library_.FlushFolios(); }
+
+  void ActivateFolios(bool active) { library_.ActivateFolios(active); }
+
+  bool CanPresentFolios() const { return library_.CanPresentFolios(); }
+
   void BindLibraryRail(void* context, LibrarySectionCallback action) {
     library_.BindRail(context, action);
   }

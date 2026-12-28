@@ -1,0 +1,68 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_FOLIO_BRIDGE_H_
+#define AVEN_WINDOWS_CHROMIUM_FOLIO_BRIDGE_H_
+
+#include <windows.h>
+
+#include "../../desktop/prototype/folio_core_bridge.h"
+
+namespace aven {
+
+// Resolved from the workspace's already loaded bridge. Default builds do not
+// export the optional Canvas ABI. Never mix calls from different libraries.
+struct FolioApi {
+  decltype(&aven_core_folio_list) list = nullptr;
+  decltype(&aven_core_folio_open) open = nullptr;
+  decltype(&aven_core_folio_info) info = nullptr;
+  decltype(&aven_core_folio_edit) edit = nullptr;
+  decltype(&aven_core_folio_rename) rename = nullptr;
+  decltype(&aven_core_folio_paint_windows) paint_windows = nullptr;
+  decltype(&aven_core_folio_detach) detach = nullptr;
+  decltype(&aven_core_folio_flush) flush = nullptr;
+  decltype(&aven_core_folio_close) close = nullptr;
+  decltype(&aven_core_dispose_string) dispose = nullptr;
+  decltype(&aven_core_folio_input) input = nullptr;
+  decltype(&aven_core_folio_caret) caret = nullptr;
+  decltype(&aven_core_folio_text_hit) text_hit = nullptr;
+
+  explicit operator bool() const {
+    return list && open && info && edit && rename && paint_windows && detach &&
+           flush && close && dispose && input && caret && text_hit;
+  }
+};
+
+inline FolioApi ResolveFolioApi(HMODULE module) {
+  FolioApi api;
+  if (!module)
+    return api;
+  api.list = reinterpret_cast<decltype(api.list)>(
+      GetProcAddress(module, "aven_core_folio_list"));
+  api.open = reinterpret_cast<decltype(api.open)>(
+      GetProcAddress(module, "aven_core_folio_open"));
+  api.info = reinterpret_cast<decltype(api.info)>(
+      GetProcAddress(module, "aven_core_folio_info"));
+  api.edit = reinterpret_cast<decltype(api.edit)>(
+      GetProcAddress(module, "aven_core_folio_edit"));
+  api.rename = reinterpret_cast<decltype(api.rename)>(
+      GetProcAddress(module, "aven_core_folio_rename"));
+  api.paint_windows = reinterpret_cast<decltype(api.paint_windows)>(
+      GetProcAddress(module, "aven_core_folio_paint_windows"));
+  api.detach = reinterpret_cast<decltype(api.detach)>(
+      GetProcAddress(module, "aven_core_folio_detach"));
+  api.flush = reinterpret_cast<decltype(api.flush)>(
+      GetProcAddress(module, "aven_core_folio_flush"));
+  api.close = reinterpret_cast<decltype(api.close)>(
+      GetProcAddress(module, "aven_core_folio_close"));
+  api.dispose = reinterpret_cast<decltype(api.dispose)>(
+      GetProcAddress(module, "aven_core_dispose_string"));
+  api.input = reinterpret_cast<decltype(api.input)>(
+      GetProcAddress(module, "aven_core_folio_input"));
+  api.caret = reinterpret_cast<decltype(api.caret)>(
+      GetProcAddress(module, "aven_core_folio_caret"));
+  api.text_hit = reinterpret_cast<decltype(api.text_hit)>(
+      GetProcAddress(module, "aven_core_folio_text_hit"));
+  return api;
+}
+
+}  // namespace aven
+
+#endif  // AVEN_WINDOWS_CHROMIUM_FOLIO_BRIDGE_H_

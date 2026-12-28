@@ -1,0 +1,997 @@
+#ifndef AVEN_WINDOWS_WINUI_FOLIO_PANEL_H_
+#define AVEN_WINDOWS_WINUI_FOLIO_PANEL_H_
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <ctime>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.DateTimeFormatting.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.System.h>
+
+#include "../chromium/folio_bridge.h"
+#include "FolioPanelArt.h"
+#include "FolioPanelInspector.h"
+#include "FolioPanelTools.h"
+
+namespace aven::winui {
+
+// The owner binds one regular workspace while the Library is presented. A
+// pane survives failed saves. The editor and its HWND never outlive that pane.
+class FolioPanel {
+ public:
+  explicit FolioPanel(const SidebarStyle& style)
+      : style_(style), tools_(style, canvas_), inspector_(style, canvas_) {
+    Name(root_, L"Folios");
+    body_.Visibility(Visibility::Collapsed);
+    body_.ColumnDefinitions().Append(list_column_);
+    body_.ColumnDefinitions().Append(ColumnDefinition());
+    root_.Children().Append(body_);
+    body_.Children().Append(list_);
+    Grid::SetColumn(page_, 1);
+    page_.Margin({0, 0, 10, 10});
+    page_.CornerRadius(Radius(12));
+    body_.Children().Append(page_);
+    BuildList();
+    BuildEmpty();
+    BuildEditor();
+    const auto life = Weak();
+    root_.ActualThemeChanged([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        Theme();
+    });
+    root_.SizeChanged([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        Layout();
+    });
+    root_.LayoutUpdated([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_ && pane_)
+        Position();
+    });
+    root_.Unloaded([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        Hide();
+    });
+  }
+
+  ~FolioPanel() {
+    life_.reset();
+    canvas_.Detach();
+    if (pane_)
+      api_.close(pane_);
+  }
+
+  Grid root() const { return root_; }
+  bool editing() const { return pane_ != nullptr; }
+  bool composing() const {
+    return search_ime_ || title_ime_ || canvas_.composing();
+  }
+
+  bool Open(HWND parent,
+            const FolioApi& api,
+            AvenCoreWorkspaceHandle workspace,
+            AvenCoreRegularWindowHandle child) {
+    if (!parent || !workspace || !api)
+      return false;
+    if (workspace_ && !Close())
+      return false;
+    parent_ = parent;
+    api_ = api;
+    workspace_ = workspace;
+    child_ = child;
+    return Refresh();
+  }
+
+  // Hiding revokes all interactions, including delayed row and menu actions.
+  // Do not close an unsaved document merely because its window lost focus.
+  void Hide() {
+    if (!visible_)
+      return;
+    visible_ = false;
+    placed_ = false;
+    focus_canvas_ = false;
+    ++generation_;
+    body_.Visibility(Visibility::Collapsed);
+    canvas_.Detach();
+    if (title_ime_)
+      title_.Text(saved_title_);
+    inspector_.Dismiss();
+    tools_.Dismiss();
+    search_ime_ = title_ime_ = false;
+  }
+
+  bool Refresh() {
+    if (!workspace_)
+      return false;
+    if ((pane_ && !ReadInfo(false)) || !ReadList()) {
+      Hide();
+      return false;
+    }
+    visible_ = true;
+    Theme();
+    Layout();
+    body_.Visibility(Visibility::Visible);
+    if (pane_)
+      Position();
+    return true;
+  }
+
+  void Focus() {
+    if (!visible_)
+      return;
+    if (!pane_)
+      search_.Focus(FocusState::Programmatic);
+    else if (failed_)
+      retry_canvas_.Focus(FocusState::Programmatic);
+    else if (placed_)
+      canvas_.Focus();
+    else
+      focus_canvas_ = true;
+  }
+
+  bool Flush() {
+    if (!pane_)
+      return true;
+    if (visible_ && !Rename())
+      return false;
+    const bool ok = api_.flush(pane_) == 1;
+    SaveStatus(!ok);
+    return ok;
+  }
+
+  bool Close() {
+    if (!ReleasePane())
+      return false;
+    Hide();
+    workspace_ = nullptr;
+    child_ = nullptr;
+    parent_ = nullptr;
+    api_ = {};
+    rows_.Children().Clear();
+    entries_.clear();
+    search_.Text(L"");
+    Message(L"");
+    return true;
+  }
+
+  bool Escape() {
+    if (!visible_)
+      return false;
+    if (composing())
+      return true;
+    if (pane_ && title_.FocusState() != FocusState::Unfocused) {
+      title_.Text(saved_title_);
+      Focus();
+      return true;
+    }
+    if (pane_) {
+      if (!canvas_.Escape())
+        Back();
+      return true;
+    }
+    if (search_.Text().empty())
+      return false;
+    search_.Text(L"");
+    Focus();
+    return true;
+  }
+
+ private:
+  friend struct SidebarSpacesTest;
+  using Json = Windows::Data::Json::JsonObject;
+  struct Entry {
+    std::string id;
+    hstring name;
+    bool recovery;
+    Button button{nullptr};
+    TextBlock label;
+    TextBlock unsaved;
+    FrameworkElement host{nullptr};
+  };
+
+  std::weak_ptr<int> Weak() const { return life_; }
+
+  Json Take(char* data) const {
+    if (!data)
+      return nullptr;
+    const std::unique_ptr<char, decltype(api_.dispose)> owned(data,
+                                                              api_.dispose);
+    return Json::Parse(to_hstring(data));
+  }
+
+  static void Row(const Grid& grid, GridUnitType unit, double size = 1) {
+    RowDefinition row;
+    row.Height({size, unit});
+    grid.RowDefinitions().Append(row);
+  }
+
+  Button NewButton(bool row) {
+    auto button = style_.MakeButton(L"New Folio");
+    button.Click([this, life = Weak()](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        Select({}, false);
+    });
+    if (row) {
+      button.HorizontalAlignment(HorizontalAlignment::Stretch);
+      button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+      button.CornerRadius(Radius(10));
+      button.Background(style_.address());
+      button.Padding({10, 10, 10, 10});
+      button.Content(style_.RowLabel(NamedGlyph(L"plus"), L"New Folio"));
+    } else {
+      button.HorizontalAlignment(HorizontalAlignment::Center);
+      button.Foreground(style_.secondary());
+      button.Content(box_value(L"New Folio"));
+    }
+    return button;
+  }
+
+  void BuildList() {
+    const auto life = Weak();
+    list_.Padding({12, 12, 12, 12});
+    list_.RowSpacing(12);
+    Row(list_, GridUnitType::Auto);
+    Row(list_, GridUnitType::Auto);
+    Row(list_, GridUnitType::Star);
+    search_.PlaceholderText(L"Search Folios…");
+    Name(search_, L"Search Folios");
+    search_.CornerRadius(Radius(13));
+    search_.MinHeight(42);
+    search_.FontSize(14);
+    search_.Background(style_.address());
+    search_.TextCompositionStarted([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        search_ime_ = true;
+    });
+    search_.TextCompositionEnded([this, life](auto&&, auto&&) {
+      if (!life.expired()) {
+        search_ime_ = false;
+        Filter();
+      }
+    });
+    search_.TextChanged([this, life](auto&&, auto&&) {
+      if (!life.expired() && !search_ime_)
+        Filter();
+    });
+    list_.Children().Append(search_);
+    auto create = NewButton(true);
+    Grid::SetRow(create, 1);
+    list_.Children().Append(create);
+    Grid::SetRow(scroll_, 2);
+    scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    StackPanel content;
+    content.Spacing(12);
+    notice_.Foreground(style_.secondary());
+    notice_.TextWrapping(TextWrapping::Wrap);
+    notice_.FontSize(13);
+    notice_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetLiveSetting(
+        notice_, Automation::Peers::AutomationLiveSetting::Polite);
+    content.Children().Append(notice_);
+    no_results_.Text(L"No matching Folios");
+    no_results_.TextWrapping(TextWrapping::Wrap);
+    no_results_.Foreground(style_.secondary());
+    no_results_.Visibility(Visibility::Collapsed);
+    content.Children().Append(no_results_);
+    rows_.Spacing(3);
+    content.Children().Append(rows_);
+    scroll_.Content(content);
+    list_.Children().Append(scroll_);
+  }
+
+  void BuildEmpty() {
+    empty_.VerticalAlignment(VerticalAlignment::Center);
+    empty_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    empty_.Spacing(16);
+    empty_.Padding({12, 0, 12, 0});
+    empty_.Children().Append(illustration_);
+    heading_.FontSize(17);
+    heading_.FontWeight(Windows::UI::Text::FontWeight{500});
+    heading_.Foreground(style_.primary());
+    heading_.TextWrapping(TextWrapping::Wrap);
+    heading_.TextAlignment(TextAlignment::Center);
+    Automation::AutomationProperties::SetHeadingLevel(
+        heading_, Automation::Peers::AutomationHeadingLevel::Level2);
+    empty_.Children().Append(heading_);
+    empty_create_ = NewButton(false);
+    empty_.Children().Append(empty_create_);
+    page_.Children().Append(empty_);
+  }
+
+  void Theme() {
+    const bool dark = root_.ActualTheme() == ElementTheme::Dark;
+    const auto paper = dark ? Windows::UI::Color{255, 34, 34, 34}
+                            : Windows::UI::Color{255, 245, 245, 245};
+    const auto base =
+        style_.high_contrast()
+            ? Windows::UI::ViewManagement::UISettings().GetColorValue(
+                  Windows::UI::ViewManagement::UIColorType::Background)
+            : paper;
+    page_.Background(Brush(base));
+    tools_.palette.Background(Brush(base));
+    tools_.zoom.Background(Brush(base));
+    inspector_.card.Background(Brush(base));
+    tools_.UpdateSelection();
+    if (!illustration_.Child() || dark_ != dark) {
+      dark_ = dark;
+      illustration_.Child(FolioEmptyArt(dark));
+    }
+  }
+
+  void Message(const hstring& text) {
+    notice_.Text(text);
+    notice_.Visibility(text.empty() ? Visibility::Collapsed
+                                    : Visibility::Visible);
+    CompactEmpty();
+  }
+
+  bool ReadList() {
+    try {
+      auto data = Take(api_.list(workspace_, child_));
+      if (!data)
+        return false;
+      auto items = data.GetNamedArray(L"rows");
+      entries_.clear();
+      rows_.Children().Clear();
+      ++list_generation_;
+      for (auto value : items) {
+        auto row = value.GetObject();
+        Entry entry{to_string(row.GetNamedString(L"id")),
+                    row.GetNamedString(L"name"),
+                    row.GetNamedBoolean(L"recovery")};
+        if (entry.id.empty() || entry.id.find('\0') != std::string::npos)
+          return false;
+        Append(entry, row);
+        entries_.push_back(std::move(entry));
+      }
+      heading_.Text(entries_.empty() ? L"A little room to create."
+                                     : L"Choose a Folio or start fresh.");
+      Message(data.GetNamedString(L"failure", L""));
+      Filter();
+      return true;
+    } catch (const hresult_error&) {
+      return false;
+    }
+  }
+
+  static hstring BackupDate(double seconds) {
+    if (!(seconds > 0 && seconds <= 253402300799.0))
+      return {};
+    try {
+      using Windows::Globalization::DateTimeFormatting::DateTimeFormatter;
+      const auto timestamp =
+          clock::from_time_t(static_cast<std::time_t>(seconds));
+      const auto zone = Windows::Globalization::Calendar().GetTimeZone();
+      return L" · " + DateTimeFormatter(L"shortdate").Format(timestamp, zone) +
+             L" " + DateTimeFormatter(L"shorttime").Format(timestamp, zone);
+    } catch (const hresult_error&) {
+      return {};
+    }
+  }
+
+  void Append(Entry& entry, const Json& row) {
+    const auto& name = entry.name;
+    auto& label = entry.label;
+    label.Text(name);
+    label.Foreground(style_.primary());
+    label.FontSize(13);
+    label.FontWeight(Windows::UI::Text::FontWeight{500});
+    label.TextTrimming(TextTrimming::CharacterEllipsis);
+    auto& button = entry.button;
+    button =
+        style_.MakeButton((entry.recovery ? hstring(L"Open Recovered Copy of ")
+                                          : hstring(L"Open ")) +
+                          name);
+    button.Click([this, life = Weak(), id = entry.id, recovery = entry.recovery,
+                  token = list_generation_](auto&&, auto&&) {
+      if (!life.expired() && visible_ && token == list_generation_)
+        Select(id, recovery);
+    });
+    if (entry.recovery) {
+      StackPanel card;
+      card.Background(style_.address());
+      card.CornerRadius(Radius(9));
+      card.Spacing(6);
+      card.Padding({10, 10, 10, 10});
+      label.TextWrapping(TextWrapping::Wrap);
+      label.MaxLines(2);
+      card.Children().Append(label);
+      const auto reason = row.GetNamedString(L"recoveryReason", L"");
+      if (!reason.empty()) {
+        TextBlock explanation;
+        explanation.Text(reason == L"missingMedia"
+                             ? L"Some media is missing from the original."
+                         : reason == L"incompatible"
+                             ? L"This version of Aven can’t read the original."
+                             : L"The original couldn’t open.");
+        explanation.TextWrapping(TextWrapping::Wrap);
+        explanation.FontSize(13);
+        explanation.Foreground(style_.primary());
+        card.Children().Append(explanation);
+      }
+      TextBlock detail;
+      detail.Text(L"Local backup" +
+                  BackupDate(row.GetNamedNumber(L"recoveryDate", 0)));
+      detail.TextWrapping(TextWrapping::Wrap);
+      detail.FontSize(12);
+      detail.Foreground(style_.secondary());
+      card.Children().Append(detail);
+      button.Content(box_value(L"Open Recovered Copy"));
+      button.Background(style_.selected());
+      ToolTipService::SetToolTip(
+          button,
+          box_value(L"Create a private copy. The original stays unchanged."));
+      card.Children().Append(button);
+      entry.host = card;
+    } else {
+      button.HorizontalAlignment(HorizontalAlignment::Stretch);
+      button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+      button.Padding({10, 10, 10, 10});
+      button.CornerRadius(Radius(9));
+      Grid content;
+      ColumnDefinition leading;
+      leading.Width({27, GridUnitType::Pixel});
+      content.ColumnDefinitions().Append(leading);
+      content.ColumnDefinitions().Append(ColumnDefinition());
+      content.Children().Append(NamedGlyph(L"doc.text"));
+      StackPanel captions;
+      captions.Spacing(3);
+      captions.Children().Append(label);
+      entry.unsaved.Text(L"Not saved");
+      entry.unsaved.FontSize(12);
+      entry.unsaved.Foreground(style_.primary());
+      entry.unsaved.Visibility(Visibility::Collapsed);
+      captions.Children().Append(entry.unsaved);
+      Grid::SetColumn(captions, 1);
+      content.Children().Append(captions);
+      button.Content(content);
+      entry.host = button;
+    }
+    rows_.Children().Append(entry.host);
+  }
+
+  void Filter() {
+    const auto query = search_.Text();
+    bool any = false;
+    for (auto& entry : entries_) {
+      const bool selected = !entry.recovery && id_ == entry.id;
+      const auto& name = entry.name;
+      const bool match =
+          query.empty() ||
+          FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,
+                          FIND_FROMSTART | NORM_IGNORECASE, name.c_str(),
+                          static_cast<int>(name.size()), query.c_str(),
+                          static_cast<int>(query.size()), nullptr, nullptr,
+                          nullptr, 0) >= 0;
+      entry.host.Visibility(match ? Visibility::Visible
+                                  : Visibility::Collapsed);
+      any |= match;
+      if (entry.recovery)
+        continue;
+      entry.button.Background(selected ? style_.result() : style_.clear());
+      entry.unsaved.Visibility(selected && unsaved_ ? Visibility::Visible
+                                                    : Visibility::Collapsed);
+      Automation::AutomationProperties::SetItemStatus(
+          entry.button,
+          selected ? (unsaved_ ? L"Selected, not saved" : L"Selected") : L"");
+    }
+    no_results_.Visibility(!any && !query.empty() ? Visibility::Visible
+                                                  : Visibility::Collapsed);
+    CompactEmpty();
+  }
+
+  void BuildEditor() {
+    const auto life = Weak();
+    Row(editor_, GridUnitType::Pixel, 44);
+    Row(editor_, GridUnitType::Star);
+    page_.Children().Append(editor_);
+    Grid header;
+    header.Margin({14, 0, 14, 0});
+    header.ColumnSpacing(8);
+    ColumnDefinition auto_column;
+    auto_column.Width({1, GridUnitType::Auto});
+    header.ColumnDefinitions().Append(auto_column);
+    header.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition trailing;
+    trailing.Width({1, GridUnitType::Auto});
+    header.ColumnDefinitions().Append(trailing);
+    back_ = style_.MakeButton(L"Back to Folios", true);
+    back_.Content(NamedGlyph(L"chevron.left"));
+    back_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        Back();
+    });
+    header.Children().Append(back_);
+    title_ = style_.InlineTitle(L"", Windows::UI::Text::FontWeight{600});
+    title_.PlaceholderText(L"Untitled Folio");
+    title_.FontSize(15);
+    title_.MinHeight(20);
+    placeholder_.Text(L"Untitled Folio");
+    placeholder_.TextTrimming(TextTrimming::CharacterEllipsis);
+    placeholder_.FontSize(15);
+    placeholder_.FontWeight(Windows::UI::Text::FontWeight{600});
+    placeholder_.Foreground(style_.secondary());
+    placeholder_.VerticalAlignment(VerticalAlignment::Center);
+    placeholder_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        placeholder_, Automation::Peers::AccessibilityView::Raw);
+    Grid::SetColumn(placeholder_, 1);
+    header.Children().Append(placeholder_);
+    title_.UseSystemFocusVisuals(true);
+    Name(title_, L"Folio title");
+    ToolTipService::SetToolTip(title_, box_value(L"Rename Folio"));
+    Grid::SetColumn(title_, 1);
+    title_.TextCompositionStarted([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_)
+        title_ime_ = true;
+    });
+    title_.TextCompositionEnded([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_) {
+        title_ime_ = false;
+        Rename();
+      }
+    });
+    title_.TextChanged([this, life](auto&&, auto&&) {
+      if (life.expired())
+        return;
+      placeholder_.Visibility(title_.Text().empty() ? Visibility::Visible
+                                                    : Visibility::Collapsed);
+      if (visible_ && pane_ && !title_ime_)
+        Rename();
+    });
+    title_.KeyDown([this, life](auto&&, const Input::KeyRoutedEventArgs& args) {
+      if (!life.expired() && visible_ && !title_ime_ &&
+          args.Key() == Windows::System::VirtualKey::Enter) {
+        args.Handled(true);
+        if (Rename())
+          Focus();
+      }
+    });
+    header.Children().Append(title_);
+    saved_.FontSize(12);
+    saved_.Foreground(style_.secondary());
+    saved_.VerticalAlignment(VerticalAlignment::Center);
+    Name(saved_, L"Saved on this PC");
+    Grid::SetColumn(saved_, 2);
+    header.Children().Append(saved_);
+    retry_ = style_.MakeButton(L"Not saved · Retry");
+    retry_.Background(style_.address());
+    Automation::AutomationProperties::SetLiveSetting(
+        retry_, Automation::Peers::AutomationLiveSetting::Polite);
+    retry_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && visible_ && Flush())
+        Focus();
+    });
+    Grid::SetColumn(retry_, 2);
+    header.Children().Append(retry_);
+    editor_.Children().Append(header);
+    Grid::SetRow(stage_, 1);
+    stage_.BorderBrush(style_.divider());
+    stage_.BorderThickness({0, 1, 0, 0});
+    stage_.SizeChanged([this, life](auto&&, const SizeChangedEventArgs& args) {
+      if (!life.expired()) {
+        tools_.Layout(args.NewSize().Width);
+        inspector_.Layout(args.NewSize().Width, tools_.Height());
+      }
+    });
+    stage_.Children().Append(inspector_.card);
+    stage_.Children().Append(tools_.palette);
+    stage_.Children().Append(tools_.zoom);
+    error_.HorizontalAlignment(HorizontalAlignment::Center);
+    error_.VerticalAlignment(VerticalAlignment::Center);
+    error_.Spacing(12);
+    error_.Visibility(Visibility::Collapsed);
+    TextBlock problem;
+    problem.Text(L"Can’t display the canvas. Your Folio is still open.");
+    problem.TextWrapping(TextWrapping::Wrap);
+    problem.TextAlignment(TextAlignment::Center);
+    problem.Foreground(style_.primary());
+    error_.Children().Append(problem);
+    retry_canvas_ = style_.MakeButton(L"Retry Canvas");
+    retry_canvas_.Background(style_.selected());
+    retry_canvas_.Content(box_value(L"Retry Canvas"));
+    retry_canvas_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && pane_ && visible_) {
+        if (!ReadInfo(false)) {
+          Hide();
+          return;
+        }
+        RenderingFailed(false);
+        focus_canvas_ = true;
+        stage_.UpdateLayout();
+        Position();
+      }
+    });
+    error_.Children().Append(retry_canvas_);
+    stage_.Children().Append(error_);
+    editor_.Children().Append(stage_);
+    canvas_.tab = [this, life](bool reverse) {
+      if (life.expired() || !visible_ || !pane_)
+        return;
+      if (reverse)
+        title_.Focus(FocusState::Keyboard);
+      else
+        tools_.Focus();
+    };
+  }
+
+  void SaveStatus(bool unsaved) {
+    retry_.Visibility(unsaved ? Visibility::Visible : Visibility::Collapsed);
+    saved_.Visibility(unsaved ? Visibility::Collapsed : Visibility::Visible);
+    if (unsaved_ != unsaved) {
+      unsaved_ = unsaved;
+      Filter();
+    }
+  }
+
+  bool Rename() {
+    if (!pane_)
+      return true;
+    if (title_ime_)
+      return false;
+    auto text = title_.Text();
+    if (text == saved_title_)
+      return true;
+    if (std::wstring_view(text).find(L'\0') != std::wstring_view::npos) {
+      title_.Text(saved_title_);
+      return false;
+    }
+    const auto result = api_.rename(pane_, to_string(text).c_str());
+    if (!result) {
+      Hide();
+      return false;
+    }
+    saved_title_ = text;
+    SaveStatus(result == 4);
+    // Preserve the mounted list, keyboard focus and scroll anchor while typing.
+    if (!ReadInfo(false, true)) {
+      Hide();
+      return false;
+    }
+    return true;
+  }
+
+  bool ReadInfo(bool initial, bool renamed = false) {
+    try {
+      auto info = Take(api_.info(pane_));
+      if (!info)
+        return false;
+      if (initial) {
+        id_ = to_string(info.GetNamedString(L"id"));
+        saved_title_ = info.GetNamedString(L"title");
+        title_.Text(saved_title_);
+      }
+      if (renamed) {
+        if (!info.HasKey(L"name"))
+          return ReadList();  // Earlier desktop bridge.
+        const auto name = info.GetNamedString(L"name");
+        for (auto& entry : entries_) {
+          if (entry.recovery || entry.id != id_)
+            continue;
+          entry.name = name;
+          entry.label.Text(name);
+          Name(entry.button, L"Open " + name);
+          ToolTipService::SetToolTip(entry.button, box_value(L"Open " + name));
+          Filter();
+          break;
+        }
+      }
+      SaveStatus(info.GetNamedBoolean(L"unsaved"));
+      const auto state = info.GetNamedObject(L"status");
+      tools_.Update(state);
+      tools_.ZoomLevel(info.GetNamedNumber(L"zoom", 0));
+      inspector_.Update(state);
+      inspector_.Layout(stage_.ActualWidth(), tools_.Height());
+      return true;
+    } catch (const hresult_error&) {
+      return false;
+    }
+  }
+
+  bool ReleasePane() {
+    if (!pane_)
+      return true;
+    if (!Flush())
+      return false;
+    ++generation_;
+    placed_ = false;
+    focus_canvas_ = false;
+    // A native child losing focus can synchronously trigger LayoutUpdated.
+    // Prevent a new surface from attaching to the pane being retired.
+    const auto pane = std::exchange(pane_, nullptr);
+    canvas_.Detach();
+    inspector_.Dismiss();
+    tools_.Dismiss();
+    if (api_.close(pane) != 1) {
+      pane_ = pane;
+      SaveStatus(true);
+      return false;
+    }
+    saved_title_ = L"";
+    title_.Text(L"");
+    id_.clear();
+    return true;
+  }
+
+  void Back() {
+    if (ReleasePane() && Refresh())
+      Focus();
+  }
+
+  void Select(std::string id, bool recovery) {
+    if (pane_ && !recovery && !id.empty() && id == id_) {
+      Focus();
+      return;
+    }
+    if (!ReleasePane())
+      return;
+    pane_ = api_.open(workspace_, child_, id.empty() ? nullptr : id.c_str(),
+                      recovery ? 1 : 0);
+    if (!pane_) {
+      if (Refresh())
+        Message(
+            recovery ? L"Couldn’t save the copy. Check free space and file "
+                       L"access, then try again."
+            : id.empty()
+                ? L"Couldn’t create a Folio. Check free space and file access."
+                : L"Can’t open this Folio. It may be open in another window or "
+                  L"require sharing support.");
+      return;
+    }
+    if (id.empty() || recovery)
+      search_.Text(L"");
+    tools_.Reset();
+    RenderingFailed(false);
+    if (!ReadInfo(true) || !ReadList()) {
+      Hide();
+      return;
+    }
+    focus_canvas_ = true;
+    Layout();
+    root_.UpdateLayout();
+    Position();
+  }
+
+  bool Attach() {
+    const auto life = Weak();
+    const auto token = ++generation_;
+    return canvas_.Attach(
+        parent_, api_, pane_,
+        [this, life, token](uint32_t result) {
+          if (life.expired() || token != generation_ || !visible_ || !pane_)
+            return;
+          if (!ReadInfo(false)) {
+            Hide();
+            return;
+          }
+          if (!result && !IsWindowVisible(canvas_.window()))
+            RenderingFailed(true);
+        },
+        [this, life, token] {
+          if (life.expired() || token != generation_ || !visible_)
+            return;
+          // Retire only after the native key handler has returned.
+          root_.DispatcherQueue().TryEnqueue([this, life, token] {
+            if (!life.expired() && token == generation_ && visible_)
+              Back();
+          });
+        });
+  }
+
+  void RenderingFailed(bool failed) {
+    failed_ = failed;
+    if (failed) {
+      placed_ = false;
+      focus_canvas_ = false;
+      canvas_.Hide();
+      inspector_.Dismiss();
+    }
+    error_.Visibility(failed ? Visibility::Visible : Visibility::Collapsed);
+    tools_.palette.Visibility(failed ? Visibility::Collapsed
+                                     : Visibility::Visible);
+    tools_.zoom.Visibility(tools_.palette.Visibility());
+  }
+
+  void CompactEmpty() {
+    // The compact Library has one column. Use the vacant list area below New
+    // Folio for the same illustration, without obscuring errors or results.
+    const bool show = compact_ && !pane_ && entries_.empty() &&
+                      notice_.Text().empty() && search_.Text().empty();
+    if (show != compact_empty_) {
+      compact_empty_ = show;
+      empty_create_.Visibility(show ? Visibility::Collapsed
+                                    : Visibility::Visible);
+      if (show) {
+        page_.Children().RemoveAt(0);
+        Grid::SetRow(empty_, 2);
+        list_.Children().Append(empty_);
+      } else {
+        list_.Children().RemoveAtEnd();
+        Grid::SetRow(empty_, 0);
+        page_.Children().InsertAt(0, empty_);
+      }
+    }
+    illustration_.MaxHeight(
+        std::max(0., root_.ActualHeight() - (show ? 188. : 144.)));
+  }
+
+  void Layout() {
+    const bool compact = root_.ActualWidth() < 550;
+    compact_ = compact;
+    const bool show_list = !compact || !pane_;
+    const bool show_page = !compact || pane_;
+    list_column_.Width(
+        {compact ? 1. : std::clamp(root_.ActualWidth() * 0.31, 238., 320.),
+         compact ? GridUnitType::Star : GridUnitType::Pixel});
+    Grid::SetColumnSpan(list_, compact ? 2 : 1);
+    Grid::SetColumn(page_, compact ? 0 : 1);
+    Grid::SetColumnSpan(page_, compact ? 2 : 1);
+    list_.Visibility(show_list ? Visibility::Visible : Visibility::Collapsed);
+    page_.Visibility(show_page ? Visibility::Visible : Visibility::Collapsed);
+    page_.Margin({compact ? 10. : 0., 0, 10, 10});
+    empty_.Visibility(pane_ ? Visibility::Collapsed : Visibility::Visible);
+    CompactEmpty();
+    editor_.Visibility(pane_ ? Visibility::Visible : Visibility::Collapsed);
+    back_.Visibility(compact ? Visibility::Visible : Visibility::Collapsed);
+    const bool narrow = root_.ActualWidth() < 380;
+    saved_.Text(narrow ? L"Saved" : L"Saved on this PC");
+    retry_.Content(
+        box_value(narrow ? hstring(L"Retry") : hstring(L"Not saved · Retry")));
+  }
+
+  struct Frame {
+    RECT stage, palette, zoom, inspector;
+    double scale;
+    bool operator==(const Frame& rhs) const {
+      return scale == rhs.scale && EqualRect(&stage, &rhs.stage) &&
+             EqualRect(&palette, &rhs.palette) && EqualRect(&zoom, &rhs.zoom) &&
+             EqualRect(&inspector, &rhs.inspector);
+    }
+  };
+
+  static RECT Physical(const FrameworkElement& view, double scale) {
+    const auto bounds = view.TransformToVisual(nullptr).TransformBounds(
+        {0, 0, float(view.ActualWidth()), float(view.ActualHeight())});
+    return {std::lround(bounds.X * scale), std::lround(bounds.Y * scale),
+            std::lround((bounds.X + bounds.Width) * scale),
+            std::lround((bounds.Y + bounds.Height) * scale)};
+  }
+
+  // The island and the canvas share a client origin. A child HWND would
+  // otherwise obscure the floating XAML controls and eat their pointer input.
+  static bool Clip(HWND target, const Frame& frame) {
+    const auto& r = frame.stage;
+    HRGN region = CreateRectRgn(0, 0, r.right - r.left, r.bottom - r.top);
+    if (!region)
+      return false;
+    for (auto cut : {frame.palette, frame.zoom, frame.inspector}) {
+      if (IsRectEmpty(&cut))
+        continue;
+      const int diameter = static_cast<int>(std::lround(
+          (EqualRect(&cut, &frame.palette) ? 34 : 28) * frame.scale));
+      OffsetRect(&cut, -r.left, -r.top);
+      HRGN hole = CreateRoundRectRgn(cut.left, cut.top, cut.right + 1,
+                                     cut.bottom + 1, diameter, diameter);
+      const bool ok =
+          hole && CombineRgn(region, region, hole, RGN_DIFF) != ERROR;
+      if (hole)
+        DeleteObject(hole);
+      if (!ok) {
+        DeleteObject(region);
+        return false;
+      }
+    }
+    if (SetWindowRgn(target, region, TRUE))
+      return true;  // User32 owns the region.
+    DeleteObject(region);
+    return false;
+  }
+
+  void Position() {
+    if (positioning_ || !visible_ || !pane_ || failed_ || !stage_.IsLoaded())
+      return;
+    positioning_ = true;
+    struct Reset {
+      std::weak_ptr<int> life;
+      bool& flag;
+      ~Reset() {
+        if (!life.expired())
+          flag = false;
+      }
+    } reset{Weak(), positioning_};
+    const auto xaml = stage_.XamlRoot();
+    if (!xaml)
+      return;
+    const double scale = xaml.RasterizationScale();
+    Frame frame{Physical(stage_, scale), Physical(tools_.palette, scale),
+                Physical(tools_.zoom, scale),
+                inspector_.card.Visibility() == Visibility::Visible
+                    ? Physical(inspector_.card, scale)
+                    : RECT{},
+                scale};
+    RECT client{};
+    if (!GetClientRect(parent_, &client) || !IsWindowVisible(parent_) ||
+        IsIconic(parent_) || root_.Visibility() != Visibility::Visible ||
+        frame.stage.right > client.right ||
+        frame.stage.bottom > client.bottom || frame.stage.left < 0 ||
+        frame.stage.top < 0 || frame.stage.right - frame.stage.left < 2 ||
+        frame.stage.bottom - frame.stage.top < 2 ||
+        IsRectEmpty(&frame.palette) || IsRectEmpty(&frame.zoom)) {
+      canvas_.Hide();
+      placed_ = false;
+      return;
+    }
+    if (placed_ && frame == last_frame_)
+      return;
+    // Changes to the floating controls only need new hit-test cutouts.
+    // SetWindowRgn requests a paint for exposed pixels. Avoid drawing a
+    // second full frame synchronously when the canvas bounds are unchanged.
+    const bool same_stage = placed_ && canvas_.window() &&
+                            frame.scale == last_frame_.scale &&
+                            EqualRect(&frame.stage, &last_frame_.stage);
+    const bool ready = canvas_.window() || Attach();
+    if (reset.life.expired() || !visible_ || !pane_)
+      return;
+    const auto token = generation_;
+    const bool painted = ready && (same_stage || canvas_.Place(frame.stage));
+    if (reset.life.expired() || token != generation_)
+      return;
+    const bool clipped = painted && Clip(canvas_.window(), frame);
+    if (reset.life.expired() || token != generation_)
+      return;
+    if (!clipped) {
+      RenderingFailed(true);
+      return;
+    }
+    // The first successful paint fits the entire saved drawing. Read back
+    // the resulting camera, including any scale chosen by Canvas.
+    if (!placed_ && !ReadInfo(false)) {
+      Hide();
+      return;
+    }
+    last_frame_ = frame;
+    placed_ = true;
+    if (std::exchange(focus_canvas_, false))
+      canvas_.Focus();
+  }
+
+  const SidebarStyle& style_;
+  FolioCanvas canvas_;
+  FolioPanelTools tools_;
+  FolioPanelInspector inspector_;
+  std::shared_ptr<int> life_ = std::make_shared<int>(0);
+  FolioApi api_;
+  HWND parent_ = nullptr;
+  AvenCoreWorkspaceHandle workspace_ = nullptr;
+  AvenCoreRegularWindowHandle child_ = nullptr;
+  AvenCoreFolio pane_ = nullptr;
+  uint64_t generation_ = 0, list_generation_ = 0;
+  bool visible_ = false, search_ime_ = false, title_ime_ = false, dark_ = false;
+  bool failed_ = false, unsaved_ = false, focus_canvas_ = false;
+  bool placed_ = false, positioning_ = false;
+  bool compact_ = false, compact_empty_ = false;
+  Frame last_frame_{};
+  Grid root_, body_, list_, page_, editor_, stage_;
+  ColumnDefinition list_column_;
+  StackPanel empty_, rows_, error_;
+  Border illustration_;
+  ScrollViewer scroll_;
+  TextBox search_, title_;
+  TextBlock heading_, notice_, no_results_, saved_, placeholder_;
+  Button back_, retry_, retry_canvas_, empty_create_;
+  std::vector<Entry> entries_;
+  std::string id_;
+  hstring saved_title_;
+};
+
+}  // namespace aven::winui
+
+#endif  // AVEN_WINDOWS_WINUI_FOLIO_PANEL_H_

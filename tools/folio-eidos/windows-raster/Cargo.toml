@@ -1,0 +1,19 @@
+[package]
+name = "aven-win32-raster"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "text", "u8_pipeline"] }
+vello_common = { version = "=0.5.0", default-features = false, features = ["std"] }
+windows = { version = "=0.62.2", features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+] }

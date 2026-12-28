@@ -73,7 +73,7 @@ template<class T> struct WeakPtr {
 using ShortcutRouteKey = int;
 constexpr auto AVEN_SPACES_CLEAR_ARCHIVE = 22;
 enum class ArchiveAction { kOpen, kClose, kSearch, kRestore };
-enum class LibrarySection { kArchive, kDownloads };
+enum class LibrarySection { kArchive, kDownloads, kFolios };
 enum class PromptKind { kDestructive };
 enum class PinnedToastSymbol { kPage };
 struct PinnedArchiveRow {

@@ -590,7 +590,7 @@ std::wstring UTF8ToWide(std::string_view text){return {text.begin(),text.end()};
 std::string WideToUTF8(const std::wstring& text){return {text.begin(),text.end()};}
 }
 FILTERS
-enum class LibrarySection{kDownloads,kMedia,kArchive,kSpaces};
+enum class LibrarySection{kDownloads,kMedia,kArchive,kSpaces,kFolios};
 constexpr bool FALSE=false;
 bool GetCapture(){return false;}
 void EnableWindow(int,bool){assert(false);}
@@ -617,6 +617,8 @@ struct Window {
     void close(int,int,bool){assert(false);}
   } bridge;
   Bridge* pinned_library_api_=&bridge;
+  bool folio_library_bound_=false,saved=true;
+  bool FlushLocalFolios(){return saved;}
   bool pinned_media_library_bound_=true,pinned_library_downloads_ready_=true,accessible=true;
   int host_=1,pinned_library_serial_=1;
   bool NativeMediaOpen(){return native_media_.bound;}
@@ -663,6 +665,18 @@ struct Window {
 };
 int main(){
   using Section=LibrarySection;
+  {
+    Window w;
+    w.SelectPinnedLibrarySection(Section::kFolios);
+    assert(w.state.section==Section::kDownloads);
+    w.folio_library_bound_=true;
+    w.pinned_library_downloads_ready_=false;
+    w.SelectPinnedLibrarySection(Section::kFolios);
+    assert(w.state.section==Section::kFolios);
+    w.saved=false;
+    w.SelectPinnedLibrarySection(Section::kArchive);
+    assert(w.state.section==Section::kFolios);
+  }
   for(const std::string type:{"document","archive","other","image","video","audio","all"}){
     for(bool via_spaces:{false,true}){
       Window w;
@@ -789,11 +803,19 @@ struct SingleThreadTaskRunner {
 template<class... T> auto BindOnce(T... args){return std::bind(args...);}
 std::string WideToUTF8(const std::wstring& s){return {s.begin(),s.end()};}
 }
-enum class LibrarySection {kDownloads,kMedia,kArchive};
+enum class LibrarySection {kDownloads,kMedia,kArchive,kFolios};
 enum class DownloadLibraryAction {kPrepare,kOpen,kClose,kReveal,kSearch,kMore};
 enum class MediaPanelAction {kQuery};
 struct WindowsWindow {
   uint64_t regular_activation_epoch_=0;
+  bool folio_library_bound_=false;
+  int host_=1;
+  int PinnedLibraryContext(){return 1;}
+  struct FolioHooks {
+    bool active=false;
+    void activate(int,int,bool value){active=value;}
+  } hooks;
+  FolioHooks* folio_library_api_=&hooks;
   struct State {
     LibrarySection section=LibrarySection::kDownloads;
     std::string query="old";
@@ -1131,13 +1153,15 @@ int main(){
         source = r"""
 #include <cassert>
 #include <string>
-enum class LibrarySection { kMedia,kDownloads,kSpaces,kArchive };
+enum class LibrarySection { kMedia,kDownloads,kSpaces,kArchive,kFolios };
 enum class ArchiveAction { kClose };
 enum class DownloadLibraryAction { kClose };
 struct Library {
   using Section=LibrarySection;
   Section section_=Section::kDownloads;
-  bool modal=false,preview=false,ime=false,shown=true;
+  bool modal=false,preview=false,ime=false,shown=true,saved=true;
+  bool ShowingFolios()const{return section_==Section::kFolios;}
+  bool FlushFolios()const{return saved;}
   int closed=0,media_revision_=0;
   std::wstring last_search_text_;
   struct {
@@ -1163,6 +1187,14 @@ struct Library {
   UPDATE
 };
 int main(){
+  Library blocked;
+  blocked.section_=LibrarySection::kFolios;
+  blocked.saved=false;
+  blocked.Dismiss();
+  assert(!blocked.closed);
+  blocked.saved=true;
+  blocked.Dismiss();
+  assert(blocked.closed==1);
   Library view;
   assert(view.UpdateDownloadsQuery(L"latest") && view.last_search_text_==L"latest");
   view.ime=true;view.Dismiss();

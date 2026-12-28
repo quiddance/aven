@@ -36,6 +36,22 @@ uint32_t aven_core_folio_edit(AvenCoreFolio pane,
                               const uint8_t* bytes,
                               intptr_t length);
 uint32_t aven_core_folio_rename(AvenCoreFolio pane, const char* title);
+// Transient inline selection and composition, using Canvas UTF-16 offsets.
+// Pass UTF-8 content only during composition. Neither input nor hit testing
+// records a document edit. The frame in info is in logical canvas points.
+bool aven_core_folio_input(AvenCoreFolio pane,
+                           const size_t ranges[4],
+                           const uint8_t* composition,
+                           size_t length,
+                           bool reveal,
+                           bool upstream);
+// After painting, both caret and hit positions use text-frame coordinates.
+bool aven_core_folio_caret(AvenCoreFolio pane, double rect[4]);
+bool aven_core_folio_text_hit(AvenCoreFolio pane,
+                              double x,
+                              double y,
+                              size_t clicks,
+                              size_t result[3]);
 // Pass live UI-thread HINSTANCE and HWND and the physical client extent.
 // A failed presentation drops the surface. Keep the document for retry.
 int32_t aven_core_folio_paint_windows(AvenCoreFolio pane,

@@ -137,9 +137,26 @@ int Run(const fs::path& directory, bool render) {
   const auto file = storage / (id + ".folio");
   REQUIRE(fs::is_regular_file(file));
   REQUIRE(aven_core_folio_rename(pane, "Field notes") == 2);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), R"("name":"Field notes")"));
   REQUIRE(Edit(pane, FolioSize, 640, 480) == 1);
   REQUIRE(Edit(pane, FolioPasteText, 0, 0, 1, "tea \xF0\x9F\x8D\xB5") == 2);
   REQUIRE(Has(Take(aven_core_folio_info(pane)), "tea "));
+  const size_t input[] = {6, 6, 0, 0};  // tea followed by a surrogate pair.
+  const size_t reversed[] = {3, 1, 0, 0};
+  const auto before_input = Read(file);
+  REQUIRE(!aven_core_folio_input(pane, input, nullptr, 0, true, false));
+  REQUIRE(Edit(pane, FolioInline) == 1);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), "\"textFrame\":"));
+  REQUIRE(!aven_core_folio_input(pane, reversed, nullptr, 0, true, false));
+  REQUIRE(!aven_core_folio_input(pane, input, nullptr, 1, true, false));
+  const size_t marked[] = {7, 7, 6, 7};
+  const uint8_t composing[] = "tea \xF0\x9F\x8D\xB5!";
+  REQUIRE(aven_core_folio_input(pane, marked, composing, sizeof(composing) - 1,
+                                true, false));
+  REQUIRE(aven_core_folio_input(pane, input, nullptr, 0, true, false));
+  REQUIRE(Edit(pane, FolioInline, 0, 0, 0) == 1);
+  REQUIRE(!Has(Take(aven_core_folio_info(pane)), "\"textFrame\":"));
+  REQUIRE(Read(file) == before_input);
   REQUIRE(Edit(pane, FolioNote) == 2);
   REQUIRE(Edit(pane, FolioUndo) == 2);
   REQUIRE(Has(Take(aven_core_folio_info(pane)), "\"count\":1"));
@@ -155,6 +172,7 @@ int Run(const fs::path& directory, bool render) {
   REQUIRE(aven_core_folio_rename(pane, "Field notes") == 1);
   REQUIRE(Read(file) == committed && Read(backup) == previous);
   REQUIRE(Edit(pane, FolioZoom, 320, 240, 1.5) == 1);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), R"("zoom":1.5)"));
   REQUIRE(Edit(pane, FolioPen, 35, 45) == 3);
   REQUIRE(Edit(pane, FolioCancel) == 1);
   REQUIRE(Edit(pane, FolioDropMedia) == 0);
@@ -178,6 +196,11 @@ int Run(const fs::path& directory, bool render) {
   REQUIRE(!HasRows(child));
   REQUIRE(!aven_core_folio_info(pane) && !aven_core_folio_info(other));
   REQUIRE(Edit(pane, FolioNote) == 0 && Edit(other, FolioNote) == 0);
+  size_t hit[3]{};
+  double caret[4]{};
+  REQUIRE(!aven_core_folio_input(pane, input, nullptr, 0, true, false));
+  REQUIRE(!aven_core_folio_caret(pane, caret));
+  REQUIRE(!aven_core_folio_text_hit(pane, 0, 0, 1, hit));
   REQUIRE(aven_core_folio_rename(pane, "stale") == 0);
   owner = open();
   REQUIRE(!aven_core_folio_list(owner, child));
@@ -229,7 +252,10 @@ int Run(const fs::path& directory, bool render) {
   // Damage the fixture's primary. Recovery creates a distinct private copy.
   std::ofstream(file, std::ios::binary) << "damaged";
   owner = open();
-  REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "\"recovery\":true"));
+  const auto listing = Take(aven_core_folio_list(owner, nullptr));
+  REQUIRE(Has(listing, R"("recovery":true)"));
+  REQUIRE(Has(listing, R"("recoveryReason":"unreadable")"));
+  REQUIRE(Has(listing, R"("recoveryDate":)"));
   REQUIRE(!aven_core_folio_open(owner, nullptr, id.c_str(), 0));
   pane = aven_core_folio_open(owner, nullptr, id.c_str(), 1);
   REQUIRE(pane && Identifier(pane) != id);

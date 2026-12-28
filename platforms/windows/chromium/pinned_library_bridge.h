@@ -20,6 +20,17 @@ inline bool IsDownloadPrintDialog(HWND owner, HWND candidate) {
          GetWindowThreadProcessId(candidate, nullptr) == GetCurrentThreadId();
 }
 
+// Optional, regular-window-only extension. Resolve the current handles
+// immediately before use. The pane owns any pending save retry.
+using FolioOwner = bool (*)(void* context, void** workspace, void** child);
+struct FolioLibraryApi {
+  bool (*bind)(HWND, void*, HMODULE, FolioOwner);
+  bool (*flush)(HWND, void*);
+  void (*activate)(HWND, void*, bool);
+};
+using GetFolioLibraryApi = const FolioLibraryApi* (*)();
+inline constexpr char kGetFolioLibraryApiSymbol[] = "AvenGetFolioLibraryApi1";
+
 // Optional keyed successor. The context must match this regular owner's
 // UiCallbacks. Borrowed rows never outlive a call; callbacks retire with it.
 using PinnedLibraryActivation = void (*)(void*, bool active);

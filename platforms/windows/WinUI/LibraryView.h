@@ -35,6 +35,7 @@
 #include "../chromium/ui_bridge.h"
 #include "DownloadDrag.h"
 #include "DownloadPdfPreview.h"
+#include "FolioPanel.h"
 #include "MediaPanel.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
@@ -75,6 +76,9 @@ class LibraryView {
     sections.Children().Append(media_section_);
     sections.Children().Append(downloads_section_);
     sections.Children().Append(spaces_section_);
+    folios_section_ =
+        MakeSection(LibrarySection::kFolios, L"Folios", L"\uE8A5");
+    sections.Children().Append(folios_section_);
     sections.Children().Append(archive_section_);
     ScrollViewer rail_scroll;
     rail_scroll.Content(sections);
@@ -103,6 +107,10 @@ class LibraryView {
       if (!open() || composing() || FolderEditor() || InlineTabRenameActive() ||
           SpacesPickerOpen())
         return;
+      if (section_ == LibrarySection::kFolios && folios_ && folios_->Escape()) {
+        args.Handled(true);
+        return;
+      }
       args.Handled(true);
       Dismiss();
     });
@@ -228,7 +236,9 @@ class LibraryView {
 
   Grid Root() const { return root_; }
   bool composing() const {
-    return (open() && composing_) || spaces_manager_.EditorComposing();
+    return (open() &&
+            (composing_ || (ShowingFolios() && folios_->composing()))) ||
+           spaces_manager_.EditorComposing();
   }
 
   bool SidebarEditorPresented() const {
@@ -347,6 +357,8 @@ class LibraryView {
   }
 
   bool CanSwipeBack() const {
+    if (ShowingFolios() && folios_->editing())
+      return false;
     return open_ && !composing_ && spaces_manager_.CanSwipeBack() &&
            !media_resize_start_ && !media_panel_.previewing() && !motion_ &&
            !section_motion_;
@@ -605,6 +617,42 @@ class LibraryView {
     download_action_ = action;
   }
 
+  bool BindFolios(HWND owner,
+                  void* context,
+                  HMODULE module,
+                  FolioOwner resolve) {
+    if (!owner || !context || !resolve || folios_owner_)
+      return false;
+    const auto api = ResolveFolioApi(module);
+    if (!api)
+      return false;
+    folio_api_ = api;
+    folios_owner_ = owner;
+    folios_context_ = context;
+    resolve_folios_ = resolve;
+    return true;
+  }
+
+  bool CanPresentFolios() const {
+    void* workspace = nullptr;
+    void* child = nullptr;
+    return resolve_folios_ &&
+           resolve_folios_(folios_context_, &workspace, &child) && workspace;
+  }
+
+  bool ShowingFolios() const {
+    return open_ && section_ == LibrarySection::kFolios && folios_;
+  }
+
+  bool FlushFolios() { return !folios_ || folios_->Flush(); }
+
+  void ActivateFolios(bool active) {
+    if (!ShowingFolios())
+      return;
+    if (!active || !CanPresentFolios() || !folios_->Refresh())
+      folios_->Hide();
+  }
+
   void BindRail(void* context, LibrarySectionCallback action) {
     rail_context_ = context;
     rail_action_ = action;
@@ -699,6 +747,8 @@ class LibraryView {
     CancelSearchFocus();
     RestoreBrowsingInput();
     try {
+      if (folios_)
+        folios_->Hide();
       root_.IsHitTestVisible(false);
       root_.Visibility(Visibility::Collapsed);
       CloseFilterMenu();
@@ -753,6 +803,8 @@ class LibraryView {
   void Dismiss() {
     if (!open() || composing() || DismissSpacesModal() || DismissMediaPreview())
       return;
+    if (ShowingFolios() && !FlushFolios())
+      return;
     if (open() && section_ == LibrarySection::kSpaces) {
       if (download_action_)
         download_action_(download_context_, DownloadLibraryAction::kClose, L"");
@@ -766,6 +818,12 @@ class LibraryView {
   void Close() {
     if (!open_)
       return;
+    if (ShowingFolios()) {
+      // Forced access loss must conceal the document even on a save veto.
+      if (!folios_->Close())
+        folios_->Hide();
+      folios_->root().Visibility(Visibility::Collapsed);
+    }
     media_resize_start_.reset();
     const auto life = std::weak_ptr<int>(lifetime_);
     CancelSearchFocus();
@@ -888,6 +946,7 @@ class LibraryView {
                                           : Visibility::Collapsed);
     media_resize_drag_.Visibility(media_resize_.Visibility());
     prompt_.Visibility(compact || downloads_ ||
+                               section_ == LibrarySection::kFolios ||
                                section_ == LibrarySection::kSpaces
                            ? Visibility::Collapsed
                            : Visibility::Visible);
@@ -2300,6 +2359,12 @@ class LibraryView {
   }
 
   void UpdateRail() {
+    folios_section_.Visibility(CanPresentFolios() ? Visibility::Visible
+                                                  : Visibility::Collapsed);
+    const bool selected = section_ == LibrarySection::kFolios;
+    folios_section_.Background(selected ? style_.selected() : clear_);
+    Automation::AutomationProperties::SetItemStatus(
+        folios_section_, selected ? L"Selected" : L"");
     spaces_section_.Visibility(spaces_manager_.bound() ? Visibility::Visible
                                                        : Visibility::Collapsed);
     spaces_section_.Background(
@@ -2354,6 +2419,13 @@ class LibraryView {
       media_panel_.Clear();
       DetachMediaPanel();
     }
+    if (section_ == LibrarySection::kFolios && folios_) {
+      if (!folios_->Close())
+        folios_->Hide();
+      folios_->root().Visibility(Visibility::Collapsed);
+    }
+    panel_.Visibility(section == LibrarySection::kFolios ? Visibility::Collapsed
+                                                         : Visibility::Visible);
     const bool downloads = section == LibrarySection::kDownloads ||
                            section == LibrarySection::kMedia;
     section_ = section;
@@ -2381,6 +2453,26 @@ class LibraryView {
     rows_.Children().Clear();
     list_.ChangeView(nullptr, 0.0, nullptr, true);
     SetStatus(L"");
+    if (section == LibrarySection::kFolios) {
+      setting_section_ = false;
+      void* workspace = nullptr;
+      void* child = nullptr;
+      if (!resolve_folios_ ||
+          !resolve_folios_(folios_context_, &workspace, &child) || !workspace)
+        throw hresult_access_denied();
+      if (!folios_) {
+        folios_ = std::make_unique<FolioPanel>(style_);
+        auto body = folios_->root();
+        Grid::SetColumn(body, 1);
+        Grid::SetColumnSpan(body, 2);
+        surface_.Children().Append(body);
+      }
+      folios_->root().Visibility(Visibility::Visible);
+      if (!folios_->Open(folios_owner_, folio_api_, workspace,
+                         static_cast<AvenCoreRegularWindowHandle>(child)))
+        throw hresult_access_denied();
+      return;
+    }
     const bool spaces =
         section == LibrarySection::kSpaces && spaces_manager_.bound();
     search_header_.Visibility(spaces ? Visibility::Collapsed
@@ -2588,6 +2680,10 @@ class LibraryView {
 
   void FocusSearchWhenReady() {
     CancelSearchFocus();
+    if (ShowingFolios()) {
+      folios_->Focus();
+      return;
+    }
     const auto root = root_.XamlRoot();
     if (!open_ || !root)
       return;
@@ -3223,6 +3319,12 @@ class LibraryView {
   const SidebarStyle& style_;
   MediaPanel media_panel_;
   SpacesManager spaces_manager_;
+  Button folios_section_{nullptr};
+  HWND folios_owner_ = nullptr;
+  void* folios_context_ = nullptr;
+  FolioOwner resolve_folios_ = nullptr;
+  FolioApi folio_api_;
+  std::unique_ptr<FolioPanel> folios_;
   Button spaces_section_{nullptr};
   Grid search_header_;
   struct ManagerTransition {
