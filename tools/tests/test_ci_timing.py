@@ -23,7 +23,14 @@ class TimingTests(unittest.TestCase):
         )
         jobs = [
             job,
-            dict(job, run_attempt=1, conclusion="failure"),
+            dict(
+                job,
+                run_attempt=1,
+                conclusion="failure",
+                created_at="2026-12-27T12:00:00Z",
+                started_at="2026-12-27T12:00:03Z",
+                completed_at="2026-12-27T12:00:33Z",
+            ),
             dict(job, name="tooling", runner_id=0, conclusion="cancelled"),
             dict(job, name="unused", conclusion="skipped"),
             dict(job, name="native", completed_at=None, conclusion=None),

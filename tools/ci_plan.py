@@ -173,17 +173,24 @@ def pending_paths(base, head):
     return anchor, {os.fsdecode(p) for p in raw.split(b"\0") if p}
 
 
+def documentation_only(paths):
+    return bool(paths) and all(map(is_documentation, paths))
+
+
 def engine_summary(base, head, paths):
-    before, after = rp.lock_at(base), rp.lock_at(head)
+    before = rp.lock_at(base) if base else None
+    after = rp.lock_at(head)
     native = touches(paths, rp.MAC.native)
-    route = engine_route(before, after, native)
-    if before != after:
+    route = "unknown cache baseline"
+    if before:
+        route = engine_route(before, after, native) + " assuming a compatible cache on the base revision"
+    if before != after or rp.MAC.lock in paths:
         from chromium_roll import resolve
 
         if resolve(after["version"]) != after["commit"]:
             raise ValueError("Chromium tag does not match the proposed commit")
     return (
-        f"Chromium {after['version']} — {route} assuming a compatible cache on the base revision. "
+        f"Chromium {after['version']} — {route}. "
         "The private build verifies the actual cache and toolchain. PRs never compile Chromium.\n"
     )
 
@@ -194,26 +201,26 @@ def main(*, scope_only=False):
     base = os.environ["BASE"]
     full = event == "workflow_dispatch"
     note = ""
+    previous = None
     if event == "push" and not scope_only:
         pending = pending_paths(base, head)
         if pending is None:
             full = True
             note = "No verified main baseline. Running every check.\n"
-            base = rp.git("rev-parse", "HEAD^1")
-            paths = changes(base, head)
+            # With no trusted baseline, verify the tip tag even if the last commit was docs only.
+            base = None
+            paths = []
         else:
             anchor, paths = pending
             current = changes(base, head)
             paths.update(current)
-            previous = classify(current)
-            added = ", ".join(k for k, enabled in classify(paths).items() if enabled and not previous[k])
-            note = f"Last successful main push `{anchor}`. Additional checks — {added or 'none'}.\n"
+            previous = classify([] if documentation_only(current) else current)
             base = anchor
     else:
         if not base or base == "0" * 40:
             base = rp.git("rev-parse", "HEAD^1")
         paths = changes(base, head)
-    docs_only = not full and bool(paths) and all(map(is_documentation, paths))
+    docs_only = not full and documentation_only(paths)
     output = Path(os.environ["GITHUB_OUTPUT"])
     if scope_only:
         with output.open("a") as out:
@@ -231,6 +238,9 @@ def main(*, scope_only=False):
             jobs = dict.fromkeys(jobs, True)
         selected = ", ".join(name for name, run in jobs.items() if run) or "metadata only"
         summary = f"### Build checks\n\nSelected checks — {selected}\n\n" + engine_summary(base, head, paths)
+    if previous is not None:
+        added = ", ".join(k for k, enabled in jobs.items() if enabled and not previous[k])
+        note = f"Last successful main push `{base}`. Additional checks — {added or 'none'}.\n"
     summary += "\n" + note
     print(summary)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:

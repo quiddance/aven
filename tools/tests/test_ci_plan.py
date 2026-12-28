@@ -36,7 +36,13 @@ class CheckPlanTests(unittest.TestCase):
                 self.assertEqual(pending.call_count, int(event == "push"))
             scope, jobs = output.read_text().splitlines()
             self.assertIn(scope, ("docs_only=true", "docs_only=false"))
-            self.assertEqual(engine.called, bool(carry) or not history or scope == "docs_only=false")
+            self.assertEqual(
+                engine.called,
+                not history or event == "workflow_dispatch" or not ci.documentation_only(paths + list(carry)),
+            )
+            self.summary = summary.read_text()
+            if not history:
+                engine.assert_called_once_with(None, "head", [])
             return scope == "docs_only=true", json.loads(jobs.removeprefix("jobs="))
 
     def test_successor_unions_checks_before_docs_shortcut(self):
@@ -56,6 +62,24 @@ class CheckPlanTests(unittest.TestCase):
                 self.assertIsNone(ci.pending_paths("unrelated", "head"))
                 query.assert_not_called()
                 self.assertIsNone(ci.pending_paths("base", "head"))
+
+    def test_summary_counts_only_effective_additions(self):
+        self.run_plan(["core/README.md"], "push", carry=["core/Sources/App.swift"])
+        self.assertIn("Additional checks — core, mac.", self.summary)
+        self.run_plan(["docs/FAQ.md"], "push", carry=["core/README.md"])
+        self.assertIn("Additional checks — none.", self.summary)
+
+    def test_unknown_baseline_and_reverted_pin_still_validate_tip(self):
+        pin = dict(version="158.0.8000.1", commit="expected")
+        with (
+            patch.object(ci.rp, "lock_at", return_value=pin),
+            patch("chromium_roll.resolve", return_value="wrong") as resolve,
+        ):
+            for base, paths in [(None, []), ("green", [ci.rp.MAC.lock])]:
+                with self.assertRaisesRegex(ValueError, "Chromium tag"):
+                    ci.engine_summary(base, "head", paths)
+                resolve.assert_called_once_with(pin["version"])
+                resolve.reset_mock()
 
     def test_cancelled_main_pushes_keep_reverted_renamed_and_deleted_inputs(self):
         with tempfile.TemporaryDirectory() as folder:
