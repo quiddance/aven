@@ -223,7 +223,8 @@ struct SourceVisits {
 
 struct BrowserExtras {
   std::vector<ReviewedChromeFile> chrome_files;
-  std::wstring chrome_summary;
+  std::wstring bookmark_summary;
+  int32_t skipped_bookmarks = 0;
   std::vector<SourceVisits> history;
   int32_t visits = 0, skipped = 0, duplicates = 0, icons = 0;
   int32_t examined = 0;
@@ -358,7 +359,7 @@ inline BookmarkRead ReadBrowserProfiles(
                               reviewed, cancelled, row.generic_local);
       if (cancelled->load())
         return {};
-      extras.chrome_summary += L"\n" + row.name + L" — " + bookmarks.message;
+      extras.bookmark_summary += L"\n" + row.name + L" — " + bookmarks.message;
       if (bookmarks.draft || !visits.rows.empty()) {
         void* plan = draft.get();
         // These formats accept a detached bookmark plan with optional
@@ -372,21 +373,33 @@ inline BookmarkRead ReadBrowserProfiles(
         if (status == AVEN_BROWSER_ADDED && !draft)
           draft.reset(plan, callbacks.release);
       }
-      if (status != AVEN_BROWSER_ADDED) {
+      if (status == AVEN_BROWSER_ADDED) {
+        extras.chrome_files.insert(extras.chrome_files.end(), reviewed.begin(),
+                                   reviewed.end());
+      } else if (status < AVEN_BROWSER_NO_PINS) {
         if (status == AVEN_BROWSER_LIMIT)
           failures += L"\n" + row.name + L" — selection too large";
         else if (bookmarks.draft)
           failures += L"\n" + row.name + L" — no importable pins";
         continue;
       }
-      extras.chrome_files.insert(extras.chrome_files.end(), reviewed.begin(),
-                                 reviewed.end());
     } else {
       status = add(row.path);
     }
+    const bool no_pins = status >= AVEN_BROWSER_NO_PINS;
+    if (no_pins) {
+      extras.bookmark_summary +=
+          row.chrome_stores ? L" · " : L"\n" + row.name + L" — ";
+      const int32_t skipped = status - AVEN_BROWSER_NO_PINS;
+      extras.skipped_bookmarks += skipped;
+      extras.bookmark_summary +=
+          L"0 pins · " + std::to_wstring(skipped) + L" skipped";
+      if (visits.rows.empty())
+        continue;
+    }
     if (zen && status == AVEN_BROWSER_UNREADABLE_SESSION && !cancelled->load())
       status = add(row.directory + L"\\zen-sessions-backup\\clean.jsonlz4");
-    if ((status == AVEN_BROWSER_UNREADABLE_SESSION ||
+    if ((no_pins || status == AVEN_BROWSER_UNREADABLE_SESSION ||
          status == AVEN_BROWSER_INVALID) &&
         (gecko || !visits.rows.empty()) && !cancelled->load()) {
       void* plan = draft.get();
@@ -399,7 +412,7 @@ inline BookmarkRead ReadBrowserProfiles(
                         nullptr, 0, gecko.get());
       if (status == AVEN_BROWSER_ADDED && !draft)
         draft.reset(plan, callbacks.release);
-      if (row.has_bookmarks)
+      if (row.has_bookmarks && !no_pins)
         failures += L"\n" + row.name +
                     (zen ? L" — saved session unavailable"
                          : L" — no readable bookmarks");
@@ -474,8 +487,8 @@ inline BookmarkRead ReadBrowserProfiles(
     if (sources.size() > 1)
       failures += L"\nReview fewer profiles at a time to give each more room.";
   }
-  if (!draft && !extras.chrome_summary.empty())
-    failures = L"No new profiles to import." + extras.chrome_summary +
+  if (!draft && !extras.bookmark_summary.empty())
+    failures = L"No new profiles to import." + extras.bookmark_summary +
                (failures.empty() ? L"" : L"\n" + failures);
   return {std::move(draft), std::move(failures)};
 }

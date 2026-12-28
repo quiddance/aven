@@ -185,6 +185,9 @@ enum AvenBrowserAddResult {
   AVEN_BROWSER_INVALID = 0,
   AVEN_BROWSER_ADDED = 1,
   AVEN_BROWSER_UNREADABLE_SESSION = 2,
+  // A readable tree with no pins returns this value plus its skipped count.
+  // It does not allocate a draft or change earlier additions.
+  AVEN_BROWSER_NO_PINS = 3,
 };
 int32_t aven_core_browser_import_add(void** draft,
                                      int32_t format,

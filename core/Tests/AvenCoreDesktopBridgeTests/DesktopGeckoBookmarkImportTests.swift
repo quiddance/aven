@@ -15,7 +15,7 @@ final class DesktopGeckoBookmarkImportTests: XCTestCase {
                 XCTAssertEqual(append(rows, 2, 0, "tags________", "Tags", nil), 1)
                 XCTAssertEqual(append(rows, 3, 1, nil, "Folder", nil), 1)
                 XCTAssertEqual(append(rows, 4, 1, nil, "Second", "https://second.test/"), 1)
-                XCTAssertEqual(append(rows, 5, 1, nil, "Duplicate", "https://first.test/"), 1)
+                XCTAssertEqual(append(rows, 5, 1, nil, "Also in Toolbar", "https://first.test/"), 1)
                 XCTAssertEqual(append(rows, 6, 2, nil, "Not a bookmark", "https://tag.test/"), 1)
                 XCTAssertEqual(append(rows, 7, 3, nil, "First", "https://first.test/"), 1)
                 XCTAssertEqual(append(rows, 8, 3, nil, "Unsafe", "file:///removed"), 1)
@@ -27,8 +27,8 @@ final class DesktopGeckoBookmarkImportTests: XCTestCase {
         let bookmarks = Unmanaged<DesktopBookmarkImport>.fromOpaque(draft).takeUnretainedValue().bookmarks
         var space = AvenSpace(name: "Zen", profileID: UUID())
         let report = bookmarks.addPins(to: &space)
-        XCTAssertEqual([report.pins, report.duplicates, report.skipped], [2, 1, 1])
-        XCTAssertEqual(space.tabs.map(\.title), ["First", "Second"])
+        XCTAssertEqual([report.pins, report.duplicates, report.skipped], [3, 0, 1])
+        XCTAssertEqual(space.tabs.map(\.title), ["First", "Second", "Also in Toolbar"])
         XCTAssertEqual(space.folders.map(\.name), ["Toolbar", "Folder"])
     }
 

@@ -8765,6 +8765,24 @@ struct SidebarSpacesTest {
                 sources.rows.front().chrome_stores == AVEN_CHROME_LOCAL &&
                 sources.rows.front().generic_local,
             "Local file lost review protection");
+      // Check both detached Chrome stores and direct Chromium file review.
+      for (bool detached : {false, true}) {
+        auto rows = sources.rows;
+        if (!detached)
+          rows.front().chrome_stores = 0;
+        auto empty = bookmarks;
+        empty.add = [](auto...) -> int32_t { return AVEN_BROWSER_NO_PINS + 2; };
+        BrowserExtras extras;
+        auto review =
+            ReadBrowserProfiles(extras, false, rows, empty,
+                                std::make_shared<std::atomic_bool>(false));
+        Check(!review.draft && extras.chrome_files.empty() &&
+                  extras.skipped_bookmarks == 2 &&
+                  review.message.find(L"0 pins · 2 skipped") !=
+                      std::wstring::npos &&
+                  review.message.find(L"Excluded") == std::wstring::npos,
+              "A readable zero-pin profile was treated as a failed import");
+      }
       picker->ShowSources(std::move(sources));
       picker->Advance();
       PumpUntil([&] { return !picker->busy(); });

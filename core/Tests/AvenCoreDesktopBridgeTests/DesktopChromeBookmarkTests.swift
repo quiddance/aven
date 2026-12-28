@@ -63,7 +63,7 @@ final class DesktopChromeBookmarkTests: XCTestCase {
             defer { closeDesktopBookmarks(plan) }
             return desktopBrowserImportAdd(&batch, 5, name, nil, 0, nil, 0, nil, 0, plan)
         }
-        XCTAssertEqual(add("Empty", parse(tree([]), nil, mask: 1)), 0)
+        XCTAssertEqual(add("Empty", parse(tree([]), nil, mask: 1)), 3)
         XCTAssertNil(batch)
         XCTAssertEqual(add("Default", parse(tree(["one", "same"]), tree(["same", "two"]), mask: 3)), 1)
         XCTAssertEqual(add("Other", parse("{", tree(["same"]), mask: 2)), 1)

@@ -51,6 +51,24 @@ final class WorkspaceFileTests: XCTestCase {
         }
     }
 
+    func testChromiumFilesPreviewEmptyAndRetainSeparatePinLocations() throws {
+        var space = Workspace().spaces[0]
+        let empty = Data(#"{"roots":{"other":{"name":"Other","type":"folder","children":[]}}}"#.utf8)
+        let plan = try WorkspaceFile.bookmarks(empty, fileExtension: "json")
+        XCTAssertEqual(plan.preview(in: space).pins, 0)
+        let data = Data(
+            #"""
+            {"roots":{"other":{"name":"Other","type":"folder","children":[
+              {"name":"Loose","type":"url","url":"https://example.test/"},
+              {"name":"Saved","type":"folder","children":[
+                {"name":"Nested","type":"url","url":"https://example.test/"}]}]}}}
+            """#.utf8)
+        let placements = try WorkspaceFile.bookmarks(data, fileExtension: "json")
+        XCTAssertEqual(placements.addPins(to: &space).pins, 2)
+        XCTAssertEqual(space.tabs.map(\.folderID), space.folders.map(\.id))
+        XCTAssertEqual(placements.preview(in: space).duplicates, 2)
+    }
+
     func testExternalEntitiesAndOversizedFilesAreRejected() throws {
         let suspicious = """
             <!DOCTYPE NETSCAPE-Bookmark-file-1>
