@@ -163,6 +163,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/pinned_save_page.patch"])
         apply_patch_series(chromium, [client / "chromium/devtools_dock.patch"])
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
+        apply_patch_series(chromium, [client / "chromium/passkey_chooser.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
         apply_patch_series(chromium, [DESKTOP / "chromium/pdf_viewer.patch"])
