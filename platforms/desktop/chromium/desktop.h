@@ -1280,6 +1280,9 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(CommandSubmission)> done);
   std::optional<RegularSplitIntent> PrepareSplitResize();
  protected:
+  bool HasLiveTabInAnyWindow(std::string_view id,
+                             bool include_pending = false) const;
+  bool IsLiveSidebarPage(content::WebContents* page) const;
 #if BUILDFLAG(IS_WIN)
   bool SupportsRecentTabs() const;
   bool CanBeginRecentTabs(content::WebContents* source) const;
@@ -1934,8 +1937,6 @@ class Desktop : public content::WebContentsDelegate {
   bool IsCurrentSelectedClose(content::WebContents* page) const;
   const TabState* LiveTabState(content::WebContents* page,
                                bool include_pending) const;
-  bool HasLiveTabInAnyWindow(std::string_view id,
-                             bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)
   std::optional<SidebarFolderPage> CaptureSidebarFolderPage(
       const SidebarFolderSnapshot& snapshot,

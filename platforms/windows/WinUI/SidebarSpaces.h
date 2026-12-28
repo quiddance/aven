@@ -38,6 +38,7 @@
 #include "SpaceEditor.h"
 #include "SplitBoard.h"
 #include "SidebarIcons.h"
+#include "TabMiddleClick.h"
 #include "SidebarScroll.h"
 #include "SpaceSwipe.h"
 #include "FolderPreview.h"
@@ -2618,6 +2619,8 @@ class SidebarSpaces {
             control.root = Grid();
             control.root.Height(52);
             control.button = TabButton(row);
+            if (pinned())
+              MiddleClickFor(control.button, row.id).Attach(control.root);
             InitializeTabBodyBrushes(control);
             control.root.Children().Append(control.button);
             if (row.quick_view) {
@@ -10215,6 +10218,8 @@ class SidebarSpaces {
                             PinnedSidebarAction::kSelect);
           });
         Grid tile;
+        if (interactive)
+          MiddleClickFor(button, pane.id).Attach(tile);
         tile.Height(29);
         tile.CornerRadius(Radius(7));
         tile.ColumnDefinitions().Append(ColumnDefinition());
@@ -10369,6 +10374,8 @@ class SidebarSpaces {
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     control.button = button;
+    if (interactive && pinned())
+      MiddleClickFor(button, row.id).Attach(root);
     InitializeTabBodyBrushes(control);
     button.Padding({10, 0, trailing_width ? trailing_width : 10.0, 0});
     Grid::SetColumnSpan(button, 2);
@@ -10542,6 +10549,40 @@ class SidebarSpaces {
     }
     DeselectTabs();
     return false;
+  }
+
+  TabMiddleClick MiddleClickFor(const Button& button, const std::string& id) {
+    return TabMiddleClick(
+        [this, life = std::weak_ptr<int>(lifetime_), weak = make_weak(button),
+         id]() -> uint64_t {
+          const auto face = weak.get();
+          if (life.expired() || !face || !face.IsEnabled() || !active_ ||
+              !pinned() || !PinnedReturnInputAvailable() || batch_pending_ ||
+              space_motion_hit_test_ || TabClickBlocked(id) ||
+              last_.size() != controls_.size())
+            return 0;
+          for (size_t i = 0; i < last_.size(); ++i) {
+            const auto& row = last_[i];
+            const auto& control = controls_[i];
+            if (row.kind == SidebarRowKind::kSplit) {
+              if (row.panes.size() != control.pane_buttons.size())
+                continue;
+              for (size_t j = 0; j < row.panes.size(); ++j) {
+                if (row.panes[j].id == id && control.pane_buttons[j] == face)
+                  return row.panes[j].ticket;
+              }
+            } else if (row.id == id && control.button == face &&
+                       (IsPinnedPinRow(row) ||
+                        row.kind == SidebarRowKind::kEssential)) {
+              // Removal belongs only to the explicit shortcut command.
+              return row.remove_pin ? 0 : row.ticket;
+            }
+          }
+          return 0;
+        },
+        [this, id](uint64_t ticket) {
+          DispatchPinnedAction(PinnedSidebarAction::kCloseLive, id, ticket);
+        });
   }
 
   void InvokePinnedRow(const Button& button,

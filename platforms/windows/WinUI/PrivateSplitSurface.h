@@ -202,9 +202,10 @@ class PrivateSplitSurface {
         rows, targets,
         [this](PinnedSidebarAction action, uint64_t ticket) {
           if (Available() && (action == PinnedSidebarAction::kSelect ||
-                              action == PinnedSidebarAction::kClose))
+                              action == PinnedSidebarAction::kClose ||
+                              action == PinnedSidebarAction::kCloseLive))
             callbacks_.row(callbacks_.context, owner_, "", ticket,
-                           action == PinnedSidebarAction::kClose);
+                           action != PinnedSidebarAction::kSelect);
         },
         owner_);
     // A new private window publishes its empty sidebar before XAML attaches
