@@ -18,10 +18,18 @@ FIXTURE = r"""
 #include <cassert>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
-#include "history_import_core_bridge.h"
+#include "profile_settings_core_bridge.h"
+
+using HWND = void*;
+namespace winrt {
+std::string to_string(const std::wstring& s) { return {s.begin(), s.end()}; }
+}
+void* GetModuleHandleW(const wchar_t*) { return nullptr; }
+void* GetProcAddress(void*, const char*) { return nullptr; }
 
 // Bookmark-only metadata is not populated by these review checks.
 struct ReviewedChromeFile {};
@@ -67,6 +75,35 @@ int32_t Validate(int32_t, const char* url, const char* title, int64_t time,
 }
 """
 
+# Inject detached readers in place of OS access. Use the real picker callbacks,
+# history reader and review loop, including the fallback into a database-only plan.
+ADAPTERS = r"""
+bool oversize = false, backup = false;
+int backups = 0, payload = 0;
+bool icons = false;
+bool ImportFilePresent(const std::wstring& path) {
+  return path.ends_with(L"clean.jsonlz4") ? backup : icons;
+}
+bool LocalBookmarkPath(const std::wstring&, bool) { return backup; }
+std::vector<uint8_t> ReadLocalImport(const std::wstring& path, size_t, bool& large) {
+  if (path.ends_with(L"clean.jsonlz4"))
+    ++backups;
+  if (path.ends_with(L"Bookmarks") || path.ends_with(L"zen-sessions.jsonlz4")) {
+    large = oversize;
+    if (!oversize)
+      return {1};
+  }
+  return {};
+}
+bool reject_tree = false;
+void* ReadGeckoBookmarks(auto&&...) { return reject_tree ? &payload : nullptr; }
+bool ReadDiaProfiles(auto&&...) { return false; }
+bool ReadBrowserFavicons(auto&&...) { return false; }
+BookmarkRead ReadChromeBookmarks(auto&&...) {
+  return {{}, L"Local bookmarks unavailable", true};
+}
+"""
+
 CHECKS = r"""
 int32_t Read(SourceVisits& visits) {
   return ReadHistoryDatabase(L"", false, Query, Validate, visits.review,
@@ -103,6 +140,7 @@ void CheckSelection() {
   SourceVisits empty, blocked;
   assert(rejected.ReadHistory(L"", false, Query, Validate, empty, cancelled));
   assert(empty.review.limited && empty.rows.empty());
+  assert(empty.filtered == 100000 && !blocked.filtered);
   assert(rejected.examined == 100000 && rejected.skipped == 100000);
   assert(rejected.decoded_bytes == 400000 && !rejected.history_bytes);
   invalid = false;
@@ -132,6 +170,120 @@ void CheckSelection() {
   near_full.KeepHistory(std::move(again));
   assert(near_full.history_bytes == HistoryReview::kTextLimit);
   assert(near_full.examined == 3 && near_full.decoded_bytes == 12);
+}
+
+void CheckMixedResults() {
+  count = 5;
+  BookmarkImportCallbacks callbacks;
+  callbacks.query = Query;
+  callbacks.validate = Validate;
+  callbacks.add = [](void** plan, int32_t format, const char*, const uint8_t*,
+                     int32_t, const uint8_t*, int32_t, const uint8_t*, int32_t,
+                     void* bookmarks) -> int32_t {
+    if (bookmarks && reject_tree)
+      return AVEN_BROWSER_LIMIT;
+    if (format != AVEN_BROWSER_DATABASE_WITH_VISITS &&
+        format != AVEN_BROWSER_CHROMIUM)
+      return AVEN_BROWSER_INVALID;
+    *plan = &payload;
+    return AVEN_BROWSER_ADDED;
+  };
+  callbacks.release = [](void*) {};
+  callbacks.source = [](void*, void* sink, AvenBrowserSource visit) -> int32_t {
+    visit(sink, "Destination", "https://example.invalid/?private");
+    return 1;
+  };
+  BrowserProfileSource profile{L"First", L"Bookmarks", AVEN_BROWSER_CHROMIUM,
+                               L"Folder", true, true};
+  oversize = true;
+  BrowserExtras mixed;
+  assert(ReadBrowserProfiles(mixed, true, {profile}, callbacks, cancelled).draft);
+  assert(mixed.history.size() == 1 && mixed.visits == 5);
+  assert(mixed.warnings.size() == 1 && mixed.warnings[0].find(L"16 MiB") != std::wstring::npos);
+  assert(mixed.warnings[0].find(L"private") == std::wstring::npos);
+  const auto& report = mixed.reports[0];
+  assert(report.attached && report.eligible == 5 && report.pins < 0);
+  assert(report.Summary(false).find(L"saved") == std::wstring::npos);
+  mixed.RecordSave(mixed.history[0], {2, 1, 1, true, true});
+  assert(mixed.warnings.size() == 2 && mixed.skipped_at_save == 1 && !mixed.skipped);
+  const auto final = report.Summary(true);
+  assert(final.find(L"2 confirmed saved of 5") != std::wstring::npos);
+  assert(final.find(L"1 duplicate,") != std::wstring::npos);
+  assert(final.find(L"1 skipped at save") != std::wstring::npos);
+  assert(final.find(L"private") == std::wstring::npos);
+
+  BrowserExtras chrome;
+  profile.chrome_stores = AVEN_CHROME_LOCAL;
+  assert(ReadBrowserProfiles(chrome, true, {profile}, callbacks, cancelled).draft);
+  assert(chrome.warnings.size() == 1 && chrome.visits == 5);
+  chrome.RecordSave(chrome.history[0], {0, 0, 5, true, false});
+  assert(chrome.warnings.size() == 1 && chrome.duplicates == 5);
+  assert(chrome.reports[0].Summary(true).find(L"0 confirmed saved of 5") != std::wstring::npos);
+
+  profile.chrome_stores = 0;
+  BrowserExtras denied;
+  icons = true;
+  valid = false;
+  oversize = false;
+  assert(ReadBrowserProfiles(denied, true, {profile}, callbacks, cancelled).draft);
+  assert(denied.warnings.size() == 2 && denied.history.empty());
+  assert(denied.warnings[1].find(L"site icons") != std::wstring::npos);
+  icons = false;
+  assert(denied.reports[0].eligible < 0 && denied.reports[0].Summary(true).empty());
+  valid = true;
+
+  BrowserExtras separate;
+  auto sibling = profile;
+  sibling.name = L"Second";
+  sibling.has_history = false;
+  assert(ReadBrowserProfiles(separate, true, {sibling, profile}, callbacks, cancelled).draft);
+  assert(separate.reports.size() == 2 && separate.history.size() == 1);
+  assert(separate.warnings.size() == 1 && separate.warnings[0].starts_with(L"Second"));
+  separate.RecordSave(separate.history[0], {5, 0, 0, true, false});
+  assert(separate.reports[0].saved < 0 && separate.reports[1].saved == 5);
+
+  BrowserExtras declined;
+  callbacks.save_history = [](auto...) -> void* { return nullptr; };
+  callbacks.history_status = [](void*) { return ImportHistoryStatus{}; };
+  callbacks.close_history = [](void*) {};
+  const auto before = queries;
+  assert(ReadBrowserProfiles(declined, false, {profile}, callbacks, cancelled).draft);
+  // The fixture has no optional summary export. Do not claim zero unsupported
+  // when only the combined skip total is known. An explicit zero is meaningful.
+  const Counts counts{1, 0, 1, 3};
+  assert(!declined.unsupported_bookmarks);
+  const auto legacy = counts.Summary(declined.unsupported_bookmarks);
+  assert(legacy.ends_with(L"1 duplicate  ·  3 skipped"));
+  assert(legacy.find(L"unsupported") == std::wstring::npos);
+  assert(counts.Summary(0).ends_with(L"0 unsupported  ·  3 skipped"));
+  assert(counts.Summary(1).ends_with(L"1 unsupported  ·  2 skipped"));
+  assert(counts.Summary(counts.skipped, true).ends_with(L"3 unsupported"));
+  assert(declined.warnings.empty() && queries == before);
+  assert(declined.reports[0].Summary(true).find(L"Skipped by choice") != std::wstring::npos);
+
+  BrowserExtras zen;
+  profile.format = AVEN_BROWSER_ZEN;
+  profile.path = L"zen-sessions.jsonlz4";
+  profile.has_bookmarks = false;
+  assert(ReadBrowserProfiles(zen, true, {profile}, callbacks, cancelled).draft);
+  assert(zen.visits == 5 && zen.warnings.empty());
+  zen.RecordSave(zen.history[0], {});
+  assert(zen.warnings.size() == 1 && zen.reports[0].saved < 0);
+  assert(zen.reports[0].Summary(true).find(L"unconfirmed") != std::wstring::npos);
+
+  BrowserExtras oversized_tree;
+  reject_tree = true;
+  callbacks.close = [](void*) {};
+  assert(ReadBrowserProfiles(oversized_tree, true, {profile}, callbacks, cancelled).draft);
+  assert(oversized_tree.visits == 5 && oversized_tree.warnings.size() == 1);
+  assert(oversized_tree.warnings[0].find(L"Zen bookmarks") != std::wstring::npos);
+  reject_tree = false;
+
+  BrowserExtras large;
+  oversize = backup = profile.has_bookmarks = true;
+  assert(ReadBrowserProfiles(large, true, {profile}, callbacks, cancelled).draft);
+  assert(!backups && large.visits == 5 && large.warnings.size() == 1);
+  oversize = backup = false;
 }
 
 int main() {
@@ -198,6 +350,7 @@ int main() {
   rank = ", n";
   assert(Read(retry) == 0 && retry.rows.size() == 5 && !retry.review.limited);
   CheckSelection();
+  CheckMixedResults();
   assert(sqlite3_close(db) == SQLITE_OK);
 }
 """
@@ -211,17 +364,21 @@ class HistoryWindowTest(unittest.TestCase):
         history = (WINDOWS / "WinUI/HistorySources.h").read_text()
         profiles = (WINDOWS / "WinUI/BrowserProfileSources.h").read_text()
         read = history[history.index("struct HistoryReview {") : history.index("}  // namespace aven::winui")]
-        sink = profiles[
-            profiles.index("struct SourceVisits {") : profiles.index("inline BookmarkRead ReadBrowserProfiles(")
+        sink = profiles[profiles.index("struct SourceVisits {") : profiles.index("}  // namespace aven::winui")]
+        editor = (WINDOWS / "WinUI/BrowserImport.h").read_text()
+        counts = editor[editor.index("struct Counts {") : editor.index("static void Configure(")]
+        bridge = (WINDOWS / "chromium/settings_profiles_bridge.h").read_text()
+        callbacks = bridge[bridge.index("struct ImportHistoryStatus {") : bridge.index("// Management requires")]
+        bookmarks = (WINDOWS / "WinUI/BookmarkSources.h").read_text()
+        result = bookmarks[
+            bookmarks.index("struct BookmarkRead {") : bookmarks.index("inline winrt::handle OpenLocalImport")
         ]
-        bridge = (WINDOWS.parent / "desktop/prototype/profile_settings_core_bridge.h").read_text()
-        formats = bridge[bridge.index("enum AvenBrowserFormat {") : bridge.index("typedef void (*AvenBrowserSpace)")]
         folder_check = profiles[
             profiles.index("struct BrowserProfileSource {") : profiles.index("struct BrowserSources {")
         ]
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "test.cc"
-            source.write_text(FIXTURE + formats + folder_check + read + sink + CHECKS)
+            source.write_text(FIXTURE + callbacks + result + ADAPTERS + folder_check + read + sink + counts + CHECKS)
             binary = source.with_suffix("")
             include = WINDOWS.parent / "desktop/prototype"
             subprocess.run(

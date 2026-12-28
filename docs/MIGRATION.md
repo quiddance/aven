@@ -57,6 +57,13 @@ summary before saving. History runs after the new Spaces are saved. If
 history verification fails, inspect the new profile before repeating the
 import. A repeat import creates more profiles with numbered names.
 
+If a file is unavailable, read the warning above the counts and expand
+any additional warnings. You can still import other readable data.
+For example, an oversized bookmark file can leave history available.
+After saving, expand **Results by profile** to compare eligible items with
+confirmed saves. Duplicate visits, unsupported bookmarks and skipped
+items appear separately. Windows leaves sign-ins in the source browser.
+
 The Windows reader accepts closed, local SQLite databases up to 512 MiB
 each with no pending transaction. History review checks up to 100,000
 matching visits or 64 MiB of visit text across the selection. Aven checks

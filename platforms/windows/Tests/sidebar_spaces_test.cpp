@@ -8803,7 +8803,7 @@ struct SidebarSpacesTest {
           {{{L"Edge", file, AVEN_BROWSER_CHROMIUM, {}, true, true},
             {L"No bookmarks", file, AVEN_BROWSER_CHROMIUM, {}, true, false},
             {L"Zen", file, AVEN_BROWSER_ZEN, {}, true, true}},
-           {}});
+           L"Another browser could not be listed."});
       Check(picker->rows_.size() == 1 && picker->action_.IsEnabled() &&
                 picker->existing_.Visibility() == Visibility::Collapsed &&
                 picker->history_.Visibility() == Visibility::Collapsed &&
@@ -8815,9 +8815,16 @@ struct SidebarSpacesTest {
                 state.previews == 1 && !state.imports,
             "Installed browser bookmarks did not reach a read-only preview");
       picker->Advance();
-      Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone,
-            "Explicit import did not add the reviewed bookmarks");
+      Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
+                picker->warning_.IsOpen() &&
+                picker->warning_.Message() ==
+                    L"Another browser could not be listed." &&
+                picker->result_heading_.Visibility() == Visibility::Visible,
+            "Explicit import lost the reviewed bookmarks or partial scan");
       picker->Dismiss(false);
+      Check(!picker->warning_.IsOpen() &&
+                picker->result_heading_.Visibility() == Visibility::Collapsed,
+            "Stale warnings remained after closing setup");
     }
     {
       // Manual local-only Chromium profiles must keep the legacy parser,
@@ -8855,7 +8862,8 @@ struct SidebarSpacesTest {
                                 std::make_shared<std::atomic_bool>(false));
         Check(!review.draft && extras.chrome_files.empty() &&
                   extras.skipped_bookmarks == 2 &&
-                  review.message.find(L"0 pins · 2 skipped") !=
+                  review.message.find(
+                      L"0 eligible pins, 0 duplicates, 2 unsupported") !=
                       std::wstring::npos &&
                   review.message.find(L"Excluded") == std::wstring::npos,
               "A readable zero-pin profile was treated as a failed import");
