@@ -83,6 +83,7 @@ struct Settings {
   HWND pinned_hwnd_ = 2, pinned_owner_ = 1;
   void* context_ = this;
   std::shared_ptr<int> pinned_apply_lifetime_ = std::make_shared<int>();
+  struct WorkspaceExport { bool DismissRestore(){return false;} } *workspace_export_=nullptr;
   std::unique_ptr<TrafficControl> traffic_;
   int traffic_callbacks_ = 0, edits = 0, closes = 0, refreshes = 0;
   Root root_;

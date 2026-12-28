@@ -107,12 +107,8 @@ class LibraryView {
       if (!open() || composing() || FolderEditor() || InlineTabRenameActive() ||
           SpacesPickerOpen())
         return;
-      if (section_ == LibrarySection::kFolios && folios_ && folios_->Escape()) {
-        args.Handled(true);
-        return;
-      }
       args.Handled(true);
-      Dismiss();
+      Escape();
     });
     root_.KeyboardAccelerators().Append(escape);
     while (root_.ColumnDefinitions().Size()) {
@@ -798,6 +794,12 @@ class LibraryView {
     if (open_ && changed)
       PresentSection(from, x);
     FocusSearchWhenReady();
+  }
+
+  void Escape() {
+    if (ShowingFolios() && folios_->Escape())
+      return;
+    Dismiss();
   }
 
   void Dismiss() {

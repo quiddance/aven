@@ -23,7 +23,7 @@ def main() -> None:
     assert "StopDeviceCapture(page)" in body(desktop, "bool Desktop::SetProtectedPageSurfacesLocked(")
     assert "StopDeviceCapture(page)" in body(desktop, "void Desktop::BeforeUnloadFired(")
     assert "Grid::SetRow(captures_.Root(), 2)" in view and "Grid::SetRow(playback_.Root(), 3)" in view
-    assert "Grid::SetRow(footer_, 4)" in view
+    assert "Grid::SetRow(footer_, 6)" in view
     assert "DeviceCaptureAction::kStop" in rows and "DeviceCaptureAction::kSelect" in rows
     assert "std::min(2u, children.Size())" in rows and ".Focus(" not in rows
     harness = r"""
@@ -136,6 +136,7 @@ struct ToolTipService { static void SetToolTip(hstring& button,hstring tip){asse
 struct Row {Label title,host; hstring select,stop; DESCRIBE };
 struct View {
  struct Panel {
+  bool saved=true;bool FlushFolios() const{return saved;}
   bool visible=false;bool open(){return visible;}bool presented(){return visible;}
   bool FolderEditing(){return false;}void Dismiss(bool focus){assert(!focus); visible=false;}
  } command_bar_,library_,recent_tabs_,spaces_;
@@ -291,6 +292,10 @@ int main(){
  w.RunDeviceCaptureAction(8,DeviceCaptureAction::kStop);
  assert(dispatcher->indicator.stops==1 && w.page.capture && w.page.display && w.page.playback && !w.selected);
  assert(w.view.command_bar_.visible && w.view.library_.visible);
+ w.view.library_.saved=false;
+ w.RunDeviceCaptureAction(8,DeviceCaptureAction::kSelect);
+ assert(!w.selected && w.view.library_.visible);
+ w.view.library_.saved=true;
  w.RunDeviceCaptureAction(8,DeviceCaptureAction::kSelect);
  assert(w.selected==1 && !w.view.command_bar_.visible && !w.view.library_.visible);
  w.page.capture=false;

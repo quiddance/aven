@@ -877,7 +877,7 @@ struct AvenWindow {
     void InterruptSelectedTabReveal(){revealing=false;}
     struct Library {
       LibrarySection section_=LibrarySection::kDownloads;
-      bool open_=true,downloads_=true,archive_restoring_=false;
+      bool open_=true,downloads_=true,archive_restoring_=false,folios_=true;
       struct {bool available=false;bool bound()const{return available;}} media_panel_;
       LIBRARY_METHODS
     } library_;
@@ -1010,6 +1010,26 @@ int main(){
     foreground=host;
     print_dialog=nullptr;
   }
+  // A formatting popup owns activation until the user leaves the app.
+  // The top level won't see a second WM_ACTIVATE when that happens.
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kFolios);
+    owner.folio_library_bound_=true;
+    owner.hooks.active=true;
+    ui.Activate(WA_INACTIVE,popup);
+    foreground=popup;
+    drain();
+    assert(watch.window==popup && owner.hooks.active);
+    YieldPopup(foreign);
+    assert(!watch.window && !owner.hooks.active);
+    drain();
+    foreground=host;
+    ui.Activate(1,foreign);
+    drain();
+    assert(owner.hooks.active);
+  }
   // Basic Downloads, enhanced Downloads and the fallback Media grid.
   for(const auto& [section,catalog]:{std::pair{Section::kDownloads,false},
                                     std::pair{Section::kDownloads,true},
@@ -1133,7 +1153,7 @@ int main(){
         view = (WINDOWS / "WinUI/AvenView.h").read_text()
         source = source.replace("VIEW_ROWS", method(view, "bool WatchLibraryPopup()"))
         source = source.replace("NATIVE_MEDIA_OPEN", method(MEDIA, "bool NativeMediaOpen()"))
-        library = ["bool open()", "bool downloads_open()", "bool media_open()", "bool archive_restoring()"]
+        library = ["bool open()", "bool downloads_open()", "bool media_open()", "bool archive_restoring()", "bool ShowingFolios()"]
         source = source.replace("LIBRARY_METHODS", "\n".join(method(LIBRARY, signature) for signature in library))
         procedure = WINUI[WINUI.index("static LRESULT CALLBACK PrimaryProcedure(") :]
         source = source.replace(

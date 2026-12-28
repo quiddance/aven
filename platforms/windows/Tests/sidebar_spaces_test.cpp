@@ -10817,6 +10817,10 @@ struct SidebarSpacesTest {
     auto& panel = *library.folios_;
     Check(panel.entries_.empty() && !panel.editing(),
           "New Folio workspace was not empty");
+    panel.search_.Text(L"missing");
+    library.Escape();
+    Check(library.ShowingFolios() && panel.search_.Text().empty(),
+          "Escape dismissed a filtered Folio list");
     invoke(panel.list_.Children().GetAt(1).as<Button>());
     PumpUntil([&] { return panel.placed_ || panel.failed_; },
               "Canvas never received bounds");
@@ -10844,6 +10848,11 @@ struct SidebarSpacesTest {
           "A local edit failed");
     PumpUntil([&] { return !IsRectEmpty(&panel.last_frame_.inspector); },
               "Selected note has no formatting controls");
+    Check(panel.title_.Focus(FocusState::Programmatic), "Cannot focus title");
+    panel.title_.Text(L"Uncommitted");
+    library.Escape();
+    Check(panel.editing() && panel.title_.Text() == L"Field notes",
+          "Escape did not cancel a title edit");
     const auto bold = [&] {
       return panel.Take(panel.api_.info(panel.pane_))
           .GetNamedObject(L"status")
@@ -10905,7 +10914,8 @@ struct SidebarSpacesTest {
           "Deactivation exposed a Folio");
     library.ActivateFolios(true);
     PumpUntil([&] { return panel.placed_; }, "Could not resume canvas");
-    panel.Back();
+    panel.tools_.Focus();
+    library.Escape();
     Check(!panel.editing() && panel.entries_.size() == 1 &&
               panel.entries_.front().name == L"Field notes",
           "Returning to Folios lost the new entry");

@@ -41,6 +41,14 @@ using HWND=int;
 struct MSG { HWND hwnd; int message, wParam; bool ctrl=false; };
 HWND GetForegroundWindow(){return 1;}
 HWND GetAncestor(HWND,int){return 1;}
+enum class LibrarySection { kFolios, kArchive };
+constexpr int VK_CONTROL = 17;
+HWND focus = 0;
+bool control = false;
+HWND GetFocus(){return focus;}
+HWND GetParent(HWND h){return h==6 ? 5 : 1;}
+HWND GetPropW(HWND h, std::wstring_view name){return h==5 && name==L"Aven.FolioCanvas" ? h : 0;}
+int GetKeyState(int key){return key==VK_CONTROL && control ? 0x8000 : 0;}
 bool IsChild(HWND parent,HWND child){return parent==1 ? child>1 : parent==2 && child==3;}
 bool IsWindowEnabled(HWND){return true;}
 namespace views { HWND HWNDForWidget(int* widget){return *widget;} }
@@ -60,6 +68,7 @@ struct Window {
     }
   } website_fullscreen_;
   struct { int pin_prompt=1,pin_reset=1; } native_spaces_;
+  struct Library { LibrarySection section=LibrarySection::kFolios; } *pinned_library_=nullptr;
   int resized=0;
   Window* ExtensionViewport(bool priv){return priv ? nullptr : this;}
   bool HandleResizeKey(MSG message){assert(message.wParam==VK_LEFT); ++resized;return true;}
@@ -137,6 +146,18 @@ int main(){
   w.capture_=&w;
   w.full=true;
   assert(w.PreTranslate({3,WM_KEYDOWN,VK_ESCAPE}) && w.canceled==2 && w.browser==1);
+  Window::Library library;
+  w.pinned_library_=&library;
+  for(focus=5; focus<=6; ++focus) {
+    control=false;
+    assert(!w.PreTranslate({focus,WM_KEYDOWN,VK_LEFT}) && w.resized==1);
+    control=true;
+    assert(!w.PreTranslate({focus,WM_KEYDOWN,'Z'}));
+    assert(w.PreTranslate({focus,WM_KEYDOWN,'T'}));
+  }
+  focus=5;
+  library.section=LibrarySection::kArchive;
+  assert(w.PreTranslate({focus,WM_KEYDOWN,VK_LEFT}) && w.resized==2);
 }
 """.replace("TRANSLATE", translate)
             .replace("GUARD", textwrap.indent(guard, "  "))

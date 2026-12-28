@@ -49,6 +49,7 @@ struct Surface {
   bool DragActive(){return false;}
   bool open(){return false;}
   void Dismiss(){assert(false);}
+  void Escape(){assert(false);}
   bool CancelSpacesDrag(){return false;}
   bool SpacesModalPresented(){return false;}
   bool DismissSpacesModal(){assert(false); return false;}
@@ -94,6 +95,7 @@ struct View {
   struct Capture {bool dismissed=false; void Dismiss(){dismissed=true;}};
   Capture* developer_capture_ = nullptr;
   Hover downloads_;
+  struct Update {bool DismissFocused(){return false;}} update_ready_;
   bool find_open_ = false, browser_shortcut_routing_ = false, revealed = true;
   Surface spaces_, library_, quick_view_, command_bar_, space_editor_;
   Actions page_actions_;

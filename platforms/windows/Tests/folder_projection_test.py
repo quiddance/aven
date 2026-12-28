@@ -1491,9 +1491,12 @@ struct Library : Surface {
   bool SidebarEditorPresented() const { return !opened && spaces_manager_.editor_; }
   bool SpaceAutosavePresented() const { return autosave; }
   bool CanInvokeSpacesManager(int request) const { return !request && focused; }
+  bool ShowingFolios() const { return false; }
+  struct Panel { bool composing() const { return false; } } *folios_ = nullptr;
   LIBRARY_COMPOSING
   LIBRARY_EDITOR
   void Dismiss() { opened = false; }
+  void Escape() { Dismiss(); }
   void Escape(Args& args) LIBRARY_ESCAPE
 };
 int GetForegroundWindow() { return 1; }

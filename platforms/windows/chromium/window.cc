@@ -3030,7 +3030,8 @@ class WindowsWindow final : public Desktop,
       window->CloseNativeSpaces(false);
     } else if (window->pinned_library_ && !window->NativeMediaOpen()) {
       if (!window->PinnedLibraryOwnerCurrent() ||
-          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+          !window->CanFocusAfterSpaceSwitch() || GetCapture() ||
+          !window->FlushLocalFolios())
         return;
       window->ClosePinnedLibrary(false);
     }
@@ -3114,7 +3115,8 @@ class WindowsWindow final : public Desktop,
         return false;
     }
     if (pinned_library_) {
-      if (!SamePinnedLibrarySource(pinned_library_->source))
+      if (!SamePinnedLibrarySource(pinned_library_->source) ||
+          !FlushLocalFolios())
         return false;
       ClosePinnedLibrary(false);
       if (!current() || pinned_library_)
@@ -16286,7 +16288,8 @@ class WindowsWindow final : public Desktop,
                        !current->IsBeingDestroyed() && !current->IsCrashed()
                  : current == nullptr;
     };
-    if (!pinned_recent_api_->can_open(owner, context) || !same_entry())
+    if (!pinned_recent_api_->can_open(owner, context) || !same_entry() ||
+        (!is_private && pinned_library_ && !FlushLocalFolios()))
       return false;
     if (!BeginRecentTabs(backward,
                          is_private ? private_session_->open_recent_tabs
@@ -26322,6 +26325,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PrepareSpaceSwitch() override {
+    // A voluntary handoff must leave the editor and its Retry action
+    // visible on failure. Forced access revocation still hides immediately.
+    if (!FlushLocalFolios())
+      return false;
     if (NativeMediaOpen())
       CloseNativeMediaPreview(false, true);
     else if (!native_spaces_.open)
@@ -27663,7 +27670,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnAction(Action action, size_t index) {
-    if (action == Action::kCloseWindow && RequestLastRegularWindowQuit())
+    if (action == Action::kCloseWindow &&
+        (RequestLastRegularWindowQuit() || !FlushLocalFolios()))
       return;
     if (native_spaces_.open) {
       if (action == Action::kCloseWindow)
