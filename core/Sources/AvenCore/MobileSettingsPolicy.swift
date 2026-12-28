@@ -21,17 +21,6 @@ extension Workspace {
     }
 }
 
-extension ProfilePreferences {
-    package func validatedProvider(_ name: String, address: String, editing id: UUID?) -> SearchProvider? {
-        guard let provider = SearchProvider(id: id ?? UUID(), name: name, queryURL: address),
-            provider.queryURL.prefix(while: { $0 != "#" }).contains("{query}"),
-            !hasSearchProvider(named: provider.name, excluding: id)
-        else { return nil }
-        return provider
-    }
-
-}
-
 package enum NewDocumentProvider: String, CaseIterable {
     case docs = "Google Docs", notion = "Notion", sheets = "Google Sheets", slides = "Google Slides"
 

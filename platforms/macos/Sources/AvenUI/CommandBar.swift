@@ -136,8 +136,12 @@ struct CommandBar: View {
     private func publish() {
         waitingForHistory = false
         selection.pointerAtSelection = NSEvent.mouseLocation
-        completed = CommandDisplay(
-            lookup: lookup, rows: currentRows(), unavailable: workflow.historyUnavailable(for: lookup))
+        let rows = currentRows()
+        if let completed, completed.lookup == lookup {
+            workflow.retainSelection(from: completed.rows, in: rows)
+            if selection.keyboardTarget != nil { selection.keyboardTarget = selectedIndex }
+        }
+        completed = CommandDisplay(lookup: lookup, rows: rows, unavailable: workflow.historyUnavailable(for: lookup))
     }
 
     private func updateQuery(_ text: String) {
@@ -287,6 +291,9 @@ struct CommandBar: View {
             catalog = controller()?.commandActions() ?? []
             if store.commandBarEditsCurrentTab { updateQuery(store.selectedTab?.url.absoluteString ?? "") }
         }
+        .onChange(of: store.profilePreferences(store.commandProfileID).searchProviders) { _, providers in
+            workflow.retireMissingProvider(in: providers)
+        }
         .onChange(of: store.canAddSplit) { splitWarning = nil }
         .onChange(of: items.count) { _, count in workflow.clampSelection(rowCount: count) }
         .task(id: warmup) {
@@ -403,6 +410,9 @@ struct CommandBar: View {
     }
 
     private func submit(_ item: CommandBarResult, addingSplit: Bool = false) {
+        if workflow.retireMissingProvider(in: store.profilePreferences(store.commandProfileID).searchProviders) {
+            return
+        }
         if case .provider = item {
             tiles = []
             completed = nil
