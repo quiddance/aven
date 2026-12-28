@@ -51,7 +51,7 @@ final class CommandActionTests: XCTestCase {
         let actions =
             BrowserCommand.allCases.compactMap {
                 CommandAction.browser($0, state: menu, bindings: controller.bindings[$0] ?? [])
-            } + CommandAction.settings + CommandAction.chromium
+            } + CommandAction.settings() + CommandAction.chromium
         let sections: [(LibrarySection, BrowserCommand, ShortcutBinding)] = [
             (.downloads, .downloads, .init("j", [.command, .shift])),
             (.media, .media, .init("m", [.command, .shift])),
@@ -122,7 +122,7 @@ final class CommandActionTests: XCTestCase {
 
     func testCommandsOnlyNeverEvaluatesDestinationsAndShowsAllMatches() {
         func unexpected() -> [CommandBarResult] { XCTFail("Command-only lookup queried destinations"); return [] }
-        let settings = CommandAction.settings
+        let settings = CommandAction.settings(account: .inactive)
         XCTAssertEqual(settings.map(\.target), SettingsSection.allCases.map(CommandAction.Target.settings))
         XCTAssertEqual(
             CommandRow.rows(query: " >", enabled: true, actions: settings, destinations: unexpected()),
@@ -139,7 +139,7 @@ final class CommandActionTests: XCTestCase {
 
     func testSettingsTargetAndChromiumSearchStayDistinctAndScoped() throws {
         let browser = try XCTUnwrap(CommandAction.browser(.settings, state: state, bindings: []))
-        let actions = [browser] + CommandAction.settings + CommandAction.chromium
+        let actions = [browser] + CommandAction.settings() + CommandAction.chromium
         XCTAssertEqual(CommandAction.matches(actions, query: "settings").first?.target, browser.target)
         XCTAssertEqual(
             CommandAction.matches(actions, query: "chrome camera").first?.target,

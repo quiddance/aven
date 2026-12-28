@@ -402,6 +402,8 @@ class HistoryWindowTest(unittest.TestCase):
         history = (WINDOWS / "WinUI/HistorySources.h").read_text()
         profiles = (WINDOWS / "WinUI/BrowserProfileSources.h").read_text()
         read = history[history.index("struct HistoryReview {") : history.index("}  // namespace aven::winui")]
+        dia = (WINDOWS / "WinUI/DiaProfileSources.h").read_text()
+        reader = dia[dia.index("template <typename Reader>") : dia.index("struct DiaProfileReader {")]
         sink = profiles[profiles.index("struct SourceVisits {") : profiles.index("}  // namespace aven::winui")]
         editor = (WINDOWS / "WinUI/BrowserImport.h").read_text()
         counts = editor[editor.index("struct Counts {") : editor.index("static void Configure(")]
@@ -416,7 +418,9 @@ class HistoryWindowTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "test.cc"
-            source.write_text(FIXTURE + callbacks + result + ADAPTERS + folder_check + read + sink + counts + CHECKS)
+            source.write_text(
+                FIXTURE + callbacks + result + ADAPTERS + folder_check + read + reader + sink + counts + CHECKS
+            )
             binary = source.with_suffix("")
             include = WINDOWS.parent / "desktop/prototype"
             subprocess.run(

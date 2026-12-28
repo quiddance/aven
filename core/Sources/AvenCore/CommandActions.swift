@@ -121,7 +121,14 @@ package struct CommandAction: Equatable, Sendable {
             keywords: keywords.joined(separator: " "), shortcut: shortcutLabels.first, unavailable: reason)
     }
 
-    package static let settings: [Self] = SettingsSection.allCases.map { section in
+    package static func settings(account: ManagedServiceStatus = .excluded) -> [Self] {
+        settingsActions.filter { action in
+            guard case .settings(let section) = action.target else { return false }
+            return section.isAvailable(account: account)
+        }
+    }
+
+    private static let settingsActions: [Self] = SettingsSection.allCases.map { section in
         let aliases: String =
             switch section {
             case .general: "default browser sidebar language appearance tab switcher ctrl tab gallery recent tabs"

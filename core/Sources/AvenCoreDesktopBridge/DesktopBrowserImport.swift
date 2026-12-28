@@ -172,6 +172,30 @@ public typealias DesktopBrowserSpace =
         Int32
     ) -> Void
 
+public typealias DesktopBrowserSpaceChoice =
+    @convention(c) (UnsafeMutableRawPointer?, Int32, Int32) -> Void
+
+// Position zero reads, -1 edits all, and positive positions refer to the
+// original one-based scan. Summaries contain only destinations to be saved.
+@c(aven_core_browser_import_spaces)
+public func desktopBrowserImportSpaces(
+    _ handle: UnsafeMutableRawPointer?, _ position: Int32, _ checked: Int32,
+    _ sink: UnsafeMutableRawPointer?, _ row: DesktopBrowserSpaceChoice?, _ summary: DesktopBrowserSpace?
+) -> Int32 {
+    guard let handle, let row, let summary, checked == 0 || checked == 1 else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard let owner = draft.owner, !owner.visiting,
+        draft.additions.selectSpace(Int(position), included: checked == 1)
+    else { return 0 }
+    owner.visiting = true
+    defer { owner.visiting = false }
+    if position != 0 { draft.diaReview = draft.additions.selectedDiaReview }
+    for (index, space) in draft.additions.spaces.enumerated() {
+        row(sink, Int32(index + 1), draft.additions.excludedSpaces.contains(space.id) ? 0 : 1)
+    }
+    return visitSpaces(draft, sink, summary, selectedOnly: true)
+}
+
 @c(aven_core_browser_import_apply)
 public func desktopBrowserImportApply(
     _ workspace: UnsafeMutableRawPointer?, _ handle: UnsafeMutableRawPointer?, _ commit: Int32,
@@ -187,7 +211,7 @@ public func desktopBrowserImportApply(
     let action = setup ? commit - 2 : commit
     if action == 1 {
         let batch = draft.additions
-        guard draft.owner === owner else { return 0 }
+        guard draft.owner === owner, !batch.selectedProfiles.isEmpty else { return 0 }
         draft.owner = nil
         do {
             try owner.mutate { state in
@@ -197,18 +221,18 @@ public func desktopBrowserImportApply(
                 guard
                     let spaces = draft.extensionReview.applying(to: batch.spacesForImport(pinning: draft.selectedPins))
                 else { throw WorkspaceStatus.invalid }
-                state.profiles += batch.profiles
+                state.profiles += batch.selectedProfiles
                 state.spaces += spaces
             }
             draft.committed = owner
-            draft.pendingHistory = batch.historyProfiles
+            draft.pendingHistory = batch.historyProfiles.intersection(batch.selectedProfiles.map(\.id))
             return 1
         } catch { return 0 }
     }
     guard action == 0, let visit else { return 0 }
     if draft.sealed {
-        // Back can reopen the same detached Dia scan, never a different owner.
-        guard draft.diaReview != nil, draft.owner === owner else { return 0 }
+        // Back can reopen the same detached export, never a different owner.
+        guard draft.additions.allowsSpaceSelection, draft.owner === owner else { return 0 }
     } else {
         draft.additions.prepareNames(in: workspace)
         if let layout = draft.additions.diaLayout {
@@ -225,20 +249,27 @@ public func desktopBrowserImportApply(
 }
 
 private func visitSpaces(
-    _ draft: DesktopBrowserImport, _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBrowserSpace
+    _ draft: DesktopBrowserImport, _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBrowserSpace,
+    selectedOnly: Bool = false
 ) -> Int32 {
     let batch = draft.additions
-    let selected = draft.diaReview?.selectedCounts(draft.selectedPins) ?? [:]
     guard let spaces = draft.extensionReview.applying(to: batch.spaces) else { return 0 }
+    let profileCount = selectedOnly ? batch.selectedProfiles.count : batch.profiles.count
     for (index, space) in spaces.enumerated() {
-        let added = batch.diaLayout.map { selected[$0.spaces[index].space.id] ?? 0 } ?? 0
+        if selectedOnly, batch.excludedSpaces.contains(space.id) { continue }
+        // Full review rows must retain pin counts for unchecked Spaces even
+        // while those occurrences are absent from the editable pin list.
+        let added =
+            batch.diaLayout?.spaces[index].space.tabs.lazy.filter {
+                draft.selectedPins.contains($0.id)
+            }.count ?? 0
         guard let profile = batch.profiles.first(where: { $0.id == space.profileID }) else { return 0 }
         let counts = BrowserSpaceCounts(space)
         space.name.withCString { title in
             profile.name.withCString { name in
                 visit(
                     sink, title, name, Int32(counts.essentials), Int32(counts.pins + added), Int32(counts.tabs - added),
-                    Int32(counts.folders), Int32(batch.profiles.count), Int32(batch.duplicates), Int32(batch.skipped))
+                    Int32(counts.folders), Int32(profileCount), Int32(batch.duplicates), Int32(batch.skipped))
             }
         }
     }
@@ -295,7 +326,9 @@ public func desktopBrowserImportDiaProfiles(
         if position < 0 {
             choices.removeAll()
         } else {
-            let id = layout.spaces[Int(position) - 1].space.id
+            let index = Int(position) - 1
+            guard !draft.additions.excludedSpaces.contains(draft.additions.spaces[index].id) else { return 0 }
+            let id = layout.spaces[index].space.id
             choices[id] = option == 0 ? nil : review.options[Int(option) - 1].id
         }
         guard let updated = draft.additions.assigningDiaProfiles(choices, review: review, in: workspace)
@@ -341,7 +374,7 @@ public func desktopBrowserImportDiaPins(
             draft.selectedPins.remove(id)
         }
     }
-    selected.pointee = Int32(draft.selectedPins.count)
+    selected.pointee = Int32(review.selectedCounts(draft.selectedPins).values.reduce(0, +))
     if let row {
         for entry in review.entries.dropFirst(Int(offset)).prefix(10) {
             entry.address.withCString { address in

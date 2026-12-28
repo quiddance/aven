@@ -80,6 +80,24 @@ package struct CommandBarSession {
         selectedIndex = 0
     }
 
+    @discardableResult
+    package mutating func retireMissingProvider(in providers: [SearchProvider]) -> Bool {
+        guard let provider, !providers.contains(provider) else { return false }
+        clearProvider()
+        return true
+    }
+
+    // History can arrive after a user has selected a suggestion or closed tab.
+    // Keep Return on the same result when earlier rows are inserted.
+    package mutating func retainSelection(from previous: [CommandCatalogRow], in rows: [CommandCatalogRow]) {
+        guard previous.indices.contains(selectedIndex) else { return }
+        switch previous[selectedIndex] {
+        case .destination(.suggestion), .destination(.closed):
+            selectedIndex = rows.firstIndex(of: previous[selectedIndex]) ?? 0
+        default: break
+        }
+    }
+
     package mutating func clampSelection(rowCount: Int) { selectedIndex = min(selectedIndex, max(0, rowCount - 1)) }
 
     package mutating func moveSelection(by offset: Int, rowCount: Int) {

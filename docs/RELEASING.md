@@ -47,7 +47,20 @@ Reviewed 19 December 2026. The version parser and notes contract come from `upda
 
 ## Required checks for main
 
-Aven CI and the release preview compare the tested merge tree with its base using a complete Git diff, including deleted and renamed files. For a nonempty diff containing only [documentation](../CONTRIBUTING.md#documentation-only-changes), the planner selects no component jobs and skips Chromium inspection. The required **preview** check reports the scope and skips release tests, fragment validation, preview generation and the Swift and Go checks. The workflows still report to branch protection. Manual runs keep their full scope.
+On pushes to `main`, Aven CI looks for the closest successful push of this workflow at or before the push base. The planner checks the latest 20 successful pushes against up to 100 first-parent ancestors. It includes every path touched since that commit, even changes later reverted, and keeps the current push's own diff. This can repeat successful jobs from a cancelled run. A documentation-only successor still runs pending checks. Missing or unverified history selects every job. Git failures that prevent planning block the gate. The plan summary identifies the baseline and any checks added to the current diff. Manual runs and push retries have separate concurrency groups so they cannot cancel normal pushes.
+
+The [timing report](../tools/ci_timing.py) uses Python 3.10+ and an authenticated GitHub CLI with read access. Run these commands at the repository root to compare recent runs or replay the metadata for a specific pair.
+
+```sh
+python3 tools/ci_timing.py --limit 20
+python3 tools/ci_timing.py --run 52113294770 --run 52120964175
+```
+
+Read PR and push tables separately. Required time runs from workflow creation through the latest attempt's gate, including retry delays. Only first-attempt successes enter its median. Job statistics include all attempts except skips. Wait runs from job creation to runner start. Runner minutes sum observed execution intervals, including parallel jobs and cancelled work. They do not predict billing. Jobs without runners contribute outcomes only. Incomplete or inconsistent intervals stay out of their respective medians and totals. Counts in parentheses show available observations. The macOS job summary separates the Swift test build from XCTest elapsed time when the tools report both.
+
+On 28 December 2026 the maintainer requested timing and cancellation coverage after [a cancelled push](https://github.com/quiddance/aven/actions/runs/52113294770) and [a green successor](https://github.com/quiddance/aven/actions/runs/52120964175) with only planning and the final gate. See the [planner](../tools/ci_plan.py), [timing tests](../tools/tests/test_ci_timing.py) and GitHub's [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) and [job metadata](https://docs.github.com/en/rest/actions/workflow-jobs).
+
+For PRs, Aven CI and the release preview compare the tested merge tree with its base using a complete Git diff, including deleted and renamed files. For a nonempty diff containing only [documentation](../CONTRIBUTING.md#documentation-only-changes), the planner selects no component jobs and skips Chromium inspection. The required **preview** check reports the scope and skips release tests, fragment validation, preview generation and the Swift and Go checks. The workflows still report to branch protection. Manual runs keep their full scope.
 
 For other PRs the release preview checks the change note and release metadata. The **Aven required checks** job waits for each selected build and test. A skipped selected job, cancellation, missing plan or failure blocks the result. An unrelated component may be skipped. The check summary estimates Chromium work using the same macOS inputs as the release plan. A dependency or toolchain mismatch on the trusted build host can change the final decision.
 
@@ -57,7 +70,9 @@ Source basis on 19 December 2026 includes the maintainer's PR cost and test requ
 
 On 20 December 2026 the maintainer requested a documentation-only exception. Aven `c62f2faf` used [packaged VPN Markdown](../tools/vpn.py) and [Markdown release inputs](../tools/release_plan.py), so the [planner](../tools/ci_plan.py) checks paths as well as file types. See the [planner tests](../tools/tests/test_ci_plan.py), [release workflow](../.github/workflows/release-check.yml) and [GitHub’s skipped job behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions).
 
-The **macOS build and tests** job reuses the client build to run the full Swift suite once on the tested revision. Every failed test blocks the merge, including failures already present on main. Missing or incomplete test output and process errors also fail the check. See the job summary for failed cases. The aggregate job checks that the Mac job actually succeeded whenever selected.
+The **macOS build and tests** job builds AvenUI and CustosGuardian in release mode. In parallel, `swift test -c release list` prepares the test bundle and lists the tests. Both builds must succeed before `swift test -c release --skip-build` runs the full suite once. The job compares the XCTest case names with the inventory and reports skips, failures and timings. Any failed test, incomplete XCTest report or process error blocks the merge, including failures already present on main. The aggregate job checks that the Mac job succeeded whenever selected.
+
+On 28 December 2026, the QUI-391 benchmark at Aven `3afb2166` showed SwiftPM changing the compiler flags for `@testable` imports and replacing both release products in a shared build directory. [The CI driver](../tools/ci_swift.py) keeps ordinary release products in a temporary directory and uses the existing SwiftPM directory for tests. Only the public module cache is eligible for Swift build caching across jobs. The separate instrumented Swift analysis still builds from source. See the [driver tests](../tools/tests/test_ci_swift.py) and [workflow](../.github/workflows/ci.yml).
 
 This policy follows the maintainer's 19 December 2026 decision after [the base run](https://github.com/quiddance/aven/actions/runs/50511011862/job/155855148648) exposed existing failures. It replaces the comparison in Aven b6b42336. See tools/ci_swift.py and tools/tests/test_ci_plan.py.
 

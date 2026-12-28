@@ -256,6 +256,16 @@ int32_t aven_core_browser_import_dia_profiles(void* draft,
                                               void* sink,
                                               AvenDiaProfile row,
                                               AvenBrowserSpace summary);
+// -1 selects or clears all Spaces, 0 reads, positive rows are one-based.
+typedef void (*AvenBrowserSpaceChoice)(void*,
+                                       int32_t position,
+                                       int32_t included);
+int32_t aven_core_browser_import_spaces(void* draft,
+                                        int32_t position,
+                                        int32_t checked,
+                                        void* sink,
+                                        AvenBrowserSpaceChoice row,
+                                        AvenBrowserSpace summary);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,

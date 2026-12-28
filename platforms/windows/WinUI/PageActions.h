@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <objidl.h>
 #include <shcore.h>
@@ -735,8 +736,27 @@ class PageActions {
     media_label_.Text(label);
     Label(media_, label);
     settings_.IsEnabled(!private_page_ && tools->site_settings);
+    const auto was_reflecting = std::exchange(reflecting_, true);
+    model_.ads = tools->allow_ads;
+    model_.trackers = tools->allow_trackers;
+    ads_switch_.IsOn(model_.ads);
+    trackers_switch_.IsOn(model_.trackers);
+    reflecting_ = was_reflecting;
     ads_switch_.IsEnabled(tools->blocking && tools->block_ads);
     trackers_switch_.IsEnabled(tools->blocking && tools->block_trackers);
+    const wchar_t* reason =
+        !tools->block_ads && !tools->block_trackers
+            ? L"Ad and tracker blocking are off in Settings → Privacy."
+        : !tools->block_ads ? L"Ad blocking is off in Settings → Privacy."
+        : !tools->block_trackers
+            ? L"Tracker blocking is off in Settings → Privacy."
+            : L"";
+    blocking_reason_.Text(reason);
+    Visible(blocking_reason_, tools->blocking && *reason);
+    Automation::AutomationProperties::SetHelpText(
+        ads_switch_, tools->block_ads ? L"" : reason);
+    Automation::AutomationProperties::SetHelpText(
+        trackers_switch_, tools->block_trackers ? L"" : reason);
     if (*tools->error)
       Fail(tools->error);
   }

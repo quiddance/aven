@@ -147,6 +147,193 @@ final class DesktopCommandRankingTests: XCTestCase {
         }
     }
 
+    func testDraftAndSaveRejectFragmentOnlyWithoutChangingDefault() throws {
+        try withWorkspace { handle, _, file in
+            let before = try Data(contentsOf: file)
+            let profile = try JSONDecoder().decode(Workspace.self, from: before).profiles[0].id.uuidString
+            var valid: Int32 = -1
+            var duplicate: Int32 = -1
+            var status: Int32 = -1
+            let fragment = "https://example.test/#q=%s"
+            XCTAssertEqual(validateDesktopSearchProvider(handle, profile, "More", fragment, &valid, &duplicate), 0)
+            XCTAssertEqual(valid, 0)
+            XCTAssertEqual(duplicate, 0)
+            let added = addDesktopSearchProvider(handle, profile, "More", fragment, &status, nil)
+            defer { disposeString(added) }
+            XCTAssertNil(added)
+            XCTAssertNotEqual(status, 0)
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            XCTAssertEqual(
+                validateDesktopSearchProvider(
+                    handle, profile, "More", "https://example.test/%s#help", &valid, &duplicate),
+                0)
+            XCTAssertEqual(valid, 1)
+        }
+    }
+
+    func testProviderTreatsDomainLiterallyAndRetiresWhenRemoved() throws {
+        try withWorkspace { handle, _, file in
+            let profile = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)).profiles[0]
+            let docs = try XCTUnwrap(profile.preferences?.searchProviders.last)
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            _ = rows(bar, "docs")
+            XCTAssertEqual(submit(bar, tab: true, kind: 1), "Docs")
+            XCTAssertTrue(rows(bar).kinds.isEmpty)
+            XCTAssertEqual(rows(bar, "host.test").kinds, [1])
+            XCTAssertEqual(submit(bar, kind: 2), "https://docs.test/?q=host.test")
+            XCTAssertEqual(removeDesktopSearchProvider(handle, profile.id.uuidString, docs.id.uuidString, nil), 0)
+            XCTAssertNil(submit(bar, kind: 0))
+            XCTAssertEqual(rows(bar).kinds, [1])
+            let name = commandBarProviderName(bar)
+            defer { disposeString(name) }
+            XCTAssertNil(name)
+            XCTAssertEqual(submit(bar, kind: 2), "https://host.test")
+        }
+    }
+
+    func testSuggestionConsentRequiresLiveProjectionAndMatchingQueryAndOwner() throws {
+        try withWorkspace { handle, _, file in
+            let id = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)).profiles[0].id.uuidString
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            func project(_ consent: Int32, epoch: UInt64) {
+                "coffee".withCString { text in
+                    "https://search.test/base".withCString { url in
+                        XCTAssertEqual(setDesktopNativeSearch(bar, id, text, [text], [url], 1, 1, consent, epoch), 1)
+                    }
+                }
+            }
+            func begin() -> String? {
+                var profile: UnsafeMutablePointer<CChar>?
+                var query: UnsafeMutablePointer<CChar>?
+                let token = beginDesktopSuggestions(bar, &profile, &query)
+                defer {
+                    disposeString(profile)
+                    disposeString(query)
+                    disposeString(token)
+                }
+                return token.map { String(cString: $0) }
+            }
+            func finish(_ token: String) -> Int32 {
+                let data = Array(#"["coffee",["coffee beans"]]"#.utf8)
+                return finishDesktopSuggestions(bar, token, id, "https://search.test/", data, UInt(data.count), 1)
+            }
+            _ = rows(bar, "coffee")
+            XCTAssertEqual(setDesktopNativeSearch(bar, id, "coffee", nil, nil, 0, 0, 1, 1), 1)
+            XCTAssertNil(begin())
+            project(1, epoch: 1)
+            let first = try XCTUnwrap(begin())
+            _ = rows(bar, "coffee beans")
+            XCTAssertNil(begin())
+            _ = rows(bar, "coffee")
+            project(1, epoch: 1)
+            XCTAssertEqual(finish(first), 0)
+            let second = try XCTUnwrap(begin())
+            project(0, epoch: 2)
+            XCTAssertNil(begin())
+            XCTAssertEqual(finish(second), 0)
+            project(1, epoch: 3)
+            let third = try XCTUnwrap(begin())
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            try owner.mutate { workspace in
+                let profile = AvenProfile(name: "Second")
+                workspace.profiles.append(profile)
+                let space = AvenSpace(name: "Other", profileID: profile.id)
+                workspace.spaces.append(space)
+                workspace.selectedSpaceID = space.id
+            }
+            XCTAssertEqual(finish(third), 0)
+            XCTAssertNil(begin())
+            XCTAssertTrue(rows(bar).kinds.isEmpty)
+        }
+    }
+
+    func testLateHistoryPreservesFirstClosedTabAfterMovingBackToRowZero() throws {
+        try withWorkspace { handle, mail, _ in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            let first = AvenTab(url: try XCTUnwrap(URL(string: "https://first-closed.test/")))
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs.removeAll { $0.id == mail.id }
+                let space = workspace.spaces[0]
+                workspace.archivedTabs = [mail, first].map {
+                    ArchivedTab(tab: $0, spaceID: space.id, profileID: space.profileID)
+                }
+            }
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            var profile: UnsafeMutablePointer<CChar>?
+            var query: UnsafeMutablePointer<CChar>?
+            let history = try XCTUnwrap(beginCommandBarHistory(bar, &profile, &query))
+            defer {
+                disposeString(history)
+                disposeString(profile)
+                disposeString(query)
+            }
+            XCTAssertEqual(rows(bar).kinds, [3, 3])
+            moveCommandBarSelection(bar, 1)
+            XCTAssertEqual(rows(bar).selected, [1])
+            moveCommandBarSelection(bar, -1)
+            XCTAssertEqual(rows(bar).selected, [0])
+            let accepted = "https://distinct-history.test/".withCString {
+                finishCommandBarHistory(bar, history, profile, [$0], nil, [1], 1)
+            }
+            XCTAssertEqual(accepted, 1)
+            XCTAssertEqual(rows(bar).kinds, [4, 3, 3])
+            XCTAssertEqual(rows(bar).selected, [1])
+            XCTAssertEqual(submit(bar, kind: 2), first.url.absoluteString)
+        }
+    }
+
+    func testHistoryArrivingAfterSuggestionsPreservesSelectedSearch() throws {
+        try withWorkspace { handle, _, file in
+            let id = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)).profiles[0].id.uuidString
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            _ = rows(bar, "coffee")
+            func project(_ completed: Bool) -> Int32 {
+                "coffee".withCString { first in
+                    "coffee beans".withCString { other in
+                        "https://search.test/base".withCString { base in
+                            "https://search.test/selected".withCString { selected in
+                                setDesktopNativeSearch(
+                                    bar, id, first, [first, other], [base, selected], completed ? 2 : 1, 1, 1, 1)
+                            }
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(project(false), 1)
+            var profile: UnsafeMutablePointer<CChar>?
+            var query: UnsafeMutablePointer<CChar>?
+            let history = try XCTUnwrap(beginCommandBarHistory(bar, &profile, &query))
+            disposeString(profile)
+            disposeString(query)
+            let token = try XCTUnwrap(beginDesktopSuggestions(bar, &profile, &query))
+            defer {
+                disposeString(history)
+                disposeString(token)
+                disposeString(profile)
+                disposeString(query)
+            }
+            let data = Array(#"["coffee",["coffee beans"]]"#.utf8)
+            XCTAssertEqual(
+                finishDesktopSuggestions(bar, token, profile, "https://search.test/", data, UInt(data.count), 1), 1)
+            XCTAssertEqual(project(true), 1)
+            XCTAssertEqual(rows(bar).kinds, [1, 5])
+            moveCommandBarSelection(bar, 1)
+            XCTAssertEqual(rows(bar).selected, [1])
+            let accepted = "https://history.test/coffee".withCString {
+                finishCommandBarHistory(bar, history, profile, [$0], nil, [1], 1)
+            }
+            XCTAssertEqual(accepted, 1)
+            XCTAssertEqual(project(true), 1)
+            XCTAssertEqual(rows(bar).kinds, [1, 4, 5])
+            XCTAssertEqual(rows(bar).selected, [2])
+            XCTAssertEqual(submit(bar, kind: 2), "https://search.test/selected")
+        }
+    }
+
     func testLateHistoryCannotReplaceResultsAndRepeatedDestinationsAreSuppressed() throws {
         try withWorkspace { handle, mail, _ in
             let bar = try XCTUnwrap(openCommandBar(handle, 0))

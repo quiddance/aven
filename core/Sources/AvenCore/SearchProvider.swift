@@ -56,3 +56,13 @@ public struct SearchProvider: Codable, Equatable, Identifiable, Sendable {
         self = provider
     }
 }
+
+extension ProfilePreferences {
+    package func validatedProvider(_ name: String, address: String, editing id: UUID?) -> SearchProvider? {
+        guard let provider = SearchProvider(id: id ?? UUID(), name: name, queryURL: address),
+            provider.queryURL.prefix(while: { $0 != "#" }).contains("{query}"),
+            !hasSearchProvider(named: provider.name, excluding: id)
+        else { return nil }
+        return provider
+    }
+}

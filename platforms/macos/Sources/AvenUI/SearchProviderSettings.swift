@@ -7,7 +7,9 @@ struct SearchProviderSettings: View {
     @State private var name = ""
     @State private var queryURL = ""
 
-    private var provider: SearchProvider? { SearchProvider(name: name, queryURL: queryURL) }
+    private var provider: SearchProvider? {
+        store.profilePreferences(profileID).validatedProvider(name, address: queryURL, editing: nil)
+    }
     private var duplicate: Bool { store.profilePreferences(profileID).hasSearchProvider(named: name) }
 
     var body: some View {
@@ -54,13 +56,15 @@ struct SearchProviderSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button("Add Provider") {
-                guard let provider, !duplicate else { return }
+                guard provider != nil else { return }
                 store.updateProfilePreferences(profileID) {
-                    if !$0.hasSearchProvider(named: provider.name) { $0.searchProviders.append(provider) }
+                    if let provider = $0.validatedProvider(name, address: queryURL, editing: nil) {
+                        $0.searchProviders.append(provider)
+                    }
                 }
                 name = ""
                 queryURL = ""
-            }.disabled(provider == nil || duplicate)
+            }.disabled(provider == nil)
         }
     }
 }

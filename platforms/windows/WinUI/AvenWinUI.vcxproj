@@ -96,6 +96,8 @@
     <ClInclude Include="DeveloperCapture.h" />
     <ClInclude Include="DeviceCaptureList.h" />
     <ClInclude Include="SidebarPlayback.h" />
+    <ClInclude Include="UpdateReadyBadge.h" />
+    <ClInclude Include="..\chromium\update_ready_bridge.h" />
     <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadArtwork.h" />
     <ClInclude Include="DownloadFlight.h" />

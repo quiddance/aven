@@ -288,18 +288,13 @@ struct ExtensionListingReader {
   decltype(&aven_core_browser_import_extension_listings) read = nullptr;
   decltype(&aven_core_browser_import_extension_choices) choose = nullptr;
 
-  explicit ExtensionListingReader(BookmarkImportCallbacks callbacks) {
-    auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
-    if (!core || !callbacks.add ||
-        callbacks.add !=
-            reinterpret_cast<decltype(callbacks.add)>(
-                GetProcAddress(core, "aven_core_browser_import_add")))
-      return;
-    read = reinterpret_cast<decltype(read)>(
-        GetProcAddress(core, "aven_core_browser_import_extension_listings"));
-    choose = reinterpret_cast<decltype(choose)>(
-        GetProcAddress(core, "aven_core_browser_import_extension_choices"));
-  }
+  explicit ExtensionListingReader(const BookmarkImportCallbacks& callbacks)
+      : read(BrowserImportReader<decltype(read)>(
+            callbacks,
+            "aven_core_browser_import_extension_listings")),
+        choose(BrowserImportReader<decltype(choose)>(
+            callbacks,
+            "aven_core_browser_import_extension_choices")) {}
   explicit operator bool() const { return read && choose; }
 };
 
