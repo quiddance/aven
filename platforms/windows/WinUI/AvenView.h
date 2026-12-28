@@ -1362,12 +1362,13 @@ class AvenView {
                                     /*allow_current_media_preview=*/true,
                                     /*allow_current_page_actions=*/true,
                                     /*allow_reader=*/false,
-                                    /*allow_current_find=*/false,
+                                    /*allow_current_find=*/true,
                                     /*allow_current_library=*/false,
                                     /*allow_current_form=*/true,
                                     /*allow_current_tab_menu=*/true,
                                     /*allow_space_editor=*/true,
-                                    /*allow_website=*/true);
+                                    /*allow_website=*/true,
+                                    /*allow_current_recent=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -4608,14 +4609,15 @@ class AvenView {
                                 bool allow_current_form = false,
                                 bool allow_current_tab_menu = false,
                                 bool allow_space_editor = false,
-                                bool allow_website = false) const {
+                                bool allow_website = false,
+                                bool allow_current_recent = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
     if (!root || (command_bar_.presented() && !command_popup) ||
         HasCompetingCommandSurface(allow_current_quick_view,
                                    allow_space_editor) ||
-        recent_tabs_.open() ||
+        (recent_tabs_.open() && !allow_current_recent) ||
         (library_.blocks_page() && !allow_current_library &&
          !(allow_current_media_preview && library_.media_open())) ||
         (!allow_current_page_actions && page_actions_.open()) ||
@@ -4626,6 +4628,7 @@ class AvenView {
          Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
       const auto child = popup.Child();
       if ((allow_website && website.OwnsPopup(child)) ||
+          (allow_current_recent && recent_tabs_.OwnsPopup(child)) ||
           toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
           (allow_current_find && find_open_ && find_bar_.OwnsPopup(child)) ||
@@ -4945,7 +4948,7 @@ class AvenView {
               (!native_ || GetForegroundWindow() != native_ ||
                !IsWindowVisible(native_) || !IsWindowEnabled(native_) ||
                spaces_.InlineTabRenameActive() || quick_view_.presented() ||
-               library_.blocks_page() || page_actions_.open() ||
+               find_open_ || library_.blocks_page() || page_actions_.open() ||
                (!flush_space_editor &&
                 (command_bar_.presented() || command_bar_.covers_page() ||
                  !CanPresentRegularPages())))) {

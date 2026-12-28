@@ -22216,6 +22216,13 @@ void Desktop::FocusActive(bool focus_page) {
     return;
   const bool empty = !active_;
   const auto selected = active_ ? active_->GetWeakPtr() : nullptr;
+  // A workspace shortcut can restore a different pane without SelectPage.
+  if (find_ && (empty || find_->web_contents() != selected.get())) {
+    DismissFind(false);
+    if (!owner || closing_ || (!empty && !selected) ||
+        active_ != selected.get())
+      return;
+  }
   Update();
   if (!owner || closing_)
     return;

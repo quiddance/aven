@@ -709,9 +709,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
 
   bool CanOpenPinnedRecentTabs(HWND owner, void* context) const {
     return OwnsRecentOwner(owner, context) && !close_queued_ &&
-           !close_request_queued_ && !prompt_ &&
+           !close_request_queued_ && !application_quit_key_ && !prompt_ &&
+           !quick_view_ && !find_bar_.composing() &&
            (!command_ || !command_->composing()) &&
-           !pinned_recent_.generation && (!library_ || !library_->blocks_page()) &&
+           !pinned_recent_.generation &&
+           (!library_ ||
+            (!library_->blocks_page() && !library_->composing())) &&
            IsWindowVisible(owner) && IsWindowEnabled(owner) &&
            !IsIconic(owner) && GetForegroundWindow() == owner;
   }
@@ -719,17 +722,13 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       HWND owner,
       void* context,
       PinnedRecentTabsActionCallback action) {
-    if (!OwnsRecentOwner(owner, context) || !action || close_queued_ ||
-        prompt_ || (command_ && command_->composing()) ||
-        pinned_recent_.generation || (library_ && library_->blocks_page()) ||
-        !IsWindowVisible(owner) || !IsWindowEnabled(owner) || IsIconic(owner) ||
-        GetForegroundWindow() != owner)
+    if (!action || !CanOpenPinnedRecentTabs(owner, context))
       return {};
     if (command_) {
       command_->Dismiss(false, false);
       command_->FinishClosingForMenu();
     }
-    if (!OwnsRecentOwner(owner, context) || close_queued_ || prompt_)
+    if (!CanOpenPinnedRecentTabs(owner, context))
       return {};
     if (!recent_) {
       recent_ = std::make_unique<RecentTabs>(style_, owner);
@@ -777,7 +776,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     recent_->Update(std::span(rows, count));
     return key == pinned_recent_;
   }
-  bool ClosePinnedRecentTabs(void* context, PinnedRecentTabsKey key) {
+  bool ClosePinnedRecentTabs(
+      void* context,
+      PinnedRecentTabsKey key,
+      void* focus_context = nullptr,
+      PinnedRecentTabsFocusCallback can_restore = nullptr) {
     if (!OwnsRecentOwner(key.owner, context) || !key.generation ||
         key != pinned_recent_)
       return false;
@@ -788,6 +791,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     find_bar_.BlockForRecentTabs(false);
     BlockBrowsing(command_open_);
     Layout();
+    if (can_restore && can_restore(focus_context, key) &&
+        recent_generation_ == key.generation && find_open_ && mounted_ &&
+        ready_ && !command_open_ && !GetCapture() &&
+        (!library_ || !library_->open()) &&
+        CanOpenPinnedRecentTabs(key.owner, context))
+      find_bar_.RestoreRecentFocus();
     return true;
   }
 

@@ -123,6 +123,16 @@ struct Desktop {
   WebView view;
   Widget widget{&view};
   Page* active_ = nullptr;
+  struct Find { Page* target; Page* web_contents() const { return target; } };
+  std::optional<Find> find_;
+  int dismissals = 0;
+  std::function<void()> on_dismiss;
+  void DismissFind(bool focus) {
+    assert(find_ && !focus);
+    ++dismissals;
+    find_.reset();
+    if (on_dismiss) on_dismiss();
+  }
   bool closing_ = false, available = true, foreground = true;
   bool split_layout_ = false;
   struct Split { std::vector<Page*> pages; };
@@ -175,13 +185,16 @@ void Exercise() {
   client.FocusActive(false);
   assert(first->controller.navigations == 1 && first->focuses == 0);
   assert(first->visibility == Visibility::VISIBLE);
+  client.find_ = typename Client::Find{first.get()};
   client.FocusActive(true);
+  assert(client.find_ && !client.dismissals);
   assert(client.widget.layouts == 1 && first->focuses == 1);
   for (int i = 0; i < 30; ++i) {
     auto& next = i % 2 ? first : second;
     auto& prior = i % 2 ? second : first;
     client.active_ = next.get();
     client.FocusActive(true);
+    assert(!client.find_ && client.dismissals == 1);
     assert(prior->visibility == Visibility::HIDDEN);
     assert(next->visibility == Visibility::VISIBLE);
     assert(client.widget.layouts == i + 2);
@@ -193,8 +206,10 @@ void Exercise() {
   client.FocusActive(true);
   assert(client.preview_focus == 1 && first->focuses == 16);
   client.quick_view_ = nullptr;
+  client.find_ = typename Client::Find{first.get()};
   client.active_ = nullptr;
   client.FocusActive(true);
+  assert(!client.find_ && client.dismissals == 2);
   assert(client.empty_focus == 1 && first->visibility == Visibility::HIDDEN);
 
   Client split;
@@ -202,6 +217,11 @@ void Exercise() {
   split.split_layout_ = true;
   split.FocusActive(true);
   assert(split.widget.layouts == 0 && first->focuses == 17);
+  split.find_ = typename Client::Find{first.get()};
+  split.active_ = second.get();
+  split.on_dismiss = [&] { split.active_ = first.get(); };
+  split.FocusActive(true);
+  assert(!split.find_ && first->focuses == 17 && second->focuses == 15);
 
   for (int event = 0; event < 10; ++event) {
     Client owner;
