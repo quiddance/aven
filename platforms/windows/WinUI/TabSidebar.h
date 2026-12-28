@@ -14,6 +14,7 @@
 #include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
 #include "SidebarIcons.h"
+#include "TabMiddleClick.h"
 
 namespace aven::winui {
 
@@ -285,6 +286,21 @@ class TabSidebar {
     SidebarOpacity(row.close, reveal ? 1 : 0);
   }
 
+  friend struct SidebarSpacesTest;
+
+  TabMiddleClick MiddleClickFor(std::weak_ptr<Row> weak) {
+    return TabMiddleClick(
+        [this, weak]() -> uint64_t {
+          const auto row = weak.lock();
+          return row && close_available_ && row->select.IsEnabled() ? row->id
+                                                                    : 0;
+        },
+        [this, weak](uint64_t) {
+          if (const auto row = weak.lock())
+            Perform(Action::kClose, *row);
+        });
+  }
+
   std::shared_ptr<Row> MakeRow(bool segment) {
     auto row = std::make_shared<Row>();
     row->root.Height(segment ? appearance::kTabRowHeight - 8
@@ -332,6 +348,7 @@ class TabSidebar {
     row->root.Children().Append(row->close);
 
     const auto weak = std::weak_ptr<Row>(row);
+    MiddleClickFor(weak).Attach(row->root);
     row->select.Click([this, weak](auto&&, auto&&) {
       if (auto row = weak.lock())
         Perform(Action::kSelect, *row);

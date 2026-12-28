@@ -13,7 +13,8 @@ enum class PinnedSidebarAction {
   kClose,
   kTogglePins,
   kToggleFolder,
-  kClear
+  kClear,
+  kCloseLive
 };
 enum class PinnedDuplicateTabAction { kAvailable, kDuplicate };
 using PinnedDuplicateTab =

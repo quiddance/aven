@@ -51,6 +51,7 @@
 #include "../WinUI/GlanceQuickView.h"
 #include "../WinUI/SiteTransparencySettings.h"
 #include "../WinUI/QuitConfirmation.h"
+#include "../WinUI/RecentTabs.h"
 #include "../WinUI/TabSidebar.h"
 
 // Keep the substituted inline class distinct from the product DLL's type.
@@ -186,6 +187,7 @@ struct SidebarSpacesTest {
     bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
+    bool middle_click_only = false;
     bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
@@ -1820,6 +1822,103 @@ struct SidebarSpacesTest {
     Check(sidebar.controls_[1].pane_buttons[0] == first,
           "Equivalent private publication recreated a pane control");
     std::puts("sidebar_component=private_split_shared_rows_and_scope_checked");
+  }
+
+  static void MiddleClickControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    SidebarStyle style;
+    SidebarSpaces sidebar(
+        style, [](auto, auto, auto) { Check(false, "Unexpected selection"); },
+        [] {}, [] { return true; }, [](bool) {}, {}, false, nullptr);
+    SplitPaneDisplay panes[] = {{"a", L"Current", true},
+                                {"b", L"Other", false}};
+    SidebarRowDisplay rows[] = {
+        {SidebarRowKind::kEssential, "tile", L"Essential", L"", false, false,
+         true},
+        {SidebarRowKind::kSpace, "space", L"Space", L"", true, false, false},
+        {SidebarRowKind::kPin, "pin", L"Saved", L"", false, false, true},
+        {SidebarRowKind::kSplit, "a", L"Split", L"", true, false, false,
+         "profile", "split", panes, 2},
+        {SidebarRowKind::kRegular, "draft", L"Draft", L"", false, false,
+         false}};
+    const auto remove = PinnedSidebarPinCloseID("pin", true);
+    PinnedSidebarTarget targets[] = {
+        {"tile", 1}, {"space", 2}, {"pin", 3},  {remove.c_str(), 4},
+        {"a", 5},    {"b", 6},     {"draft", 7}};
+    std::vector<uint64_t> closes;
+    auto dispatch = [&](PinnedSidebarAction action, uint64_t ticket) {
+      Check(action == PinnedSidebarAction::kCloseLive,
+            "Used selection or shortcut command");
+      closes.push_back(ticket);
+    };
+    sidebar.Update(rows, targets, dispatch);
+    Grid mounted;
+    mounted.Children().Append(sidebar.Root());
+    owner.value.Content(mounted);
+    PumpUntil([&] { return sidebar.controls_[4].button.IsLoaded(); });
+    auto click = [](TabMiddleClick gesture) {
+      Check(gesture.Press(1), "No middle-click target");
+      gesture.Release(1);
+      gesture.Release(1);
+    };
+    auto draft = sidebar.MiddleClickFor(sidebar.controls_[4].button, "draft");
+    auto pin = sidebar.MiddleClickFor(sidebar.controls_[2].button, "pin");
+    const auto current = sidebar.controls_[3].pane_buttons[0];
+    Check(current.Focus(FocusState::Keyboard), "Current pane lost focus");
+    sidebar.batch_ids_ = {"a", "draft"};
+    click(draft);
+    click(sidebar.MiddleClickFor(sidebar.controls_[3].pane_buttons[1], "b"));
+    click(sidebar.MiddleClickFor(sidebar.controls_[0].button, "tile"));
+    Check(!pin.Press(1) && closes == std::vector<uint64_t>{7, 6, 1} &&
+              sidebar.batch_ids_.size() == 2 &&
+              current.FocusState() != FocusState::Unfocused,
+          "Pointed close selected, duplicated or removed a saved item");
+    sidebar.batch_ids_.clear();
+    sidebar.inline_rename_.emplace();
+    Check(!draft.Press(1), "Rename admitted a middle click");
+    sidebar.inline_rename_.reset();
+    sidebar.drag_ = SidebarSpaces::Drag{"draft", 1, {}, {}, 1, 1};
+    Check(!draft.Press(1), "Drag admitted a middle click");
+    sidebar.drag_.reset();
+    Check(draft.Press(1), "Draft did not arm");
+    targets[6].ticket = 8;
+    sidebar.Update(rows, targets, dispatch);
+    draft.Release(1);
+    Check(closes.size() == 3, "Stale ticket dispatched");
+
+    size_t index = 0;
+    TabSidebar classic(style, [&](Action action, size_t target) {
+      Check(action == Action::kClose, "Classic selected before closing");
+      index = target;
+    });
+    const TabDisplay tabs[] = {{L"Current", true, 10}, {L"Draft", false, 20}};
+    classic.Update(tabs, 2);
+    owner.value.Content(classic.Root());
+    PumpUntil([&] { return classic.Root().IsLoaded(); });
+    click(classic.MiddleClickFor(classic.rows_[1]));
+    Check(index == 1 && classic.SelectedIndex() == 0,
+          "Classic close moved selection");
+
+    RecentTabs recent(style, nullptr);
+    std::vector<std::string> ids;
+    recent.context_ = &ids;
+    recent.action_ = [](void* context, RecentTabsAction action,
+                        const char* id) {
+      Check(action == RecentTabsAction::kCloseLive,
+            "Switcher used highlighted tab");
+      static_cast<std::vector<std::string>*>(context)->push_back(id);
+    };
+    const RecentTabDisplay choices[] = {{"a", L"Current", L"Space", true},
+                                        {"b", L"Draft", L"Space", false}};
+    recent.Update(choices);
+    auto other = recent.MiddleClickFor("b");
+    click(other);
+    Check(other.Press(1), "Switcher did not arm");
+    recent.Close();
+    other.Release(1);
+    Check(ids == std::vector<std::string>{"b"}, "Stale recent tab dispatched");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !classic.Root().IsLoaded(); });
   }
 
   static void SplitVisualControls(OwnedWindow& owner,
@@ -13182,6 +13281,13 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->middle_click_only) {
+          MiddleClickControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Middle-click tests passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->resize_pointer_only) {
           SplitResizeControlsFixture(owner, application_host, true);
           owner.Close();
@@ -16019,6 +16125,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
+                     std::wstring_view(argv[3]) != L"--middle-click" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
@@ -16048,6 +16155,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
+  fixtures.middle_click_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
   fixtures.getting_started_only =

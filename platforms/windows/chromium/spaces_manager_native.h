@@ -705,23 +705,26 @@ void PublishNativeSpaces() {
           display.split_pane_count = panes.size();
         }
         uint64_t capabilities = 0;
-        for (auto action :
-             {SpacesManagerAction::kSelectTab, SpacesManagerAction::kCloseTab,
-              SpacesManagerAction::kChangeTabIcon,
-              SpacesManagerAction::kRenameTab, SpacesManagerAction::kToggleMute,
-              SpacesManagerAction::kOpenSplit,
-              SpacesManagerAction::kDuplicateTab,
-              SpacesManagerAction::kShowTabInWindow,
-              SpacesManagerAction::kCheckMoveTab, SpacesManagerAction::kPinTab,
-              SpacesManagerAction::kUnpinTab,
-              SpacesManagerAction::kMakeEssential,
-              SpacesManagerAction::kToggleFolder,
-              SpacesManagerAction::kRenameFolder,
-              SpacesManagerAction::kChangeFolderIcon,
-              SpacesManagerAction::kRemoveFolder,
-              SpacesManagerAction::kDissolveSplit,
-              SpacesManagerAction::kCheckGroupTabs,
-              SpacesManagerAction::kGroupTabs})
+        for (auto action : {SpacesManagerAction::kSelectTab,
+                            SpacesManagerAction::kCloseTab,
+                            SpacesManagerAction::kCloseLiveTab,
+                            SpacesManagerAction::kChangeTabIcon,
+                            SpacesManagerAction::kRenameTab,
+                            SpacesManagerAction::kToggleMute,
+                            SpacesManagerAction::kOpenSplit,
+                            SpacesManagerAction::kDuplicateTab,
+                            SpacesManagerAction::kShowTabInWindow,
+                            SpacesManagerAction::kCheckMoveTab,
+                            SpacesManagerAction::kPinTab,
+                            SpacesManagerAction::kUnpinTab,
+                            SpacesManagerAction::kMakeEssential,
+                            SpacesManagerAction::kToggleFolder,
+                            SpacesManagerAction::kRenameFolder,
+                            SpacesManagerAction::kChangeFolderIcon,
+                            SpacesManagerAction::kRemoveFolder,
+                            SpacesManagerAction::kDissolveSplit,
+                            SpacesManagerAction::kCheckGroupTabs,
+                            SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
         if (split != data.splits.end() && SupportsSidebarSelection())
           capabilities |=
@@ -1212,7 +1215,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
                                 bool command) const {
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       static_cast<uint32_t>(request.action) >
-          static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
+          static_cast<uint32_t>(SpacesManagerAction::kCloseLiveTab) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1654,8 +1657,11 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
     ClearSidebarTabs(std::move(*clear), valid, valid);
     return true;
   }
-  if (request.action == SpacesManagerAction::kCloseTab) {
-    if (record == column->rows.end())
+  if (request.action == SpacesManagerAction::kCloseTab ||
+      request.action == SpacesManagerAction::kCloseLiveTab) {
+    if (record == column->rows.end() ||
+        (request.action == SpacesManagerAction::kCloseLiveTab &&
+         !HasLiveTabInAnyWindow(row)))
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
     return CloseManagerTab(

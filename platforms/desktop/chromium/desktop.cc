@@ -22532,6 +22532,10 @@ const Desktop::TabState* Desktop::LiveTabState(content::WebContents* page,
   return state;
 }
 
+bool Desktop::IsLiveSidebarPage(content::WebContents* page) const {
+  return page && (!swift_workspace_ || LiveTabState(page, false));
+}
+
 bool Desktop::HasLiveTabInAnyWindow(std::string_view id,
                                     bool include_pending) const {
   const auto owns = [id, include_pending](const Desktop& owner) {
