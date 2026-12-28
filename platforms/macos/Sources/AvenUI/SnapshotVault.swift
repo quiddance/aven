@@ -47,10 +47,8 @@
             return Self(file: file) { create in
                 #if AVEN_FOLIO_DISTRIBUTION
                     // A different deployment must never resume another service's shares.
-                    guard let owner = FolioEndpoints.live, let viewer = FolioEndpoints.viewer else {
-                        throw ShareFailure.unavailable
-                    }
-                    let context = Data((owner.absoluteString + "\n" + viewer.absoluteString).utf8)
+                    guard let origin = FolioEndpoints.live else { throw ShareFailure.unavailable }
+                    let context = Data(origin.absoluteString.utf8)
                     let service = "space.aven.folio." + Data(SHA256.hash(data: context)).snapshotToken
                 #else
                     let service = "space.aven.folio.preview"

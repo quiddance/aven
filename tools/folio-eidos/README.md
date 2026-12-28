@@ -145,24 +145,28 @@ Implementation sources were the 21 December 2026 Aven requirements, Aven `2b7d8a
 [QUI-279](https://linear.app/quiddance/issue/QUI-279), 26 December 2026.
 The standalone build strips sharing options. For an optimized local qualification
 use the sibling checkout layout above plus compatible Tessera and Aven Web checkouts. Build
-the native dependencies first. These synthetic names exercise linkage only.
+the native dependencies first. The example origin exercises linkage only.
 
 ~~~sh
 (
   set -eu
   export AVEN_TESSERA_PATH="$(cd ../tessera && pwd)"
   export AVEN_FOLIO_OWNER_PATH="$(cd ../aven-web/folio-api/owner && pwd)"
+  export MACOSX_DEPLOYMENT_TARGET=14.0
   export AVEN_FOLIO_DISTRIBUTION=1 TESSERA_SERVICE_ONLY=1
-  export TESSERA_PROVIDER=https://owner.folio.example
-  export AVEN_FOLIO_VIEWER_ORIGIN=https://read.folio.example
+  export TESSERA_PROVIDER=https://folio.example
+  unset AVEN_FOLIO_VIEWER_ORIGIN
   (cd "$AVEN_FOLIO_OWNER_PATH" && cargo build --locked --release --features native --target-dir target/distribution)
   swift build --scratch-path .local/release -c release --product AvenUI
 )
 ~~~
 
-Use the same two canonical HTTPS origins with Aven Web's Folio service. The Aven adapter
-validates the pair and publishes a link symbol suffixed by the SHA-256 of the
-UTF-8 owner origin, newline and viewer origin. Swift requires the same symbol.
+[QUI-433](https://linear.app/quiddance/issue/QUI-433), 28 December 2026.
+Use the same canonical HTTPS origin for the owner adapter, Aven and both
+Aven Web workers. The Rust adapter validates the origin and publishes a link
+symbol suffixed by the SHA-256 of its UTF-8 bytes. Swift requires the same
+symbol. The viewer and owner accessors return the same origin. Both builds
+reject the former viewer override.
 An archive change also invalidates the compiled client. Check the final library
 for the two origin accessors and the Folio job entry point, no account, pairing
 or sync entry points, and no external Tessera dynamic library. Repeat against
@@ -170,8 +174,10 @@ the final signed app before rollout. No production names or release switches
 are supplied here.
 
 Local Debug retains its own SDK, service, developer CA and journal credentials.
-Use separate disposable workspaces. Changing either origin makes existing
-sharing credentials unavailable. Never switch an active workspace between
+Use a fresh disposable workspace even if the former two-host build has
+withdrawn every publication. Its journal remains bound to that configuration
+and the new build cannot reopen it, even if a hostname was reused. Changing
+the origin also makes existing sharing credentials unavailable. Never switch an active workspace between
 deployments or remove its journal to bypass this protection. A service migration
 will need an explicit continuity plan. A shared copy must be withdrawn using
 the original configuration. The default release continues to protect local

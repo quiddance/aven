@@ -173,9 +173,9 @@ if downloadsEnabled {
                 incompatible.allSatisfy { environment[$0] == nil },
                 "Folio distribution cannot include service bundles or preview configuration")
             sharingFlags = [.define("AVEN_FOLIO_SHARING"), .define("AVEN_FOLIO_DISTRIBUTION")]
-            guard let owner = environment["TESSERA_PROVIDER"], let viewer = environment["AVEN_FOLIO_VIEWER_ORIGIN"]
-            else { fatalError("Specify both Folio origins") }
-            let contract = Data((owner + "\n" + viewer).utf8)
+            guard let origin = environment["TESSERA_PROVIDER"], environment["AVEN_FOLIO_VIEWER_ORIGIN"] == nil
+            else { fatalError("Specify TESSERA_PROVIDER alone for Folio distribution") }
+            let contract = Data(origin.utf8)
             let marker = SHA256.hash(data: contract).map { String(format: "%02x", $0) }.joined()
             symbol = "_aven_folio_config_" + marker
         } else {
