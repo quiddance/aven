@@ -47,7 +47,20 @@ Reviewed 19 December 2026. The version parser and notes contract come from `upda
 
 ## Required checks for main
 
-Aven CI and the release preview compare the tested merge tree with its base using a complete Git diff, including deleted and renamed files. For a nonempty diff containing only [documentation](../CONTRIBUTING.md#documentation-only-changes), the planner selects no component jobs and skips Chromium inspection. The required **preview** check reports the scope and skips release tests, fragment validation, preview generation and the Swift and Go checks. The workflows still report to branch protection. Manual runs keep their full scope.
+On pushes to `main`, Aven CI looks for the closest successful push of this workflow at or before the push base. The planner checks the latest 20 successful pushes against up to 100 first-parent ancestors. It includes every path touched since that commit, even changes later reverted, and keeps the current push's own diff. This can repeat successful jobs from a cancelled run. A documentation-only successor still runs pending checks. Missing or unverified history selects every job. Git failures that prevent planning block the gate. The plan summary identifies the baseline and any checks added to the current diff. Manual runs and push retries have separate concurrency groups so they cannot cancel normal pushes.
+
+The [timing report](../tools/ci_timing.py) uses Python 3.10+ and an authenticated GitHub CLI with read access. Run these commands at the repository root to compare recent runs or replay the metadata for a specific pair.
+
+```sh
+python3 tools/ci_timing.py --limit 20
+python3 tools/ci_timing.py --run 52113294770 --run 52120964175
+```
+
+Read PR and push tables separately. Required time runs from workflow creation through the latest attempt's gate, including retry delays. Only first-attempt successes enter its median. Job statistics include all attempts except skips. Wait runs from job creation to runner start. Runner minutes sum observed execution intervals, including parallel jobs and cancelled work. They do not predict billing. Jobs without runners contribute outcomes only. Incomplete or inconsistent intervals stay out of their respective medians and totals. Counts in parentheses show available observations. The macOS job summary separates the Swift test build from XCTest elapsed time when the tools report both.
+
+On 28 December 2026 the maintainer requested timing and cancellation coverage after [a cancelled push](https://github.com/quiddance/aven/actions/runs/52113294770) and [a green successor](https://github.com/quiddance/aven/actions/runs/52120964175) with only planning and the final gate. See the [planner](../tools/ci_plan.py), [timing tests](../tools/tests/test_ci_timing.py) and GitHub's [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) and [job metadata](https://docs.github.com/en/rest/actions/workflow-jobs).
+
+For PRs, Aven CI and the release preview compare the tested merge tree with its base using a complete Git diff, including deleted and renamed files. For a nonempty diff containing only [documentation](../CONTRIBUTING.md#documentation-only-changes), the planner selects no component jobs and skips Chromium inspection. The required **preview** check reports the scope and skips release tests, fragment validation, preview generation and the Swift and Go checks. The workflows still report to branch protection. Manual runs keep their full scope.
 
 For other PRs the release preview checks the change note and release metadata. The **Aven required checks** job waits for each selected build and test. A skipped selected job, cancellation, missing plan or failure blocks the result. An unrelated component may be skipped. The check summary estimates Chromium work using the same macOS inputs as the release plan. A dependency or toolchain mismatch on the trusted build host can change the final decision.
 

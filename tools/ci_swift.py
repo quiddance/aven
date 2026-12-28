@@ -7,6 +7,19 @@ from pathlib import Path
 
 CASE = re.compile(r"Test Case '-\[([\w.]+ \w+)\]' (passed|skipped|failed) \(")
 TOTAL = re.compile(r"Executed (\d+) tests?, with (?:\d+ tests? skipped and )?(\d+) failures? \((\d+) unexpected\)")
+BUILD = re.compile(r"^Build complete! \(([0-9.]+)s\)")
+ELAPSED = re.compile(r" in [0-9.]+ \(([0-9.]+)\) seconds")
+
+
+def timings(lines):
+    build = elapsed = "unknown"
+    for line in lines:
+        if match := BUILD.match(line):
+            build = match[1] + " s"
+        if TOTAL.search(line):
+            match = ELAPSED.search(line)
+            elapsed = match[1] + " s" if match else "unknown"
+    return f"Swift test build — {build}. XCTest elapsed — {elapsed}."
 
 
 def report(lines, code):
@@ -40,11 +53,12 @@ def run():
     ) as proc:
         for line in proc.stdout:
             print(line, end="", flush=True)
-            if "Test Case " in line or "Test Suite " in line or "Executed " in line:
+            if "Test Case " in line or "Test Suite " in line or "Executed " in line or BUILD.match(line):
                 lines.append(line)
     data = report(lines, proc.returncode)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
         print(f"Ran {data['total']} tests. {len(data['failed'])} failing tests.", file=out)
+        print(timings(lines), file=out)
         for name in data["failed"]:
             print(f"- `{name}`", file=out)
     require_success(data)
