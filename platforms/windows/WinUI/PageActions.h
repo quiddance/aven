@@ -743,6 +743,18 @@ class PageActions {
 
   void RefreshHeader() {
     const bool prompt = permission_token_ || password_token_;
+    // Focus can move to Close as soon as a request replaces a tools page.
+    // Give it the right action before that first focus announcement.
+    if (password_token_) {
+      Name(panel_, L"Password Prompt");
+      Name(close_, L"Dismiss Password Prompt");
+    } else if (permission_token_) {
+      Name(panel_, L"Site Permission Request");
+      Name(close_, L"Dismiss Site Permission Request");
+    } else {
+      Name(panel_, L"Page Actions panel");
+      Name(close_, L"Close Page Actions");
+    }
     icon_.Visibility(!prompt && has_tools_ ? Visibility::Visible
                                            : Visibility::Collapsed);
     if (section_ != Section::kOverview && (prompt || !has_tools_)) {

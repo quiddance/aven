@@ -9438,12 +9438,23 @@ struct SidebarSpacesTest {
     Check(
         panel.connection_.Visibility() == Visibility::Collapsed &&
             panel.normal_.Visibility() == Visibility::Collapsed &&
+            Properties::GetName(panel.panel_) == L"Site Permission Request" &&
+            Properties::GetName(panel.close_) ==
+                L"Dismiss Site Permission Request" &&
             Properties::GetName(panel.Anchor()) == L"Site Permission Request" &&
             Properties::GetName(panel.origin_) == L"Site Permission Request" &&
             panel.Anchor().Foreground() == style.accent(),
         "A page update overrode a quiet permission request");
     panel.SetPermission(nullptr, nullptr);
-    Check(Properties::GetName(panel.origin_) == origin &&
+    const PasswordPromptDisplay prompt{2, L"https://request.test", false, true};
+    panel.SetPassword(&prompt, nullptr);
+    Check(Properties::GetName(panel.panel_) == L"Password Prompt" &&
+              Properties::GetName(panel.close_) == L"Dismiss Password Prompt",
+          "The password prompt retained the permission action");
+    panel.SetPassword(nullptr, nullptr);
+    Check(Properties::GetName(panel.panel_) == L"Page Actions panel" &&
+              Properties::GetName(panel.close_) == L"Close Page Actions" &&
+              Properties::GetName(panel.origin_) == origin &&
               panel.connection_.Visibility() == Visibility::Visible,
           "Permission dismissal did not restore the page origin");
     connection = {L"info.circle", L"", false, false, true};

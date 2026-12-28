@@ -1650,12 +1650,17 @@ class SidebarSpaces {
     status_.Text(message);
     status_.Visibility(*message ? Visibility::Visible : Visibility::Collapsed);
     QueueScrollRefresh();
-    if (*message) {
-      using Automation::Peers::AutomationEvents;
-      if (auto peer =
-              Automation::Peers::FrameworkElementAutomationPeer::FromElement(
-                  status_))
+    if (!*message)
+      return;
+    using namespace Automation::Peers;
+    try {
+      auto peer = FrameworkElementAutomationPeer::FromElement(status_);
+      if (!peer)
+        peer = FrameworkElementAutomationPeer::CreatePeerForElement(status_);
+      if (peer)
         peer.RaiseAutomationEvent(AutomationEvents::LiveRegionChanged);
+    } catch (const hresult_error&) {
+      // Keep the visible retry message if assistive technology disconnects.
     }
   }
 
@@ -5735,6 +5740,7 @@ class SidebarSpaces {
     EndDrag();
     TextBox input;
     Name(input, hstring(L"Rename " + title));
+    input.UseSystemFocusVisuals(true);
     input.Text(title);
     input.FontSize(13);
     input.FontWeight(current->selected &&
