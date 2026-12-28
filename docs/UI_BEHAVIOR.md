@@ -7904,7 +7904,9 @@ checks or custom motion in either motion setting.
   Configured releases check on startup, when enabled and every four hours.
   Turning the switch off stops scheduled checks and cancels work in
   progress. A manual check can still fetch and stage a release.
-- Development builds explain why browser updates are unavailable. The\n  automatic preference stays editable when signed list updates are\n  available and the preference store works, even without an app updater. A release
+- Development builds explain why browser updates are unavailable. The
+  automatic preference stays editable when signed list updates are
+  available and the preference store works, even without an app updater. A release
   missing its helper or configuration also shows an explanation. When
   setup is retryable the check button can retry. Other General controls
   remain usable. During checks and preparation, status changes in place
