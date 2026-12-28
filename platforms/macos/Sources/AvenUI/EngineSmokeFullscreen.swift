@@ -95,8 +95,12 @@ extension EngineSmoke {
         }
         checks.append("fullscreen-browser-exit")
         await click(400)
-        guard await waitFor({ entered("fullscreen-player") }), let target = web.window else {
-            finish(error: "Video fullscreen did not use the shared content path"); return
+        guard await waitFor({ entered("fullscreen-player") }), let target = web.window,
+            !web.isHiddenOrHasHiddenAncestor, web.visibleRect == web.bounds,
+            let videoExit = web.superview?.subviews.compactMap({ $0 as? NSButton }).first,
+            videoExit.window === target, !videoExit.visibleRect.isEmpty, videoExit.isEnabled
+        else {
+            finish(error: "Expected playing fullscreen video with a visible exit control"); return
         }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(
@@ -111,6 +115,22 @@ extension EngineSmoke {
             finish(error: "Escape did not exit video fullscreen and restore its page"); return
         }
         checks.append("fullscreen-video-and-escape")
+        await click(400)
+        guard await waitFor({ entered("fullscreen-player") }), let presentation = web.window,
+            QuitWarning.isEnabled()
+        else { finish(error: "Could not prepare the fullscreen quit warning"); return }
+        NSApp.terminate(nil)
+        guard
+            await waitFor({
+                restored() && !presentation.isVisible && self.window.attachedSheet?.isVisible == true
+                    && self.window.attachedSheet?.isKeyWindow == true
+            }), let sheet = window.attachedSheet, sheet.title.hasPrefix("Quit Aven")
+        else { finish(error: "Quit warning was not visible over the restored browser"); return }
+        window.endSheet(sheet, returnCode: .cancel)
+        guard await waitFor({ self.window.isKeyWindow && page.title == "ready-true" && restored() }) else {
+            finish(error: "Canceling quit did not return to the video page"); return
+        }
+        checks.append("fullscreen-quit-cancel")
         await click(80)
         guard await waitFor({ entered("fullscreen-surface") }) else {
             finish(error: "Could not reenter fullscreen for the visibility check"); return

@@ -316,6 +316,45 @@ int main() {
   assert(!begin() && !owner.active() && a.exits==exits+6 && closes==16);
   a.focused=true;
   assert(begin() && owner.Exit() && closes==17);
+
+  // AppKit reports no window synchronously while moving the live view.
+  auto detach=[&] {
+    a.visibility=Visibility::HIDDEN;
+    a.observer->OnVisibilityChanged(a.visibility);
+    assert(owner.Owns(&a));
+  };
+  assert(begin());
+  owner.MoveToFullscreen([&] {
+    detach();
+    a.visibility=Visibility::VISIBLE;
+    a.observer->OnVisibilityChanged(a.visibility);
+    return true;
+  });
+  assert(owner.Owns(&a) && closes==17);
+  a.observer->OnVisibilityChanged(Visibility::HIDDEN);
+  assert(!owner.active() && closes==18);
+
+  // A failed move or a permanently detached page must still restore.
+  assert(begin());
+  owner.MoveToFullscreen([&] {detach();return true;});
+  assert(!owner.active() && closes==19);
+  a.visibility=Visibility::VISIBLE;
+  assert(begin());
+  owner.MoveToFullscreen([] {return false;});
+  assert(!owner.active() && closes==20);
+
+  // Explicit exits stay synchronous. A stale move cannot exit a replacement.
+  assert(begin());
+  owner.MoveToFullscreen([&] {
+    detach();
+    assert(owner.Exit() && closes==21);
+    a.visibility=Visibility::VISIBLE;
+    assert(begin());
+    return false;
+  });
+  assert(owner.Owns(&a) && closes==21);
+  a.observer->OnVisibilityChanged(Visibility::HIDDEN);
+  assert(!owner.active() && closes==22);
 }
 """
         links_settings_test.LinksSettingsTests.compile_run(self, program, headers)
