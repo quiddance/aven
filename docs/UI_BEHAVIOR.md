@@ -6564,6 +6564,15 @@ Advanced or receiving a state without an eligible endpoint, including
 failed reads. With an older Core bridge missing the status function,
 the Windows switch stays unavailable.
 
+While Settings has focus on macOS and Advanced is open with debugging
+off, the pane rechecks availability every 500 ms. A profile policy change
+updates the switch and its explanation without reopening Settings.
+Restoring availability leaves the switch off. Leaving Advanced or closing
+Settings stops this check. The display accepts Chromium’s numeric loopback
+addresses with a valid port. Missing, malformed or nonlocal values keep
+the endpoint and Copy action hidden and use the same startup and retry
+messages. Neither change moves focus or adds motion.
+
 #### Sources and checks
 
 **28 December 2026.** [QUI-137](https://linear.app/quiddance/issue/QUI-137)
@@ -6583,6 +6592,15 @@ cover startup, refusal, revocation, expiry and late replies. They use
 synthetic peers. Linked builds, native prompts, managed devices, keyboard,
 pointer, Narrator, VoiceOver and reduced motion need current live checks.
 Linux lacks this Advanced control. The mobile inspector remains separate.
+
+The 28 December review of `b02f6cf4` found that profile policy changes
+could go unnoticed while debugging was off. The [macOS pane](../platforms/macos/Sources/AvenUI/DebuggingSettings.swift)
+uses [Settings focus](../platforms/macos/Sources/AvenUI/SettingsWindow.swift)
+to limit that check. Its Core display formatter uses Foundation URL
+components and the loopback forms from Chromium 159 at `d5259508`
+(`chrome/browser/devtools/remote_debugging_server.cc` and
+`net/base/ip_address.cc`). The status tests cover both address families
+and invalid input without making a connection.
 
 The behavior follows Aven's D02 Settings map, `DebuggingSettings.swift`,
 `AvenRequestDebuggingConnection` in the macOS embedder and the

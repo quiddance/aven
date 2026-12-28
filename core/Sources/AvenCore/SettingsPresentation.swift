@@ -298,11 +298,28 @@ package struct RemoteDebuggingPresentation {
     package init(enabled: Bool, allowed: Bool, address: String, timedOut: Bool) {
         self.enabled = enabled && allowed
         self.allowed = allowed
-        switch Phase(enabled: enabled, allowed: allowed, hasEndpoint: !address.isEmpty, timedOut: timedOut) {
+        let endpoint = Self.displayEndpoint(address) ?? ""
+        switch Phase(enabled: enabled, allowed: allowed, hasEndpoint: !endpoint.isEmpty, timedOut: timedOut) {
         case .unavailable, .off: status = .off
         case .starting: status = .starting
         case .timedOut: status = .timedOut
-        case .ready: status = .endpoint("ws://\(address)/devtools/browser")
+        case .ready: status = .endpoint(endpoint)
         }
+    }
+
+    // Chromium supplies a numeric loopback address and a canonical decimal port.
+    private static func displayEndpoint(_ address: String) -> String? {
+        guard let separator = address.lastIndex(of: ":") else { return nil }
+        let host = address[..<separator]
+        let digits = address[address.index(after: separator)...]
+        guard host == "127.0.0.1" || host == "[::1]",
+            let port = UInt16(digits), port > 0, digits == String(port)
+        else { return nil }
+        var endpoint = URLComponents()
+        endpoint.scheme = "ws"
+        endpoint.host = String(host)
+        endpoint.port = Int(port)
+        endpoint.path = "/devtools/browser"
+        return endpoint.string
     }
 }
