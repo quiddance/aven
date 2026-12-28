@@ -187,10 +187,12 @@ while not pathlib.Path('release').exists() and time.monotonic()<until:
 
     def test_broken_storage_cannot_skip_or_repeat_command(self):
         self.call("start")
-        for stage in ("before", "after"):
+        for stage in ("before", "malformed totals", "after"):
             program = "print('ran'); raise SystemExit(7)"
             if stage == "before":
                 self.data.write_text("broken")
+            elif stage == "malformed totals":
+                self.data.write_text(json.dumps({"start": time.time(), "totals": None}))
             else:
                 self.data.unlink()
                 self.call("start")

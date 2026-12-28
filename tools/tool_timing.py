@@ -58,7 +58,7 @@ def transaction(root, guard):
         path.with_suffix(".pending").unlink(missing_ok=True)
         previous = path.read_bytes() if path.exists() else None
         state = json.loads(previous) if previous else {}
-        if not isinstance(state, dict):
+        if not isinstance(state, dict) or (state and not isinstance(state.get("totals"), dict)):
             raise ValueError("Invalid timing state")
         now = time.time()
         if state and now >= state["start"] + RETENTION:
