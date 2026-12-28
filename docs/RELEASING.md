@@ -47,6 +47,8 @@ Reviewed 19 December 2026. The version parser and notes contract come from `upda
 
 ## Required checks for main
 
+See the [macOS queue study and proposed runner comparison](MACOS_RUNNER_COMPARISON.md) before considering a runner change. The comparison requires separate approval.
+
 On pushes to `main`, Aven CI looks for the closest successful push of this workflow at or before the push base. The planner checks the latest 20 successful pushes against up to 100 first-parent ancestors. It includes every path touched since that commit, even changes later reverted, and keeps the current push's own diff. This can repeat successful jobs from a cancelled run. A documentation-only successor still runs pending checks. Missing or unverified history selects every job. Git failures that prevent planning block the gate. The plan summary identifies the baseline and any checks added to the current diff. Manual runs and push retries have separate concurrency groups so they cannot cancel normal pushes.
 
 The [timing report](../tools/ci_timing.py) uses Python 3.10+ and an authenticated GitHub CLI with read access. Run these commands at the repository root to compare recent runs or replay the metadata for a specific pair.
