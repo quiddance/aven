@@ -274,20 +274,35 @@ package struct RemoteDebuggingPresentation {
         case off, starting, timedOut, endpoint(String)
     }
 
+    package enum Phase: Int32 {
+        case unavailable, off, starting, timedOut, ready
+
+        package init(enabled: Bool, allowed: Bool, hasEndpoint: Bool, timedOut: Bool) {
+            if !allowed {
+                self = .unavailable
+            } else if !enabled {
+                self = .off
+            } else if hasEndpoint {
+                self = .ready
+            } else {
+                self = timedOut ? .timedOut : .starting
+            }
+        }
+    }
+
     package static let timeout: Duration = .seconds(5)
     package let enabled: Bool
     package let allowed: Bool
     package let status: Status
 
     package init(enabled: Bool, allowed: Bool, address: String, timedOut: Bool) {
-        self.enabled = enabled
+        self.enabled = enabled && allowed
         self.allowed = allowed
-        if !enabled {
-            status = .off
-        } else if !address.isEmpty {
-            status = .endpoint("ws://\(address)/devtools/browser")
-        } else {
-            status = timedOut ? .timedOut : .starting
+        switch Phase(enabled: enabled, allowed: allowed, hasEndpoint: !address.isEmpty, timedOut: timedOut) {
+        case .unavailable, .off: status = .off
+        case .starting: status = .starting
+        case .timedOut: status = .timedOut
+        case .ready: status = .endpoint("ws://\(address)/devtools/browser")
         }
     }
 }

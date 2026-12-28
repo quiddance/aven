@@ -33,6 +33,7 @@ class DebuggingSettings
         status_, Automation::Peers::AutomationLiveSetting::Polite);
     rows.Children().Append(status_);
     copy_.Content(box_value(L"Copy Endpoint"));
+    Automation::AutomationProperties::SetName(copy_, L"Copy Endpoint");
     address_ = SettingsRow(L"", copy_);
     endpoint_ = address_.Children().GetAt(0).as<TextBlock>();
     endpoint_.IsTextSelectionEnabled(true);
@@ -64,36 +65,76 @@ class DebuggingSettings
     if (visible) {
       timer_.Start();
       Update(DebuggingAction::kRead);
+    } else {
+      ClearEndpoint();
     }
   }
 
  private:
   using Clock = std::chrono::steady_clock;
 
+  enum class Phase : int32_t {
+    kUnavailable,
+    kOff,
+    kStarting,
+    kTimedOut,
+    kReady
+  };
+
+  void ClearEndpoint() {
+    if (!endpoint_.Text().empty()) {
+      endpoint_.Text(L"");
+      feedback_until_ = {};
+    }
+    address_.Visibility(Visibility::Collapsed);
+  }
+
   void Update(DebuggingAction action) {
+    using Resolve = int32_t (*)(int32_t, int32_t, int32_t, int64_t);
+    const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    const auto resolve = core ? reinterpret_cast<Resolve>(GetProcAddress(
+                                    core, "aven_core_debugging_phase"))
+                              : nullptr;
     DebuggingState state;
-    const bool ok = control_(context_, window_, action, &state);
+    const bool ok = (resolve || action == DebuggingAction::kDisable) &&
+                    control_(context_, window_, action, &state);
     const auto now = Clock::now();
+    const auto waiting =
+        starting_ == Clock::time_point{} ? Clock::duration{} : now - starting_;
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(waiting).count();
+    const auto phase =
+        resolve ? static_cast<Phase>(resolve(state.enabled, state.allowed,
+                                             state.endpoint[0] != 0, elapsed))
+                : Phase::kUnavailable;
+    const bool ready = phase == Phase::kReady;
+    if (!ready)
+      ClearEndpoint();
     updating_ = true;
-    toggle_.IsEnabled(state.allowed);
-    if (toggle_.IsOn() != state.enabled)
-      toggle_.IsOn(state.enabled);
+    toggle_.IsEnabled(phase != Phase::kUnavailable);
+    const bool enabled = state.enabled && phase != Phase::kUnavailable;
+    if (toggle_.IsOn() != enabled)
+      toggle_.IsOn(enabled);
     updating_ = false;
     const auto hint =
         state.private_open
             ? L"Close Private Browsing windows to allow debugging."
-        : !state.allowed ? L"Remote debugging is unavailable or restricted by "
-                           L"browser policy or launch options."
-                         : L"Each connection needs your approval. Tools can "
-                           L"read and control signed-in tabs. Access ends when "
-                           L"you turn this off or quit Aven.";
-    if (hint_.Text() != hint)
+        : phase == Phase::kUnavailable
+            ? L"Remote debugging is unavailable or restricted by "
+              L"browser policy or launch options."
+            : L"Each connection needs your approval. Tools can "
+              L"read and control signed-in tabs. Access ends when "
+              L"you turn this off, close the enabling window or quit Aven.";
+    if (hint_.Text() != hint) {
       hint_.Text(hint);
-    const bool ready = state.enabled && state.endpoint[0];
-    address_.Visibility(ready ? Visibility::Visible : Visibility::Collapsed);
-    if (endpoint_.Text() != state.endpoint) {
-      endpoint_.Text(state.endpoint);
-      feedback_until_ = {};
+      Automation::AutomationProperties::SetHelpText(toggle_, hint);
+    }
+    if (ready) {
+      if (endpoint_.Text() != state.endpoint) {
+        endpoint_.Text(state.endpoint);
+        feedback_until_ = {};
+      }
+      address_.Visibility(Visibility::Visible);
     }
     if (action != DebuggingAction::kRead) {
       feedback_until_ = {};
@@ -103,19 +144,19 @@ class DebuggingSettings
         feedback_until_ = now + std::chrono::seconds(2);
       }
     }
-    if (!state.enabled || ready)
+    if (!enabled || ready)
       starting_ = {};
     else if (starting_ == Clock::time_point{})
       starting_ = now;
     const wchar_t* message = L"";
     if (now < feedback_until_) {
       message = feedback_;
-    } else if (state.connected) {
+    } else if (ready && state.connected) {
       message =
           L"A debugging tool is connected. Turn off debugging to disconnect "
           L"it.";
-    } else if (state.enabled && !ready) {
-      message = now - starting_ >= std::chrono::seconds(5)
+    } else if (enabled && !ready) {
+      message = phase == Phase::kTimedOut
                     ? L"The debugging server did not start. Turn it off and "
                       L"try again."
                     : L"Starting the local debugging server…";
