@@ -10034,6 +10034,16 @@ struct SidebarSpacesTest {
                 std::wstring::npos &&
             ToolTipService::GetToolTip(refresh),
         "Media option/source details lost their named accessible controls");
+    const std::wstring limits(
+        Automation::AutomationProperties::GetHelpText(refresh).c_str());
+    const auto file_status = [&] {
+      return Automation::AutomationProperties::GetItemStatus(refresh);
+    };
+    Check(limits.find(L"50,000") != std::wstring::npos &&
+              limits.find(L"2,000") != std::wstring::npos &&
+              limits.find(L"500 Aven downloads") != std::wstring::npos &&
+              file_status() == L"No recent media",
+          "Media scan limits or empty result unavailable to automation");
     const auto settle = [&] {
       PumpUntil(
           [&] {
@@ -10120,10 +10130,17 @@ struct SidebarSpacesTest {
     layout(526);
     aligned();
     record("media-empty-dark-narrow");
+    const auto slider = library.media_resize_;
+    Check(slider.Minimum() == 240 && slider.Maximum() == 240 &&
+              slider.Value() == 240 &&
+              Automation::AutomationProperties::GetItemStatus(slider) ==
+                  L"240 effective pixels wide",
+          "Narrow Media slider advertised an unavailable range");
     library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
     scan();
     Check(text(L"Loading media…") &&
-              files.Visibility() == Visibility::Visible && !refresh.IsEnabled(),
+              files.Visibility() == Visibility::Visible &&
+              !refresh.IsEnabled() && file_status() == L"Loading media…",
           "Loading media hid its quiet state or left refresh active");
     library.UpdateMediaPanel(nullptr, 0, false, true, false, false, L"");
     scan();
@@ -10161,6 +10178,31 @@ struct SidebarSpacesTest {
               "Media query clear did not reach its synthetic callback");
     theme(false);
     layout(820);
+    Check(!library.motion_ && slider.Value() == 420 &&
+              slider.Maximum() == 534 &&
+              library.PageInsets(320, 0).first == 426,
+          "A narrow window replaced the preferred Media width");
+    slider.Value(slider.Value() + slider.SmallChange());
+    Check(!library.motion_ && slider.Value() == 440 &&
+              library.PageInsets(320, 0).first == 446 &&
+              library.Root().Width() == 446,
+          "Media keyboard adjustment lagged behind the page boundary");
+    layout(650);
+    Check(!library.motion_ && slider.Value() == 364 &&
+              library.PageInsets(320, 0).first == 370 &&
+              library.Root().Width() == 370,
+          "A window resize left Media hanging over the page");
+    library.BeginMediaResize();
+    library.DragMediaResize(-20);
+    Check(!library.motion_ && slider.Value() == 344 &&
+              library.PageInsets(320, 0).first == 350 &&
+              library.Root().Width() == 350,
+          "Media drag did not start at the currently visible boundary");
+    layout(820);
+    library.DragMediaResize(20);
+    Check(slider.Value() == 344 && !library.media_resize_start_,
+          "Interrupted drag changed the new Media layout");
+    slider.Value(420);
     const double now = static_cast<double>(std::time(nullptr));
     const MediaPanelRow rows[] = {
         {101, L"Synthetic clip", L"Clipboard", L"text", now, 0, true, false},
@@ -10172,7 +10214,8 @@ struct SidebarSpacesTest {
     const auto file = button(L"Preview synthetic-image.png");
     Check(clip && file && visible(clip) && visible(file) &&
               clips.Visibility() == Visibility::Collapsed &&
-              files.Visibility() == Visibility::Collapsed,
+              files.Visibility() == Visibility::Collapsed &&
+              file_status() == L"1 media file",
           "Populated Media retained empty boxes or lost its cards");
     library.UpdateMediaPanel(rows, 2, false, false, true, false, L"");
     scan();
@@ -10183,10 +10226,22 @@ struct SidebarSpacesTest {
     library.UpdateMediaPanel(nullptr, 0, false, false, false, false,
                              L"Could not read synthetic media folder.");
     scan();
-    Check(!!text(L"Could not read synthetic media folder."),
+    Check(text(L"Could not read synthetic media folder.") &&
+              text(L"No available media") && !text(L"No recent media") &&
+              file_status() ==
+                  L"No available media. Could not read synthetic media folder.",
           "Actionable Media notice was suppressed or moved into help");
     record("media-error-light-wide");
     search.Text(L"retained-query");
+    PumpUntil([&] { return library.last_search_text_ == L"retained-query"; });
+    library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
+    library.UpdateMediaPanel(nullptr, 0, false, false, false, false,
+                             L"Couldn’t read Videos.");
+    Check(search.Text() == L"retained-query" &&
+              file_status() ==
+                  L"No matches in available files. Couldn’t read Videos.",
+          "Scan completion replaced the Media draft or hid a partial search");
+    library.BeginMediaResize();
     for (const auto section :
          {LibrarySection::kDownloads, LibrarySection::kArchive,
           LibrarySection::kMedia}) {
@@ -10200,6 +10255,32 @@ struct SidebarSpacesTest {
               search_parent.Margin().Top == 12,
           "Library section changed its cached search field/query/shared inset");
     }
+    library.DragMediaResize(40);
+    Check(!library.media_resize_start_ && slider.Value() == 420,
+          "A retired section kept an active Media resize gesture");
+    library.BeginMediaResize();
+    library.Close();
+    Check(!library.media_resize_start_ && !library.Root().IsHitTestVisible(),
+          "Closing Media retained an interactive resize boundary");
+    Check(library.Open(false, 320, hwnd, LibrarySection::kMedia),
+          "Interrupted Media close could not reopen");
+    layout(820);
+    search.Text(L"during-open");
+    library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
+    slider.Value(400);
+    Check(!library.motion_ && library.PageInsets(320, 0).first == 406 &&
+              library.Root().Width() == 406 &&
+              library.Root().IsHitTestVisible() &&
+              search.Text() == L"during-open",
+          "Media reversal interrupted the draft or detached the page edge");
+    library.AbortOpen();
+    // The collapsed drawer disables its entire input subtree. Check the
+    // inherited enabled state once the same control has a live parent again.
+    Check(file_status().empty() && !refresh.IsEnabled(),
+          "A retired Media panel retained its status or allowed input");
+    Check(library.Open(false, 320, hwnd, LibrarySection::kMedia) &&
+              file_status().empty() && refresh.IsEnabled(),
+          "Reopened Media retained a previous scan's pending state");
     library.AbortOpen();
     owner.value.Content(application_host);
     PumpUntil([&] { return !scene.IsLoaded(); });

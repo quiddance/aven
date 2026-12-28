@@ -165,14 +165,16 @@ class LibraryView {
         Markup::XamlReader::Load(
             LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Slider"><Grid Background="Transparent"/></ControlTemplate>)")
             .as<ControlTemplate>());
-    media_resize_.ValueChanged([this](auto&&, auto&&) {
-      media_width_ = media_resize_.Value();
-      if (media_open() && layout_width_ >= 0) {
-        Layout(layout_width_, layout_top_);
-        if (media_layout_)
-          media_layout_();
-      }
-    });
+    media_resize_.ValueChanged(
+        [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (life.expired() || syncing_media_width_ || !media_open() ||
+              layout_width_ < 0)
+            return;
+          media_width_ = media_resize_.Value();
+          Layout(layout_width_, layout_top_, true);
+          if (!life.expired() && media_layout_)
+            media_layout_();
+        });
     media_resize_.IsHitTestVisible(false);
     media_resize_drag_.Width(6);
     media_resize_drag_.MinWidth(0);
@@ -188,16 +190,13 @@ class LibraryView {
             .as<ControlTemplate>());
     media_resize_drag_.DragStarted(
         [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
-          if (!life.expired() && media_open())
-            media_resize_start_ = media_width_;
+          if (!life.expired())
+            BeginMediaResize();
         });
     media_resize_drag_.DragDelta(
         [this, life = std::weak_ptr<int>(lifetime_)](auto&&, const auto& args) {
-          if (!life.expired() && media_resize_start_) {
-            *media_resize_start_ = std::clamp(
-                *media_resize_start_ + args.HorizontalChange(), 280.0, 560.0);
-            media_resize_.Value(*media_resize_start_);
-          }
+          if (!life.expired())
+            DragMediaResize(args.HorizontalChange());
         });
     media_resize_drag_.DragCompleted(
         [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
@@ -209,6 +208,7 @@ class LibraryView {
     root_.Unloaded(
         [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (!life.expired()) {
+            media_resize_start_.reset();
             CancelSearchFocus();
             CloseFilterMenu();
             if (!life.expired())
@@ -691,6 +691,7 @@ class LibraryView {
   }
 
   void AbortOpen() noexcept {
+    media_resize_start_.reset();
     open_ = false;
     composing_ = false;
     setting_section_ = false;
@@ -765,6 +766,7 @@ class LibraryView {
   void Close() {
     if (!open_)
       return;
+    media_resize_start_.reset();
     const auto life = std::weak_ptr<int>(lifetime_);
     CancelSearchFocus();
     const double from = root_.Opacity();
@@ -807,10 +809,45 @@ class LibraryView {
     PresentMotion(from, width, false, browser_from);
   }
 
-  void Layout(double width, double top) {
+  void BeginMediaResize() {
+    if (media_open() && !blocks_page())
+      media_resize_start_ = media_resize_.Value();
+  }
+
+  void DragMediaResize(double delta) {
+    if (!media_resize_start_ || !media_open() || blocks_page())
+      return;
+    *media_resize_start_ =
+        std::clamp(*media_resize_start_ + delta, media_resize_.Minimum(),
+                   media_resize_.Maximum());
+    media_resize_.Value(*media_resize_start_);
+  }
+
+  double MediaWidth(double width) {
+    // Expose the same range and value to keyboard, pointer and UI Automation.
+    // A temporary window constraint must not replace the user's preference.
+    const double maximum = std::clamp(width - 286.0, 240.0, 560.0);
+    const double minimum = std::min(280.0, maximum);
+    const double pane = std::clamp(media_width_, minimum, maximum);
+    syncing_media_width_ = true;
+    if (maximum < media_resize_.Minimum())
+      media_resize_.Minimum(minimum);
+    media_resize_.Maximum(maximum);
+    media_resize_.Minimum(minimum);
+    media_resize_.Value(pane);
+    syncing_media_width_ = false;
+    Automation::AutomationProperties::SetItemStatus(
+        media_resize_, std::to_wstring(static_cast<int>(std::round(pane))) +
+                           L" effective pixels wide");
+    return pane;
+  }
+
+  void Layout(double width, double top, bool resizing_media = false) {
     spaces_manager_.Layout(width, root_.ActualHeight());
     media_panel_.RepositionPreview();
     const bool geometry = layout_width_ != width || layout_top_ != top;
+    if (geometry)
+      media_resize_start_.reset();
     layout_width_ = width;
     layout_top_ = top;
     root_.Margin({0, top, 0, 0});
@@ -818,7 +855,7 @@ class LibraryView {
     const double pane =
         section_ == LibrarySection::kSpaces && spaces_manager_.bound() ? width
         : section_ == LibrarySection::kMedia && media_panel_.bound()
-            ? std::min(media_width_, std::max(240.0, width - 286.0))
+            ? MediaWidth(width)
         : downloads_ ? DownloadsWidth(width)
                      : StandardWidth(width);
     const double next_pane = std::max(0.0, pane - 80);
@@ -830,7 +867,10 @@ class LibraryView {
       CancelReturn();
     if (geometry && (motion_ || section_motion_ || outgoing_motion_)) {
       SettleMotion();
-    } else if (changed_pane && open_ && !media_resize_start_) {
+    } else if (resizing_media && motion_) {
+      SettleMotion(false);
+    } else if (changed_pane && open_ && !resizing_media &&
+               !(geometry && media_open())) {
       SettleMotion(false);
       PresentMotion(from, previous, true, browser_from);
     }
@@ -3005,6 +3045,7 @@ class LibraryView {
 
   void RetireSection() {
     if (media_open()) {
+      media_resize_start_.reset();
       media_panel_.Clear();
       DetachMediaPanel();
     }
@@ -3198,6 +3239,7 @@ class LibraryView {
   double media_width_ = 420, media_last_footprint_ = -1,
          media_last_opacity_ = -1;
   std::optional<double> media_resize_start_;
+  bool syncing_media_width_ = false;
   std::function<void()> media_layout_;
   IdleSplitPopup idle_split_popup_;
   uint64_t media_close_serial_ = 0, media_close_ = 0;

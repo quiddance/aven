@@ -74,18 +74,25 @@ struct MediaPanel: View {
                     }
                     .buttonStyle(.plain).disabled(library.loading).help("Refresh Media Folders")
                     .accessibilityLabel("Refresh Media Folders")
+                    .accessibilityValue(Text(library.scanStatus))
                 }.padding(.top, 16)
                 Text("Pictures, Movies, Music, Desktop & Downloads")
                     .font(.caption).foregroundStyle(Color.primary.opacity(0.7))
-                if let notice = library.notice {
+                if !library.loading, let notice = library.notice {
                     Text(notice).font(.caption).foregroundStyle(Color.primary.opacity(0.7))
                 }
                 if files.isEmpty && !library.loading {
+                    let incomplete = library.notice != nil
                     AvenUnavailableView(
-                        query.isEmpty ? "No Media Files" : "No Matching Files", avenSymbol: "photo.on.rectangle",
+                        incomplete
+                            ? (query.isEmpty ? "No Available Media" : "No Matches in Available Files")
+                            : (query.isEmpty ? "No Media Files" : "No Matching Files"),
+                        avenSymbol: "photo.on.rectangle",
                         description: Text(
-                            query.isEmpty
-                                ? "Images, video and audio from your folders appear here." : "Try another filename."
+                            incomplete
+                                ? "Check the scan details above, then refresh."
+                                : query.isEmpty
+                                    ? "Images, video and audio from your folders appear here." : "Try another filename."
                         )
                     )
                     .controlSize(.small).padding(.vertical, 16)

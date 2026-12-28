@@ -79,6 +79,7 @@ if downloadsEnabled {
     ]
     let macOS = "platforms/macos"
     targets.append(.systemLibrary(name: "AvenPairingInput", path: "core/Sources/AvenPairingInput"))
+    targets.append(.systemLibrary(name: "AvenMediaScan", path: "core/Sources/AvenMediaScan"))
     var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge", "AvenPairingInput"]
     var uiLinker: [LinkerSetting] = []
     var canvasLinker: [LinkerSetting] = []
@@ -215,7 +216,8 @@ if downloadsEnabled {
         .target(
             name: "AvenKit",
             dependencies: [
-                "AvenCore", "AvenWebKit", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
+                "AvenCore", "AvenWebKit", "AvenBridge", "AvenMediaScan", "CSQLite",
+                .product(name: "CustosMac", package: "custos"),
             ] + kitDependencies + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
             resources: [.copy("Resources")], swiftSettings: sharingFlags, linkerSettings: canvasLinker),
         .target(

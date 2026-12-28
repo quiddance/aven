@@ -1,4 +1,5 @@
 import AppKit
+import AvenMediaScan
 import Combine
 import UniformTypeIdentifiers
 
@@ -81,13 +82,18 @@ public struct MediaScan: Sendable {
     public var items: [MediaItem]
     public var unavailable: [String]
     public var limited: Bool
+    public private(set) var notice: String?
 
     public static func scan(_ roots: [URL]) -> MediaScan {
         var result = MediaScan(items: [], unavailable: [], limited: false)
-        var paths = Set<String>(), visited = 0
+        var paths = Set<String>()
+        var budget = AvenMediaScanBudget()
         for root in roots {
             guard !Task.isCancelled else { break }
-            guard FileManager.default.fileExists(atPath: root.path) else { continue }
+            guard FileManager.default.fileExists(atPath: root.path) else {
+                result.unavailable.append(root.lastPathComponent)
+                continue
+            }
             let keys: [URLResourceKey] = [
                 .isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey, .contentModificationDateKey,
             ]
@@ -104,17 +110,31 @@ public struct MediaScan: Sendable {
             else { result.unavailable.append(root.lastPathComponent); continue }
             for case let url as URL in iterator {
                 if Task.isCancelled { break }
-                visited += 1
-                if visited > 50_000 { result.limited = true; break }
+                guard AvenMediaScanVisit(&budget) else { break }
                 guard paths.insert(url.standardizedFileURL.path).inserted,
                     let item = MediaItem.file(url, source: root.lastPathComponent), item.kind != .file
                 else { continue }
                 result.items.append(item)
             }
-            if result.limited { break }
+            if budget.entries_limited { break }
         }
         result.items.sort { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
-        if result.items.count > 2000 { result.items = Array(result.items.prefix(2000)); result.limited = true }
+        let retained = AvenMediaScanRetain(&budget, result.items.count)
+        result.limited = budget.entries_limited || budget.files_limited
+        var warnings: [String] = []
+        if !result.unavailable.isEmpty {
+            warnings.append(
+                "Couldn’t read " + result.unavailable.joined(separator: ", ")
+                    + ". Check the folders and access in System Settings.")
+        }
+        if budget.entries_limited {
+            warnings.append("Folder scan stopped after 50,000 entries.")
+        }
+        if budget.files_limited {
+            result.items.removeSubrange(retained...)
+            warnings.append("Showing the 2,000 most recent files found in these folders.")
+        }
+        result.notice = warnings.isEmpty ? nil : warnings.joined(separator: " ")
         return result
     }
 }
@@ -124,6 +144,10 @@ public final class MediaLibrary: ObservableObject {
     @Published public private(set) var files: [MediaItem] = []
     @Published public private(set) var loading = false
     @Published public private(set) var notice: String?
+    public var scanStatus: String {
+        if loading { return "Loading media…" }
+        return notice ?? ""
+    }
     @Published public var preview: MediaItem? {
         didSet {
             if let preview { previewDismissalAnimated = true; previewClipboardID = preview.clipboardID }
@@ -155,12 +179,7 @@ public final class MediaLibrary: ObservableObject {
         loading = false
         guard !Task.isCancelled else { return }
         files = result.items
-        notice =
-            result.unavailable.isEmpty
-            ? nil
-            : "Couldn’t read: " + result.unavailable.joined(separator: ", ")
-                + ". Check folder access in System Settings."
-        if result.limited { notice = "Showing up to 2,000 recent files from a scan of 50,000 entries." }
+        notice = result.notice
     }
     public func openPreview(_ item: MediaItem, screenPoint: NSPoint? = nil) {
         previewOpeningScreenPoint = screenPoint; preview = item

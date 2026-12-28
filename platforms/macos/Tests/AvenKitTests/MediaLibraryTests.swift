@@ -145,6 +145,36 @@ final class MediaLibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testScanShowsBothFolderFailureAndRetentionLimitThenRecovers() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let photos = parent.appendingPathComponent("Photos")
+        let missing = parent.appendingPathComponent("Missing")
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let library = MediaLibrary(roots: [photos, missing])
+        await library.refresh()
+        XCTAssertTrue(library.files.isEmpty)
+        XCTAssertTrue(library.scanStatus.contains("Missing"))
+        // The second root now exists but cannot be enumerated as a folder.
+        try Data([0]).write(to: missing)
+        for index in 0...2000 {
+            try Data([0]).write(to: photos.appendingPathComponent("\(index).png"))
+        }
+        await library.refresh()
+        XCTAssertEqual(library.files.count, 2000)
+        XCTAssertTrue(library.scanStatus.contains("Missing"))
+        XCTAssertTrue(library.scanStatus.contains("2,000"))
+        XCTAssertFalse(library.scanStatus.contains("50,000"))
+        try FileManager.default.removeItem(at: missing)
+        try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)
+        try FileManager.default.removeItem(at: photos.appendingPathComponent("0.png"))
+        await library.refresh()
+        XCTAssertEqual(library.files.count, 2000)
+        XCTAssertNil(library.notice)
+        XCTAssertTrue(library.scanStatus.isEmpty)
+    }
+
+    @MainActor
     func testMediaKeepsLivePageAndPasteRejectsChangedTargets() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
