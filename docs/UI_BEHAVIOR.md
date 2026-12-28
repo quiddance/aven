@@ -1401,6 +1401,58 @@ If history arrives after a user highlights a suggestion or recently closed resul
 
 On 28 December the [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift) reproduced a deleted provider still accepting searches and a late history row taking Enter from a suggestion on Aven `ecbfc2a3`. During review of `518be114`, the same bridge tests reproduced a history URL opening instead of the first closed tab after Down then Up. The [shared session](../core/Sources/AvenCore/CommandBarSession.swift), [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift) and [macOS command bar](../platforms/macos/Sources/AvenUI/CommandBar.swift) now reconcile these changes. The Linux ranked field consumes the same desktop bridge where supported. Native iOS already follows the highlighted result by identity. The checks use synthetic addresses and responses. Physical input, live engine requests and screen reader output remain unverified.
 
+**Preview and edit results on Windows.** In New Tab, Open Location or Add
+to Split, typing leaves the draft visible. Move with Up or Down, or move
+the pointer to a different row, to preview the selected open tab, history
+entry, closed tab or search suggestion in the same field. Addresses retain
+their path, query and fragment with URL credentials removed. The field
+selects the suffix when the draft is an exact prefix. Otherwise it selects
+the entire replacement. A direct input, provider, command, unavailable row
+or missing result restores the draft. Empty and multiline suggestions have
+no completion.
+
+The original draft still drives lookups and the result list. Frequent
+site tiles and their numbered shortcuts stay available on an empty draft. Moving among
+rows does not start another search. A later history response or title or
+icon change follows the same destination. A changed or missing destination
+clears its preview. If a background refresh cannot run, the field returns
+to the draft. A click after reactivation still works when the displayed
+results match the current source. If the previewed tab has disappeared,
+Return refreshes the list without submitting the fallback result.
+Native search revalidation keeps an empty editor’s frequent sites in
+the displayed order for both normal and split activation. Return runs
+the selected action, including switching to an existing tab. Alt+Enter retains split behavior.
+Escape closes without saving the preview.
+
+Press Right at the offered selection or at the end of the original draft,
+or Tab, to fill an eligible result for editing. The caret moves to the end.
+Accepting a result clears any previous split warning, just like typing.
+Tab on a provider or direct search retains provider activation. A real
+edit becomes the new lookup. Delete the selected suffix to return to the
+original draft. Modified cursor movement, IME composition and native text
+selection take priority. Intermediate composition text leaves the draft
+intact. Canceling keeps the preview. Committing just the original draft
+removes the preview. The focused single-line field keeps its native
+horizontal scrolling and accessible selection. Only keyboard result moves
+request vertical scrolling. No extra controls, animation or changes to
+light, dark, private, narrow or reduced-motion layouts are introduced.
+Older Core or presentation adapters retain the existing draft-only editor.
+
+[QUI-301](https://linear.app/quiddance/issue/QUI-301), 28 December 2026,
+uses the shared [selection behavior](../core/Sources/AvenCore/CommandBarSession.swift)
+and [tests](../core/Tests/AvenCoreTests/CommandBarCompletionTests.swift)
+from Aven’s pending [QUI-300](https://linear.app/quiddance/issue/QUI-300)
+working copy at `255c34a3`, reconciled with `64a68daf`. The
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift)
+provides optional completion text to the
+[Windows presentation](../platforms/windows/chromium/native_command_presentation.h)
+and [WinUI editor](../platforms/windows/WinUI/CommandBar.h).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift),
+the [native search and selection checks](../platforms/windows/Tests/command_bar_selection_test.py)
+and the [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+(`--command-preview`) use synthetic results. Physical keyboard, mouse,
+IME and Narrator behavior still need live verification.
+
 **Windows command interruption, 26 December 2026 (source candidate).** Regular and private windows accept input during entry. Refreshing results or reseeding an open editor keeps its current entrance. Escape, an outside click or an accepted result removes the editor and results from keyboard, pointer and accessibility navigation immediately. Aven starts the existing guarded focus return or action handoff as soon as the popup closes. A different document, a new command or intervening input can still cancel a queued renderer focus return. The outside click stays consumed. If a press is still down when the editor closes, the native dimmer stays just visible enough for Windows to deliver the matching release or capture cancellation. Reopening before release uses the new popup’s own dimmer. The old one stays at minimum opacity and consumes the original release.
 
 Only the native dimmer fades for 90 ms. It passes new input through to the window underneath. Reopening during that fade restores the dimmer’s input handling and brightens it from the last displayed opacity. In a regular WinUI Island, Ctrl+L after Escape focuses the reopened editor and selects the address once. Aven requests native keyboard focus as soon as both the popup and text field are ready, including when the editor is already loaded. Late callbacks cannot reselect the address after typing or revive a dismissed editor. The previous close cannot dismiss the new editor. A menu can end the remaining fade. If the dimmer cannot pass input through, the window uses an inline overlay, or the animation cannot start, dismissal finishes immediately. Reduced motion uses opacity alone. Switching motion off during the entrance settles the editor in place on the next rendering tick. No outgoing page, query or result image is saved.

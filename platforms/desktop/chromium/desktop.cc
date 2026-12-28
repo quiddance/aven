@@ -350,6 +350,24 @@ struct RendererCreatedSource : base::SupportsUserData::Data {
 constexpr int kPinnedPrivateContextKey = 0;
 constexpr char kProfileSearchSettingsURL[] = "chrome://settings/searchEngines";
 
+void ReadCommandCompletion(decltype(&aven_core_command_completion) read,
+                           decltype(&aven_core_dispose_string) dispose,
+                           AvenCoreCommandBarHandle command,
+                           std::vector<CommandRow>& rows) {
+  if (!read || !command)
+    return;
+  const auto row = std::ranges::find(rows, true, &CommandRow::selected);
+  if (row == rows.end() || !row->enabled)
+    return;
+  int32_t preview = 0;
+  const std::unique_ptr<char, decltype(dispose)> text(read(command, &preview),
+                                                      dispose);
+  if (text && base::IsStringUTF8(text.get())) {
+    row->completion = base::UTF8ToWide(text.get());
+    row->preview = preview == 1;
+  }
+}
+
 std::optional<CommandDecoration> ReadCommandDecoration(
     decltype(&aven_core_command_visit_decoration1) visit,
     AvenCoreCommandBarHandle command,
@@ -417,6 +435,7 @@ struct PrivateSwiftWorkspace {
   raw_ptr<Profile> native_context = nullptr;
   std::string command_profile;
   decltype(&aven_core_private_window_recent_tabs_open) recent_open = nullptr;
+  decltype(&aven_core_command_completion) completion = nullptr;
   decltype(&aven_core_command_move_selection) move_selection = nullptr;
   decltype(&aven_core_command_clear_provider) clear_provider = nullptr;
   decltype(&aven_core_command_provider_name) provider_name = nullptr;
@@ -2689,6 +2708,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_command_is_local");
     visit_frequent_ = Symbol<&aven_core_command_visit_frequent>(
         library, "aven_core_command_visit_frequent");
+    command_completion_ = Symbol<&aven_core_command_completion>(
+        library, "aven_core_command_completion");
     command_decoration_ = Symbol<&aven_core_command_visit_decoration1>(
         library, "aven_core_command_visit_decoration1");
 #endif
@@ -3222,6 +3243,7 @@ class Desktop::SwiftWorkspace {
         nullptr,
         std::move(selected.second),
         SupportsRecentTabs() ? open_private_recent_ : nullptr,
+        command_completion_,
         move_selection_,
         clear_provider_,
         provider_name_,
@@ -6202,6 +6224,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_visit) visit_ = nullptr;
 #if BUILDFLAG(IS_WIN)
   decltype(&aven_core_command_visit_frequent) visit_frequent_ = nullptr;
+  decltype(&aven_core_command_completion) command_completion_ = nullptr;
   decltype(&aven_core_command_visit_decoration1) command_decoration_ = nullptr;
   decltype(&aven_core_command_settings_allowed) command_settings_allowed_ =
       nullptr;
@@ -6932,18 +6955,22 @@ bool Desktop::SwiftWorkspace::ProjectNativeSearch(
     bool field_only;
     std::vector<std::string> texts;
   } projection{new_epoch, {}};
-  // Own every term before resolving destinations or mutating Core.
-  visit_(command, &projection,
-         [](void* context, int32_t kind, const char* id, const char* title,
-            const char*, const char*, int32_t, int32_t) {
-           auto& rows = *static_cast<Projection*>(context);
-           if ((kind == AVEN_COMMAND_NAVIGATION &&
-                std::string_view(id) == AVEN_COMMAND_NATIVE_SEARCH_ID) ||
-               (!rows.field_only && kind == AVEN_COMMAND_SUGGESTION)) {
-             if (std::ranges::find(rows.texts, title) == rows.texts.end())
-               rows.texts.emplace_back(title);
-           }
-         });
+  // An empty field has no native search terms. Visiting the ordinary list
+  // here would replace the displayed frequent sites before submission.
+  if (!query.empty()) {
+    // Own every term before resolving destinations or mutating Core.
+    visit_(command, &projection,
+           [](void* context, int32_t kind, const char* id, const char* title,
+              const char*, const char*, int32_t, int32_t) {
+             auto& rows = *static_cast<Projection*>(context);
+             if ((kind == AVEN_COMMAND_NAVIGATION &&
+                  std::string_view(id) == AVEN_COMMAND_NATIVE_SEARCH_ID) ||
+                 (!rows.field_only && kind == AVEN_COMMAND_SUGGESTION)) {
+               if (std::ranges::find(rows.texts, title) == rows.texts.end())
+                 rows.texts.emplace_back(title);
+             }
+           });
+  }
   const auto urls = state.Resolve(snapshot.revision, projection.texts);
   if (!urls) {
     if (state.Read().revision != snapshot.revision)
@@ -8474,6 +8501,8 @@ class Desktop::CommandSession {
         });
     SelectAvailableDefault(projection.rows);
 #if BUILDFLAG(IS_WIN)
+    ReadCommandCompletion(workspace_->command_completion_, workspace_->dispose_,
+                          command_.get(), projection.rows);
     size_t copied = 0;
     for (size_t i = 0; i < projection.rows.size(); ++i) {
       auto data = ReadCommandDecoration(workspace_->command_decoration_,
@@ -11894,6 +11923,9 @@ Desktop::OpenPinnedPrivateSession() {
                     });
                 if (!result.valid)
                   return std::vector<CommandRow>();
+                ReadCommandCompletion(state->workspace->completion,
+                                      state->workspace->dispose,
+                                      state->handle.get(), result.rows);
                 for (size_t index = 0; index < result.rows.size(); ++index) {
                   auto image = ReadCommandDecoration(
                       state->workspace->decoration, state->handle.get(), index);

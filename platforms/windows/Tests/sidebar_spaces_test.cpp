@@ -191,6 +191,7 @@ struct SidebarSpacesTest {
     bool split_import_only = false;
     bool general_settings_only = false;
     bool search_providers_only = false;
+    bool command_preview_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     bool frequent_sites_only = false;
@@ -1843,6 +1844,7 @@ struct SidebarSpacesTest {
       bool empty = false;
       bool stale = false;
       bool only_tiles = false;
+      bool preview = false;
       bool accept = false;
       std::vector<size_t> submitted;
     } state;
@@ -1877,7 +1879,9 @@ struct SidebarSpacesTest {
                                                               : 3;
       const size_t skip = source.only_tiles && count ? 1 : 0;
       results(sink,
-              {ticket, rows + skip, count - skip, nullptr, source.unavailable});
+              {ticket, rows + skip, count - skip, nullptr, source.unavailable,
+               source.preview ? L"https://fixture.test/edit" : nullptr,
+               source.preview});
     };
     presentation.split_state = [](void*) { return CommandSplitState::kReady; };
     presentation.hover = [](void*, uint64_t, size_t) { return false; };
@@ -1928,10 +1932,19 @@ struct SidebarSpacesTest {
               bar.FrequentKey(VirtualKey::Number2, true) &&
               state.submitted.empty(),
           "Undisplayed or repeated tile activated");
+    state.preview = true;
+    bar.RefreshResults();
+    Check(bar.Query().empty() &&
+              bar.input_.Text() == L"https://fixture.test/edit" &&
+              bar.frequent_.Children().Size() == 2,
+          "An empty-draft preview hid the numbered shortcuts");
     Check(!bar.TryFrequentShortcut(state.ticket + 1, '2', false) &&
               bar.TryFrequentShortcut(state.ticket, '2', false) &&
               state.submitted == std::vector<size_t>{2} && bar.presented(),
           "Tile cancellation changed selection or closed the editor");
+    state.preview = false;
+    bar.RefreshResults();
+    Check(bar.input_.Text().empty(), "Restoring an empty draft failed");
     bar.Resize(320, 190);
     Check(bar.frequent_.Visibility() == Visibility::Collapsed &&
               !bar.FrequentKey(VirtualKey::Number1, false) &&
@@ -14322,6 +14335,208 @@ struct SidebarSpacesTest {
     std::puts("Spaces manager distinct targets and away-pin binding passed");
   }
 
+  static void CommandPreviewControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      std::wstring query;
+      bool selected = false;
+      bool available = true;
+      bool stale = false;
+      bool suggestion = false;
+      unsigned submits = 0;
+      std::wstring address =
+          L"https://example.test/docs/a-long-page-name/with-a-long-path"
+          L"?query=one%20two&sort=recent#heading";
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.action = [](void*, Action, size_t) {};
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    SidebarStyle style;
+    CommandBar bar(callbacks, style, [](bool, bool) {}, hwnd);
+    style.Apply({255, 26, 32, 43}, false);
+    bar.ApplyTheme({255, 248, 249, 252});
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &state;
+    presentation.query = [](void* context, const wchar_t* query, int move, bool,
+                            void* sink, CommandPresentationResults show) {
+      auto& data = *static_cast<State*>(context);
+      if (data.stale)
+        return;
+      if (data.query != query || move < 0 || !data.available)
+        data.selected = false;
+      if (move > 0 && data.available)
+        data.selected = true;
+      data.query = query;
+      const auto offered =
+          data.suggestion ? L"docs guide" : data.address.c_str();
+      const CommandPresentationRow rows[] = {
+          {"input",
+           CommandPresentationKind::kNavigation,
+           query,
+           L"",
+           L"Search",
+           !data.selected,
+           true,
+           {"input", 0, 1}},
+          {"match",
+           data.suggestion ? CommandPresentationKind::kSuggestion
+                           : CommandPresentationKind::kOpenTab,
+           data.suggestion ? offered : L"Documentation",
+           L"",
+           L"Open",
+           data.selected,
+           true,
+           {"match", 0, 1}}};
+      show(sink, {1, rows, data.available ? 2u : 1u, nullptr, false,
+                  data.selected ? offered : nullptr, data.selected});
+    };
+    presentation.hover = [](void* context, uint64_t, size_t index) {
+      static_cast<State*>(context)->selected = index == 1;
+      return true;
+    };
+    presentation.submit = [](void* context, uint64_t, size_t, bool,
+                             bool provider_only, bool) {
+      auto& data = *static_cast<State*>(context);
+      if (!provider_only && data.query == L"docs") {
+        Check(data.selected, "Return submitted the fallback search");
+        ++data.submits;
+        return CommandResult::kDismiss;
+      }
+      return CommandResult::kNone;
+    };
+    presentation.split_state = [](void*) { return CommandSplitState::kFull; };
+    Check(bar.BindPresentation(presentation), "Could not bind preview fixture");
+    owner.value.Content(bar.Root());
+    PumpUntil([&] { return bar.Root().IsLoaded(); });
+    bar.Resize(510, 480);
+    bar.Open(L"docs", true);
+    bar.SettleOpening();
+    auto field = bar.input_;
+    PumpUntil([&] { return field.FocusState() != FocusState::Unfocused; });
+    bar.Resolve(1);
+    Check(field.Text() == state.address &&
+              field.SelectedText() == field.Text() && state.query == L"docs" &&
+              bar.Query() == L"docs" && !state.submits,
+          "Preview replaced the draft or failed to select the long address");
+    bar.Root().UpdateLayout();
+    std::puts("Command URL preview ready");
+    bar.Resolve(-1);
+    state.address = L"https://example.test/docs#guide";
+    bar.Resolve(1);
+    Check(field.Text() == state.address && bar.Query() == L"docs",
+          "A second URL preview changed the lookup");
+    bar.Root().UpdateLayout();
+    std::puts("Command short URL preview ready");
+    field.Select(3, 0);
+    bar.RefreshResults();
+    Check(field.SelectionStart() == 3 && !bar.AcceptCompletion(false),
+          "A refresh or Right displaced a native caret");
+    bar.Resolve(-1);
+    Check(field.Text() == L"docs", "Returning to input lost the draft");
+    state.suggestion = true;
+    bar.Resolve(1);
+    Check(field.Text() == L"docs guide" && field.SelectedText() == L" guide",
+          "Exact query prefix was replaced");
+    // Simulate preedit and cancellation with the real TextChanged handler.
+    const auto edits = std::make_shared<unsigned>(0);
+    auto observe =
+        field.TextChanged(auto_revoke, [edits](auto&&, auto&&) { ++*edits; });
+    const auto type = [&](const wchar_t* text) {
+      const auto before = *edits;
+      field.Text(text);
+      PumpUntil([&] { return *edits != before; });
+    };
+    bar.composing_ = true;
+    Check(!bar.AcceptCompletion(true), "Tab overrode composition");
+    type(L"docs preedit");
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Intermediate IME text discarded the draft");
+    type(L"docs guide");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Cancelling composition committed a preview");
+    bar.composing_ = true;
+    type(L"docs preedit");
+    type(L"docs");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && !state.selected && !bar.preview_draft_ &&
+              field.Text() == L"docs",
+          "Completing the original draft restored its rejected suffix");
+    bar.Resolve(1);
+    bar.composing_ = true;
+    type(L"docs edited");
+    bar.FinishComposition();
+    Check(state.query == L"docs edited" && !state.selected,
+          "Committed IME text did not become the next query");
+    type(L"docs");
+    bar.Resolve(1);
+    field.SelectedText(L"");
+    PumpUntil([&] { return !state.selected && field.Text() == L"docs"; });
+    bar.Resolve(1);
+    Check(bar.Submit({}, false, {}, {}, true) && !state.submits &&
+              !bar.split_warning_.Text().empty() && bar.split_notice_.Parent(),
+          "A full split failed to warn before completion");
+    Check(bar.AcceptCompletion(false) && field.SelectionStart() == 10 &&
+              !field.SelectionLength() && state.query == L"docs guide",
+          "Right did not accept the suggested query for editing");
+    Check(bar.split_warning_.Text().empty() && !bar.split_notice_.Parent(),
+          "Accepted completion retained the previous split warning");
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    state.suggestion = false;
+    Check(presentation.hover(&state, 1, 1), "Pointer selection failed");
+    bar.RefreshResults();
+    Check(
+        bar.AcceptCompletion(true) && state.query == state.address &&
+            field.SelectionStart() == static_cast<int>(state.address.size()) &&
+            !field.SelectionLength(),
+        "Tab failed to accept the pointer-selected address");
+    field.SelectedText(L"-edited");
+    PumpUntil([&] { return state.query == state.address + L"-edited"; });
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    bar.Resolve(1);
+    state.available = false;
+    bar.AcceptCompletion(true);
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits,
+          "Accepted a stale completion");
+    state.available = true;
+    bar.Resolve(1);
+    const auto row = bar.controls_.at("match");
+    state.stale = true;
+    bar.RefreshResults();
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits &&
+              !bar.AcceptCompletion(true),
+          "An inactive owner retained its preview");
+    state.stale = false;
+    Check(bar.CurrentRow(row) &&
+              bar.Submit(row->index, false, row->query, row->ticket) &&
+              state.submits == 1 && !bar.presented(),
+          "A refused background refresh disabled the displayed row");
+    Check(!bar.CurrentRow(row), "A closed command bar accepted a row");
+    bar.Open(L"docs", true);
+    bar.Resolve(1);
+    state.stale = true;
+    bar.RefreshResults();
+    bar.RefreshResults();
+    state.stale = false;
+    state.available = false;
+    Check(!bar.Submit() && bar.presented() && state.submits == 1 &&
+              field.Text() == L"docs",
+          "Return replaced an unavailable preview with the default result");
+    state.available = true;
+    bar.Resolve(1);
+    Check(field.FocusState() != FocusState::Unfocused && bar.Submit() &&
+              state.submits == 2 && !bar.presented() && !bar.preview_draft_,
+          "Return changed the target or left a preview open");
+    bar.Open(L"other", true);
+    Check(field.Text() == L"other", "Reopening restored a stale completion");
+    bar.Dismiss(false, false);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !bar.Root().IsLoaded(); });
+  }
+
   static int Run(void* context) {
     std::puts("sidebar_component=run_entered");
     try {
@@ -14378,6 +14593,13 @@ struct SidebarSpacesTest {
           owner.Close();
           PumpUntil([&] { return *closed; });
           std::puts("QUI-323 split import passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->command_preview_only) {
+          CommandPreviewControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Command preview passed");
           return 0;
         }
         if (static_cast<Fixtures*>(context)->general_settings_only) {
@@ -17284,6 +17506,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--chromium-tabs" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
+                     std::wstring_view(argv[3]) != L"--command-preview" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
                      std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
@@ -17314,6 +17537,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--chromium-tabs";
   fixtures.split_import_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
+  fixtures.command_preview_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--command-preview";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
   fixtures.firefox_import_only =
