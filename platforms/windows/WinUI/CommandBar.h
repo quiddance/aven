@@ -152,8 +152,8 @@ class CommandBar {
     input_.FontSize(19);
     // Placeholder and entered text can differ by a pixel in intrinsic height.
     // Keep the edit box anchored to the fixed entry row through both states.
-    input_.VerticalAlignment(VerticalAlignment::Stretch);
-    input_.VerticalContentAlignment(VerticalAlignment::Center);
+    input_.MinHeight(appearance::kCommandBarRowHeight);
+    input_.VerticalAlignment(VerticalAlignment::Center);
     input_.Padding({0, 8, 4, 8});
     input_.CornerRadius(Radius(0));
     input_.BorderThickness({0, 0, 0, 0});
@@ -1772,10 +1772,22 @@ class CommandBar {
     Automation::AutomationProperties::SetAcceleratorKey(button, shortcut);
     Grid content;
     auto icon = icons_.Make(row.icon_id, row.icon_token, row.icon_ticket, L"",
-                            24, style_.secondary());
+                            22, style_.secondary());
     icon.HorizontalAlignment(HorizontalAlignment::Center);
-    icon.VerticalAlignment(VerticalAlignment::Center);
+    icon.VerticalAlignment(VerticalAlignment::Top);
+    icon.Margin({0, 5, 0, 0});
     content.Children().Append(icon);
+    // Two sites may share a favicon or both use the same fallback.
+    TextBlock title;
+    title.Text(row.title.empty() ? row.detail : row.title);
+    title.FontSize(12);
+    title.Foreground(style_.primary());
+    title.TextAlignment(TextAlignment::Center);
+    title.TextTrimming(TextTrimming::CharacterEllipsis);
+    title.MaxLines(1);
+    title.Margin({6, 0, 6, 4});
+    title.VerticalAlignment(VerticalAlignment::Bottom);
+    content.Children().Append(title);
     TextBlock hint;
     hint.Text(number);
     hint.FontSize(10);

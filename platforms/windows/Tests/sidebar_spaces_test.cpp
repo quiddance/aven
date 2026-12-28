@@ -1843,6 +1843,8 @@ struct SidebarSpacesTest {
     callbacks.action = [](void*, Action, size_t) {};
     SidebarStyle style;
     CommandBar bar(callbacks, style, [](bool, bool) {}, nullptr);
+    style.Apply({255, 32, 32, 32}, false);
+    bar.ApplyTheme({255, 243, 243, 243});
     CommandPresentationCallbacks presentation{};
     presentation.context = &state;
     presentation.query = [](void* context, const wchar_t* query, int, bool,
@@ -1903,8 +1905,14 @@ struct SidebarSpacesTest {
             std::wstring_view(Automation::AutomationProperties::GetName(first))
                     .find(L"https://fixture.test/path") !=
                 std::wstring_view::npos &&
-            first.Content().as<Grid>().Children().Size() == 2,
-        "Missing address, shortcut or fallback icon");
+            first.Content().as<Grid>().Children().Size() == 3 &&
+            first.Content()
+                    .as<Grid>()
+                    .Children()
+                    .GetAt(1)
+                    .as<TextBlock>()
+                    .Text() == L"First site",
+        "Missing address, shortcut, title or fallback icon");
     bar.composing_ = true;
     Check(!bar.FrequentKey(VirtualKey::Number1, false),
           "IME lost its shortcut");
