@@ -55,9 +55,10 @@ class SwiftCheckTests(unittest.TestCase):
 
     def test_failed_preparation_never_runs_stale_tests(self):
         def build(cmd, **kwargs):
+            if cmd[1] == "test":
+                return subprocess.CompletedProcess(cmd, int(target == "list"), stdout=INVENTORY)
             if target in cmd:
                 raise subprocess.CalledProcessError(1, cmd)
-            return subprocess.CompletedProcess(cmd, 0, stdout=INVENTORY)
 
         for target in ("AvenUI", "CustosGuardian", "list"):
             with (
