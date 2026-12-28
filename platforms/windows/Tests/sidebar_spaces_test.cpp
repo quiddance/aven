@@ -13289,13 +13289,6 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
-        if (static_cast<Fixtures*>(context)->firefox_import_only) {
-          FirefoxImportControls(owner, application_host);
-          owner.Close();
-          PumpUntil([&] { return *closed; });
-          std::puts("QUI-321 Firefox import passed");
-          return 0;
-        }
         if (static_cast<Fixtures*>(context)->update_ready_only) {
           UpdateReadyControls(owner, application_host);
           owner.Close();
@@ -13315,6 +13308,13 @@ struct SidebarSpacesTest {
           owner.Close();
           PumpUntil([&] { return *closed; });
           std::puts("QUI-136 general settings passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->firefox_import_only) {
+          FirefoxImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-321 Firefox import passed");
           return 0;
         }
         if (static_cast<Fixtures*>(context)->search_providers_only) {
@@ -16174,11 +16174,11 @@ struct SidebarSpacesTest {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
-                     std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--firefox-import" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
@@ -16195,14 +16195,14 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
-  fixtures.firefox_import_only =
-      argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
   fixtures.update_ready_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
   fixtures.split_import_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
   fixtures.general_settings_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.firefox_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
   fixtures.search_providers_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =
