@@ -5,10 +5,18 @@ package enum FolioLiveWire: UInt8 {
     case cursor = 1
     case preview = 2
 
+    package static func deadline(from captured: ContinuousClock.Instant = .now) -> ContinuousClock.Instant {
+        captured.advanced(by: .seconds(1))
+    }
+
     package struct Lease: Decodable, Sendable {
         package let revision: Int
         package let token: String
         package let socket: Int?
+
+        package var cursorInterval: Duration {
+            socket == 1 ? .milliseconds(33) : .milliseconds(65)
+        }
 
         package func hello() throws -> String {
             String(decoding: try JSONEncoder().encode(["token": token]), as: UTF8.self)

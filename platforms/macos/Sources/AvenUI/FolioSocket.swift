@@ -58,8 +58,8 @@
             return task
         }
 
-        func send(_ frame: Data, accessible: () -> Bool) async throws {
-            let expires = ContinuousClock.now.advanced(by: .seconds(1))
+        func send(_ frame: Data, expires: ContinuousClock.Instant, accessible: () -> Bool) async throws {
+            guard ContinuousClock.now < expires else { return }
             let task = try open()
             do {
                 try await handshake?.value

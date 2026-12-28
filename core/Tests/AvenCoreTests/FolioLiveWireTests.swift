@@ -24,9 +24,13 @@ final class FolioLiveWireTests: XCTestCase {
         let legacy = try JSONDecoder().decode(
             FolioLiveWire.Lease.self, from: Data(#"{"revision":1,"token":"test"}"#.utf8))
         XCTAssertNil(legacy.socket)
+        XCTAssertEqual(legacy.cursorInterval, .milliseconds(65))
         let lease = try JSONDecoder().decode(
             FolioLiveWire.Lease.self, from: Data(#"{"revision":2,"token":"test","socket":1}"#.utf8))
         XCTAssertEqual(lease.socket, 1)
+        XCTAssertEqual(lease.cursorInterval, .milliseconds(33))
+        let captured = ContinuousClock.now
+        XCTAssertEqual(FolioLiveWire.deadline(from: captured), captured.advanced(by: .seconds(1)))
         XCTAssertEqual(try lease.hello(), #"{"token":"test"}"#)
         for (kind, tag, limit) in [(FolioLiveWire.cursor, UInt8(1), 512), (.preview, 2, 131072)] {
             let sealed = Data(repeating: 42, count: limit)

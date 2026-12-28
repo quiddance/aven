@@ -10,10 +10,18 @@
         let sequence: Int
         let x: Double?
         let y: Double?
+        let expires = FolioLiveWire.deadline()
+
+        private enum CodingKeys: CodingKey { case v, session, sequence, x, y }
     }
 
     @MainActor protocol FolioPresenceProvider: AnyObject {
+        var cursorInterval: Duration { get }
         func post(_ sample: FolioPresence) async throws
+    }
+
+    extension FolioPresenceProvider {
+        var cursorInterval: Duration { .milliseconds(65) }
     }
 
     // This preview uses a short-lived document-scoped capability. Neither
@@ -40,6 +48,7 @@
         private let accessible: () -> Bool
         let renew = ContinuousClock.now.advanced(by: .seconds(90))
         var revision: Int { lease.revision }
+        var cursorInterval: Duration { lease.cursorInterval }
 
         init(viewer: URL, record: FolioShareVault.Record, response: Data, accessible: @escaping () -> Bool) throws {
             #if AVEN_FOLIO_DISTRIBUTION
@@ -90,11 +99,13 @@
 
         func close() { socket?.stop() }
 
-        private func transmit(_ kind: FolioLiveWire, _ sealed: Data) async throws {
+        private func transmit(
+            _ kind: FolioLiveWire, _ sealed: Data, expires: ContinuousClock.Instant = FolioLiveWire.deadline()
+        ) async throws {
             guard accessible() else { throw ShareFailure.unavailable }
             if let socket {
                 guard let frame = kind.frame(sealed: sealed) else { throw ShareFailure.tooLarge }
-                try await socket.send(frame, accessible: accessible)
+                try await socket.send(frame, expires: expires, accessible: accessible)
             } else {
                 let operation = kind == .cursor ? "cursor" : "preview"
                 _ = try await send(["op": operation, "body": sealed.folioToken], timeout: 1)
@@ -113,7 +124,7 @@
             guard let sealed = try AES.GCM.seal(payload, using: key, authenticating: context).combined else {
                 throw ShareFailure.invalid
             }
-            try await transmit(.cursor, sealed)
+            try await transmit(.cursor, sealed, expires: sample.x == nil ? FolioLiveWire.deadline() : sample.expires)
         }
     }
 
@@ -178,8 +189,10 @@
                 defer { if !Task.isCancelled { sender = nil } }
                 while !Task.isCancelled, let sample = pending, let provider {
                     pending = nil
+                    // A queued exit still hides the marker even after a slow send.
+                    guard sample.x == nil || ContinuousClock.now < sample.expires else { continue }
                     try? await provider.post(sample)
-                    try? await Task.sleep(for: .milliseconds(33))
+                    try? await Task.sleep(for: provider.cursorInterval)
                 }
             }
         }
