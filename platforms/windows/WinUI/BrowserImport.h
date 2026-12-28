@@ -302,15 +302,19 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                      int32_t skipped) {
       *static_cast<Counts*>(sink) = {pins, folders, duplicates, skipped};
     }
-    std::wstring Summary(int32_t unsupported, bool commit = false) const {
+    std::wstring Summary(std::optional<int32_t> unsupported,
+                         bool commit = false) const {
       auto count = ImportNumber(pins, L"pin");
       if (commit)
         count = std::to_wstring(pins) + L" of " + count + L" imported";
       auto text = count + L"  ·  " + ImportNumber(folders, L"new folder") +
-                  L"\n" + ImportNumber(duplicates, L"duplicate") + L"  ·  " +
-                  std::to_wstring(unsupported) + L" unsupported";
-      if (skipped > unsupported)
-        text += L"  ·  " + std::to_wstring(skipped - unsupported) + L" skipped";
+                  L"\n" + ImportNumber(duplicates, L"duplicate") + L"  ·  ";
+      if (!unsupported)
+        return text + std::to_wstring(skipped) + L" skipped";
+      text += std::to_wstring(*unsupported) + L" unsupported";
+      if (skipped > *unsupported)
+        text +=
+            L"  ·  " + std::to_wstring(skipped - *unsupported) + L" skipped";
       return text;
     }
   };
@@ -989,7 +993,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                              ImportNumber(folders, L"folder"));
     }
 
-    std::wstring Summary(int32_t unsupported) const {
+    std::wstring Summary(std::optional<int32_t> unsupported) const {
       return ImportNumber(profiles, L"new profile") + L"  ·  " +
              ImportNumber(static_cast<int32_t>(details.size()), L"Space") +
              L"\n" + ImportNumber(essentials, L"Essential") + L"  ·  " +
@@ -1531,10 +1535,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     details_.Children().Clear();
     for (const auto& line : profile_counts_.details)
       details_.Children().Append(SettingsText(line.c_str(), 13));
-    int32_t unsupported = 0;
     if (extras_) {
       for (const auto& report : extras_->reports) {
-        unsupported += report.unsupported;
         const auto text = report.Summary(commit);
         if (!text.empty())
           details_.Children().Append(SettingsText(text.c_str(), 13));
@@ -1545,7 +1547,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     Name(disclosure_, header);
     disclosure_.Visibility(Visibility::Visible);
     std::wstring title = commit ? L"" : L"Ready to import\n";
-    title += profile_counts_.Summary(unsupported);
+    title += profile_counts_.Summary(extras_ ? extras_->unsupported_bookmarks
+                                             : std::nullopt);
     if (extras_ && extras_->icons)
       title += L"\n" + ImportNumber(extras_->icons, L"site icon");
     if (extras_ && include_history_ && (extras_->visits || extras_->examined)) {

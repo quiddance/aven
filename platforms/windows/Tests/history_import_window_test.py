@@ -18,6 +18,7 @@ FIXTURE = r"""
 #include <cassert>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -247,6 +248,16 @@ void CheckMixedResults() {
   callbacks.close_history = [](void*) {};
   const auto before = queries;
   assert(ReadBrowserProfiles(declined, false, {profile}, callbacks, cancelled).draft);
+  // The fixture has no optional summary export. Do not claim zero unsupported
+  // when only the combined skip total is known. An explicit zero is meaningful.
+  const Counts counts{1, 0, 1, 3};
+  assert(!declined.unsupported_bookmarks);
+  const auto legacy = counts.Summary(declined.unsupported_bookmarks);
+  assert(legacy.ends_with(L"1 duplicate  ·  3 skipped"));
+  assert(legacy.find(L"unsupported") == std::wstring::npos);
+  assert(counts.Summary(0).ends_with(L"0 unsupported  ·  3 skipped"));
+  assert(counts.Summary(1).ends_with(L"1 unsupported  ·  2 skipped"));
+  assert(counts.Summary(counts.skipped, true).ends_with(L"3 unsupported"));
   assert(declined.warnings.empty() && queries == before);
   assert(declined.reports[0].Summary(true).find(L"Skipped by choice") != std::wstring::npos);
 
@@ -354,6 +365,8 @@ class HistoryWindowTest(unittest.TestCase):
         profiles = (WINDOWS / "WinUI/BrowserProfileSources.h").read_text()
         read = history[history.index("struct HistoryReview {") : history.index("}  // namespace aven::winui")]
         sink = profiles[profiles.index("struct SourceVisits {") : profiles.index("}  // namespace aven::winui")]
+        editor = (WINDOWS / "WinUI/BrowserImport.h").read_text()
+        counts = editor[editor.index("struct Counts {") : editor.index("static void Configure(")]
         bridge = (WINDOWS / "chromium/settings_profiles_bridge.h").read_text()
         callbacks = bridge[bridge.index("struct ImportHistoryStatus {") : bridge.index("// Management requires")]
         bookmarks = (WINDOWS / "WinUI/BookmarkSources.h").read_text()
@@ -365,7 +378,7 @@ class HistoryWindowTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "test.cc"
-            source.write_text(FIXTURE + callbacks + result + ADAPTERS + folder_check + read + sink + CHECKS)
+            source.write_text(FIXTURE + callbacks + result + ADAPTERS + folder_check + read + sink + counts + CHECKS)
             binary = source.with_suffix("")
             include = WINDOWS.parent / "desktop/prototype"
             subprocess.run(

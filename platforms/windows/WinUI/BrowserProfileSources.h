@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <optional>
 
 #include "ChromeBookmarkSources.h"
 #include "HistorySources.h"
@@ -284,6 +285,7 @@ struct BrowserExtras {
   std::vector<ReviewedChromeFile> chrome_files;
   std::wstring bookmark_summary;
   int32_t skipped_bookmarks = 0;
+  std::optional<int32_t> unsupported_bookmarks;
   std::vector<SourceVisits> history;
   int32_t visits = 0, skipped = 0, duplicates = 0, icons = 0;
   int32_t examined = 0;
@@ -626,8 +628,16 @@ inline BookmarkRead ReadBrowserProfiles(
       }
     }
   }
-  if (draft)
+  if (draft) {
+    // Older Core reports a combined skip total. Counts from empty trees
+    // alone cannot establish the breakdown for the accepted profiles.
+    if (summary) {
+      extras.unsupported_bookmarks = 0;
+      for (const auto& report : extras.reports)
+        *extras.unsupported_bookmarks += report.unsupported;
+    }
     return {std::move(draft), {}};
+  }
   std::wstring message =
       L"No new profiles to import." + extras.bookmark_summary;
   for (const auto& warning : extras.warnings)

@@ -6741,7 +6741,9 @@ draft. **Results by profile** keeps the reviewed Spaces and adds source
 counts where available. Eligible bookmark pins are saved with the
 workspace. Visits show confirmed saves against the reviewed eligible
 count. Duplicates, unsupported bookmarks, pre-import filters and skips at
-save stay separate. No total is assumed for unreadable data. Unverified
+save stay separate. If an older Core only reports total skips, the
+profile summary shows that total without estimating unsupported
+bookmarks. No total is assumed for unreadable data. Unverified
 history is flagged alongside any confirmed saves. The warning repeats
 on the result even when other data was saved. Repeating a profile import
 creates new profiles. Existing-Space review only reports bookmarks.
