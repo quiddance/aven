@@ -40,6 +40,7 @@
 #include "../WinUI/SpacePicker.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
+#include "../WinUI/SettingsParity.h"
 #include "../WinUI/ContentBlockingSettings.h"
 #include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
@@ -178,6 +179,7 @@ struct SidebarSpacesTest {
     bool sidebar_only = false;
     bool protection_only = false;
     bool site_appearance_only = false;
+    bool general_settings_only = false;
     bool search_providers_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
@@ -9306,19 +9308,21 @@ struct SidebarSpacesTest {
   }
 
   static void GeneralSettingsControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool opening_only = false) {
     struct State {
       bool restore = true, warning = true, automatic = true, allowed = true,
            refuse = false, duplicate = false, omit_status = false,
            update_capable = true, ready = false;
-      unsigned writes = 0, quit_writes = 0, auto_writes = 0, checks = 0,
-               restarts = 0, defaults = 0;
+      unsigned reads = 0, writes = 0, quit_writes = 0, auto_writes = 0,
+               checks = 0, restarts = 0, defaults = 0;
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
     const GeneralSettingsCallbacks callbacks{
         +[](void* context, HWND, void* sink, GeneralSettingsSnapshot visit) {
-          const auto& state = *static_cast<State*>(context);
+          auto& state = *static_cast<State*>(context);
+          ++state.reads;
           const GeneralSettingsDisplay display{
               state.restore,
               true,
@@ -9392,11 +9396,52 @@ struct SidebarSpacesTest {
     StackPanel sections;
     sections.Children().Append(general.root());
     sections.Children().Append(general.updates());
-    owner.value.Content(sections);
+    ListView navigation;
+    navigation.MaxHeight(120);
+    navigation.SelectedItem(AppendSettingsSections(navigation));
+    StackPanel settings;
+    settings.Children().Append(navigation);
+    SettingsCapabilities capabilities;
+    capabilities.general = capabilities.default_apps = capabilities.updates =
+        true;
+    settings.Children().Append(SettingsPlaceholders(SettingsSection::kGeneral,
+                                                    capabilities, sections));
+    owner.value.Content(settings);
     PumpUntil([&] { return general.root().IsLoaded(); });
     Check(general.Refresh() && general.restore_.IsOn() &&
               general.restore_.IsEnabled() && general.default_.IsEnabled(),
           "General controls did not read actual preferences/capabilities");
+    Check(general.Refresh() && state.reads == 2 && !state.writes &&
+              !state.quit_writes && !state.auto_writes && !state.checks &&
+              !state.restarts && !state.defaults,
+          "Opening or refreshing General invoked a host action");
+    using Properties = Automation::AutomationProperties;
+    Check(navigation.SelectedIndex() == 0 &&
+              Properties::GetName(
+                  navigation.SelectedItem().as<ListViewItem>()) == L"General",
+          "Settings did not open on General");
+    for (const auto& item : navigation.Items()) {
+      const auto title = Properties::GetName(item.as<ListViewItem>());
+      Check(title != L"Account" && title != L"Your Aven",
+            "Standalone Settings exposed an account section");
+    }
+    const auto check_general = [&](auto&& self,
+                                   const DependencyObject& node) -> void {
+      const auto text = node.try_as<TextBlock>();
+      const auto label = text ? text.Text() : Properties::GetName(node);
+      Check(label != L"Account" && label != L"Your Aven",
+            "Standalone General exposed an account placeholder");
+      for (int index = 0; index < VisualTreeHelper::GetChildrenCount(node);
+           ++index)
+        self(self, VisualTreeHelper::GetChild(node, index));
+    };
+    settings.UpdateLayout();
+    check_general(check_general, settings);
+    if (opening_only) {
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !general.root().IsLoaded(); });
+      return;
+    }
     general.restore_.IsOn(false);
     PumpUntil([&] { return state.writes == 1; });
     Check(!state.restore && !general.restore_.IsOn(),
@@ -12602,6 +12647,13 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
+        if (static_cast<Fixtures*>(context)->general_settings_only) {
+          GeneralSettingsControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-136 general settings passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->search_providers_only) {
           SearchProviderControls(owner, application_host);
           owner.Close();
@@ -15453,6 +15505,7 @@ int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--general-settings" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
@@ -15468,6 +15521,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.general_settings_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
   fixtures.search_providers_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =

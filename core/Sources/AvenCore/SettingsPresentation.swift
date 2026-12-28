@@ -7,6 +7,10 @@ package enum SettingsSection: String, CaseIterable, Identifiable {
     case essentials = "Dynamic Essentials"
     case icon = "Dock Icon", advanced = "Advanced"
     package var id: String { rawValue }
+    package func isAvailable(account: @autoclosure () -> ManagedServiceStatus) -> Bool {
+        self != .account || account() != .excluded
+    }
+
     package var summary: String? {
         switch self {
         case .general, .icon, .account: nil
