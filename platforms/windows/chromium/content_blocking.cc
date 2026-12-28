@@ -44,6 +44,8 @@ struct Engine {
                             const char*,
                             bool,
                             bool);
+  using AutomaticUpdates = void (*)(bool);
+  AutomaticUpdates automatic_updates = nullptr;
   Initialize initialize = nullptr;
   Match match = nullptr;
   Engine() {
@@ -56,6 +58,8 @@ struct Engine {
         library.GetFunctionPointer("aven_adblock_initialize"));
     match = reinterpret_cast<Match>(
         library.GetFunctionPointer("aven_adblock_matches"));
+    automatic_updates = reinterpret_cast<AutomaticUpdates>(
+        library.GetFunctionPointer("aven_adblock_automatic_updates"));
     if (initialize && match)
       initialize();
   }
@@ -392,6 +396,15 @@ void ProxyContentBlockingFactory(content::RenderFrameHost* frame,
   base::MakeSelfDeleting<BlockingFactory>(
       std::move(receiver), std::move(target), contents->GetWeakPtr(),
       frame->GetGlobalId());
+}
+
+bool AutomaticListUpdatesAvailable() {
+  return ContentBlockingAvailable() && Rules().automatic_updates;
+}
+
+void SetAutomaticListUpdates(bool enabled) {
+  if (AutomaticListUpdatesAvailable())
+    Rules().automatic_updates(enabled);
 }
 
 void SetContentBlocking(bool ads,

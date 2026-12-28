@@ -27,6 +27,7 @@
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 
 extern "C" void aven_adblock_initialize();
+extern "C" void aven_adblock_automatic_updates(bool enabled);
 extern "C" uint8_t aven_adblock_matches(const char* url,
                                         const char* source,
                                         const char* kind,
@@ -350,6 +351,22 @@ void AvenSetContentBlocking(BOOL ads,
                             NSDictionary<NSString*, NSNumber*>* exceptions) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   aven_adblock_initialize();
+  // Match BrowserUpdatePolling.preferenceKey and its first-run default.
+  static dispatch_once_t observe_updates;
+  dispatch_once(&observe_updates, ^{
+    void (^apply)(NSNotification*) = ^(NSNotification*) {
+      id preference = [NSUserDefaults.standardUserDefaults
+          objectForKey:@"AvenAutomaticallyUpdates"];
+      aven_adblock_automatic_updates(
+          ![preference isKindOfClass:NSNumber.class] || [preference boolValue]);
+    };
+    [NSNotificationCenter.defaultCenter
+        addObserverForName:NSUserDefaultsDidChangeNotification
+                    object:NSUserDefaults.standardUserDefaults
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:apply];
+    apply(nil);
+  });
   BlockingSettings next;
   next.ads = ads;
   next.trackers = trackers;

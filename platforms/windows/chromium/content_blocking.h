@@ -17,6 +17,8 @@ struct PageBlockCounts {
 };
 PageBlockCounts BlockCounts(content::WebContents* page);
 bool ContentBlockingAvailable();
+bool AutomaticListUpdatesAvailable();
+void SetAutomaticListUpdates(bool enabled);
 void ConfigureContentBlockingPage(content::WebContents*);
 void ProxyContentBlockingFactory(content::RenderFrameHost*,
                                  network::URLLoaderFactoryBuilder&);

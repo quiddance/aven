@@ -12,16 +12,17 @@ panic = "abort"
 
 [dependencies.lorica]
 git = "https://github.com/quiddance/lorica"
-rev = "9a23253906ff16460f14919648fc2bed1ca781f9"
+rev = "27090d804a5b7edbe214da5800e68f7653e91f7e"
 
 [features]
+default = ["list-updates"]
 list-updates = ["dep:ureq"]
 
 [dependencies.ureq]
 version = "3.5"
 optional = true
 default-features = false
-features = ["rustls"]
+features = ["native-tls-no-default"]
 
 [dev-dependencies]
 ed25519-dalek = "3"

@@ -79,7 +79,8 @@ struct Updates {
   bool automatic = true;
   void SetAutomatic(bool value) { automatic = value; }
   bool restarting() const { return starting; }
-  bool available() const { return true; }
+  bool has_helper = true;
+  bool available() const { return has_helper; }
   bool can_check() const { return false; }
   std::wstring status() const { return L"Ready"; }
   bool BeginRestart() { assert(ready && !starting); starting = true; return true; }
@@ -104,6 +105,9 @@ struct Window {
   }
   Route RegularApplicationQuitSource() { return {host_, 0, this, 0, 0}; }
   bool valid = true, save = true, automatic = true;
+  bool list_updates = true, list_capability = true;
+  bool AutomaticListUpdatesAvailable() const { return list_capability; }
+  void SetAutomaticListUpdates(bool enabled) { list_updates = enabled; }
   bool ValidApplicationQuitSource(Route) { return valid && !pending; }
   bool SetAutomaticAppUpdates(bool value) {
     if (save) automatic = value;
@@ -202,11 +206,21 @@ int main() {
   assert(badge.display.offer == 12);
   badge.save = false;
   assert(!request(badge.PresentationContext(), 7, 12, automatic, false) && badge.updates.automatic);
+  assert(badge.list_updates);
   badge.save = true;
   assert(request(badge.PresentationContext(), 7, 12, automatic, false) && !badge.updates.automatic);
+  assert(!badge.list_updates);
   assert(!badge.Read().automatic_updates && !badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
   foreground = 42;
+  badge.updates.has_helper = false;
+  assert(badge.Read().can_automatic_updates);
   assert(badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
+  assert(badge.list_updates);
+  badge.list_capability = false;
+  assert(!badge.Read().can_automatic_updates);
+  assert(!badge.ChangePinnedAutomaticUpdates(42, false, nullptr, nullptr));
+  badge.updates.has_helper = true;
+  badge.list_capability = true;
   badge.PublishUpdateReady(true);
   assert(badge.display.automatic && badge.updates.automatic);
   foreground = 7;

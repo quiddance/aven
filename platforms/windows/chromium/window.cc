@@ -8805,6 +8805,8 @@ class WindowsWindow final : public Desktop,
           if (host) static_cast<BlockingState*>(sink)->exceptions[host] = (ads ? 1 : 0) | (trackers ? 2 : 0);
         }) || state.calls != 1) return std::nullopt;
     SetContentBlocking(state.ads, state.trackers, state.exceptions);
+    if (const auto automatic = GetAutomaticAppUpdates())
+      SetAutomaticListUpdates(*automatic);
     return state;
   }
   bool AdmitBlockingSettings(HWND settings, bool write) {
@@ -10847,7 +10849,8 @@ class WindowsWindow final : public Desktop,
             ? L""
             : L"Some preferences are unavailable for this session.",
         automatic.value_or(true),
-        automatic.has_value() && updates && updates->available(),
+        automatic.has_value() && ((updates && updates->available()) ||
+                                  AutomaticListUpdatesAvailable()),
         updates && updates->can_check(),
         ready,
         can_restart,
@@ -10904,7 +10907,8 @@ class WindowsWindow final : public Desktop,
                             void* sink,
                             void (*report)(void*, const wchar_t*)) {
     auto* updates = BrowserUpdates();
-    if (!GetAutomaticAppUpdates() || !updates || !updates->available())
+    if (!GetAutomaticAppUpdates() || ((!updates || !updates->available()) &&
+                                      !AutomaticListUpdatesAvailable()))
       return false;
     const auto life = weak_factory_.GetWeakPtr();
     if (!SetAutomaticAppUpdates(value) || !life ||
@@ -10914,7 +10918,9 @@ class WindowsWindow final : public Desktop,
                L"Could not save automatic update preferences. Try again.");
       return false;
     }
-    updates->SetAutomatic(value);
+    SetAutomaticListUpdates(value);
+    if (updates)
+      updates->SetAutomatic(value);
     return true;
   }
 

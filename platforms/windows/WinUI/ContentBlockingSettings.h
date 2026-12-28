@@ -59,7 +59,7 @@ class ContentBlockingSettings {
     root_.Children().Append(rows_panel_);
     root_.Children().Append(SettingsText(
         L"Powered by Brave's open-source adblock-rust engine, EasyList and "
-        L"EasyPrivacy. Lists update with Aven builds.",
+        L"EasyPrivacy. The automatic download setting in General also keeps these lists up to date.",
         12, false, true));
     error_.TextWrapping(TextWrapping::Wrap);
     Automation::AutomationProperties::SetLiveSetting(

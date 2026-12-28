@@ -42,7 +42,7 @@ struct ContentBlockingSettings: View {
                     }
                 }
                 Text(
-                    "Powered by the open-source Brave adblock-rust engine, EasyList, and EasyPrivacy. Filter lists are bundled with Aven and updated with browser builds."
+                    "Powered by the open-source Brave adblock-rust engine, EasyList, and EasyPrivacy. “Download updates automatically” in General also keeps these lists up to date."
                 )
                 .font(.footnote).foregroundStyle(.secondary)
             }.settingsPaneInsets()
