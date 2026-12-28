@@ -9154,12 +9154,19 @@ struct SidebarSpacesTest {
       picker->Mount(setup->import_section_);
       Check(picker->Begin(), "Dia fixture failed to open");
       picker->source_.SelectedIndex(3);
+      Check(std::wstring(picker->file_.Text()).find(L"Markdown in Dia") !=
+                std::wstring::npos,
+            "Dia did not explain the export fallback");
       picker->ShowSources({{{L"Dia.md", L"Dia.md", AVEN_BROWSER_DIA, {}}}, {}});
       Check(!picker->Existing() && picker->action_.IsEnabled(),
             "Dia setup cannot preview its own Spaces");
       picker->saved_dia_ = scan;
       picker->Advance();
       PumpUntil([&] { return picker->pins_.IsLoaded(); });
+      const auto review = std::wstring(picker->message_.Text());
+      Check(review.find(L"Repeated tabs") != std::wstring::npos &&
+                review.find(L"Archived links") != std::wstring::npos,
+            "Dia did not disclose duplicate behavior and unavailable data");
       Check(!picker->pins_.IsExpanded() &&
                 picker->pin_rows_.Children().Size() == 10 &&
                 !picker->previous_.IsEnabled() && picker->next_.IsEnabled(),

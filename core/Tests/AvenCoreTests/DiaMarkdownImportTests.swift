@@ -41,6 +41,54 @@ final class DiaMarkdownImportTests: XCTestCase {
         XCTAssertEqual(imported.layout.skipped, 4)
     }
 
+    func testEmptyHeadingsRemainValidButUnrelatedListsDoNotCreateSpaces() throws {
+        for text in ["# Empty", "# First\n# Second\n## Tabs", "# Empty\n## Tabs\n### Group"] {
+            let review = try DiaMarkdownImport(data: Data(text.utf8)).layout
+            XCTAssertFalse(review.spaces.isEmpty)
+            XCTAssertTrue(review.spaces.allSatisfy { $0.space.tabs.isEmpty })
+        }
+        let prefix = "# Notes\n## Tabs\n"
+        for line in ["- item one\n- item two", "- [ ] unrelated task", "- [label](https://example.test)"] {
+            XCTAssertThrowsError(try DiaMarkdownImport(data: Data((prefix + line).utf8)))
+        }
+        let unsupported = try DiaMarkdownImport(data: Data((prefix + "- file:///unsupported").utf8)).layout
+        XCTAssertEqual(unsupported.skipped, 1)
+        let mixed = try DiaMarkdownImport(data: Data((prefix + "- bad\n- https://test.example").utf8)).layout
+        XCTAssertEqual(mixed.skipped, 1)
+        XCTAssertEqual(mixed.spaces.first?.space.tabs.count, 1)
+    }
+
+    func testManualReservedNameNeedsAnExplicitRenameInThePortableCopy() throws {
+        let source = """
+            # First
+            ## Tabs
+            ### Pull Requests
+            - https://example.test/manual
+            #### Notes
+            - https://example.test/notes
+            ### Following
+            - https://example.test/after
+            # Second
+            ## Tabs
+            ### gItHuB PuLl ReQuEsTs
+            - https://example.test/live
+            """
+        let scan = try DiaMarkdownImport(data: Data(source.utf8)).layout
+        XCTAssertEqual(scan.skipped, 6)
+        XCTAssertEqual(scan.spaces[0].space.folders.map(\.name), ["Following"])
+        XCTAssertEqual(scan.spaces[0].space.tabs.map(\.url.path), ["/after"])
+        XCTAssertTrue(scan.spaces[1].space.tabs.isEmpty)
+        let copy = source.replacingOccurrences(of: "### Pull Requests", with: "### Review queue")
+        let retry = try DiaMarkdownImport(data: Data(copy.utf8)).layout
+        XCTAssertEqual(retry.skipped, 2)
+        let restored = retry.spaces[0].space
+        XCTAssertEqual(restored.folders.map(\.name), ["Review queue", "Notes", "Following"])
+        XCTAssertEqual(restored.folders[1].parentID, restored.folders[0].id)
+        XCTAssertEqual(restored.tabs.map(\.folderID), restored.folders.map { Optional($0.id) })
+        XCTAssertTrue(retry.spaces[1].space.folders.isEmpty)
+        XCTAssertNotEqual(retry.spaces[0].profile, retry.spaces[1].profile)
+    }
+
     func testMalformedOversizedAndOutOfOrderExportsAreRejected() throws {
         for text in [
             "", "# Home\n- https://example.test", "## Tabs", "# Home\n## Unknown",

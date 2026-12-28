@@ -36,6 +36,13 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   export** reads just the chosen JSON or JSONLZ4 file.
 - **Arc sidebar export** accepts sidebar JSON and keeps shared profile links.
   **Dia Markdown export** starts with a separate profile per exported Space.
+  Export tabs, profiles and groups as Markdown in Dia and select that file.
+  Aven cannot read Spaces directly from a Dia folder. Expect host names
+  for titles, collapsed groups and separate copies of repeated tabs.
+  Archived links, original icons and pin flags are unavailable.
+  Aven skips groups called **Pull Requests** or **GitHub Pull Requests**
+  and everything inside them. To keep a manually named group, rename its
+  heading in a copy of the export and choose that copy before importing.
   To share a new profile, choose the export, then **Choose Dia folder**.
   Pick Dia’s data folder, User Data or a single Default or Profile N folder.
   Under **Profiles for your Spaces**, select the same source for the Spaces

@@ -554,6 +554,16 @@ inline BookmarkRead ReadBrowserProfiles(
       }
     }
     if (status != AVEN_BROWSER_ADDED) {
+      if (row.format == AVEN_BROWSER_DIA) {
+        warn(status == AVEN_BROWSER_LIMIT
+                 ? L"Choose a smaller Dia Markdown export with at most 16 MiB, "
+                   L"256 Spaces and 20,000 groups and links."
+             : status == AVEN_BROWSER_UNREADABLE_SESSION
+                 ? L"Choose a readable local copy of the Dia Markdown export."
+                 : L"Unsupported Dia layout. Export tabs, profiles and groups "
+                   L"as Markdown in Dia, then choose that file.");
+        continue;
+      }
       if (!HistoryProfileFolder(row) || !visits.rows.empty() || gecko)
         warn(
             status == AVEN_BROWSER_LIMIT

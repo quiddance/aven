@@ -15,6 +15,10 @@ package struct DiaMarkdownImport: Sendable {
         var ancestors = [UUID]()
         var folderID: UUID?
         var skipGroup = false
+        // Empty Spaces and empty groups are valid. A Markdown task list
+        // under a Tabs heading alone is not evidence of an exported layout.
+        var hasList = false
+        var hasAddress = false
         var skipped = 0
         var items = 0
         for raw in text.drop(while: { $0 == "\u{FEFF}" }).split(whereSeparator: \.isNewline) {
@@ -69,7 +73,12 @@ package struct DiaMarkdownImport: Sendable {
                 guard !spaces.isEmpty, let section else { throw WorkspaceMigrationError.invalidBookmarks }
                 items += 1
                 guard items <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
-                guard !skipGroup, let url = ArcSidebarImport.webURL(String(line.dropFirst(2))) else {
+                let address = String(line.dropFirst(2))
+                hasList = true
+                if !hasAddress, address.utf8.count <= 8192 {
+                    hasAddress = URLComponents(string: address)?.scheme != nil
+                }
+                guard !skipGroup, let url = ArcSidebarImport.webURL(address) else {
                     skipped += 1; continue
                 }
                 let index = spaces.count - 1
@@ -86,7 +95,7 @@ package struct DiaMarkdownImport: Sendable {
             }
             guard items <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
         }
-        guard !spaces.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
+        guard !spaces.isEmpty, !hasList || hasAddress else { throw WorkspaceMigrationError.invalidBookmarks }
         layout = .init(spaces: spaces, skipped: skipped)
     }
 }

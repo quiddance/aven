@@ -118,6 +118,30 @@ The shared rules in `BrowserImportDiscovery.swift` use filesystem evidence suppl
 
 ## Windows profile review
 
+28 December 2026, [QUI-325](https://linear.app/quiddance/issue/QUI-325).
+Dia documents Markdown export of tabs, profiles and groups for
+[Windows 1.7.0](https://www.diabrowser.com/changelog/windows/1-7-0) and
+[macOS 1.58.0](https://www.diabrowser.com/changelog/mac/1-58-0).
+The macOS 1.58.2 (91529) observations recorded above establish the
+heading layout, Favorites, groups and bare addresses for that sample.
+Neither announcement establishes a direct organization reader, a Windows
+file layout or a reliable distinction between live and manually named
+Pull Requests groups. A live Windows export and a documented direct
+source for original titles, icons, pin state, group expansion and archived
+links remain unverified. No private application data was inspected.
+
+Windows at `ce6c0dc6` already used an explicit local export and optional
+profile labels. Keep that boundary and manual pin review. The shared
+[parser](../core/Sources/AvenCore/DiaMarkdownImport.swift) rejects lists
+of plain tasks without any address, preserves empty Spaces and records
+skips within supported layouts. The Windows picker explains the export
+path, omitted data and how to preserve a manually named group in a copy.
+See [Windows behavior](UI_BEHAVIOR.md) and [migration steps](MIGRATION.md).
+Synthetic parser and desktop bridge fixtures cover partial profile
+selection, repeated tabs, nested reserved groups, a renamed group,
+unsupported layouts, retry and workspace reload. The adapter fixture
+checks error messages without opening a browser or a real profile.
+
 27 December 2026, [QUI-327](https://linear.app/quiddance/issue/QUI-327).
 The Windows profile picker at `7c029ea4` checked only `Bookmarks`. The
 [macOS fix](https://github.com/quiddance/aven/pull/156) established the

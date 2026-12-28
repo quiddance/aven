@@ -489,8 +489,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         : Choice() == Source::kArc ? L"Choose a sidebar JSON export. Missing "
                                      L"profile links use separate profiles."
         : Choice() == Source::kDia
-            ? L"Choose a Markdown export. Each Space starts with a separate "
-              L"profile."
+            ? L"Aven can’t read Spaces directly from a Dia folder. Export "
+              L"your tabs, profiles and groups as Markdown in Dia, then choose "
+              L"the file here. Each Space starts with its own new profile."
             : L"Choose a Zen JSON or JSONLZ4 session. No adjacent files are "
               L"read.");
     Message(standalone && targets_.empty()
@@ -684,7 +685,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     std::wstring path;
     if (choice != Source::kInstalled) {
-      const auto result = PickImportPath(settings_, path, Folder(), !Folder());
+      const auto result = PickImportPath(settings_, path, Folder(), !Folder(),
+                                         choice == Source::kDia);
       if (!Editing() || token != operation_ ||
           result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
         return;
@@ -1553,6 +1555,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     std::wstring title = commit ? L"" : L"Ready to import\n";
     title += profile_counts_.Summary(extras_ ? extras_->unsupported_bookmarks
                                              : std::nullopt);
+    if (Choice() == Source::kDia) {
+      title +=
+          L"\nAven uses host names for titles. Archived links, "
+          L"original icons, group expansion and pin flags are unavailable. "
+          L"Repeated tabs stay separate.";
+      if (profile_counts_.counts.skipped)
+        title +=
+            L"\nSkipped items can include unsupported links and groups "
+            L"named Pull Requests or GitHub Pull Requests, including "
+            L"their contents. Rename any manual groups with those names "
+            L"in a copy of the export, then review it again.";
+    }
     if (extras_ && extras_->icons)
       title += L"\n" + ImportNumber(extras_->icons, L"site icon");
     if (extras_ && include_history_ && (extras_->visits || extras_->examined)) {
