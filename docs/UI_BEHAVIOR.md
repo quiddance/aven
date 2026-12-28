@@ -5804,6 +5804,46 @@ The Windows request adapter reuses Aven's macOS request policy and the existing 
 Implementation/provenance: explicit Aven P02/P03 requirements and Aven-owned [Mac adapter](../platforms/macos/chromium/embedder/aven_content_blocking.mm), [Mac controls](../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift), [shared preferences](../core/Sources/AvenCore/ContentBlocking.swift), [licensed engine](../chromium/adblock/src/lib.rs), and the pinned official Chromium URLLoaderFactory/RenderFrame APIs, inspected 8 December 2026. Windows code: [request adapter](../platforms/windows/chromium/content_blocking.cc), [Settings](../platforms/windows/WinUI/ContentBlockingSettings.h), [Core bridge](../core/Sources/AvenCoreDesktopBridge/DesktopContentBlocking.swift). Research used no proprietary implementation material. Three Rust rule tests and eight selected Core preference/exception tests pass, including normalization, duplicate preservation, exact-host separation, save failure and snapshot reentrancy. The [Windows loopback fixture](../platforms/windows/Tests/content_blocking_server.py) passed 15 request/UI checks and three restart/cross-profile checks in a disposable Windows ARM64 browser; the Settings capture was reviewed. The exact built modules are installed and running with the preserved regular profile. Evidence: `.local/windows-content-blocking/` and `.local/windows-e2e/windows-content-blocking/`. Live YouTube ad formats, x64 runtime, physical IME input and the full canonical WinUI suite remain unverified. Nick confirmed P02/P03 on 8 December 2026.
 
 
+**Independent site allowances across windows and profiles, 28 December 2026 (QUI-84).**
+Settings → Privacy reads the current exact-host exception before changing
+either allowance. If another window has changed the other allowance,
+its latest value survives. If another window removed the exception,
+Settings drops the stale row and explains how to add the site again.
+An unchanged list keeps the same switches and draft. A refused save
+restores the saved values and shows the error inline. After a successful
+save and refresh, Settings sends an accessibility notification to reload
+open pages. Successful Settings and Page Actions writes refresh the other
+regular windows. No new shortcut, animation or focus change is introduced.
+
+Regular Page Actions shows each saved allowance independently. If blocking
+is off for a category, that site's switch is disabled with an inline
+explanation and accessibility help pointing to Settings → Privacy. The
+other category remains available when enabled. Counts wrap and describe
+blocked network requests for the current document. A request matching
+both enabled lists counts once in each category. Disabling one category
+does not erase earlier counts. **Reload** starts a new document with fresh
+counts and applies the latest settings. A redirect from a previous document
+cannot add to the new totals. Private browsing still uses the shared rules
+without exposing saved site controls in Page Actions. Existing keyboard,
+dismissal and reduced-motion behavior applies.
+
+The implementation uses the behavior specified in QUI-84 and Aven
+`73edd6cd`, including the existing shared Core policy, the macOS
+[per-switch binding](../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift)
+and the Windows [owner](../platforms/windows/chromium/window.cc),
+[Settings rows](../platforms/windows/WinUI/ContentBlockingSettings.h),
+[Page Actions](../platforms/windows/WinUI/PageActions.h) and
+[count display](../platforms/windows/WinUI/PageTools.h).
+The [bundled-list checks](../chromium/adblock/src/lib.rs) verify the
+[loopback fixture](../platforms/windows/Tests/content_blocking_server.py)
+request categories. The [Windows policy test](../platforms/windows/Tests/content_blocking_test.py)
+uses controlled documents and rule matches. The [Core tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopContentBlockingTests.swift)
+exercise profile changes, reopening and exact-host persistence. The mounted
+[WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+covers stale rows, refusal and disabled reasons. Host checks alone do
+not verify live network counts, keyboard input, pointer, Narrator or
+reduced-motion playback.
+
 ### Windows automatic tab archive (10 December 2026)
 
 Settings → Profiles → **Tabs** exposes **Archive inactive tabs after** for the selected accessible profile: Never, 12 hours (default), 24 hours, 7 days or 30 days. The native named ComboBox uses existing keyboard/focus behavior; changes are atomically persisted with expected-value and owner/profile checks and read back before presentation. A refused save restores the saved value and announces the error through the existing polite status. Locked or unavailable profiles cannot be edited. The row uses the existing Windows Settings card, secondary explanatory text and scrolling preference area beneath the fixed profile header. No new motion is introduced; reduced-motion behavior is unchanged. Leaving Settings does not stop the archive schedule.
