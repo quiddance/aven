@@ -56,7 +56,7 @@ using UpdateDownloadLibraryGrouped = void (*)(const CompletedDownloadDisplay*,
 inline constexpr char kUpdateDownloadLibraryGroupedSymbol[] =
     "AvenUpdateDownloadLibraryGrouped1";
 
-enum class LibrarySection { kDownloads, kArchive, kMedia, kSpaces };
+enum class LibrarySection { kDownloads, kArchive, kMedia, kSpaces, kFolios };
 using LibrarySectionCallback = void (*)(void*, LibrarySection);
 
 struct LibraryRailApi {

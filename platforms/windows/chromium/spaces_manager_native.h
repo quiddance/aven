@@ -1044,6 +1044,9 @@ bool OpenNativeSpaces() {
       GetCapture() || !OwnsPinnedLibraryForeground() || !pinned_library_api_ ||
       native_spaces_.serial == UINT64_MAX)
     return false;
+  if (pinned_library_ && pinned_library_->section == LibrarySection::kFolios &&
+      !FlushLocalFolios())
+    return false;
   const auto lifetime = weak_factory_.GetWeakPtr();
   const bool handoff = pinned_library_.has_value();
   native_spaces_.query_source.reset();

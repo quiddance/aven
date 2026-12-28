@@ -1,0 +1,359 @@
+#ifndef AVEN_WINDOWS_WINUI_FOLIO_PANEL_INSPECTOR_H_
+#define AVEN_WINDOWS_WINUI_FOLIO_PANEL_INSPECTOR_H_
+
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <string>
+
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.UI.Text.h>
+
+#include "FolioCanvas.h"
+#include "SidebarStyle.h"
+
+namespace aven::winui {
+
+// Like FolioInspector.swift, present the selected object's style or the
+// active placement tool's defaults. Canvas owns validation, undo and text runs.
+class FolioPanelInspector {
+  using Json = Windows::Data::Json::JsonObject;
+  using Value = Windows::Data::Json::JsonValue;
+  using Type = Windows::Data::Json::JsonValueType;
+  using Array = Windows::Data::Json::JsonArray;
+
+ public:
+  FolioPanelInspector(const SidebarStyle& style, FolioCanvas& canvas)
+      : style_(style), canvas_(canvas) {
+    card.Visibility(Visibility::Collapsed);
+    card.VerticalAlignment(VerticalAlignment::Bottom);
+    card.HorizontalAlignment(HorizontalAlignment::Center);
+    card.BorderBrush(style_.divider());
+    card.BorderThickness({1, 1, 1, 1});
+    card.CornerRadius(Radius(14));
+    card.Padding({5, 5, 5, 5});
+    card.Child(controls_);
+    const auto life = std::weak_ptr<int>(life_);
+    for (size_t i = 0; i < kFields.size(); ++i) {
+      const auto& field = kFields[i];
+      auto button = style_.MakeButton(field.name);
+      button.Height(28);
+      button.Padding({0, 0, 0, 0});
+      button.CornerRadius(Radius(6));
+      button.Width(field.width);
+      if (field.letter) {
+        TextBlock letter;
+        letter.Text(field.letter);
+        letter.FontSize(14);
+        if (i == kBold)
+          letter.FontWeight(Windows::UI::Text::FontWeight{700});
+        else if (i == kItalic)
+          letter.FontStyle(Windows::UI::Text::FontStyle::Italic);
+        else
+          letter.TextDecorations(
+              i == kUnderline
+                  ? Windows::UI::Text::TextDecorations::Underline
+                  : Windows::UI::Text::TextDecorations::Strikethrough);
+        button.Content(letter);
+        button.Click([this, life, i](auto&&, auto&&) {
+          if (!life.expired())
+            Toggle(i);
+        });
+      } else {
+        MenuFlyout menu;
+        // Keep choices above the separately composed canvas HWND.
+        menu.ShouldConstrainToRootBounds(false);
+        menu.Placement(Controls::Primitives::FlyoutPlacementMode::Top);
+        menu.Opening([this, life, i](auto&&, auto&&) {
+          if (!life.expired() && current_)
+            Choices(i);
+        });
+        button.Flyout(menu);
+      }
+      buttons_[i] = button;
+      controls_.Children().Append(button);
+    }
+    canvas_.toggle_style = [this, life](WPARAM key) {
+      if (life.expired() || !current_)
+        return false;
+      switch (key) {
+        case 'B':
+          return Toggle(kBold);
+        case 'I':
+          return Toggle(kItalic);
+        case 'U':
+          return Toggle(kUnderline);
+        case 'X':
+          return Toggle(kStrike);
+      }
+      return false;
+    };
+  }
+
+  ~FolioPanelInspector() { life_.reset(); }
+
+  void Dismiss() {
+    ++generation_;
+    current_ = nullptr;
+    papers_ = nullptr;
+    card.Visibility(Visibility::Collapsed);
+    for (auto index : {kFamily, kSize, kPaper})
+      buttons_[index].Flyout().Hide();
+  }
+
+  void Layout(double width, double palette_height) {
+    card.Margin({8, 0, 8, 18 + palette_height + 10});
+    const bool compact = width < 382;
+    const bool narrow = width < 270;
+    const double family_width = narrow ? 68 : 112;
+    buttons_[kFamily].Width(family_width);
+    if (family_label_)
+      family_label_.MaxWidth(family_width - 20);
+    const double top = family_width + 66 + (note_ ? 40 : 0);
+    const double total = compact ? std::max(top, 128.) : top + 128;
+    controls_.Width(total);
+    controls_.Height(compact ? 60 : 28);
+    const double start = compact ? (total - top) * .5 : 0;
+    Canvas::SetLeft(buttons_[kFamily], start);
+    Canvas::SetLeft(buttons_[kSize], start + family_width + 2);
+    Canvas::SetLeft(buttons_[kPaper],
+                    compact ? start + family_width + 66 : total - 40);
+    for (size_t i = kBold; i <= kStrike; ++i) {
+      Canvas::SetLeft(buttons_[i],
+                      (compact ? (total - 128) * .5 : family_width + 66) +
+                          (i - kBold) * 32);
+      Canvas::SetTop(buttons_[i], compact ? 32 : 0);
+    }
+  }
+
+  void Update(const Json& state) {
+    const auto active = canvas_.tool();
+    const bool is_default =
+        active == FolioPlaceText || active == FolioPlaceNote;
+    double id = 0;
+    Json next{nullptr};
+    bool note = false;
+    if (is_default && Has(state, L"defaults", Type::Object)) {
+      note = active == FolioPlaceNote;
+      const auto defaults = state.GetNamedObject(L"defaults");
+      const auto kind = note ? L"note" : L"text";
+      if (Has(defaults, kind, Type::Object))
+        next = defaults.GetNamedObject(kind);
+    } else if (active == FolioSelect &&
+               Has(state, L"selection", Type::Number) &&
+               state.GetNamedNumber(L"multiple", 0) <= 1 &&
+               Has(state, L"style", Type::Object) &&
+               Has(state, L"kind", Type::String)) {
+      const auto kind = state.GetNamedString(L"kind");
+      note = kind == L"note";
+      if (note || kind == L"text" ||
+          state.GetNamedBoolean(L"editingShape", false)) {
+        id = state.GetNamedNumber(L"selection");
+        next = state.GetNamedObject(L"style");
+      }
+    }
+    if (!next) {
+      if (current_)
+        Dismiss();
+      return;
+    }
+    if (current_ && (id_ != id || target_ != active || note_ != note))
+      Dismiss();
+    // Inline caret updates frequently carry an unchanged style. Keep the
+    // mounted controls and their focus instead of replacing them on each key.
+    if (current_ && current_.Stringify() == next.Stringify())
+      return;
+    current_ = next;
+    id_ = id;
+    note_ = note;
+    target_ = active;
+    papers_ = note && Has(state, L"notePapers", Type::Array)
+                  ? state.GetNamedArray(L"notePapers")
+                  : nullptr;
+    Name(card, is_default ? L"New object style" : L"Selected object style");
+    auto family = current_.GetNamedString(L"font");
+    for (const auto& choice : kFonts)
+      if (family == choice.key) {
+        family = choice.name;
+        break;
+      }
+    Disclosure(kFamily, family);
+    Disclosure(kSize,
+               to_hstring(static_cast<int>(current_.GetNamedNumber(L"size"))) +
+                   L" pt");
+    for (size_t i = kBold; i <= kStrike; ++i) {
+      const bool on = current_.GetNamedBoolean(kFields[i].key, false);
+      buttons_[i].Background(on ? style_.selected() : style_.clear());
+      Automation::AutomationProperties::SetItemStatus(buttons_[i],
+                                                      on ? L"Selected" : L"");
+    }
+    buttons_[kPaper].Visibility(papers_ ? Visibility::Visible
+                                        : Visibility::Collapsed);
+    if (papers_) {
+      const auto fill = current_.GetNamedNumber(L"fill");
+      for (auto value : papers_) {
+        auto paper = value.GetObject();
+        if (paper.GetNamedNumber(L"fill") == fill) {
+          Disclosure(kPaper, paper.GetNamedString(L"name"),
+                     static_cast<uint32_t>(fill));
+          break;
+        }
+      }
+    }
+    card.Visibility(Visibility::Visible);
+  }
+
+  Border card;
+
+ private:
+  enum Index { kFamily, kSize, kBold, kItalic, kUnderline, kStrike, kPaper };
+  struct Field {
+    const wchar_t *key, *name, *letter;
+    double width;
+  };
+  static constexpr std::array<Field, 7> kFields{
+      {{L"font", L"Font", nullptr, 112},
+       {L"size", L"Font size", nullptr, 62},
+       {L"bold", L"Bold", L"B", 30},
+       {L"italic", L"Italic", L"I", 30},
+       {L"underline", L"Underline", L"U", 30},
+       {L"strikethrough", L"Strikethrough", L"S", 30},
+       {L"fill", L"Note background", nullptr, 40}}};
+  struct Family {
+    const wchar_t *key, *name;
+  };
+  static constexpr Family kFonts[] = {{L"sans", L"Helvetica Neue"},
+                                      {L"serif", L"Georgia"},
+                                      {L"mono", L"Menlo"},
+                                      {L"rounded", L"Avenir Next"},
+                                      {L"arial", L"Arial"},
+                                      {L"verdana", L"Verdana"},
+                                      {L"trebuchet", L"Trebuchet MS"},
+                                      {L"gill", L"Gill Sans"},
+                                      {L"optima", L"Optima"},
+                                      {L"baskerville", L"Baskerville"},
+                                      {L"charter", L"Charter"},
+                                      {L"cochin", L"Cochin"},
+                                      {L"palatino", L"Palatino"},
+                                      {L"times", L"Times New Roman"},
+                                      {L"rockwell", L"Rockwell"},
+                                      {L"courier", L"Courier New"}};
+
+  static bool Has(const Json& object, const wchar_t* key, Type type) {
+    return object.HasKey(key) && object.GetNamedValue(key).ValueType() == type;
+  }
+
+  void Disclosure(size_t index, const hstring& value, uint32_t fill = 0) {
+    auto button = buttons_[index];
+    Name(button, hstring(kFields[index].name) + L", " + value);
+    StackPanel face;
+    face.Orientation(Orientation::Horizontal);
+    face.Spacing(5);
+    if (index == kPaper) {
+      Border swatch;
+      swatch.Width(18);
+      swatch.Height(18);
+      swatch.CornerRadius(Radius(3));
+      swatch.Background(
+          Brush({255, static_cast<uint8_t>(fill >> 16),
+                 static_cast<uint8_t>(fill >> 8), static_cast<uint8_t>(fill)}));
+      swatch.BorderBrush(style_.divider());
+      swatch.BorderThickness({1, 1, 1, 1});
+      face.Children().Append(swatch);
+    } else {
+      TextBlock label;
+      label.Text(value);
+      label.FontSize(12);
+      label.TextTrimming(TextTrimming::CharacterEllipsis);
+      label.MaxWidth(button.Width() - 20);
+      if (index == kFamily)
+        family_label_ = label;
+      face.Children().Append(label);
+    }
+    face.Children().Append(NamedGlyph(L"chevron.down", 10));
+    button.Content(face);
+  }
+
+  void Choices(size_t index) {
+    const auto menu = buttons_[index].Flyout().as<MenuFlyout>();
+    menu.Items().Clear();
+    const auto key = kFields[index].key;
+    const auto add = [&](const hstring& label, const Value& value,
+                         bool selected) {
+      ToggleMenuFlyoutItem item;
+      item.Text(label);
+      item.IsChecked(selected);
+      item.Click([this, life = std::weak_ptr<int>(life_), token = generation_,
+                  index, value](auto&&, auto&&) {
+        if (!life.expired() && token == generation_)
+          Apply(index, value);
+      });
+      menu.Items().Append(item);
+    };
+    if (index == kFamily) {
+      const auto selected = current_.GetNamedString(key);
+      for (const auto& item : kFonts)
+        add(item.name, Value::CreateStringValue(item.key),
+            item.key == selected);
+    } else if (index == kSize) {
+      const auto selected = current_.GetNamedNumber(key);
+      for (int size : {10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72, 96})
+        add(to_hstring(size) + L" pt", Value::CreateNumberValue(size),
+            size == selected);
+    } else if (papers_) {
+      const auto selected = current_.GetNamedNumber(key);
+      for (auto value : papers_) {
+        auto paper = value.GetObject();
+        auto fill = paper.GetNamedNumber(L"fill");
+        add(paper.GetNamedString(L"name"), Value::CreateNumberValue(fill),
+            selected == fill);
+      }
+    }
+  }
+
+  bool Toggle(size_t index) {
+    return current_ &&
+           Apply(index, Value::CreateBooleanValue(!current_.GetNamedBoolean(
+                            kFields[index].key, false)));
+  }
+
+  bool Apply(size_t index, const Value& value) {
+    if (!current_ || !canvas_.window() || canvas_.composing() ||
+        canvas_.tool() != target_)
+      return false;
+    const auto key = kFields[index].key;
+    Json next = Json::Parse(current_.Stringify());
+    next.SetNamedValue(key, value);
+    Json payload = next;
+    if (index == kSize || index == kFamily) {
+      payload = Json();
+      payload.SetNamedValue(L"field", Value::CreateStringValue(key));
+      payload.SetNamedValue(L"style", next);
+    }
+    const auto life = std::weak_ptr<int>(life_);
+    const bool applied = canvas_.Format(
+        target_ == FolioSelect ? 0 : static_cast<double>(target_), id_,
+        to_string(payload.Stringify()));
+    if (applied && !life.expired())
+      canvas_.Focus();
+    return applied;
+  }
+
+  const SidebarStyle& style_;
+  FolioCanvas& canvas_;
+  std::shared_ptr<int> life_ = std::make_shared<int>(0);
+  uint64_t generation_ = 0;
+  std::array<Button, 7> buttons_;
+  Canvas controls_;
+  TextBlock family_label_{nullptr};
+  Json current_{nullptr};
+  Array papers_{nullptr};
+  double id_ = 0;
+  FolioEvent target_ = FolioSelect;
+  bool note_ = false;
+};
+
+}  // namespace aven::winui
+
+#endif  // AVEN_WINDOWS_WINUI_FOLIO_PANEL_INSPECTOR_H_

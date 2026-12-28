@@ -2375,6 +2375,7 @@ class WindowsWindow final : public Desktop,
     bind_pinned_create_new2_ = primary.bind_pinned_create_new2_;
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
+    folio_library_api_ = primary.folio_library_api_;
     archive_tools_ = primary.archive_tools_;
     spaces_manager_api_ = primary.spaces_manager_api_;
     sidebar_selection_api_ = primary.sidebar_selection_api_;
@@ -3029,7 +3030,8 @@ class WindowsWindow final : public Desktop,
       window->CloseNativeSpaces(false);
     } else if (window->pinned_library_ && !window->NativeMediaOpen()) {
       if (!window->PinnedLibraryOwnerCurrent() ||
-          !window->CanFocusAfterSpaceSwitch() || GetCapture())
+          !window->CanFocusAfterSpaceSwitch() || GetCapture() ||
+          !window->FlushLocalFolios())
         return;
       window->ClosePinnedLibrary(false);
     }
@@ -3113,7 +3115,8 @@ class WindowsWindow final : public Desktop,
         return false;
     }
     if (pinned_library_) {
-      if (!SamePinnedLibrarySource(pinned_library_->source))
+      if (!SamePinnedLibrarySource(pinned_library_->source) ||
+          !FlushLocalFolios())
         return false;
       ClosePinnedLibrary(false);
       if (!current() || pinned_library_)
@@ -3456,6 +3459,12 @@ class WindowsWindow final : public Desktop,
         library_api->open && library_api->select && library_api->close &&
         library_api->archive && library_api->downloads)
       pinned_library_api_ = library_api;
+    const auto get_folios = reinterpret_cast<GetFolioLibraryApi>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetFolioLibraryApiSymbol));
+    const auto* folios = get_folios ? get_folios() : nullptr;
+    if (folios && folios->bind && folios->flush && folios->activate)
+      folio_library_api_ = folios;
     const auto get_archive_tools = reinterpret_cast<GetArchiveTools>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kGetArchiveToolsSymbol));
@@ -4897,6 +4906,23 @@ class WindowsWindow final : public Desktop,
     const bool prompt_visible = web_prompt_.id() ||
                                 LocalFormSession::IsPresenting(*this) ||
                                 native_spaces_.pin_prompt;
+    // Give the native canvas and its inline EDIT first refusal before
+    // extension resizing, split navigation and configurable browser shortcuts.
+    if (!prompt_visible && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kFolios &&
+        message.message == WM_KEYDOWN && message.hwnd &&
+        message.hwnd == GetFocus() && IsChild(host_, message.hwnd) &&
+        (!(GetKeyState(VK_CONTROL) & 0x8000) || message.wParam < 'A' ||
+         message.wParam > 'Z' ||
+         std::wstring_view(L"ABCIUVXYZ")
+                 .find(static_cast<wchar_t>(message.wParam)) !=
+             std::wstring_view::npos)) {
+      const auto canvas = [](HWND hwnd) {
+        return hwnd && GetPropW(hwnd, L"Aven.FolioCanvas") == hwnd;
+      };
+      if (canvas(message.hwnd) || canvas(GetParent(message.hwnd)))
+        return false;
+    }
     if (!prompt_visible && message.message == WM_KEYDOWN &&
         message.wParam >= VK_LEFT && message.wParam <= VK_DOWN) {
       for (bool priv : {false, true}) {
@@ -16268,7 +16294,8 @@ class WindowsWindow final : public Desktop,
                        !current->IsBeingDestroyed() && !current->IsCrashed()
                  : current == nullptr;
     };
-    if (!pinned_recent_api_->can_open(owner, context) || !same_entry())
+    if (!pinned_recent_api_->can_open(owner, context) || !same_entry() ||
+        (!is_private && pinned_library_ && !FlushLocalFolios()))
       return false;
     if (!BeginRecentTabs(backward,
                          is_private ? private_session_->open_recent_tabs
@@ -19014,6 +19041,11 @@ class WindowsWindow final : public Desktop,
     return PinnedLibraryOwnerCurrent() && !pinned_library_->downloads_dirty;
   }
 
+  bool FlushLocalFolios() {
+    return !folio_library_bound_ ||
+           folio_library_api_->flush(host_, PinnedLibraryContext());
+  }
+
   template <typename Context>
   bool BindPinnedLibraryCallbacks(Context* context) {
     const bool bound = pinned_library_api_->bind(
@@ -19046,6 +19078,19 @@ class WindowsWindow final : public Desktop,
     if (bound) {
       BindNativeMedia(context, false);
       BindNativeSpaces(context);
+      if (folio_library_api_ && LocalFolioModule()) {
+        folio_library_bound_ = folio_library_api_->bind(
+            host_, CallbackContext(context),
+            reinterpret_cast<HMODULE>(LocalFolioModule()),
+            [](void* value, void** workspace, void** child) {
+              auto* owner = CallbackWindow<Context>(value);
+              return owner && workspace && child &&
+                     !owner->private_key_.window &&
+                     !owner->pinned_close_queued_ && !owner->parked_ &&
+                     !owner->ApplicationQuitPending() &&
+                     owner->LocalFolioOwner(workspace, child);
+            });
+      }
     }
     return bound;
   }
@@ -19082,11 +19127,14 @@ class WindowsWindow final : public Desktop,
       std::optional<PinnedLibrarySource> prepared = std::nullopt,
       std::optional<std::wstring> continuing_query = std::nullopt,
       DesktopDownloadIndex::LibrarySelection filter = {}) {
+    if (section == LibrarySection::kFolios && !folio_library_bound_)
+      return false;
     if (section == LibrarySection::kSpaces)
       return OpenNativeSpaces();
     if (pinned_library_closing_ || !CanUsePinnedLibrary() || pinned_library_ ||
         (section == LibrarySection::kMedia && !pinned_media_library_bound_) ||
         (section != LibrarySection::kArchive &&
+         section != LibrarySection::kFolios &&
          section != LibrarySection::kMedia && !pinned_library_downloads_ready_))
       return false;
     if (native_spaces_.open) {
@@ -19190,14 +19238,19 @@ class WindowsWindow final : public Desktop,
     if (NativeMediaOpen()) {
       PublishNativeMedia(false);
       RefreshNativeMedia(false);
-    } else if (section != LibrarySection::kArchive)
-      RequestPinnedDownloadHistory();
-    else
+    } else if (section == LibrarySection::kArchive) {
       ShowPinnedArchive();
+    } else if (section != LibrarySection::kFolios) {
+      RequestPinnedDownloadHistory();
+    }
     return true;
   }
 
   void ClosePinnedLibrary(bool restore_focus, bool keep_shell = false) {
+    if (restore_focus && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kFolios &&
+        !FlushLocalFolios())
+      return;
     const uint64_t input_epoch = pinned_split_input_;
     prepared_library_source_.reset();
     if (pinned_library_closing_ || !pinned_library_)
@@ -19333,6 +19386,9 @@ class WindowsWindow final : public Desktop,
   }
 
   void PinnedLibraryActivationChanged(bool active) {
+    if (folio_library_bound_ && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kFolios)
+      folio_library_api_->activate(host_, PinnedLibraryContext(), active);
     if (!active) {
       ++regular_activation_epoch_;
       if (!pinned_library_)
@@ -19371,8 +19427,7 @@ class WindowsWindow final : public Desktop,
       }
       return;
     }
-    if (!PinnedLibraryCurrent() ||
-        pinned_library_->section == LibrarySection::kArchive ||
+    if (!PinnedLibraryCurrent() || !PinnedDownloadRowsOpen() ||
         (!pinned_media_library_bound_ &&
          pinned_library_->source.profile != profile))
       return;
@@ -19447,6 +19502,12 @@ class WindowsWindow final : public Desktop,
       ClosePinnedLibrary(false);
       return;
     }
+    if (pinned_library_->section == LibrarySection::kFolios) {
+      if (!IsWorkspaceSpaceAccessible(pinned_library_->source.space) ||
+          !IsWorkspaceProfileAccessible(pinned_library_->source.profile))
+        ClosePinnedLibrary(false);
+      return;
+    }
     if (pinned_media_library_bound_ &&
         pinned_library_->section != LibrarySection::kArchive &&
         !pinned_library_->filter.profiles.empty() &&
@@ -19493,6 +19554,11 @@ class WindowsWindow final : public Desktop,
   }
 
   void SelectPinnedLibrarySection(LibrarySection section) {
+    if ((section == LibrarySection::kFolios && !folio_library_bound_) ||
+        (pinned_library_ &&
+         pinned_library_->section == LibrarySection::kFolios &&
+         !FlushLocalFolios()))
+      return;
     if (section == LibrarySection::kSpaces) {
       OpenNativeSpaces();
       return;
@@ -19501,6 +19567,7 @@ class WindowsWindow final : public Desktop,
       if (!NativeSpacesCurrent() || !CanUsePinnedLibrary() || GetCapture() ||
           (section == LibrarySection::kMedia && !pinned_media_library_bound_) ||
           (section != LibrarySection::kArchive &&
+           section != LibrarySection::kFolios &&
            section != LibrarySection::kMedia &&
            !pinned_library_downloads_ready_))
         return;
@@ -19536,6 +19603,7 @@ class WindowsWindow final : public Desktop,
         section == pinned_library_->section ||
         (section == LibrarySection::kMedia && !pinned_media_library_bound_) ||
         (section != LibrarySection::kArchive &&
+         section != LibrarySection::kFolios &&
          section != LibrarySection::kMedia && !pinned_library_downloads_ready_))
       return;
     const auto lifetime = weak_factory_.GetWeakPtr();
@@ -19589,7 +19657,8 @@ class WindowsWindow final : public Desktop,
       PublishNativeMedia(false);
       RefreshNativeMedia(false);
     }
-    if (!live_media && section != LibrarySection::kArchive)
+    if (!live_media && section != LibrarySection::kArchive &&
+        section != LibrarySection::kFolios)
       RequestPinnedDownloadHistory();
     else if (section == LibrarySection::kArchive)
       ShowPinnedArchive();
@@ -19695,6 +19764,11 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunPinnedArchive(ArchiveAction action, const wchar_t* value) {
+    if (action == ArchiveAction::kClose && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kFolios) {
+      ClosePinnedLibrary(true);
+      return;
+    }
     if (action == ArchiveAction::kOpen) {
       OpenPinnedLibrary(LibrarySection::kArchive);
       return;
@@ -25864,6 +25938,8 @@ class WindowsWindow final : public Desktop,
 
   void CloseWindow() override {
     const auto resize_window = weak_factory_.GetWeakPtr();
+    if (!FlushLocalFolios() || !resize_window)
+      return;
     CancelPinnedSplitResize(0, false);
     if (!resize_window)
       return;
@@ -26255,6 +26331,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PrepareSpaceSwitch() override {
+    // A voluntary handoff must leave the editor and its Retry action
+    // visible on failure. Forced access revocation still hides immediately.
+    if (!FlushLocalFolios())
+      return false;
     if (NativeMediaOpen())
       CloseNativeMediaPreview(false, true);
     else if (!native_spaces_.open)
@@ -26510,6 +26590,8 @@ class WindowsWindow final : public Desktop,
   }
 
   bool FinishPinnedSpaceEdit() {
+    if (!FlushLocalFolios())
+      return false;
     return !pinned_space_editor_bound_ ||
            (CanUsePinnedSpaceEditor() && space_editor_->finish(host_));
   }
@@ -27594,7 +27676,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnAction(Action action, size_t index) {
-    if (action == Action::kCloseWindow && RequestLastRegularWindowQuit())
+    if (action == Action::kCloseWindow &&
+        (RequestLastRegularWindowQuit() || !FlushLocalFolios()))
       return;
     if (native_spaces_.open) {
       if (action == Action::kCloseWindow)
@@ -27955,6 +28038,8 @@ class WindowsWindow final : public Desktop,
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedLibraryApi> pinned_library_api_ = nullptr;
+  raw_ptr<const FolioLibraryApi> folio_library_api_ = nullptr;
+  bool folio_library_bound_ = false;
   raw_ptr<const ArchiveTools> archive_tools_ = nullptr;
   uintptr_t archive_confirmation_ = 0;
   raw_ptr<const PinnedMediaLibraryApi> pinned_media_library_api_ = nullptr;

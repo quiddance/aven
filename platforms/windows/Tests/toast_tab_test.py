@@ -337,6 +337,7 @@ struct WindowsWindow {
   bool NativeMediaOpen()const{return false;}
   bool PinnedLibraryOwnerCurrent()const{return owner_current;}
   bool CanFocusAfterSpaceSwitch()const{return foreground;}
+  bool FlushLocalFolios(){return editable;}
   void ClosePinnedLibrary(bool focus){
     assert(!focus);++closed;pinned_library_=false;
     if(retire_on_close)alive=false;
@@ -432,6 +433,10 @@ int main(){
   library.ActivateToastTab(&library,"space","created");
   assert(!library.closed && library.selected.empty());
   library.locked=false;
+  library.editable=false;
+  library.ActivateToastTab(&library,"space","created");
+  assert(!library.closed && library.pinned_library_ && library.selected.empty());
+  library.editable=true;
   auto& targets=library.pinned_sidebar_.targets;
   targets.clear();
   targets["anchor:1"].split_tab="created";

@@ -694,6 +694,11 @@ class Desktop : public content::WebContentsDelegate {
   void WebsiteCommandDismissed();
   std::optional<LinksSettingsCore> GetLinksSettingsCore() const;
   std::optional<LinksSettingsCore> GetLinksPreferencesCore() const;
+#if BUILDFLAG(IS_WIN)
+  // Borrow on the UI thread, only during a regular Library presentation.
+  uintptr_t LocalFolioModule() const;
+  bool LocalFolioOwner(void** workspace, void** child) const;
+#endif
   std::optional<LinksSettingsCore> GetGlanceArchiveCore() const;
   std::optional<LinksSettingsCore> GetModifierGlanceCore() const;
   bool CanOpenGlobalGlanceSession() const;

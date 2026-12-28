@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "../../desktop/prototype/profile_settings_core_bridge.h"
 #include "../WinUI/AvenView.h"
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
@@ -199,6 +200,7 @@ struct SidebarSpacesTest {
     bool middle_click_only = false;
     bool application_icons_only = false;
     bool resize_pointer_only = false;
+    bool folios_only = false;
     bool empty_search_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
@@ -10723,6 +10725,217 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void FolioControls(OwnedWindow& owner, const Grid& host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    namespace fs = std::filesystem;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    const auto module = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    const auto open = reinterpret_cast<decltype(&aven_core_workspace_open)>(
+        GetProcAddress(module, "aven_core_workspace_open"));
+    const auto onboarding =
+        reinterpret_cast<decltype(&aven_core_workspace_onboarding)>(
+            GetProcAddress(module, "aven_core_workspace_onboarding"));
+    const auto close = reinterpret_cast<decltype(&aven_core_workspace_close)>(
+        GetProcAddress(module, "aven_core_workspace_close"));
+    Check(module && open && onboarding && close && ResolveFolioApi(module),
+          "Missing opt-in Folio ABI");
+    const auto dir = fs::temp_directory_path() /
+                     (L"aven-folios-" + std::to_wstring(GetCurrentProcessId()) +
+                      L"-" + std::to_wstring(GetTickCount64()));
+    Check(fs::create_directory(dir), "Cannot reserve isolated Folio workspace");
+    struct Disposable {
+      fs::path directory;
+      ~Disposable() {
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+      }
+    } scratch{dir};
+    int32_t status = -1;
+    const auto path = (dir / "Workspace.json").u8string();
+    std::unique_ptr<void, decltype(close)> workspace(
+        open(reinterpret_cast<const char*>(path.c_str()), &status, nullptr),
+        close);
+    Check(workspace && status == 0, "Cannot open isolated Folio workspace");
+    const auto setup = [&](int action, int page) {
+      return onboarding(workspace.get(), action, page, 0, 0, nullptr, nullptr,
+                        nullptr);
+    };
+    Check(setup(0, 0) == 1, "Fixture onboarding not offered");
+    const int page = setup(1, 0);
+    Check(page > 0 && setup(7, page) == 0, "Could not finish onboarding");
+    SidebarStyle style;
+    host.RequestedTheme(ElementTheme::Light);
+    host.Background(Brush({255, 233, 238, 244}));
+    style.Apply({255, 29, 35, 43}, false);
+    LibraryView library(style);
+    auto root = library.Root();
+    host.Children().Append(root);
+    struct Owner {
+      LibraryView& view;
+      void* workspace;
+      bool allowed = true;
+    } session{library, workspace.get()};
+    library.BindRail(&session, [](void* p, LibrarySection section) {
+      static_cast<Owner*>(p)->view.SelectSection(section, L"");
+    });
+    const auto resolve = +[](void* p, void** context, void** child) {
+      const auto& state = *static_cast<Owner*>(p);
+      *context = state.workspace;
+      *child = nullptr;
+      return state.allowed;
+    };
+    Check(!library.BindFolios(hwnd, &session, nullptr, resolve),
+          "Folios available without a bridge");
+    Check(library.BindFolios(hwnd, &session, module, resolve),
+          "Could not bind the local Folio client");
+    session.allowed = false;
+    library.UpdateRail();
+    Check(library.folios_section_.Visibility() == Visibility::Collapsed,
+          "Folio rail visible without access");
+    session.allowed = true;
+    const auto width = host.ActualWidth();
+    library.Layout(width, 0);
+    Check(library.Open(false, 360, hwnd), "Could not open the Library");
+    PumpUntil([&] {
+      return library.folios_section_.IsLoaded() &&
+             library.folios_section_.ActualWidth() > 0;
+    });
+    const auto invoke = [](const Button& button) {
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+    };
+    invoke(library.folios_section_);
+    PumpUntil(
+        [&] {
+          return library.ShowingFolios() && library.folios_->search_.IsLoaded();
+        },
+        "Folios did not open from the rail");
+    auto& panel = *library.folios_;
+    Check(panel.entries_.empty() && !panel.editing(),
+          "New Folio workspace was not empty");
+    panel.search_.Text(L"missing");
+    library.Escape();
+    Check(library.ShowingFolios() && panel.search_.Text().empty(),
+          "Escape dismissed a filtered Folio list");
+    invoke(panel.list_.Children().GetAt(1).as<Button>());
+    PumpUntil([&] { return panel.placed_ || panel.failed_; },
+              "Canvas never received bounds");
+    Check(panel.placed_ && !panel.failed_ &&
+              IsWindowVisible(panel.canvas_.window()),
+          "Eidos surface failed to mount");
+    const auto verify_tools = [&] {
+      const auto frame = panel.last_frame_;
+      const auto region = CreateRectRgn(0, 0, 0, 0);
+      Check(region && GetWindowRgn(panel.canvas_.window(), region) != ERROR,
+            "Canvas has no control cutouts");
+      bool exposed = true;
+      for (const auto& item : {frame.palette, frame.zoom}) {
+        exposed &=
+            item.right > item.left && item.bottom > item.top &&
+            !PtInRegion(region, (item.left + item.right) / 2 - frame.stage.left,
+                        (item.top + item.bottom) / 2 - frame.stage.top);
+      }
+      DeleteObject(region);
+      Check(exposed, "Canvas blocked the floating tools");
+    };
+    verify_tools();
+    panel.title_.Text(L"Field notes");
+    Check(panel.Rename() && panel.canvas_.Invoke(FolioNote) && panel.Flush(),
+          "A local edit failed");
+    PumpUntil([&] { return !IsRectEmpty(&panel.last_frame_.inspector); },
+              "Selected note has no formatting controls");
+    Check(panel.title_.Focus(FocusState::Programmatic), "Cannot focus title");
+    panel.title_.Text(L"Uncommitted");
+    library.Escape();
+    Check(panel.editing() && panel.title_.Text() == L"Field notes",
+          "Escape did not cancel a title edit");
+    const auto bold = [&] {
+      return panel.Take(panel.api_.info(panel.pane_))
+          .GetNamedObject(L"status")
+          .GetNamedObject(L"style")
+          .GetNamedBoolean(L"bold", false);
+    };
+    const bool original = bold();
+    Check(panel.canvas_.toggle_style('B') && bold() != original,
+          "Bold did not change the note");
+    Check(panel.canvas_.Invoke(FolioUndo) && panel.canvas_.Invoke(FolioRedo),
+          "Could not undo and redo the note style");
+    // History operations can clear selection. Re-select the centered note.
+    const auto canvas = panel.canvas_.window();
+    RECT area{};
+    Check(GetClientRect(canvas, &area), "Could not locate the note");
+    const auto center = MAKELPARAM(area.right / 2, area.bottom / 2);
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, center);
+    Check(bold() != original, "Redo did not restore the note style");
+    // Exercise actual HWND paints while dragging. Log submission cost rather
+    // than imposing a timing threshold on shared hosts and virtual displays.
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
+    Check(GetCapture() == canvas, "Note drag did not acquire capture");
+    const auto start = std::chrono::steady_clock::now();
+    constexpr int frames = 12;
+    for (int i = 1; i <= frames; ++i) {
+      SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON,
+                   MAKELPARAM(area.right / 2 + i * 2, area.bottom / 2 + i));
+      Check(GetUpdateRect(canvas, nullptr, FALSE) && UpdateWindow(canvas),
+            "No canvas paint during note drag");
+    }
+    const std::chrono::duration<double, std::milli> elapsed =
+        std::chrono::steady_clock::now() - start;
+    std::printf("Folio drag %ld x %ld, %d frames, %.2f ms/frame\n", area.right,
+                area.bottom, frames, elapsed.count() / frames);
+    SendMessageW(
+        canvas, WM_LBUTTONUP, 0,
+        MAKELPARAM(area.right / 2 + frames * 2, area.bottom / 2 + frames));
+    Check(GetCapture() != canvas && panel.canvas_.Invoke(FolioUndo),
+          "Note drag did not commit");
+    Check(panel.canvas_.Invoke(FolioZoom, 1.25) &&
+              panel.canvas_.Invoke(FolioZoom, 0.8),
+          "Canvas zoom failed after drag");
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, center);
+    Check(bold() != original, "Undoing drag lost note formatting");
+    const std::string id = panel.id_;
+    Check(!id.empty(), "No Folio ID");
+    const auto flush = panel.api_.flush;
+    panel.api_.flush = [](AvenCoreFolio) -> int32_t { return 0; };
+    library.Dismiss();
+    Check(!library.FlushFolios() && panel.editing() && panel.unsaved_ &&
+              panel.retry_.Visibility() == Visibility::Visible,
+          "Failed save did not offer a retry");
+    panel.api_.flush = flush;
+    Check(library.FlushFolios() && !panel.unsaved_, "Save retry failed");
+    library.ActivateFolios(false);
+    Check(!panel.visible_ && !panel.canvas_.window(),
+          "Deactivation exposed a Folio");
+    library.ActivateFolios(true);
+    PumpUntil([&] { return panel.placed_; }, "Could not resume canvas");
+    panel.tools_.Focus();
+    library.Escape();
+    Check(!panel.editing() && panel.entries_.size() == 1 &&
+              panel.entries_.front().name == L"Field notes",
+          "Returning to Folios lost the new entry");
+    invoke(panel.entries_.front().button);
+    PumpUntil([&] { return panel.placed_; }, "Could not reopen document");
+    Check(panel.id_ == id && panel.title_.Text() == L"Field notes" &&
+              panel.canvas_.Invoke(FolioFit),
+          "Reopen changed the title or disabled the canvas");
+    host.RequestedTheme(ElementTheme::Dark);
+    host.Background(Brush({255, 31, 35, 43}));
+    style.Apply({255, 235, 235, 235}, false);
+    PumpUntil([&] { return panel.root().ActualTheme() == ElementTheme::Dark; });
+    root.UpdateLayout();
+    verify_tools();
+    library.SelectSection(LibrarySection::kArchive, L"");
+    Check(!panel.editing() && !panel.visible_, "Switch retained a canvas");
+    library.Close();
+    host.Children().Clear();
+  }
+
   static void EmptySearchControls(OwnedWindow& owner,
                                   const Grid& application_host) {
     using namespace Microsoft::UI::Xaml::Automation::Peers;
@@ -15047,6 +15260,13 @@ struct SidebarSpacesTest {
           std::puts("Site editor passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->folios_only) {
+          FolioControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Folio Library passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->empty_search_only) {
           EmptySearchControls(owner, application_host);
           owner.Close();
@@ -17896,6 +18116,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--site-editor" &&
+                     std::wstring_view(argv[3]) != L"--folios" &&
                      std::wstring_view(argv[3]) != L"--empty-search" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
@@ -17945,6 +18166,7 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
   fixtures.site_editor_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-editor";
+  fixtures.folios_only = argc == 4 && std::wstring_view(argv[3]) == L"--folios";
   fixtures.empty_search_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--empty-search";
   fixtures.getting_started_only =

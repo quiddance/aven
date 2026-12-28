@@ -3007,6 +3007,21 @@ class AvenWindow {
             (regular_callbacks_armed_ && !regular_close_queued_));
   }
 
+  bool BindFolios(HWND owner,
+                  void* context,
+                  HMODULE module,
+                  FolioOwner resolve) {
+    return OwnsPinnedLibrary(owner, context) &&
+           view_->BindFolios(owner, context, module, resolve);
+  }
+
+  bool FlushFolios() { return !view_ || view_->FlushFolios(); }
+  void ActivateFolios(bool active) {
+    if (view_)
+      view_->ActivateFolios(active);
+  }
+  bool CanPresentFolios() const { return view_ && view_->CanPresentFolios(); }
+
   bool BindPinnedLibrary(HWND owner,
                          void* context,
                          ArchiveActionCallback archive,
@@ -8552,6 +8567,33 @@ const ArchiveTools archive_tools = {
       }
     }};
 
+const FolioLibraryApi folio_library_api = {
+    [](HWND owner, void* context, HMODULE module, FolioOwner resolve) {
+      try {
+        const auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->BindFolios(owner, context, module, resolve);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->FlushFolios();
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, bool active) {
+      try {
+        if (const auto target = FindPinnedLibraryOwner(owner, context))
+          target->ActivateFolios(active);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+      }
+    },
+};
+
 const PinnedLibraryApi pinned_library_api = {
     [](HWND owner,
        void* context,
@@ -8605,10 +8647,14 @@ const PinnedLibraryApi pinned_library_api = {
             (section != LibrarySection::kArchive &&
              section != LibrarySection::kDownloads &&
              section != LibrarySection::kMedia &&
+             section != LibrarySection::kFolios &&
              section != LibrarySection::kSpaces) ||
+            (section == LibrarySection::kFolios &&
+             !target->CanPresentFolios()) ||
             (section == LibrarySection::kMedia &&
              !(target->MediaLibraryBound() || target->MediaPanelBound())) ||
-            (section == LibrarySection::kSpaces && !target->SpacesManagerBound()))
+            (section == LibrarySection::kSpaces &&
+             !target->SpacesManagerBound()))
           return false;
         return target->OpenLibrarySection(section);
       } catch (const hresult_error&) {
@@ -8639,10 +8685,14 @@ const PinnedLibraryApi pinned_library_api = {
             (section != LibrarySection::kArchive &&
              section != LibrarySection::kDownloads &&
              section != LibrarySection::kMedia &&
+             section != LibrarySection::kFolios &&
              section != LibrarySection::kSpaces) ||
+            (section == LibrarySection::kFolios &&
+             !target->CanPresentFolios()) ||
             (section == LibrarySection::kMedia &&
              !(target->MediaLibraryBound() || target->MediaPanelBound())) ||
-            (section == LibrarySection::kSpaces && !target->SpacesManagerBound()) ||
+            (section == LibrarySection::kSpaces &&
+             !target->SpacesManagerBound()) ||
             !target->CanPresentPinnedLibrary(owner, context))
           return false;
         target->SelectLibrarySection(section, query);
@@ -10027,6 +10077,11 @@ AvenGetReopenArchiveApi1() {
 extern "C" __declspec(dllexport) const aven::ArchiveTools*
 AvenGetArchiveTools1() {
   return &aven::archive_tools;
+}
+
+extern "C" __declspec(dllexport) const aven::FolioLibraryApi*
+AvenGetFolioLibraryApi1() {
+  return &aven::folio_library_api;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedLibraryApi*

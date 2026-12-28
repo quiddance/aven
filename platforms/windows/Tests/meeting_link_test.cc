@@ -185,6 +185,8 @@ struct Window : Desktop {
     int source = 1;
   } library;
   Library* pinned_library_ = nullptr;
+  bool saved = true;
+  bool FlushLocalFolios() const { return saved; }
   Window* full_regular_ui_ = this;
   Window* renderer_ = this;
   WebContents* selected = nullptr;
@@ -424,6 +426,9 @@ int main() {
   window.library.source = 0;
   assert(!window.PrepareMeetingLinkHost() && window.pinned_library_);
   window.library.source = 1;
+  window.saved = false;
+  assert(!window.PrepareMeetingLinkHost() && window.pinned_library_);
+  window.saved = true;
   assert(window.PrepareMeetingLinkHost() && !window.pinned_library_ &&
          window.iconic);
   window.selected = &destination;

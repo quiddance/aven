@@ -2801,7 +2801,13 @@ class Desktop::SwiftWorkspace {
 #else
     workspace_ = open(path.AsUTF8Unsafe().c_str(), &status, &message);
 #endif
+#if BUILDFLAG(IS_WIN)
+    // The bridge remains loaded for the process lifetime. Resolve optional
+    // Canvas symbols from this exact module, never by an unqualified DLL name.
+    folio_module_ = reinterpret_cast<uintptr_t>(library.release());
+#else
     (void)library.release();
+#endif
     const std::unique_ptr<char, decltype(dispose_)> owned(message, dispose_);
     if (!workspace_ || status != AVEN_WORKSPACE_OK) {
       error =
@@ -6244,6 +6250,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_provider_name) provider_name_ = nullptr;
   AvenCoreWorkspaceHandle workspace_ = nullptr;
 #if BUILDFLAG(IS_WIN)
+  uintptr_t folio_module_ = 0;
   bool diagnostics_probe_started_ = false;
   base::WeakPtrFactory<SwiftWorkspace> diagnostics_weak_{this};
 #endif
@@ -17906,6 +17913,25 @@ std::optional<LinksSettingsCore> Desktop::GetModifierGlanceCore() const {
   const auto core = GetLinksPreferencesCore();
   return core && core->link ? core : std::nullopt;
 }
+
+#if BUILDFLAG(IS_WIN)
+uintptr_t Desktop::LocalFolioModule() const {
+  return swift_workspace_ ? swift_workspace_->folio_module_ : 0;
+}
+
+bool Desktop::LocalFolioOwner(void** workspace, void** child) const {
+  if (!swift_workspace_ || (!owned_swift_workspace_ && !IsRegularChild()) ||
+      (IsRegularChild() && (!regular_window_ || regular_window_->detached ||
+                            !regular_window_->handle)) ||
+      !CanTraversePageFocus() || active_space_id_.empty() ||
+      !IsWorkspaceSpaceAccessible(active_space_id_) ||
+      !IsWorkspaceProfileAccessible(space_profile_id_))
+    return false;
+  *workspace = swift_workspace_->workspace_;
+  *child = regular_window_ ? regular_window_->handle.get() : nullptr;
+  return *workspace != nullptr;
+}
+#endif
 
 std::optional<LinksSettingsCore> Desktop::GetLinksPreferencesCore() const {
   if (!swift_workspace_)

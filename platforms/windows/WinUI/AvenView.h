@@ -1012,7 +1012,7 @@ class AvenView {
       else if (command_bar_.presented())
         command_bar_.Dismiss();
       else if (library_.open())
-        library_.Dismiss();
+        library_.Escape();
       else if (space_editor_.presented())
         space_editor_.Close();
       else if (page_actions_.open())
@@ -2045,8 +2045,11 @@ class AvenView {
     const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     if (command_bar_.presented())
       command_bar_.Dismiss(false);
-    if (!life.expired() && library_.open())
+    if (!life.expired() && library_.open()) {
+      if (!library_.FlushFolios() || life.expired())
+        return false;
       CloseLibrary(false);
+    }
     return !life.expired() && CanShowRecentTabs() && !library_.open();
   }
 
@@ -2318,6 +2321,19 @@ class AvenView {
         });
   }
 
+  bool BindFolios(HWND owner,
+                  void* context,
+                  HMODULE module,
+                  FolioOwner resolve) {
+    return library_.BindFolios(owner, context, module, resolve);
+  }
+
+  bool FlushFolios() { return library_.FlushFolios(); }
+
+  void ActivateFolios(bool active) { library_.ActivateFolios(active); }
+
+  bool CanPresentFolios() const { return library_.CanPresentFolios(); }
+
   void BindLibraryRail(void* context, LibrarySectionCallback action) {
     library_.BindRail(context, action);
   }
@@ -2374,7 +2390,7 @@ class AvenView {
   bool WatchLibraryPopup() const {
     // The fallback Media grid uses the same row actions as Downloads.
     return (library_.downloads_open() && !library_.media_open()) ||
-           library_.archive_restoring();
+           library_.archive_restoring() || library_.ShowingFolios();
   }
 
   bool OpenLibrarySection(LibrarySection section) {

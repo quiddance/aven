@@ -18,6 +18,7 @@ def main(source_root: Path | None = None) -> None:
     start = source.index("  void OnAction(Action action, size_t index) {")
     dispatch = source[start : source.index("    if (native_spaces_.open)", start)]
     dispatch += "    ++ordinary_closes;\n  }"
+    switch = body(source, "bool PrepareSpaceSwitch() override").replace(" override", "")
     harness = r"""
 #include <algorithm>
 #include <cassert>
@@ -33,6 +34,16 @@ struct WindowsWindow {
   bool application_quit_ui_ = true, pinned_settings_shortcut_icon_ = true;
   bool owned = true, busy = false, parked_ = false, accept_quit = true;
   int quit_requests = 0, ordinary_closes = 0;
+  bool saved = true, visible = true;
+  bool FlushLocalFolios() { return saved; }
+  bool FinishPinnedSpaceEdit() { return FlushLocalFolios(); }
+  bool NativeMediaOpen() { return false; }
+  struct { bool open = false; } native_spaces_;
+  void CloseNativeMediaPreview(bool, bool) { assert(false); }
+  void ClosePinnedLibrary(bool) { visible = false; }
+  void ClosePinnedChildDownloads() {}
+  void ClosePinnedPageActions(bool) {}
+  ACTUAL_SWITCH
   std::vector<Weak> owners;
   WindowsWindow() : owners{{this}} {}
   bool IsPinnedRegularOwner() { return owned; }
@@ -46,6 +57,18 @@ ACTUAL_METHOD
 ACTUAL_DISPATCH
 };
 int main() {
+  {
+    WindowsWindow window, other;
+    window.owners.push_back({&other});
+    window.saved = false;
+    window.OnAction(Action::kCloseWindow, 0);
+    assert(!window.ordinary_closes && !window.quit_requests);
+    assert(!window.PrepareSpaceSwitch() && window.visible);
+    window.saved = true;
+    assert(window.PrepareSpaceSwitch() && !window.visible);
+    window.OnAction(Action::kCloseWindow, 0);
+    assert(window.ordinary_closes == 1);
+  }
   for (int scenario = 0; scenario != 9; ++scenario) {
     WindowsWindow window, other;
     if (scenario == 1) window.owners.push_back({&other});
@@ -64,7 +87,7 @@ int main() {
     assert(window.quit_requests == quit);
   }
 }
-""".replace("ACTUAL_METHOD", method).replace("ACTUAL_DISPATCH", dispatch)
+""".replace("ACTUAL_METHOD", method).replace("ACTUAL_DISPATCH", dispatch).replace("ACTUAL_SWITCH", switch)
     with tempfile.TemporaryDirectory(prefix="aven-quit-last-window-") as directory:
         path = Path(directory)
         (path / "test.cc").write_text(harness)
