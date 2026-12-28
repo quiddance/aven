@@ -39,7 +39,7 @@ class WindowsBrowserUpdates {
   WindowsBrowserUpdates(base::FilePath support,
                         bool automatic,
                         Parse parse,
-                        base::RepeatingClosure changed);
+                        base::RepeatingCallback<void(bool)> changed);
   ~WindowsBrowserUpdates();
 
   bool available() const { return !!slot_; }
@@ -52,6 +52,7 @@ class WindowsBrowserUpdates {
     return configured_ && !busy() && phase_ != Phase::kReady && !restarting_;
   }
   bool restarting() const { return restarting_; }
+  uint64_t ready_offer() const { return Ready() ? generation_ : 0; }
   bool Ready() const {
     return phase_ == Phase::kReady && request_ &&
            request_->approval.is_valid() &&
@@ -496,12 +497,18 @@ class WindowsBrowserUpdates {
       }
     }
     if (!available &&
-        WaitForSingleObject(request_->process.Handle(), 0) != WAIT_TIMEOUT)
+        WaitForSingleObject(request_->process.Handle(), 0) != WAIT_TIMEOUT) {
       Fail(L"The updater stopped before returning a result.");
+      return;
+    }
+    // A transient non-Aven window or lease can change restart eligibility
+    // without a workspace event. Reuse the live offer's one-second watch.
+    if (phase_ == Phase::kReady)
+      Notify(false);
   }
-  void Notify() {
+  void Notify(bool state_changed = true) {
     if (changed_)
-      changed_.Run();
+      changed_.Run(state_changed);
   }
 
   void Schedule() {
@@ -542,7 +549,7 @@ class WindowsBrowserUpdates {
   Phase phase_ = Phase::kIdle;
   uint64_t generation_ = 0;
   Parse parse_;
-  base::RepeatingClosure changed_;
+  base::RepeatingCallback<void(bool)> changed_;
   scoped_refptr<base::SequencedTaskRunner> worker_;
   std::shared_ptr<Slot> slot_;
   std::unique_ptr<Request> request_;

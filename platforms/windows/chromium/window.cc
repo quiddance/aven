@@ -136,6 +136,7 @@
 #include "crypto/hash.h"
 #include "base/json/json_reader.h"
 #include "aven_desktop/browser_updates.h"
+#include "aven_desktop/update_ready_bridge.h"
 #include "aven_desktop/site_style_page.h"
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/settings_content_blocking_bridge.h"
@@ -501,10 +502,11 @@ void PrivateSplitBoard::Layout(PassKey) {
     geometry_changed_.Run(false);
 }
 
-WindowsBrowserUpdates::WindowsBrowserUpdates(base::FilePath support,
-                                             bool automatic,
-                                             Parse parse,
-                                             base::RepeatingClosure changed)
+WindowsBrowserUpdates::WindowsBrowserUpdates(
+    base::FilePath support,
+    bool automatic,
+    Parse parse,
+    base::RepeatingCallback<void(bool)> changed)
     : support_(std::move(support)),
       automatic_(automatic),
       parse_(std::move(parse)),
@@ -1692,6 +1694,8 @@ class WindowsWindow final : public Desktop,
   struct WindowPresentationContext {
     base::WeakPtr<WindowsWindow> window;
     uintptr_t token = 0;
+    // The updater can survive this presentation while Glance is open.
+    uint64_t visible_update_offer = 0;
     bool closed = false;
     bool retiring = false;
   };
@@ -4071,6 +4075,9 @@ class WindowsWindow final : public Desktop,
     set_reload_eligibility_ = reinterpret_cast<SetPageReloadEligibility>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kSetPageReloadEligibilitySymbol));
+    set_update_ready_ = reinterpret_cast<SetUpdateReady>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  "AvenWindowUpdateReady1"));
     can_use_page_history_ = reinterpret_cast<CanUsePageHistory>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kCanUsePageHistorySymbol));
@@ -5420,6 +5427,7 @@ class WindowsWindow final : public Desktop,
     BindIntegrations();
     RefreshApplicationIcon();
     RefreshPinnedGeneralSettings();
+    PublishUpdateReady(false);
     if (previous_selection_.get() != selected) {
       opener_mouse_.Reset();
       previous_selection_ = selected ? selected->GetWeakPtr() : nullptr;
@@ -8859,7 +8867,44 @@ class WindowsWindow final : public Desktop,
     return primary ? primary->browser_updates_.get() : nullptr;
   }
 
-  void PublishBrowserUpdateSettings() {
+  void PublishUpdateReady(bool refresh) {
+    if (!set_update_ready_ || !host_ || !browser_updates_ ||
+        !primary_context_ || primary_context_->closed ||
+        primary_context_->retiring)
+      return;
+    UpdateReadyDisplay display;
+    const uint64_t offer = browser_updates_->ready_offer();
+    if (offer && CanHostUpdateRestart())
+      display.offer = offer;
+    if (display.offer == primary_context_->visible_update_offer &&
+        (!refresh || !display.offer))
+      return;
+    if (display.offer) {
+      const auto automatic = GetAutomaticAppUpdates();
+      display.automatic = automatic.value_or(true);
+      display.can_change =
+          automatic.has_value() && browser_updates_->available();
+      display.restarting = browser_updates_->restarting();
+    }
+    const auto weak = weak_factory_.GetWeakPtr();
+    void* const presentation = PresentationContext();
+    if (set_update_ready_(
+            host_, presentation, display,
+            +[](void* context, HWND owner, uint64_t generation,
+                UpdateReadyAction action, bool enabled) {
+              auto* window = CallbackWindow<WindowsWindow>(context);
+              return window && window->PresentationContext() == context &&
+                     window->RequestUpdateReady(owner, generation, action,
+                                                enabled);
+            }) &&
+        weak && primary_context_ && presentation == PresentationContext())
+      primary_context_->visible_update_offer = display.offer;
+  }
+
+  void PublishBrowserUpdateSettings(bool state_changed) {
+    PublishUpdateReady(state_changed);
+    if (!state_changed)
+      return;
     for (const auto& owner : RegularWindowOwners()) {
       auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
       if (window && window->pinned_settings_general_ &&
@@ -10743,10 +10788,17 @@ class WindowsWindow final : public Desktop,
                                     bool value,
                                     void* sink,
                                     void (*report)(void*, const wchar_t*)) {
-    auto* updates = BrowserUpdates();
     if (!OwnsPinnedGeneralSettings(settings) ||
-        GetForegroundWindow() != settings || !GetAutomaticAppUpdates() ||
-        !updates || !updates->available())
+        GetForegroundWindow() != settings)
+      return false;
+    return SaveAutomaticUpdates(value, sink, report);
+  }
+
+  bool SaveAutomaticUpdates(bool value,
+                            void* sink,
+                            void (*report)(void*, const wchar_t*)) {
+    auto* updates = BrowserUpdates();
+    if (!GetAutomaticAppUpdates() || !updates || !updates->available())
       return false;
     const auto life = weak_factory_.GetWeakPtr();
     if (!SetAutomaticAppUpdates(value) || !life ||
@@ -10791,17 +10843,44 @@ class WindowsWindow final : public Desktop,
   bool RestartPinnedUpdate(HWND settings,
                            void* sink,
                            void (*report)(void*, const wchar_t*)) {
+    if (!OwnsPinnedGeneralSettings(settings) ||
+        GetForegroundWindow() != settings)
+      return false;
+    return RestartBrowserUpdate(
+        {settings, host_, PinnedSettingsContext(), 0, 4}, sink, report);
+  }
+
+  bool RequestUpdateReady(HWND owner,
+                          uint64_t offer,
+                          UpdateReadyAction action,
+                          bool enabled) {
+    const auto source = RegularApplicationQuitSource();
+    if (!offer || owner != host_ || GetForegroundWindow() != host_ ||
+        !IsWindowVisible(owner) || !IsWindowEnabled(owner) ||
+        !ValidApplicationQuitSource(source) || !CanHostUpdateRestart() ||
+        !browser_updates_ || browser_updates_->restarting() ||
+        browser_updates_->ready_offer() != offer) {
+      PublishUpdateReady(true);
+      return false;
+    }
+    if (action == UpdateReadyAction::kAutomatic)
+      return SaveAutomaticUpdates(enabled, nullptr, nullptr);
+    return action == UpdateReadyAction::kRestart &&
+           RestartBrowserUpdate(source, nullptr, nullptr);
+  }
+
+  bool RestartBrowserUpdate(ShortcutRouteKey source,
+                            void* sink,
+                            void (*report)(void*, const wchar_t*)) {
     auto* updates = BrowserUpdates();
-    if (ApplicationQuitPending() || !OwnsPinnedGeneralSettings(settings) ||
-        GetForegroundWindow() != settings || !CanHostUpdateRestart() ||
-        !updates || updates->restarting() || !updates->Ready())
+    if (ApplicationQuitPending() || !CanHostUpdateRestart() || !updates ||
+        updates->restarting() || !updates->Ready())
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
     update_application_quit_serial_ = 0;
     if (!updates->BeginRestart() || !weak)
       return false;
-    if (BeginScopedApplicationQuit(
-            {settings, host_, PinnedSettingsContext(), 0, 4}, true))
+    if (BeginScopedApplicationQuit(source, true))
       return true;
     if (weak) {
       updates->CancelRestart();
@@ -27889,6 +27968,7 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const DiagnosticsSettingsApi> diagnostics_api_ = nullptr;
   raw_ptr<const ContentBlockingSettingsApi> blocking_settings_api_ = nullptr;
   bool pinned_quit_pending_ = false;
+  SetUpdateReady set_update_ready_ = nullptr;
   std::unique_ptr<WindowsBrowserUpdates> browser_updates_;
   std::unique_ptr<WindowsSiteStyles> site_styles_;
   raw_ptr<const PinnedWebsiteSettingsApi> website_settings_ui_ = nullptr;
