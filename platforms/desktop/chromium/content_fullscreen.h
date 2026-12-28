@@ -122,6 +122,24 @@ class ContentFullscreen final : private content::WebContentsObserver {
     return true;
   }
 
+  // Moving a live view between windows can synchronously report HIDDEN
+  // while the view has no window. Restoring it inside that notification
+  // reenters Chromium's visibility bookkeeping. Check the final attachment
+  // instead. Explicit exit, lock and document loss can still end the session.
+  template <typename Present>
+  void MoveToFullscreen(Present present) {
+    if (!active() || moving_)
+      return;
+    const auto weak = session();
+    moving_ = true;
+    const bool presented = present();
+    if (!weak)
+      return;
+    moving_ = false;
+    if (!presented || page()->GetVisibility() == content::Visibility::HIDDEN)
+      Exit();
+  }
+
   // The browser-owned exit uses Chromium's path to release pointer lock and
   // synchronize visual properties even when the window was already fullscreen.
   bool Exit() {
@@ -142,6 +160,7 @@ class ContentFullscreen final : private content::WebContentsObserver {
     if (!source || source != page())
       return;
     weak_.InvalidateWeakPtrs();
+    moving_ = false;
     Observe(nullptr);
     delegate_ = nullptr;
     document_ = {};
@@ -179,6 +198,7 @@ class ContentFullscreen final : private content::WebContentsObserver {
   raw_ptr<content::WebContentsDelegate> delegate_ = nullptr;
   content::WeakDocumentPtr document_;
   std::string origin_;
+  bool moving_ = false;
   UpdateOrigin update_;
   base::OnceClosure restore_;
   base::WeakPtrFactory<ContentFullscreen> weak_{this};
@@ -204,7 +224,7 @@ inline void ContentFullscreen::DidAcquireFullscreen(
 
 inline void ContentFullscreen::OnVisibilityChanged(
     content::Visibility visibility) {
-  if (visibility == content::Visibility::HIDDEN)
+  if (!moving_ && visibility == content::Visibility::HIDDEN)
     Exit();
 }
 

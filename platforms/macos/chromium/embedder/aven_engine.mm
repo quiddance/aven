@@ -897,10 +897,10 @@ class PageDelegate : public content::WebContentsObserver,
         }));
     if (!started || !session)
       return;
-    if (![page beginContentFullscreen:base::SysUTF8ToNSString(
-                                          fullscreen_.origin())] &&
-        session)
-      fullscreen_.Exit();
+    fullscreen_.MoveToFullscreen([&] {
+      return [page
+          beginContentFullscreen:base::SysUTF8ToNSString(fullscreen_.origin())];
+    });
   }
   void ExitFullscreenModeForTab(content::WebContents* source) override {
     fullscreen_.End(source);
@@ -1993,18 +1993,27 @@ class PageDelegate : public content::WebContentsObserver,
   if (web.superview != _nativeHost)
     return NO;
   _fullscreenAutoresizing = web.autoresizingMask;
-  _fullscreenHost = [[NSView alloc] initWithFrame:_nativeHost.bounds];
-  [_nativeHost addSubview:_fullscreenHost];
-  [_fullscreenHost addSubview:web];
-  web.frame = _fullscreenHost.bounds;
+  NSView* host = [[NSView alloc] initWithFrame:_nativeHost.bounds];
+  _fullscreenHost = host;
+  [_nativeHost addSubview:host];
+  [host addSubview:web];
+  if (host != _fullscreenHost || web.superview != host)
+    return NO;
+  web.frame = host.bounds;
   web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  if (![_fullscreenHost
-          enterFullScreenMode:owner.screen
-                  withOptions:@{NSFullScreenModeAllScreens : @NO}]) {
-    [self endContentFullscreen];
+  if (![host enterFullScreenMode:owner.screen
+                     withOptions:@{NSFullScreenModeAllScreens : @NO}])
+    return NO;
+  // AppKit can run callbacks during entry. Never leave a detached fullscreen
+  // window covering the browser if the session ended during the move.
+  if (host != _fullscreenHost) {
+    if (host.isInFullScreenMode)
+      [host exitFullScreenModeWithOptions:nil];
     return NO;
   }
-  if (!_contents || _closing || _accessLocked || !_fullscreenHost)
+  if (!_contents || _closing || _accessLocked || !_visible ||
+      web.superview != host || !host.window.isKeyWindow ||
+      web.isHiddenOrHasHiddenAncestor)
     return NO;
   // Keep the requesting origin and a browser-owned exit available above
   // content.
@@ -2027,8 +2036,12 @@ class PageDelegate : public content::WebContentsObserver,
               usingBlock:^(NSNotification*) {
                 [weak_page exitContentFullscreen:nil];
               }];
-  [_fullscreenHost.window makeFirstResponder:web];
+  [host.window makeFirstResponder:web];
+  if (!_contents || host != _fullscreenHost)
+    return NO;
   _contents->Focus();
+  if (!_contents || host != _fullscreenHost)
+    return NO;
   if (auto* view = _contents->GetRenderWidgetHostView()) {
     view->SetSize(gfx::Size(std::ceil(web.bounds.size.width),
                             std::ceil(web.bounds.size.height)));
@@ -2049,7 +2062,8 @@ class PageDelegate : public content::WebContentsObserver,
     [NSNotificationCenter.defaultCenter removeObserver:_fullscreenResigned];
     _fullscreenResigned = nil;
   }
-  [fullscreen exitFullScreenModeWithOptions:nil];
+  if (fullscreen.isInFullScreenMode)
+    [fullscreen exitFullScreenModeWithOptions:nil];
   NSView* web = _contents->GetNativeView().GetNativeNSView();
   [_nativeHost addSubview:web];
   web.autoresizingMask = _fullscreenAutoresizing;
@@ -6914,6 +6928,18 @@ bool AvenAllowsContextMenuCommand(content::WebContents* contents, int command) {
 bool AvenRequestApplicationTermination() {
   if (!request_quit_ui)
     return false;
+  // The quit sheet belongs to a browser window. Restore it before Swift
+  // chooses a parent, including when the key page is private or a Glance.
+  AVEngineImpl* engine = active_engine;
+  if (engine) {
+    for (AVPageImpl* page in engine->_pages.allValues)
+      [page exitContentFullscreen:nil];
+    AVEngineImpl* privateEngine = engine->_privateSession;
+    if (privateEngine) {
+      for (AVPageImpl* page in privateEngine->_pages.allValues)
+        [page exitContentFullscreen:nil];
+    }
+  }
   request_quit_ui(^(BOOL allowed) {
     if (!allowed)
       return;

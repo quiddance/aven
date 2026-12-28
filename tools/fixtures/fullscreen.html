@@ -28,6 +28,16 @@
   const update = () => {
     const id = document.fullscreenElement?.id;
     if (id !== 'nested') nestedReady = false;
+    if (id === 'player') {
+      document.title = 'waiting-for-video';
+      player.requestVideoFrameCallback((_, first) => {
+        player.requestVideoFrameCallback((_, next) => {
+          if (document.fullscreenElement === player && next.presentedFrames > first.presentedFrames)
+            document.title = 'fullscreen-player';
+        });
+      });
+      return;
+    }
     document.title = id ? (id === 'nested' && !nestedReady ? 'nested-pending' : 'fullscreen-' + id)
       : 'ready-' + document.fullscreenEnabled;
   };
@@ -52,7 +62,11 @@
   document.querySelector('#exit').onclick = () => document.exitFullscreen();
   const canvas = document.createElement('canvas'); canvas.width = 400; canvas.height = 200;
   const context = canvas.getContext('2d');
-  setInterval(() => { context.fillStyle = '#c53'; context.fillRect(0, 0, 400, 200); }, 40);
+  setInterval(() => {
+    context.fillStyle = '#c53'; context.fillRect(0, 0, 400, 200);
+    context.fillStyle = '#fff';
+    context.fillRect(Math.floor(performance.now() / 5) % 400, 0, 10, 200);
+  }, 40);
   player.srcObject = canvas.captureStream(25); player.play();
   update();
 </script>

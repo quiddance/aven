@@ -837,7 +837,7 @@ def main(
             if glance_focus_only:
                 args.append("--aven-smoke-glance-focus-only")
             if fullscreen_only:
-                args.append("--aven-smoke-fullscreen-only")
+                args.extend(["--aven-smoke-fullscreen-only", "-warnBeforeQuitting", "YES"])
             if dock_only:
                 args.append("--aven-smoke-dock-only")
             if extension_actions_only:
@@ -1042,6 +1042,7 @@ def main(
                         "fullscreen-nested-frame-origin",
                         "fullscreen-browser-exit",
                         "fullscreen-video-and-escape",
+                        "fullscreen-quit-cancel",
                         "fullscreen-hidden-page-exit",
                         "fullscreen-lock-exit",
                         "fullscreen-navigation-exit",
