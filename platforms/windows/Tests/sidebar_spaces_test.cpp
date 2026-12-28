@@ -11073,12 +11073,148 @@ struct SidebarSpacesTest {
     SendMessageW(reopened, WM_LBUTTONDOWN, MK_LBUTTON, midpoint);
     SendMessageW(reopened, WM_LBUTTONUP, 0, midpoint);
     Check(saved_line(), "Undo did not restore the connection");
+    // A queued Library action must not end a pen or touch gesture.
+    POINT contact{area.right / 2, area.bottom / 2};
+    Check(ClientToScreen(reopened, &contact), "Missing pointer coordinates");
+    SendMessageW(reopened, WM_POINTERDOWN, 7, MAKELPARAM(contact.x, contact.y));
+    Check(panel.canvas_.manipulating() && GetCapture() != reopened,
+          "Implicit pointer capture did not start");
+    panel.Manage({FolioPanel::Action::Duplicate, id,
+                  panel.entries_.front().generation, panel.list_generation_});
+    Check(panel.id_ == id && panel.entries_.size() == 1 &&
+              panel.canvas_.manipulating() &&
+              (panel.compact_ || !panel.notice_.Text().empty()),
+          "A row action interrupted the gesture");
+    SendMessageW(reopened, WM_POINTERCAPTURECHANGED, 7, 0);
+    Check(!panel.canvas_.manipulating(), "The pointer gesture did not end");
+    // Use the row's actual flyout and confirmation, including keyboard-style
+    // activation through the WinUI peer. Never touch the installed Library.
+    const auto choose = [&](const FolioPanel::Entry& entry, uint32_t index) {
+      const auto menu = entry.menu;
+      const auto more = entry.more;
+      Check(more && menu, "The Folio row has no actions");
+      PumpUntil([&] { return more.IsLoaded() && more.ActualWidth() > 0; },
+                "The row menu did not load");
+      Check(more.Focus(FocusState::Keyboard), "Cannot focus the row menu");
+      invoke(more);
+      PumpUntil([&] { return menu.IsOpen(); }, "Could not open the row menu");
+      const auto item = menu.Items().GetAt(index).as<MenuFlyoutItem>();
+      PumpUntil([&] { return item.IsLoaded(); }, "Row action was not loaded");
+      MenuFlyoutItemAutomationPeer(item)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+    };
+    const auto show_list = [&] {
+      if (panel.compact_ && panel.editing())
+        panel.Back();
+      PumpUntil(
+          [&] {
+            return panel.list_.ActualWidth() > 0 &&
+                   panel.list_.Visibility() == Visibility::Visible &&
+                   !panel.entries_.empty() && panel.entries_.front().more &&
+                   panel.entries_.front().more.IsLoaded();
+          },
+          "Library list did not return");
+    };
+    const auto ask_removal = [&](const FolioPanel::Entry& entry) {
+      choose(entry, 1);
+      PumpUntil(
+          [&] {
+            return panel.confirmation_ && panel.confirmation_.IsOpen() &&
+                   panel.confirm_ && panel.confirm_.IsLoaded();
+          },
+          "Missing removal confirmation");
+    };
+    show_list();
+    panel.search_.Text(L"Field");
+    choose(panel.entries_.front(), 0);
+    PumpUntil(
+        [&] {
+          return panel.placed_ && panel.id_ != id && panel.entries_.size() == 2;
+        },
+        "Duplicate did not open a new document");
+    const auto verify_zoom = [&] {
+      const auto scale =
+          panel.Take(panel.api_.info(panel.pane_)).GetNamedNumber(L"zoom");
+      Check(tools.percent_.Text() ==
+                to_hstring(static_cast<int>(std::lround(scale * 100))) + L"%",
+            "The zoom label does not match the fitted document");
+    };
+    verify_zoom();
+    const auto copy = panel.id_;
+    Check(!copy.empty() && panel.title_.Text() == L"Field notes (Copy)" &&
+              panel.search_.Text().empty() &&
+              state().GetNamedNumber(L"count") == 2,
+          "Duplicate changed the drawing or kept the filter");
+    show_list();
+    Check(panel.entries_.front().id == copy,
+          "Copy is missing from the Library");
+    ask_removal(panel.entries_.front());
+    library.Escape();
+    PumpUntil(
+        [&] { return !panel.confirmation_ || !panel.confirmation_.IsOpen(); },
+        "Escape did not dismiss removal");
+    Check(panel.entries_.size() == 2 && panel.trash_.empty(),
+          "Cancel moved the document");
+    ask_removal(panel.entries_.front());
+    invoke(panel.confirm_);
+    PumpUntil([&] { return panel.trash_.size() == 1 && !panel.editing(); },
+              "Trash did not close the copied document");
+    Check(panel.entries_.size() == 1 && panel.entries_.front().id == id &&
+              panel.trash_.front().id == copy,
+          "Trash moved the wrong document");
+    if (!panel.trash_expanded_)
+      invoke(panel.trash_toggle_);
+    PumpUntil(
+        [&] {
+          return panel.trash_.front().button.IsLoaded() &&
+                 panel.trash_expanded_;
+        },
+        "Trash was not expanded");
+    panel.search_.Text(L"(Copy)");
+    PumpUntil(
+        [&] {
+          return panel.entries_.front().host.Visibility() ==
+                 Visibility::Collapsed;
+        },
+        "Searching Trash kept an unrelated active row");
+    ask_removal(panel.trash_.front());
+    invoke(panel.cancel_);
+    PumpUntil(
+        [&] { return !panel.confirmation_ || !panel.confirmation_.IsOpen(); },
+        "Delete did not cancel");
+    Check(panel.trash_.size() == 1, "Canceled deletion removed the document");
+    invoke(panel.trash_.front().button);
+    PumpUntil(
+        [&] {
+          return panel.placed_ && panel.id_ == copy && panel.trash_.empty();
+        },
+        "Restore did not reopen the same document");
+    Check(panel.search_.Text().empty() && state().GetNamedNumber(L"count") == 2,
+          "Restore kept a search filter or lost drawing objects");
     host.RequestedTheme(ElementTheme::Dark);
     host.Background(Brush({255, 31, 35, 43}));
     style.Apply({255, 235, 235, 235}, false);
     PumpUntil([&] { return panel.root().ActualTheme() == ElementTheme::Dark; });
     root.UpdateLayout();
+    verify_zoom();
     verify_tools();
+    show_list();
+    Check(panel.entries_.front().id == copy, "Missing restored document");
+    ask_removal(panel.entries_.front());
+    invoke(panel.confirm_);
+    PumpUntil([&] { return panel.trash_.size() == 1 && panel.trash_expanded_; },
+              "Trash did not expand on removal");
+    ask_removal(panel.trash_.front());
+    invoke(panel.confirm_);
+    PumpUntil([&] { return panel.trash_.empty(); }, "Permanent removal failed");
+    Check(panel.entries_.size() == 1 && panel.entries_.front().id == id,
+          "Permanent removal changed the original");
+    show_list();
+    invoke(panel.entries_.front().button);
+    PumpUntil([&] { return panel.placed_ && panel.id_ == id; },
+              "Original did not reopen");
     library.SelectSection(LibrarySection::kArchive, L"");
     Check(!panel.editing() && !panel.visible_, "Switch retained a canvas");
     library.Close();
