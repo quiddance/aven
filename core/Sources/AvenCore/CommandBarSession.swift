@@ -87,10 +87,10 @@ package struct CommandBarSession {
         return true
     }
 
-    // History can arrive after a user has selected a search suggestion.
+    // History can arrive after a user has selected a suggestion or closed tab.
     // Keep Return on the same result when earlier rows are inserted.
     package mutating func retainSelection(from previous: [CommandCatalogRow], in rows: [CommandCatalogRow]) {
-        guard selectedIndex > 0, previous.indices.contains(selectedIndex) else { return }
+        guard previous.indices.contains(selectedIndex) else { return }
         switch previous[selectedIndex] {
         case .destination(.suggestion), .destination(.closed):
             selectedIndex = rows.firstIndex(of: previous[selectedIndex]) ?? 0

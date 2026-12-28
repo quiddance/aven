@@ -249,6 +249,42 @@ final class DesktopCommandRankingTests: XCTestCase {
         }
     }
 
+    func testLateHistoryPreservesFirstClosedTabAfterMovingBackToRowZero() throws {
+        try withWorkspace { handle, mail, _ in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            let first = AvenTab(url: try XCTUnwrap(URL(string: "https://first-closed.test/")))
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs.removeAll { $0.id == mail.id }
+                let space = workspace.spaces[0]
+                workspace.archivedTabs = [mail, first].map {
+                    ArchivedTab(tab: $0, spaceID: space.id, profileID: space.profileID)
+                }
+            }
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            var profile: UnsafeMutablePointer<CChar>?
+            var query: UnsafeMutablePointer<CChar>?
+            let history = try XCTUnwrap(beginCommandBarHistory(bar, &profile, &query))
+            defer {
+                disposeString(history)
+                disposeString(profile)
+                disposeString(query)
+            }
+            XCTAssertEqual(rows(bar).kinds, [3, 3])
+            moveCommandBarSelection(bar, 1)
+            XCTAssertEqual(rows(bar).selected, [1])
+            moveCommandBarSelection(bar, -1)
+            XCTAssertEqual(rows(bar).selected, [0])
+            let accepted = "https://distinct-history.test/".withCString {
+                finishCommandBarHistory(bar, history, profile, [$0], nil, [1], 1)
+            }
+            XCTAssertEqual(accepted, 1)
+            XCTAssertEqual(rows(bar).kinds, [4, 3, 3])
+            XCTAssertEqual(rows(bar).selected, [1])
+            XCTAssertEqual(submit(bar, kind: 2), first.url.absoluteString)
+        }
+    }
+
     func testHistoryArrivingAfterSuggestionsPreservesSelectedSearch() throws {
         try withWorkspace { handle, _, file in
             let id = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)).profiles[0].id.uuidString
