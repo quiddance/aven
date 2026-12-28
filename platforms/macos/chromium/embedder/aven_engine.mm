@@ -1,6 +1,7 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/automatic_downloads.h"
 #include "aven_embedder/content_fullscreen.h"
+#include "aven_embedder/debugging_consent.h"
 #include "aven_embedder/import_history.h"
 #include "aven_embedder/local_form_policy.h"
 #include "aven_embedder/picture_in_picture.h"
@@ -543,12 +544,15 @@ class AvenRemovalMonitor;
   BOOL _reportedDebuggingAllowed;
   NSString* _reportedDebuggingAddress;
   BOOL _visibilityUpdatePending;
+  aven::DebuggingConsent _debuggingConsent;
+  __weak NSWindow* _debuggingSheet;
   PrefChangeRegistrar _debuggingPreferences;
   NSTimer* _debuggingTimer;
   NSTimer* _presentationTimer;
   dispatch_source_t _memoryPressure;
 }
 @property(nonatomic, weak) id<AVEngineEvents> eventSink;
+- (BOOL)debuggingListenerEnabled;
 - (void)reportDebuggingState;
 - (void)schedulePresentationTrim:(NSTimeInterval)delay;
 - (void)trimPresentationsUnderPressure:(BOOL)pressure;
@@ -3347,7 +3351,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
                                 (void (^)(id<AVEngine>, NSString*))completion {
   auto* command = base::CommandLine::ForCurrentProcess();
   if (_shuttingDown || _privateProfile || _privateSession ||
-      self.remoteDebuggingEnabled ||
+      self.debuggingListenerEnabled ||
       command->HasSwitch("remote-debugging-port") ||
       command->HasSwitch("remote-debugging-pipe")) {
     completion(nil, @"Close the active private session or turn off remote "
@@ -3369,7 +3373,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
         if (!owner || owner->_shuttingDown || owner->_privateSession ||
             !profile ||
             owner->_encryptedProfiles.contains(ProfileStorageKey(profileID)) ||
-            owner.remoteDebuggingEnabled ||
+            owner.debuggingListenerEnabled ||
             !IncognitoModePrefs::IsIncognitoTypeAllowed(
                 profile, IncognitoModePrefs::IncognitoModeType::kStandard)) {
           completion(nil, @"Private browsing is unavailable for this profile.");
@@ -4245,34 +4249,47 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   retry();
 }
 - (BOOL)remoteDebuggingAllowed {
-  auto* prefs = g_browser_process->local_state();
-  auto* command = base::CommandLine::ForCurrentProcess();
-  return !_privateProfile && !_privateSession && prefs &&
-         base::FeatureList::IsEnabled(
-             ::features::kDevToolsAcceptDebuggingConnections) &&
-         prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) &&
-         !prefs->IsManagedPreference(prefs::kDevToolsRemoteDebuggingEnabled) &&
-         !command->HasSwitch("remote-debugging-port") &&
-         !command->HasSwitch("remote-debugging-pipe");
+  bool private_open = false;
+  return !_shuttingDown && !_privateProfile && !_privateSession &&
+         g_browser_process && !g_browser_process->IsShuttingDown() &&
+         aven::DebuggingConsent::Allowed(g_browser_process->local_state()) &&
+         aven::DebuggingConsent::ProfilesAllowed(private_open);
 }
-- (BOOL)remoteDebuggingEnabled {
+// A managed listener still precludes opening a private session.
+- (BOOL)debuggingListenerEnabled {
   auto* prefs = g_browser_process->local_state();
   return prefs && prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) &&
          prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled);
 }
+- (BOOL)remoteDebuggingEnabled {
+  return self.remoteDebuggingAllowed &&
+         _debuggingConsent.enabled(g_browser_process->local_state());
+}
 - (void)setRemoteDebuggingEnabled:(BOOL)enabled {
-  if (!self.remoteDebuggingAllowed)
-    return;
-  g_browser_process->local_state()->SetBoolean(
-      prefs::kDevToolsRemoteDebuggingEnabled, enabled);
+  if (enabled && self.remoteDebuggingAllowed)
+    _debuggingConsent.Enable(g_browser_process->local_state());
+  else if (!enabled)
+    _debuggingConsent.Stop(g_browser_process->local_state());
   [self reportDebuggingState];
 }
 - (NSString*)remoteDebuggingAddress {
+  if (!self.remoteDebuggingEnabled)
+    return @"";
   return base::SysUTF8ToNSString(
       content::DevToolsAgentHost::GetRemoteDebuggingServerAddress());
 }
 - (void)reportDebuggingState {
   BOOL enabled = self.remoteDebuggingEnabled;
+  if (!enabled || _debuggingConsent.expired()) {
+    NSWindow* sheet = _debuggingSheet;
+    _debuggingSheet = nil;
+    if (!enabled)
+      _debuggingConsent.Stop(
+          g_browser_process ? g_browser_process->local_state() : nullptr);
+    else
+      _debuggingConsent.Answer(_debuggingConsent.pending(), false);
+    [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+  }
   // The server address is assigned asynchronously, without a pref change.
   if (enabled && !_debuggingTimer && !_shuttingDown) {
     __weak AVEngineImpl* weakEngine = self;
@@ -6525,40 +6542,51 @@ bool AvenUpdateDevTools(content::WebContents* contents) {
   return true;
 }
 
+aven::DebuggingConsent::DebuggingConsent() = default;
+aven::DebuggingConsent::~DebuggingConsent() = default;
+
 bool AvenRequestDebuggingConnection(
     content::DevToolsManagerDelegate::AcceptCallback& callback) {
   AVEngineImpl* engine = active_engine;
-  if (!engine)
-    return false;
-  using Result = content::DevToolsManagerDelegate::AcceptConnectionResult;
-  NSWindow* window = NSApp.keyWindow ?: NSApp.mainWindow;
-  if (engine->_privateSession || !engine.remoteDebuggingEnabled || !window ||
-      window.attachedSheet || !show_web_prompt_ui) {
+  if (!engine) {
+    using Result = content::DevToolsManagerDelegate::AcceptConnectionResult;
     std::move(callback).Run(Result::kDeny);
     return true;
   }
-  auto pending =
-      std::make_shared<content::DevToolsManagerDelegate::AcceptCallback>(
-          std::move(callback));
+  NSWindow* window = NSApp.keyWindow ?: NSApp.mainWindow;
+  const bool eligible = engine.remoteDebuggingEnabled && window.isVisible &&
+                        !window.isMiniaturized && !window.attachedSheet &&
+                        !window.sheetParent && show_web_prompt_ui;
+  const auto token = engine->_debuggingConsent.Begin(
+      std::move(callback), eligible, base::Milliseconds(500));
+  if (!token)
+    return true;
   __weak AVEngineImpl* weak_engine = engine;
   __weak NSWindow* weak_window = window;
   [NSApp activateIgnoringOtherApps:YES];
   [window makeKeyAndOrderFront:nil];
-  show_web_prompt_ui(
+  NSWindow* sheet = show_web_prompt_ui(
       window, @"Allow a debugging connection to Aven?",
       @"The connected tool can read and control tabs, including signed-in "
       @"pages. Stop access by turning off remote debugging in Settings → "
       @"Advanced.",
       nil, nil, @"Allow", @"Deny", NO, YES, ^(NSString* answer) {
-        if (pending->is_null())
-          return;
         AVEngineImpl* current = weak_engine;
-        BOOL enabled = current && !current->_shuttingDown &&
-                       !current->_privateSession &&
-                       current.remoteDebuggingEnabled && weak_window.isVisible;
-        std::move(*pending).Run(enabled && answer ? Result::kAllow
-                                                  : Result::kDeny);
+        if (!current || current->_debuggingConsent.pending() != token)
+          return;
+        current->_debuggingSheet = nil;
+        NSWindow* owner = weak_window;
+        current->_debuggingConsent.Answer(
+            token, answer && current.remoteDebuggingEnabled &&
+                       owner.isVisible && !owner.isMiniaturized);
       });
+  if (engine->_debuggingConsent.pending() == token) {
+    engine->_debuggingSheet = sheet;
+    if (!sheet)
+      engine->_debuggingConsent.Answer(token, false);
+  } else if (sheet.sheetParent == window) {
+    [window endSheet:sheet returnCode:NSModalResponseCancel];
+  }
   return true;
 }
 

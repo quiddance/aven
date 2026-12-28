@@ -1,4 +1,20 @@
 // Included in window.cpp beside the native-window dialog presentation.
+bool DebuggingPromptCurrent(ShortcutRouteKey source,
+                            const ApplicationQuitDialog& overlay) {
+  if (!pinned_browser_application || regular_window_application_quitting ||
+      !application_quit_dialogs.empty() ||
+      ApplicationQuitRoot(source) != overlay.root ||
+      !IsWindowVisible(source.window) || !IsWindowEnabled(source.window) ||
+      IsIconic(source.window) || !overlay.popup.IsOpen())
+    return false;
+  for (const auto& popup :
+       VisualTreeHelper::GetOpenPopupsForXamlRoot(overlay.root)) {
+    if (popup != overlay.popup)
+      return false;
+  }
+  return true;
+}
+
 bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
   using Clock = std::chrono::steady_clock;
   if (!request.token || !request.pending || !request.answer ||
@@ -11,6 +27,9 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
     if (!root || VisualTreeHelper::GetOpenPopupsForXamlRoot(root).Size())
       return false;
     SetForegroundWindow(source.window);
+    if (GetForegroundWindow() != source.window ||
+        !request.pending(request.token))
+      return false;
     ContentDialog dialog;
     dialog.XamlRoot(root);
     dialog.Title(box_value(L"Allow a debugging connection to Aven?"));
@@ -24,6 +43,9 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
     dialog.IsPrimaryButtonEnabled(false);
     dialog.CloseButtonText(L"Deny");
     dialog.DefaultButton(ContentDialogButton::Close);
+    winui::AvenPrompt::FocusOverlay(dialog, nullptr, source.window);
+    const auto shown = std::make_shared<Clock::time_point>();
+    dialog.Opened([shown](auto&&, auto&&) { *shown = Clock::now(); });
     dialog.PreviewKeyDown(
         [](const auto& sender, const KeyRoutedEventArgs& args) {
           using Key = winrt::Windows::System::VirtualKey;
@@ -40,22 +62,18 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
     auto operation = overlay->Show();
     DispatcherTimer timer;
     timer.Interval(std::chrono::milliseconds(100));
-    const auto shown = Clock::now();
     timer.Tick([request, source, shown, weak = std::weak_ptr(overlay)](
                    const auto& sender, auto&&) {
       const auto popup = weak.lock();
       try {
-        const auto elapsed = Clock::now() - shown;
         if (!popup || !request.pending(request.token) ||
-            ApplicationQuitRoot(source) != popup->root ||
-            !IsWindowVisible(source.window) ||
-            !IsWindowEnabled(source.window) ||
-            elapsed >= std::chrono::seconds(45)) {
+            !DebuggingPromptCurrent(source, *popup)) {
           sender.template as<DispatcherTimer>().Stop();
           if (popup)
             popup->dialog.Hide();
           request.answer(request.token, false);
-        } else if (elapsed >= std::chrono::milliseconds(600) &&
+        } else if (*shown != Clock::time_point{} &&
+                   Clock::now() - *shown >= std::chrono::milliseconds(600) &&
                    !popup->dialog.IsPrimaryButtonEnabled()) {
           popup->dialog.IsPrimaryButtonEnabled(true);
         }
@@ -66,7 +84,6 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
           popup->Close();
       }
     });
-    timer.Start();
     operation.Completed([request, source, overlay, timer](const auto& done,
                                                           const auto status) {
       timer.Stop();
@@ -76,13 +93,15 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
                 done.GetResults() == ContentDialogResult::Primary &&
                 overlay->dialog.IsPrimaryButtonEnabled() &&
                 GetForegroundWindow() == source.window &&
-                ApplicationQuitRoot(source) == overlay->root &&
+                DebuggingPromptCurrent(source, *overlay) &&
                 request.pending(request.token);
       } catch (...) {
       }
       const bool closed = overlay->Close();
       request.answer(request.token, closed && allow);
     });
+    if (operation.Status() == winrt::Windows::Foundation::AsyncStatus::Started)
+      timer.Start();
     return true;
   } catch (...) {
     return false;

@@ -274,20 +274,52 @@ package struct RemoteDebuggingPresentation {
         case off, starting, timedOut, endpoint(String)
     }
 
+    package enum Phase: Int32 {
+        case unavailable, off, starting, timedOut, ready
+
+        package init(enabled: Bool, allowed: Bool, hasEndpoint: Bool, timedOut: Bool) {
+            if !allowed {
+                self = .unavailable
+            } else if !enabled {
+                self = .off
+            } else if hasEndpoint {
+                self = .ready
+            } else {
+                self = timedOut ? .timedOut : .starting
+            }
+        }
+    }
+
     package static let timeout: Duration = .seconds(5)
     package let enabled: Bool
     package let allowed: Bool
     package let status: Status
 
     package init(enabled: Bool, allowed: Bool, address: String, timedOut: Bool) {
-        self.enabled = enabled
+        self.enabled = enabled && allowed
         self.allowed = allowed
-        if !enabled {
-            status = .off
-        } else if !address.isEmpty {
-            status = .endpoint("ws://\(address)/devtools/browser")
-        } else {
-            status = timedOut ? .timedOut : .starting
+        let endpoint = Self.displayEndpoint(address) ?? ""
+        switch Phase(enabled: enabled, allowed: allowed, hasEndpoint: !endpoint.isEmpty, timedOut: timedOut) {
+        case .unavailable, .off: status = .off
+        case .starting: status = .starting
+        case .timedOut: status = .timedOut
+        case .ready: status = .endpoint(endpoint)
         }
+    }
+
+    // Chromium supplies a numeric loopback address and a canonical decimal port.
+    private static func displayEndpoint(_ address: String) -> String? {
+        guard let separator = address.lastIndex(of: ":") else { return nil }
+        let host = address[..<separator]
+        let digits = address[address.index(after: separator)...]
+        guard host == "127.0.0.1" || host == "[::1]",
+            let port = UInt16(digits), port > 0, digits == String(port)
+        else { return nil }
+        var endpoint = URLComponents()
+        endpoint.scheme = "ws"
+        endpoint.host = String(host)
+        endpoint.port = Int(port)
+        endpoint.path = "/devtools/browser"
+        return endpoint.string
     }
 }

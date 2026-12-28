@@ -3259,7 +3259,7 @@ Verification basis, 25 December 2026. [Signing tests](../tools/tests/test_engine
 
 A browser-generated Save Password or Update Password prompt belongs to the visible, key, eligible page. It displays the origin, describes the current Aven profile, and offers Save Password or Update Password and Cancel. It requires a current matching origin and profile-local credential store. Aven dismisses or rejects a stale prompt after page visibility, lifetime, or eligibility changes. The UI omits credential values. Aven entries are managed locally. Separate buttons open existing Chromium managers in the selected profile. [Password prompt](../platforms/macos/chromium/embedder/aven_engine.mm#L6045) · [Password and autofill behavior](SITE_FEATURES.md#passwords-and-autofill)
 
-A remote-debugging connection request uses Aven’s custom permission card titled **Allow a debugging connection to Aven?**. It explains that the connected tool can read and control signed-in pages. Return defaults to Deny. Allow requires the explicit button after the shared permission-card delay and a still-enabled regular debugging session. A missing eligible window, an attached sheet, private mode, shutdown, or disabled debugging prevents approval. [Debugging approval](../platforms/macos/chromium/embedder/aven_engine.mm#L3758) · [Developer tools](CHROMIUM_UPDATES.md#remote-debugging)
+A remote-debugging connection request uses Aven’s custom permission card titled **Allow a debugging connection to Aven?**. It explains that the connected tool can read and control signed-in pages. Return defaults to Deny. Allow requires the explicit button after the shared permission-card delay and a still-enabled regular debugging session. A missing eligible window, an attached sheet, private mode, shutdown, or disabled debugging prevents approval. The macOS permission card waits 500 ms after appearing. A second request cannot replace an unanswered one. After 45 seconds the request expires, and the next status check dismisses an unanswered sheet. Disabling debugging or losing access under policy also rejects the request, dismisses the sheet and clears the endpoint. Once available again, debugging stays off until explicitly enabled. The native sheet keeps its normal focus, keyboard and motion behavior. [Debugging approval](../platforms/macos/chromium/embedder/aven_engine.mm) · [Consent checks](#windows-session-debugging--14-december-2026) · [Developer tools](CHROMIUM_UPDATES.md#remote-debugging)
 
 Print, Save Page, local-file selection, Share, certificate details, default-browser selection, password and data management, and file preview use the platform or Chromium's owning surface. Chromium determines the available document and site actions. AppKit supplies system panel appearance, chooser placement, keyboard conventions, and animations. Aven owns which window and page receive the action, profile scope, disabled states, and any completion feedback. [Page commands and native handlers](../platforms/macos/chromium/embedder/aven_engine.mm#L2110) · [Open File and Share](../platforms/macos/Sources/AvenUI/AvenWindow.swift#L1048) · [Page Actions](../platforms/macos/Sources/AvenUI/PageActions.swift)
 
@@ -6683,7 +6683,62 @@ and copy action have accessible names. Status updates use a polite live
 region. Builds without the Windows adapter retain the informational
 placeholder.
 
+**Consent and availability, 28 December 2026.** The Windows prompt requests
+foreground focus and focuses **Deny**. If the owner cannot come forward,
+the request is refused. The 600 ms delay starts when the dialog opens.
+Starting Quit rejects a pending request even if Quit is later canceled.
+The 45-second deadline starts with the request and is checked again on
+completion. Motion settings do not shorten either guard. The dialog checks
+for cancellation every 100 ms and closes if the owner is minimized or a
+conflicting popup appears. These checks add no shortcuts or animation.
+
+On Windows and macOS, closing Settings leaves the opt-in active. The
+browser observes changes to debugging preferences and checks loaded
+profiles every 500 ms while enabled. A private session, missing regular
+profile or policy restriction cancels the request and clears the opt-in.
+Removing the restriction does not restore consent. Windows exposes the
+disabled reason as switch help text. It clears the address when leaving
+Advanced or receiving a state without an eligible endpoint, including
+failed reads. With an older Core bridge missing the status function,
+the Windows switch stays unavailable.
+
+While Settings has focus on macOS and Advanced is open with debugging
+off, the pane rechecks availability every 500 ms. A profile policy change
+updates the switch and its explanation without reopening Settings.
+Restoring availability leaves the switch off. Leaving Advanced or closing
+Settings stops this check. The display accepts Chromium’s numeric loopback
+addresses with a valid port. Missing, malformed or nonlocal values keep
+the endpoint and Copy action hidden and use the same startup and retry
+messages. Neither change moves focus or adds motion.
+
 #### Sources and checks
+
+**28 December 2026.** [QUI-137](https://linear.app/quiddance/issue/QUI-137)
+and [QUI-377](https://linear.app/quiddance/issue/QUI-377) cover Windows
+and macOS. Aven at `9ac05c9d` supplied the existing prompt and session
+behavior. [Chromium 159 preference handling](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/prefs/pref_service.cc)
+supplies the user preference reset. The [shared consent checks](../platforms/desktop/chromium/debugging_consent.h)
+govern both the [Windows session](../platforms/windows/chromium/debugging_session.h)
+and [macOS engine](../platforms/macos/chromium/embedder/aven_engine.mm).
+[Core status](../core/Sources/AvenCore/SettingsPresentation.swift) reaches
+[Windows Advanced settings](../platforms/windows/WinUI/DebuggingSettings.h)
+through the [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopDebugging.swift).
+[WinUI approval](../platforms/windows/WinUI/DebuggingApproval.h) owns focus
+and native presentation. Host [status tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopDebuggingTests.swift)
+and [controlled desktop tests](../platforms/windows/Tests/debugging_session_test.py)
+cover startup, refusal, revocation, expiry and late replies. They use
+synthetic peers. Linked builds, native prompts, managed devices, keyboard,
+pointer, Narrator, VoiceOver and reduced motion need current live checks.
+Linux lacks this Advanced control. The mobile inspector remains separate.
+
+The 28 December review of `b02f6cf4` found that profile policy changes
+could go unnoticed while debugging was off. The [macOS pane](../platforms/macos/Sources/AvenUI/DebuggingSettings.swift)
+uses [Settings focus](../platforms/macos/Sources/AvenUI/SettingsWindow.swift)
+to limit that check. Its Core display formatter uses Foundation URL
+components and the loopback forms from Chromium 159 at `d5259508`
+(`chrome/browser/devtools/remote_debugging_server.cc` and
+`net/base/ip_address.cc`). The status tests cover both address families
+and invalid input without making a connection.
 
 The behavior follows Aven's D02 Settings map, `DebuggingSettings.swift`,
 `AvenRequestDebuggingConnection` in the macOS embedder and the
