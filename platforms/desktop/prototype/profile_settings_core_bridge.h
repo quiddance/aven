@@ -266,6 +266,16 @@ int32_t aven_core_browser_import_spaces(void* draft,
                                         void* sink,
                                         AvenBrowserSpaceChoice row,
                                         AvenBrowserSpace summary);
+// A separately chosen portable file produces a browser draft. Release it
+// with aven_core_browser_import_close. No live browser stores are consulted.
+void* aven_core_browser_import_archive(int32_t format,
+                                       const uint8_t* bytes,
+                                       int32_t count);
+int32_t aven_core_browser_import_layout(void* draft,
+                                        int32_t* preserved,
+                                        int32_t* separate,
+                                        int32_t* archived,
+                                        int32_t* excess);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,

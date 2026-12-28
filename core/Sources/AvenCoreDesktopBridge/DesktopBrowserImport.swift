@@ -72,6 +72,39 @@ public func desktopBrowserImportAdd(
     return 1
 }
 
+// Only a separately chosen portable link file can create an archive draft.
+// It cannot receive source profile data or opt into browsing history.
+@c(aven_core_browser_import_archive)
+public func desktopBrowserImportArchive(
+    _ format: Int32, _ bytes: UnsafePointer<UInt8>?, _ count: Int32
+) -> UnsafeMutableRawPointer? {
+    guard let bytes, count > 0, count <= BookmarkImport.maximumFileSize,
+        let source = DesktopBookmarkFile(rawValue: format),
+        let bookmarks = try? source.read(Data(bytes: bytes, count: Int(count))),
+        let plan = BrowserImportBatch(archive: bookmarks)
+    else { return nil }
+    let draft = DesktopBrowserImport()
+    draft.additions = plan
+    return Unmanaged.passRetained(draft).toOpaque()
+}
+
+@c(aven_core_browser_import_layout)
+public func desktopBrowserImportLayout(
+    _ handle: UnsafeMutableRawPointer?, _ preserved: UnsafeMutablePointer<Int32>?,
+    _ separate: UnsafeMutablePointer<Int32>?, _ archive: UnsafeMutablePointer<Int32>?,
+    _ excess: UnsafeMutablePointer<Int32>?
+) -> Int32 {
+    guard let handle, let preserved, let separate, let archive, let excess else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard let owner = draft.owner, !owner.visiting else { return 0 }
+    let counts = draft.additions.splitCounts
+    preserved.pointee = Int32(counts.preserved)
+    separate.pointee = Int32(counts.separate)
+    archive.pointee = Int32(draft.additions.archiveCount)
+    excess.pointee = Int32(draft.additions.excess)
+    return 1
+}
+
 public typealias DesktopBrowserSource =
     @convention(c) (
         UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?
@@ -223,6 +256,10 @@ public func desktopBrowserImportApply(
                 else { throw WorkspaceStatus.invalid }
                 state.profiles += batch.selectedProfiles
                 state.spaces += spaces
+                if batch.archiveCount > 0 {
+                    if state.archivedTabs == nil { state.archivedTabs = [] }
+                    state.archivedTabs?.append(contentsOf: batch.archivedTabs())
+                }
             }
             draft.committed = owner
             draft.pendingHistory = batch.historyProfiles.intersection(batch.selectedProfiles.map(\.id))
@@ -232,7 +269,8 @@ public func desktopBrowserImportApply(
     guard action == 0, let visit else { return 0 }
     if draft.sealed {
         // Back can reopen the same detached export, never a different owner.
-        guard draft.additions.allowsSpaceSelection, draft.owner === owner else { return 0 }
+        guard draft.additions.allowsSpaceSelection || draft.additions.archiveCount > 0, draft.owner === owner
+        else { return 0 }
     } else {
         draft.additions.prepareNames(in: workspace)
         if let layout = draft.additions.diaLayout {
