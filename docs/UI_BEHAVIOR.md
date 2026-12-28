@@ -7096,6 +7096,50 @@ pass bounded inputs to [the desktop bridge](../core/Sources/AvenCoreDesktopBridg
 [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromeBookmarkTests.swift)
 cover store isolation, review, commit and reopening a synthetic workspace.
 
+**Choose Spaces on Windows.** In Advanced, **Select all profiles** and
+**Clear profiles** appear above a list of multiple source profiles. They
+change the checkmarks and selected count together. Setup still appends bookmarks from a
+single source to one existing Space. Installed and folder imports remain
+profile-wide so their bookmark, icon and optional history destinations
+stay together. Extensions and their settings are unavailable in this
+Windows importer. It offers no extension selection, approval or install.
+
+In Advanced, review an **Arc sidebar export**, **Zen session export** or
+**Dia Markdown export**. Setup also supports the Dia export. Expand
+**Choose Spaces** for the selected and total counts, **Select all Spaces**,
+**Clear Spaces** and a numbered checkbox per Space. All start checked.
+Each row names its destination profile and shows Essentials, pins, tabs
+and folders. The summary follows the checked rows. Skipped and duplicate
+counts describe the whole scan, even when all Spaces are cleared or you
+return from **Back**. A shared profile is added once. A profile used only
+by a selected Zen tab is retained. Other unused profiles are omitted.
+Excluded Dia rows disable the profile menu and hide their pin choices.
+Selecting the Space again restores its choices. **Reset profiles** still
+resets links for every row. **Import** is disabled at zero Spaces.
+
+**Back** retains the scan and its selections. Returning to an empty
+selection expands the chooser and requests focus on the first checkbox.
+Replacing the file, changing the source or the optional Dia folder, or
+canceling discards the scan. A failed selection read returns to source
+review without writing. A successful import consumes the draft once.
+Older Core builds without the selection capability keep whole-export
+review. The native controls use Tab, Space, visible focus and wrapping
+row labels. The polite summary announces changes. The existing scroll,
+theme and reduced-motion behavior apply without new animation.
+
+[QUI-317](https://linear.app/quiddance/issue/QUI-317), 28 December 2026,
+and Aven’s Windows importer at `763f9b87` inform the
+[WinUI review](../platforms/windows/WinUI/BrowserImport.h),
+[shared selection](../core/Sources/AvenCore/BrowserImportBatch.swift)
+and [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Synthetic batch tests](../core/Tests/AvenCoreTests/BrowserImportBatchTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+cover ownership, duplicate names, Back, pin edits, empty selection,
+single commit and reopening. The [Windows fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+covers bulk choices, empty review totals, keyboard focus, menu dismissal
+and stale rows. Physical keyboard, Narrator, narrow layout and reduced-motion
+checks remain pending.
+
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
 tabs into new profiles. The export omits profile links. After choosing the
 file, optionally use **Choose Dia folder** to select a local Dia root,

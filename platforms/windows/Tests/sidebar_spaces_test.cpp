@@ -8931,17 +8931,47 @@ struct SidebarSpacesTest {
             "Missing local store committed or lost the retry selection");
       picker->Dismiss(false);
     }
+    {
+      StackPanel section;
+      auto picker = std::make_shared<BrowserImport>(shown, &state, bookmarks,
+                                                    setup->life_);
+      picker->Mount(section);
+      Check(picker->Begin(), "Standalone import failed to open");
+      picker->source_.SelectedIndex(7);
+      picker->ShowSources({{{L"Alpha", L"a", AVEN_BROWSER_CHROMIUM, {}},
+                            {L"Beta", L"b", AVEN_BROWSER_CHROMIUM, {}}},
+                           {}});
+      Check(picker->profile_actions_.Visibility() == Visibility::Visible &&
+                !picker->action_.IsEnabled(),
+            "Multi-profile review must require an explicit choice");
+      picker->SelectProfiles(true);
+      Check(picker->Chosen().size() == 2 && picker->action_.IsEnabled(),
+            "Select all did not include both profile rows");
+      picker->SelectProfiles(false);
+      Check(picker->Chosen().empty() && !picker->action_.IsEnabled(),
+            "Clear profiles left an eligible selection");
+      picker->Dismiss(false);
+    }
     // Mount a deterministic two-page Dia review, including in standalone
     // component tests that have no desktop Core DLL loaded.
     {
       struct DiaScan {
         bool pinned = false;
         int32_t owner = 0;
-        void Summary(void* sink, AvenBrowserSpace visit) const {
-          visit(sink, "Home", owner ? "Dia Work" : "Dia", 0, pinned,
-                11 - pinned, 0, 7, 0, 0);
+        std::vector<bool> included = std::vector<bool>(7, true);
+        void Summary(void* sink,
+                     AvenBrowserSpace visit,
+                     bool selected = false) const {
+          const auto total = selected
+                                 ? static_cast<int32_t>(std::count(
+                                       included.begin(), included.end(), true))
+                                 : 7;
+          if (!selected || included[0])
+            visit(sink, "Home", owner ? "Dia Work" : "Dia", 0, pinned,
+                  11 - pinned, 0, total, 2, 1);
           for (int i = 1; i < 7; ++i)
-            visit(sink, "Other", "Separate", 0, 0, 0, 0, 7, 0, 0);
+            if (!selected || included[i])
+              visit(sink, "Other", "Separate", 0, 0, 0, 0, total, 2, 1);
         }
       };
       auto scan = std::make_shared<DiaScan>();
@@ -8954,9 +8984,28 @@ struct SidebarSpacesTest {
       };
       auto picker = std::make_shared<BrowserImport>(
           shown, &state, bookmarks, setup->life_, BrowserImport::Scope::kSetup);
+      Check(!picker->space_reader_ && !picker->dia_ &&
+                !picker->dia_reader_.profiles && !picker->dia_reader_.sources,
+            "A synthetic draft was bound to the installed Core reader");
+      picker->space_reader_ = [](void* draft, int32_t position, int32_t checked,
+                                 void* sink, AvenBrowserSpaceChoice row,
+                                 AvenBrowserSpace summary) -> int32_t {
+        auto& scan = *static_cast<DiaScan*>(draft);
+        for (int32_t i = 0; i < 7; ++i) {
+          if (position == -1 || position == i + 1)
+            scan.included[i] = checked != 0;
+          row(sink, i + 1, scan.included[i]);
+        }
+        scan.Summary(sink, summary, true);
+        return 1;
+      };
       picker->dia_ = [](void* draft, int32_t offset, int32_t position,
                         int32_t checked, int32_t* count, void* sink,
                         AvenDiaPin row, AvenBrowserSpace summary) -> int32_t {
+        if (!static_cast<DiaScan*>(draft)->included[0]) {
+          *count = 0;
+          return 0;
+        }
         auto& selected = static_cast<DiaScan*>(draft)->pinned;
         if (position == 1)
           selected = checked != 0;
@@ -8992,7 +9041,7 @@ struct SidebarSpacesTest {
       picker->ShowSources({{{L"Dia.md", L"Dia.md", AVEN_BROWSER_DIA, {}}}, {}});
       Check(!picker->Existing() && picker->action_.IsEnabled(),
             "Dia setup cannot preview its own Spaces");
-      picker->saved_dia_ = scan;
+      picker->saved_export_ = scan;
       picker->Advance();
       PumpUntil([&] { return picker->pins_.IsLoaded(); });
       Check(!picker->pins_.IsExpanded() &&
@@ -9072,15 +9121,62 @@ struct SidebarSpacesTest {
       Check(
           setup->import_ == picker && picker->pin_offset_ == 10 && scan->pinned,
           "Returning to setup lost the reviewed Dia occurrence");
-      using namespace Microsoft::UI::Xaml::Automation::Peers;
-      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
-      PumpUntil([&] { return picker->back_.IsLoaded(); });
-      FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
-          .GetPattern(PatternInterface::Invoke)
-          .as<IInvokeProvider>()
-          .Invoke();
-      PumpUntil([&] { return picker->Editing(); });
+      Check(picker->space_checks_.size() == 7 &&
+                picker->selected_counts_.profiles == 7,
+            "Dia Space selection did not reflect the full draft");
+      auto stale = picker->space_checks_[0];
+      stale.IsChecked(false);
+      Check(!picker->dia_controls_.front().menu.IsEnabled() &&
+                picker->pins_.Visibility() == Visibility::Collapsed &&
+                picker->selected_counts_.profiles == 6 &&
+                picker->selected_counts_.counts.pins == 0,
+            "An excluded Space kept editable profile or pin controls");
+      const auto reopen_review = [&] {
+        using namespace Microsoft::UI::Xaml::Automation::Peers;
+        using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+        PumpUntil([&] { return picker->back_.IsLoaded(); });
+        FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+            .GetPattern(PatternInterface::Invoke)
+            .as<IInvokeProvider>()
+            .Invoke();
+        PumpUntil([&] { return picker->Editing(); });
+        picker->Advance();
+      };
+      const auto check_scan = [&] {
+        const std::wstring summary(picker->message_.Text());
+        Check(picker->selected_counts_.counts.skipped == 1 &&
+                  picker->selected_counts_.counts.duplicates == 2 &&
+                  summary.find(L"1 skipped") != std::wstring::npos &&
+                  summary.find(L"2 duplicates") != std::wstring::npos,
+              "Space choices lost scan-wide skipped or duplicate counts");
+      };
+      picker->EditSpaces(picker->space_generation_, -1, false);
       picker->Advance();
+      Check(!picker->action_.IsEnabled() && picker->Reviewing(""),
+            "An empty selection was eligible to import");
+      check_scan();
+      reopen_review();
+      Check(!picker->action_.IsEnabled() && picker->Reviewing("") &&
+                picker->selected_counts_.details.empty() &&
+                picker->selected_counts_.profiles == 0 &&
+                picker->selected_counts_.counts.pins == 0,
+            "Back restored destinations after clearing Spaces");
+      check_scan();
+      picker->EditSpaces(picker->space_generation_, -1, true);
+      check_scan();
+      stale = picker->space_checks_[0];
+      picker->space_checks_[1].IsChecked(false);
+      Check(picker->action_.IsEnabled() &&
+                picker->selected_counts_.counts.pins == 1 &&
+                picker->selected_counts_.details.size() == 6 &&
+                picker->dia_controls_.front().menu.IsEnabled(),
+            "Restoring a Space lost its pin selection");
+      reopen_review();
+      check_scan();
+      stale.IsChecked(false);
+      Check(picker->selected_counts_.details.size() == 6 && scan->included[0] &&
+                !scan->included[1],
+            "Back lost the selection or a retired Space row edited it");
       Check(picker->profile_counts_.counts.pins == 1 && picker->draft_ == scan,
             "Back replaced the reviewed Dia scan");
       Check(picker->dia_controls_.front().menu.SelectedIndex() == 1,
@@ -9090,7 +9186,7 @@ struct SidebarSpacesTest {
                 picker->dia_controls_.front().menu.SelectedIndex() == 0,
             "Reset must unlink profiles and preserve pins");
       picker->Dismiss(false);
-      Check(!picker->draft_ && !picker->saved_dia_ && state.imports == 1,
+      Check(!picker->draft_ && !picker->saved_export_ && state.imports == 1,
             "Cancel saved a Dia preview or retained its draft");
     }
     setup->Render(SetupPage::kSearch, false);

@@ -40,7 +40,48 @@ package struct BrowserImportBatch {
     // through review, even when two links have identical titles and URLs.
     package private(set) var diaLayout: BrowserOrganizationImport?
 
+    // Only a standalone organization export can be narrowed after scanning.
+    // Keep the complete ordered draft so Back and reselect never need another read.
+    package private(set) var allowsSpaceSelection = false
+    package private(set) var excludedSpaces = Set<UUID>()
+
+    package mutating func selectSpace(_ position: Int, included: Bool) -> Bool {
+        guard allowsSpaceSelection, (-1...spaces.count).contains(position) else { return false }
+        if position < 0 {
+            excludedSpaces = included ? [] : Set(spaces.map(\.id))
+        } else if position > 0 {
+            let id = spaces[position - 1].id
+            if included {
+                excludedSpaces.remove(id)
+            } else {
+                excludedSpaces.insert(id)
+            }
+        }
+        return true
+    }
+
+    package var selectedProfiles: [AvenProfile] {
+        guard !excludedSpaces.isEmpty else { return profiles }
+        var owners = Set<UUID>()
+        for space in spaces where !excludedSpaces.contains(space.id) {
+            owners.insert(space.profileID)
+            // Zen tabs can use a different container from the Space.
+            owners.formUnion(space.tabs.compactMap(\.profileID))
+        }
+        return profiles.filter { owners.contains($0.id) }
+    }
+
+    package var selectedDiaReview: DiaPinReview? {
+        guard var layout = diaLayout else { return nil }
+        layout.spaces = zip(spaces, layout.spaces).compactMap { excludedSpaces.contains($0.id) ? nil : $1 }
+        return DiaPinReview(layout)
+    }
+
     package func spacesForImport(pinning selection: Set<UUID>) -> [AvenSpace] {
+        applyingPins(selection).filter { !excludedSpaces.contains($0.id) }
+    }
+
+    private func applyingPins(_ selection: Set<UUID>) -> [AvenSpace] {
         guard let diaLayout, !selection.isEmpty else { return spaces }
         let source = DiaPinReview.applying(selection, to: diaLayout)
         // OrganizationImport remaps IDs one-to-one without reordering rows.
@@ -126,7 +167,8 @@ package struct BrowserImportBatch {
 
     package func canAppend(to workspace: Workspace) -> Bool {
         let names = Set(workspace.profiles.map { $0.name.lowercased() })
-        return profiles.allSatisfy { !names.contains($0.name.lowercased()) }
+        guard excludedSpaces.count < spaces.count else { return false }
+        return selectedProfiles.allSatisfy { !names.contains($0.name.lowercased()) }
     }
 
     package mutating func add(
@@ -231,6 +273,7 @@ package struct BrowserImportBatch {
                 iconTargets[address.absoluteString, default: []].append((spaces.count + index, tabIndex))
             }
         }
+        allowsSpaceSelection = spaces.isEmpty && layout != nil && gecko == nil
         diaLayout = format == .dia && spaces.isEmpty ? layout : nil
         profiles += additions.profiles
         spaces += additions.spaces
