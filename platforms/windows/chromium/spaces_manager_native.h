@@ -1659,27 +1659,34 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (request.action == SpacesManagerAction::kCloseTab ||
       request.action == SpacesManagerAction::kCloseLiveTab) {
-    if (record == column->rows.end() ||
+    if (!NativeSpacesCurrent() || record == column->rows.end() ||
         (request.action == SpacesManagerAction::kCloseLiveTab &&
          !HasLiveTabInAnyWindow(row)))
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
+    const auto opening = native_spaces_.opening;
     return CloseManagerTab(
         snapshot, space, row,
         base::BindRepeating(
-            [](base::WeakPtr<WindowsWindow> owner, std::string space) {
-              return owner && owner->NativeSpacesCurrent() &&
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t opening,
+               const std::string& space) {
+              // Desktop checks the exact pending page while consent is open.
+              return owner && owner->NativeSpacesOwner() &&
+                     owner->native_spaces_.open &&
+                     owner->native_spaces_.opening == opening &&
                      owner->IsWorkspaceSpaceAccessible(space);
             },
-            weak, space),
+            weak, opening, space),
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, bool, std::u16string error) {
-              if (owner) {
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t opening, bool,
+               std::u16string error) {
+              if (owner && owner->native_spaces_.open &&
+                  owner->native_spaces_.opening == opening) {
                 owner->native_spaces_.error = base::UTF16ToWide(error);
                 owner->Update();
               }
             },
-            weak));
+            weak, opening));
   }
   if (native_spaces_.busy || native_spaces_.selection_pending)
     return false;

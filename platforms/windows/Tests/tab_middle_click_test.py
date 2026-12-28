@@ -262,3 +262,163 @@ int main(){
         PEER.BASE.LinksSettingsTests.compile_run(
             self, source.replace("TARGET", close[close.index("const bool pointed") : close.index("const auto serial")])
         )
+
+    def test_manager_checks_only_its_own_pending_page_during_consent(self):
+        desktop = (WINDOWS.parent / "desktop/chromium/desktop.cc").read_text()
+        header = (WINDOWS.parent / "desktop/chromium/desktop.h").read_text()
+        native = (WINDOWS / "chromium/spaces_manager_native.h").read_text()
+        close = PEER.method(desktop, "bool Desktop::FinishWorkspaceTabClose(")
+        request = native[native.index("return CloseManagerTab(") :]
+        current = PEER.method(request, "[](base::WeakPtr<WindowsWindow> owner")
+        validation = close[close.index("const bool manager_ready") : close.index("state->close_committed = closed;")]
+        source = r"""
+#include <algorithm>
+#include <cassert>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+namespace base { template<class T> using WeakPtr=std::shared_ptr<T>; }
+struct WindowsWindow;
+struct Page {
+  WindowsWindow* owner;
+  bool navigated=false;
+  auto GetDelegate(){return owner;}
+  bool IsBeingDestroyed(){return false;}
+  bool IsCrashed(){return false;}
+  Page* GetPrimaryMainFrame(){return navigated?nullptr:this;}
+  int GetLastCommittedURL(){return 1;}
+  Page& GetController(){return *this;}
+  bool GetPendingEntry(){return false;}
+  int GetBrowserContext(){return 2;}
+};
+struct WorkspaceSpace {
+  struct Tab {int profile_id=2; bool pending_web_navigation=false;};
+  std::vector<Tab> tabs{{}};
+};
+struct Model {
+  std::u16string FinishTabClose(int*,int,int,int,bool allowed){
+    confirmed=allowed;
+    return {};
+  }
+  bool confirmed=false;
+};
+struct WindowsWindow {
+  struct {bool open=true;uint64_t opening=7;} native_spaces_;
+  bool NativeSpacesOwner(){return available;}
+  bool IsWorkspaceSpaceAccessible(const std::string& id){return accessible&&id=="space";}
+  bool PageFocusStateAvailable() const {return available;}
+  bool accessible=true,available=true;
+  bool closing_=false,unloading_=false,switching_space_=false;
+  bool profile_replacement_=false,retiring_profile_page_=false;
+  std::shared_ptr<int> regular_window_;
+  Model* swift_workspace_;
+  enum class TabClosePhase { kChecking, kUnloading };
+  std::map<Page*,TabClosePhase> tab_closes_;
+  FOCUS
+  CHECKING
+  int LoadedProfile(int p){return p;}
+  bool consent(base::WeakPtr<WindowsWindow> requester,Page* page,bool approved) {
+    struct Pending {
+      struct { int url=1,token=4; } lease;
+      struct { std::function<bool()> run; bool Run(){return run();} } may_finish;
+      bool manager=true;
+      int space=3,profile=2;
+    } pending;
+    auto current=CURRENT;
+    pending.may_finish.run=[&]{return current(requester,7,"space");};
+    struct State {
+      int space_id=3,id=5,page_generation=6;
+      bool pending_web_navigation=false,close_committed=false;
+    } value;
+    auto* state=&value;
+    auto* frame=page;
+    WorkspaceSpace space;
+    auto row=space.tabs.begin();
+    VALIDATE
+    return closed;
+  }
+};
+int main(){
+  auto w=std::make_shared<WindowsWindow>();
+  Model m;
+  w->swift_workspace_=&m;
+  Page tab{w.get()}, other{w.get()};
+  using enum WindowsWindow::TabClosePhase;
+  assert(w->CanTraversePageFocus());
+  w->tab_closes_[&tab]=kChecking;
+  assert(!w->CanTraversePageFocus());
+  assert(!w->consent(w,&tab,false)&&!m.confirmed);
+  assert(w->consent(w,&tab,true)&&m.confirmed);
+  w->tab_closes_[&other]=kChecking;
+  assert(!w->consent(w,&tab,true)&&!m.confirmed);
+  w->tab_closes_.erase(&tab);
+  assert(!w->consent(w,&tab,true));
+  w->tab_closes_.clear();
+  w->tab_closes_[&tab]=kUnloading;
+  assert(!w->consent(w,&tab,true));
+  w->tab_closes_[&tab]=kChecking;
+  tab.navigated=true;
+  assert(!w->consent(w,&tab,true));
+  tab.navigated=false;
+  w->accessible=false;
+  assert(!w->consent(w,&tab,true));
+  w->accessible=true;
+  ++w->native_spaces_.opening;
+  assert(!w->consent(w,&tab,true));
+  auto remote=std::make_shared<WindowsWindow>();
+  remote->swift_workspace_=&m;
+  assert(w->consent(remote,&tab,true));
+  remote->tab_closes_[&other]=kChecking;
+  assert(!w->consent(remote,&tab,true));
+}
+"""
+        checking = PEER.method(desktop, "bool Desktop::IsPendingTabCloseCheck(")
+        checking = checking.replace("Desktop::", "").replace("content::WebContents*", "Page*")
+        source = source.replace("FOCUS", PEER.method(header, "bool CanTraversePageFocus() const {"))
+        source = source.replace("CHECKING", checking).replace("CURRENT", current).replace("VALIDATE", validation)
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_manager_split_visible_ticket_and_hidden_fact(self):
+        ui = (WINDOWS / "WinUI/SpacesManager.h").read_text()
+        start = ui.index(
+            "auto found = std::ranges::find(column->second->rows, row, &Row::id);", ui.index("  bool Send(")
+        )
+        lookup = ui[start : ui.index("SpacesManagerRequest request{};", start)]
+        source = r"""
+#include <algorithm>
+#include <cassert>
+#include <map>
+#include <string>
+#include <vector>
+enum class SidebarRowKind {kSidebar,kSplit,kRegular};
+enum class SpacesManagerAction {kCloseLiveTab};
+struct Row {
+  struct Pane{std::string id;};
+  SidebarRowKind kind;
+  std::string id;
+  uint64_t ticket;
+  std::vector<Pane> panes;
+};
+struct Column {std::vector<Row> rows; uint64_t ticket=1;};
+int main(){
+  Column data{{{SidebarRowKind::kSplit,"anchor",7,{{"anchor"},{"pane"}}},
+               {SidebarRowKind::kSidebar,"pane",8,{}},
+               {SidebarRowKind::kRegular,"sibling",9,{}}}};
+  std::map<int,Column*> columns{{1,&data}};
+  auto column=columns.begin();
+  auto lookup=[&](std::string row,uint64_t expected_ticket){
+    auto action=SpacesManagerAction::kCloseLiveTab;
+    LOOKUP
+    return true;
+  };
+  assert(lookup("pane",7)&&lookup("anchor",7)&&lookup("sibling",9));
+  assert(!lookup("pane",8)&&!lookup("pane",9)&&!lookup("sibling",7));
+  data.rows.erase(data.rows.begin()+1);
+  assert(lookup("pane",7));
+  data.rows.front().panes.pop_back();
+  assert(!lookup("pane",7));
+}
+"""
+        PEER.BASE.LinksSettingsTests.compile_run(self, source.replace("LOOKUP", lookup))

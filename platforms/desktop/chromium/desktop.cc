@@ -8954,6 +8954,7 @@ class Desktop::TabState final
     CloseLease lease;
     base::RepeatingCallback<bool()> may_finish;
     base::OnceCallback<void(bool, std::u16string)> done;
+    bool manager;
   };
   std::optional<WorkspaceClose> workspace_close;
 #endif
@@ -9388,7 +9389,8 @@ void Desktop::CloseWorkspaceTab(
           {std::move(token), frame->GetWeakDocumentPtr(),
            page->GetLastCommittedURL()},
           std::move(may_finish),
-          std::move(done)};
+          std::move(done),
+          manager};
       // The actual display owner owns the prompt; no selection or rehosting.
       state->preserve_pin_close_focus = true;
       owner->space_switch_canceled_ = true;
@@ -9412,7 +9414,8 @@ void Desktop::CloseWorkspaceTab(
   const auto operation = base::Uuid::GenerateRandomV4().AsLowercaseString();
   auto [token, error] =
       swift_workspace_->BeginTabClose(regular_window_.get(), id, operation);
-  const bool approved = may_finish.Run();
+  const bool approved =
+      (!manager || CanTraversePageFocus()) && may_finish.Run();
   if (!token.empty())
     error = swift_workspace_->FinishTabClose(regular_window_.get(), id,
                                              operation, token, approved);
@@ -9436,8 +9439,15 @@ bool Desktop::FinishWorkspaceTabClose(content::WebContents* page,
                          : WorkspaceSpace{};
   const auto row =
       std::ranges::find(space.tabs, state->id, &WorkspaceSpace::Tab::id);
+  // A manager close reserves this exact page before asking for consent.
+  // Keep every other focus gate, including a separate requester's idle state.
+  const bool manager_ready =
+      !pending.manager ||
+      (requester && PageFocusStateAvailable() && tab_closes_.size() == 1 &&
+       IsPendingTabCloseCheck(page) &&
+       (requester.get() == this || requester->CanTraversePageFocus()));
   const bool valid =
-      requester && pending.may_finish.Run() &&
+      requester && manager_ready && pending.may_finish.Run() &&
       requester->swift_workspace_ == swift_workspace_ && !closing_ &&
       !unloading_ && !switching_space_ && !profile_replacement_ &&
       !retiring_profile_page_ && page->GetDelegate() == this &&
@@ -9633,7 +9643,8 @@ bool Desktop::CloseManagerTab(const SpacesManagerSnapshot& expected,
     base::OnceCallback<void(bool, std::u16string)> done) {
   const auto current = ReadSpacesManager();
   if (!current || current->revision != expected.revision ||
-      current->rows_revision != expected.rows_revision || !may_finish || !may_finish.Run())
+      current->rows_revision != expected.rows_revision ||
+      !CanTraversePageFocus() || !may_finish || !may_finish.Run())
     return false;
   const auto column = std::ranges::find(current->columns, space,
                                         &SpacesManagerSnapshot::Column::id);

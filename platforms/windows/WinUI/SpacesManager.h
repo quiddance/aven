@@ -1763,12 +1763,16 @@ class SpacesManager {
       return false;
     auto found = std::ranges::find(column->second->rows, row, &Row::id);
     if (action == SpacesManagerAction::kCloseLiveTab &&
-        found == column->second->rows.end()) {
-      // A split's non-anchor panes share its wrapper ticket. Keep the pane
-      // ID as the request target for native membership validation.
+        (found == column->second->rows.end() ||
+         found->kind == SidebarRowKind::kSidebar ||
+         found->ticket != expected_ticket)) {
+      // A non-anchor pane also has a hidden fact with its own ticket. Only
+      // accept the visible wrapper we pressed, preserving the pane ID.
       found = std::ranges::find_if(column->second->rows, [&](const Row& item) {
-        return std::ranges::find(item.panes, row, &Row::Pane::id) !=
-               item.panes.end();
+        return item.kind == SidebarRowKind::kSplit &&
+               item.ticket == expected_ticket &&
+               std::ranges::find(item.panes, row, &Row::Pane::id) !=
+                   item.panes.end();
       });
     }
     const uint64_t ticket = row.empty() ? column->second->ticket

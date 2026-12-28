@@ -1917,8 +1917,66 @@ struct SidebarSpacesTest {
     recent.Close();
     other.Release(1);
     Check(ids == std::vector<std::string>{"b"}, "Stale recent tab dispatched");
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    unsigned manager_closes = 0;
+    SpacesManager manager(style);
+    manager.Bind(
+        hwnd, &manager_closes,
+        [](void* context, const SpacesManagerRequest& request) {
+          Check(request.action == SpacesManagerAction::kCloseLiveTab &&
+                    std::string_view(request.row) == "b" &&
+                    request.ticket == 11,
+                "Manager pane targeted the group, hidden fact or batch");
+          ++*static_cast<unsigned*>(context);
+          return true;
+        },
+        nullptr);
+    SpacesManagerProfile profile{"profile", L"Profile", L""};
+    SpacesManagerRow facts[2]{};
+    facts[0].display = rows[3];
+    facts[0].ticket = 11;
+    facts[1].display = {SidebarRowKind::kSidebar,
+                        "b",
+                        L"Other",
+                        L"",
+                        false,
+                        false,
+                        false,
+                        profile.id};
+    facts[1].ticket = 12;
+    SpacesManagerColumn column{};
+    column.id = "space";
+    column.name = L"Space";
+    column.symbol = L"circle.fill";
+    column.tint = L"";
+    column.profile_id = profile.id;
+    column.profile_name = profile.name;
+    column.style = {column.id, column.name, column.symbol, column.tint};
+    column.ticket = 10;
+    column.selected = true;
+    column.rows = facts;
+    column.row_count = 2;
+    Check(manager.Update(std::span(&column, 1), std::span(&profile, 1), {}, {},
+                         L""),
+          "Manager split did not publish");
+    owner.value.Content(manager.Root());
+    PumpUntil([&] { return manager.Root().IsLoaded(); });
+    auto& managed = *manager.entries_.at("space")->sidebar;
+    auto& pane = managed.controls_.at(1).pane_buttons.at(1);
+    managed.batch_ids_ = {"a", "b"};
+    click(managed.MiddleClickFor(pane, "b"));
+    Check(
+        manager_closes == 1 && managed.batch_ids_.size() == 2 &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 99) &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 12) &&
+            manager_closes == 1,
+        "Manager accepted a stale or hidden pane ticket");
+    managed.batch_ids_.clear();
     owner.value.Content(application_host);
-    PumpUntil([&] { return !classic.Root().IsLoaded(); });
+    PumpUntil([&] { return !manager.Root().IsLoaded(); });
   }
 
   static void SplitVisualControls(OwnedWindow& owner,
