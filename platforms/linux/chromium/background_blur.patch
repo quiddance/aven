@@ -172,10 +172,10 @@
 +    self->SetBackgroundBlurSupported(false);
 +  }
 +
-   if (self->fixes_ && wl::get_version_of_object(self->fixes_.get()) >=
-                           WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION) {
+   if (self->SupportsAckGlobalRemove()) {
      wl_fixes_ack_global_remove(self->fixes_.get(), registry, name);
-@@ -625,6 +633,29 @@
+   }
+@@ -630,6 +638,29 @@
    connection->presentation_clk_id_ = clk_id;
  }
  
@@ -205,7 +205,7 @@
  void WaylandConnection::HandleGlobal(wl_registry* registry,
                                       uint32_t name,
                                       const char* interface,
-@@ -632,6 +663,19 @@
+@@ -637,6 +668,19 @@
    auto factory_it = global_object_factories_.find(interface);
    if (factory_it != global_object_factories_.end()) {
      (*factory_it->second)(this, registry, name, interface, version);

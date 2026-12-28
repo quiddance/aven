@@ -14,7 +14,16 @@ Apply the [mandatory cleanup procedure](../../docs/PLATFORM_DEVELOPMENT.md#build
 
 ## Persistent VM preview
 
-Build-host policy (3 December 2026): compile VM test artifacts on macOS and use Ubuntu for installation, execution and verification. This applies across platforms; see [AGENTS.md](../../AGENTS.md#build-hosts-for-vm-testing). The configured ARM64 host build is qualified for development preview use; evidence and retention decisions are in `.local/linux-cross/PLAN.md`. Its former on-VM producer stays checkpointed, not an approved fallback. Other target architectures and distribution releases require their own qualification.
+Build-host policy (3 December 2026): compile VM test artifacts on macOS and use Ubuntu for installation, execution and verification. This applies across platforms; see [AGENTS.md](../../AGENTS.md#build-hosts-for-vm-testing). The configured ARM64 host build is qualified for development preview use; evidence and retention decisions are in `.local/linux-cross/PLAN.md`. The former on-VM producer is retired. Other target architectures and distribution releases require their own qualification.
+
+The Chromium 159 ARM64 preview uses the [shared revision](../macos/chromium/lock.json)
+and the host output `.local/aven-linux-cross/159/src/out/aven-linux-arm64`.
+The desktop overlay is built with Chromium Views. Neither this build nor its
+Swift and Custos adapters need the separate [CEF prototype SDK](../desktop/prototype/README.md).
+Use a matching Linux sysroot and LLVM target runtime from the pinned tree.
+When changing revisions, requalify the builder, including the Swift destination
+and compiler wrappers, before retiring the old source. See the
+[159 migration record](../../docs/CHROMIUM_UPDATES.md#chromium-159-for-linux-arm64).
 
 For day-to-day Linux development in the configured **Ubuntu 26.04 ARM64** VM, run
 this from the host Aven checkout:
@@ -141,8 +150,7 @@ eleven native split/drag checks with the retained engine in isolated staging;
 that terminal staging copy was retired after verification. Optimized-engine
 adoption is tracked separately from the frozen DCHECK-off native comparison in
 `.local/linux-performance/PLAN.md`. That earlier guest rebuild was checkpointed and superseded by the qualified
-Mac-host cohort described above. Its retained cache and previous preview remain
-available for rollback; future builds use the Mac-host baseline.
+Mac-host cohort described above. Use the managed guest rollback for recovery. Future builds use the Mac-host baseline.
 
 ## Source-build reference
 

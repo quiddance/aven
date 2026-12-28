@@ -644,15 +644,15 @@ class SpaceEditor final : public views::View,
     button->SetStyle(contrast && selected ? ui::ButtonStyle::kTonal
                                           : ui::ButtonStyle::kText);
     if (!colors || contrast) {
-      button->SetBgColorOverrideDeprecated(std::nullopt);
-      button->SetStrokeColorOverrideDeprecated(std::nullopt);
+      button->SetBgColorOverride(std::nullopt);
+      button->SetStrokeColorOverride(std::nullopt);
       return;
     }
     const auto foreground = colors->GetColor(ui::kColorSysOnSurface);
     const auto accent = colors->GetColor(ui::kColorSysPrimary);
-    button->SetBgColorOverrideDeprecated(
-        selected ? SkColorSetA(accent, 51) : SkColorSetA(foreground, 11));
-    button->SetStrokeColorOverrideDeprecated(
+    button->SetBgColorOverride(selected ? SkColorSetA(accent, 51)
+                                        : SkColorSetA(foreground, 11));
+    button->SetStrokeColorOverride(
         selected ? std::optional(SkColorSetA(accent, 179)) : std::nullopt);
   }
 
