@@ -84,12 +84,7 @@ jobs:
       - name: Build the locked Custos library
         working-directory: custos
         run: cargo build --locked --release
-      - name: Build the macOS client and guardian without Chromium
-        working-directory: aven
-        run: |
-          swift build -c release --product AvenUI
-          swift build -c release --product CustosGuardian
-      - name: Run the full macOS test suite
+      - name: Build the macOS client, guardian and test bundle, then run the full suite
         working-directory: aven
         run: |
           mkdir -p .local
