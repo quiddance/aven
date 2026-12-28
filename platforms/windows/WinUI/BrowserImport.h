@@ -124,10 +124,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           }
         });
     body.Children().Append(result_heading_);
-    warning_.IsClosable(false);
+    warning_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     warning_.IsTabStop(true);
     warning_.UseSystemFocusVisuals(true);
-    warning_.Severity(InfoBarSeverity::Warning);
     warning_.Visibility(Visibility::Collapsed);
     body.Children().Append(warning_);
     warnings_.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -924,8 +923,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     extras_.reset();
     draft_.reset();
     result_heading_.Visibility(Visibility::Collapsed);
-    warning_.IsOpen(false);
     warning_.Visibility(Visibility::Collapsed);
+    warning_.Content(nullptr);
+    Name(warning_, L"");
     warnings_.Visibility(Visibility::Collapsed);
     warnings_.IsExpanded(false);
     warning_rows_.Children().Clear();
@@ -1512,11 +1512,15 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     if (!extras_ || extras_->warnings.empty())
       return;
     const auto& messages = extras_->warnings;
-    warning_.Title(L"Some data is unavailable");
-    warning_.Message(messages.front());
-    Name(warning_, hstring(messages.front()));
+    // Opening an InfoBar can fail in the unpackaged setup window.
+    constexpr auto title = L"Some data is unavailable";
+    StackPanel summary;
+    summary.Spacing(4);
+    summary.Children().Append(SettingsText(title, 14, true));
+    summary.Children().Append(SettingsText(messages.front().c_str()));
+    warning_.Content(summary);
+    Name(warning_, hstring(std::wstring(title) + L". " + messages.front()));
     warning_.Visibility(Visibility::Visible);
-    warning_.IsOpen(true);
     if (messages.size() == 1)
       return;
     const auto header = ImportNumber(static_cast<int32_t>(messages.size() - 1),
@@ -1608,9 +1612,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     action_.IsEnabled(true);
-    const bool focused =
-        done ? result_heading_.Focus(FocusState::Programmatic)
-             : warning_.IsOpen() && warning_.Focus(FocusState::Programmatic);
+    const bool focused = done ? result_heading_.Focus(FocusState::Programmatic)
+                              : warning_.Visibility() == Visibility::Visible &&
+                                    warning_.Focus(FocusState::Programmatic);
     if (!focused)
       action_.Focus(FocusState::Programmatic);
     Animate(false);
@@ -1691,8 +1695,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   std::shared_ptr<void> saved_dia_;
   uint64_t pin_generation_ = 0;
   int32_t pin_total_ = 0, pin_offset_ = 0;
-  ContentControl result_heading_;
-  InfoBar warning_;
+  ContentControl result_heading_, warning_;
   StackPanel warning_rows_;
   Expander disclosure_, pins_, warnings_;
   StackPanel pin_rows_, paging_;

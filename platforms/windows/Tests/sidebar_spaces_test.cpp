@@ -8793,6 +8793,15 @@ struct SidebarSpacesTest {
       picker->source_.SelectedIndex(2);
       Check(picker->Choice() == BrowserImport::Source::kInstalled,
             "Setup mapped installed browsers to an unsupported format");
+      // Render built the editor in this turn. Wait until a user could
+      // activate Review before starting the synthetic local read.
+      PumpUntil(
+          [&] {
+            return picker->action_.IsLoaded() &&
+                   picker->action_.ActualWidth() > 0 &&
+                   picker->action_.ActualHeight() > 0;
+          },
+          "Setup Review did not finish layout");
       wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
       const auto length = GetTempPathW(MAX_PATH, folder);
       Check(length && length < MAX_PATH &&
@@ -8814,15 +8823,56 @@ struct SidebarSpacesTest {
       Check(DeleteFileW(file) && picker->Reviewing("space") &&
                 state.previews == 1 && !state.imports,
             "Installed browser bookmarks did not reach a read-only preview");
+      const auto check_warning = [&] {
+        Check(picker->warning_.Visibility() == Visibility::Visible,
+              "Setup import warning was hidden");
+        const auto summary = picker->warning_.Content().try_as<StackPanel>();
+        Check(summary && summary.Children().Size() == 2,
+              "Setup import warning lost its heading or detail");
+        const auto title = summary.Children().GetAt(0).as<TextBlock>();
+        const auto detail = summary.Children().GetAt(1).as<TextBlock>();
+        Check(title.Text() == L"Some data is unavailable",
+              "Setup import warning heading changed");
+        Check(detail.Text() == L"Another browser could not be listed.",
+              "Setup import lost the partial scan message");
+        Check(title.TextWrapping() == TextWrapping::Wrap &&
+                  detail.TextWrapping() == TextWrapping::Wrap,
+              "Setup import warning stopped wrapping");
+        Check(Automation::AutomationProperties::GetName(picker->warning_) ==
+                  L"Some data is unavailable. Another browser could not be "
+                  L"listed.",
+              "Setup import warning lost its accessible name");
+      };
+      check_warning();
+      Check(picker->warning_.IsTabStop(),
+            "Partial preview warning left the tab order");
+      Check(
+          Automation::AutomationProperties::GetLiveSetting(picker->message_) ==
+              Automation::Peers::AutomationLiveSetting::Polite,
+          "Partial preview lost its polite live summary");
+      PumpUntil(
+          [&] {
+            return picker->warning_.IsLoaded() &&
+                   picker->warning_.ActualWidth() > 0 &&
+                   picker->warning_.ActualHeight() > 0;
+          },
+          "Partial preview warning did not finish layout");
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(
+                       setup->root_.XamlRoot()) == picker->warning_;
+          },
+          "Partial preview did not focus the warning");
       picker->Advance();
       Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
-                picker->warning_.IsOpen() &&
-                picker->warning_.Message() ==
-                    L"Another browser could not be listed." &&
                 picker->result_heading_.Visibility() == Visibility::Visible,
-            "Explicit import lost the reviewed bookmarks or partial scan");
+            "Explicit import lost the reviewed bookmarks or result heading");
+      check_warning();
       picker->Dismiss(false);
-      Check(!picker->warning_.IsOpen() &&
+      Check(picker->warning_.Visibility() == Visibility::Collapsed &&
+                !picker->warning_.Content() &&
+                Automation::AutomationProperties::GetName(picker->warning_)
+                    .empty() &&
                 picker->result_heading_.Visibility() == Visibility::Collapsed,
             "Stale warnings remained after closing setup");
     }
@@ -8959,8 +9009,27 @@ struct SidebarSpacesTest {
       original.SelectedIndex(1);
       Check(scan->owner == 1, "Dia menu failed to link a Space");
       PumpUntil([&] { return original.IsLoaded(); });
+      // Loaded can precede layout. Review initially focuses Import below
+      // the menus, so reveal the focused menu before opening its popup.
+      Check(original.IsEnabled() && original.IsTabStop() &&
+                Automation::AutomationProperties::GetName(original) ==
+                    L"Profile for Space 1. Home, Dia Work" &&
+                original.Focus(FocusState::Keyboard),
+            "Dia menu lacked its accessible label or keyboard focus");
+      original.StartBringIntoView();
+      PumpUntil(
+          [&] {
+            const auto point =
+                original.TransformToVisual(setup->root_).TransformPoint({0, 0});
+            return original.ActualWidth() > 0 && original.ActualHeight() > 0 &&
+                   point.Y >= 0 &&
+                   point.Y + original.ActualHeight() <=
+                       setup->root_.ActualHeight();
+          },
+          "Keyboard focus did not reveal the Dia menu");
       original.IsDropDownOpen(true);
-      PumpUntil([&] { return original.IsDropDownOpen(); });
+      PumpUntil([&] { return original.IsDropDownOpen(); },
+                "Focused Dia menu did not open");
       Check(picker->Dismiss() && !original.IsDropDownOpen() &&
                 picker->Reviewing("") && picker->draft_ == scan &&
                 original.SelectedIndex() == 1 && scan->owner == 1,

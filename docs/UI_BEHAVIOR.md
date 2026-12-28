@@ -6959,10 +6959,12 @@ review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
 **Windows import warnings and results, 28 December 2026.** In setup
-and Advanced, the first warning appears immediately in a native warning
-bar above the counts. A named expander lists any remaining warnings.
-Tab to it and use the native disclosure keys or click its header. Its
-state persists through saving. A partial review focuses the warning.
+and Advanced, a partial review puts keyboard focus on **Some data is
+unavailable** above the counts. The heading and first warning wrap in a
+single tab stop with the system focus outline. Its accessible name includes
+both lines. The counts remain a polite live region. A named expander lists
+any remaining warnings. Tab to it and use the native disclosure keys or
+click its header. Its state persists through saving.
 A clean review keeps focus on **Import**. A failed read with no usable
 data keeps the source controls available for retry. Back, Cancel and
 a fresh scan clear the previous report. Review still ignores stale reads
@@ -7006,10 +7008,19 @@ and [WinUI editor](../platforms/windows/WinUI/BrowserImport.h) use the
 [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
 [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
 and the [SQLite peer](../platforms/windows/Tests/history_import_window_test.py)
-exercise synthetic sources and save outcomes. The
-[setup fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp),
-narrow layouts, theme, keyboard, Narrator, motion and restart still require
-Windows execution. macOS tracks its own review. Linux lacks this picker
+exercise synthetic sources and save outcomes.
+
+On Windows ARM64 build 26300, the synthetic
+[setup fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) at
+`5a77af1a` crashed when the first warning appeared. Keeping the WinUI
+`InfoBar` collapsed let the preview continue. For
+[QUI-387](https://linear.app/quiddance/issue/QUI-387), the editor uses a
+`ContentControl` with the same wrapping text as Settings. The fixture checks
+the warning, focus and live setting on review, the saved result and cleanup
+on dismissal. It waits for the focused Dia menu to be visible and sized
+before opening it. Narrow layouts, theme, physical keyboard, Narrator,
+motion and restart still require Windows verification.
+macOS tracks its own review. Linux lacks this picker
 ([QUI-334](https://linear.app/quiddance/issue/QUI-334)). iPhone and iPad
 Files import has no local browser profile scan.
 
