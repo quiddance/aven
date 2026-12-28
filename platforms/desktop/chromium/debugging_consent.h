@@ -25,6 +25,9 @@ class DebuggingConsent {
   using Delegate = content::DevToolsManagerDelegate;
   using Result = Delegate::AcceptConnectionResult;
 
+  DebuggingConsent();
+  ~DebuggingConsent();
+
   static bool Allowed(PrefService* state) {
     const auto* cmd = base::CommandLine::ForCurrentProcess();
     return state &&

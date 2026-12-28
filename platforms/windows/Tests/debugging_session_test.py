@@ -19,11 +19,18 @@ def body(name, folder=NATIVE):
 
 class DebuggingSessionTests(unittest.TestCase):
     def test_session(self):
+        window = (NATIVE / "window.cc").read_text()
+        constructors = window[
+            window.index("DebuggingConsent::DebuggingConsent()") : window.index(
+                "DebuggingSession& DebuggingSession::Get()"
+            )
+        ]
         source = (
             PEERS
             + body("debugging_settings_bridge.h")
             + body("debugging_consent.h", SHARED)
             + body("debugging_session.h")
+            + constructors
             + CASES
         )
         self.run_fixture(source, "c++")
@@ -42,7 +49,9 @@ class DebuggingSessionTests(unittest.TestCase):
             engine.index("- (BOOL)remoteDebuggingAllowed {") : engine.index("- (void)setContentBlockingAds:")
         ]
         approval = engine[
-            engine.index("bool AvenRequestDebuggingConnection(") : engine.index("NSWindow* EligibleWebAuthnWindow(")
+            engine.index("aven::DebuggingConsent::DebuggingConsent()") : engine.index(
+                "NSWindow* EligibleWebAuthnWindow("
+            )
         ]
         source = (
             PEERS
@@ -198,8 +207,6 @@ struct DevToolsManagerDelegate {
 """
 
 CASES = r"""
-DebuggingSession::DebuggingSession() = default;
-DebuggingSession::~DebuggingSession() = default;
 DebuggingSession& DebuggingSession::Get() { static DebuggingSession s; return s; }
 
 int main() {

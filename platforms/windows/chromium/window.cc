@@ -31455,6 +31455,9 @@ DevToolsDock::DevToolsDock(base::RepeatingCallback<bool(bool)> update)
     : update_(std::move(update)) {}
 DevToolsDock::~DevToolsDock() = default;
 
+DebuggingConsent::DebuggingConsent() = default;
+DebuggingConsent::~DebuggingConsent() = default;
+
 DebuggingSession::DebuggingSession() = default;
 DebuggingSession::~DebuggingSession() = default;
 

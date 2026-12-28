@@ -6542,6 +6542,9 @@ bool AvenUpdateDevTools(content::WebContents* contents) {
   return true;
 }
 
+aven::DebuggingConsent::DebuggingConsent() = default;
+aven::DebuggingConsent::~DebuggingConsent() = default;
+
 bool AvenRequestDebuggingConnection(
     content::DevToolsManagerDelegate::AcceptCallback& callback) {
   AVEngineImpl* engine = active_engine;
