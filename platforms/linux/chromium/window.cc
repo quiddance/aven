@@ -2043,6 +2043,10 @@ class Surface final : public views::View,
   void SetParked(bool parked);
   void RestoreBrowsingFocus();
   bool HasRegularTabHost() const;
+  bool HasSinglePage(content::WebContents* page) const {
+    return !split_layout_ && page_ && page_->web_contents() == page &&
+           page_->IsDrawn();
+  }
   bool IsBrowsingAvailable() const { return !HasModalOverlay(); }
   void FocusRegularTab(content::WebContents* page);
   bool SidebarOwnsPointer(gfx::Point widget_point) const;
@@ -3007,6 +3011,11 @@ class LinuxWindow final : public Desktop,
   void Update() override {
     if (surface_)
       surface_->Update();
+  }
+
+  void LayoutSelectedPage(content::WebContents* page) override {
+    if (RegularBrowsingContainerAvailable() && surface_->HasSinglePage(page))
+      widget_->LayoutRootViewIfNecessary();
   }
 
   void OpenCommandBar(bool new_tab) override {

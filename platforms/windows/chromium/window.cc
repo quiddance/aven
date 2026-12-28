@@ -2976,6 +2976,12 @@ class WindowsWindow final : public Desktop,
     return page && !page->IsCrashed() && RegularViewportMounted(page);
   }
 
+  void LayoutSelectedPage(content::WebContents* page) override {
+    if (!split_layout_ && RegularViewportMounted(page) &&
+        panes_[0].web->web_contents() == page && panes_[0].web->IsDrawn())
+      renderer_->LayoutRootViewIfNecessary();
+  }
+
   bool RegularViewportMounted(content::WebContents* page) const {
     if (!page || page->GetDelegate() != this || page->IsBeingDestroyed() ||
         !RegularBrowsingContainerAvailable() || !renderer_)
