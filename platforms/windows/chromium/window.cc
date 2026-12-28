@@ -17031,14 +17031,8 @@ class WindowsWindow final : public Desktop,
           [](base::WeakPtr<WindowsWindow> owner, const GURL& url,
              std::string profile, POINT anchor,
              std::unique_ptr<content::WebContents> page) {
-            if (!owner || !owner->hover_source_ ||
+            if (!owner || !owner->hover_source_ || GetCapture() ||
                 (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
-              return false;
-            const HWND viewport = views::HWNDForWidget(owner->renderer_.get());
-            const HWND capture = GetCapture();
-            if (capture && (capture != viewport && !IsChild(viewport, capture)))
-              return false;
-            if (capture && (!ReleaseCapture() || GetCapture()))
               return false;
             auto source = *owner->hover_source_;
             const auto rect = owner->PinnedQuickViewSourceRect(source);

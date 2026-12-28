@@ -1,17 +1,19 @@
 // Runs through the existing WinUI browser host; no browser profile or engine.
 #include <windows.h>
+#include <microsoft.ui.xaml.window.h>
 #undef GetCurrentTime
 
 #include <cstdio>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Xaml.Interop.h>
 #include "../WinUI/LinkHoverPreview.h"
+#include "../chromium/pinned_browser_bridge.h"
 
 namespace aven::winui {
 namespace {
@@ -101,7 +103,8 @@ int Run(void*) {
     std::puts("Link hover component checks passed");
     return 0;
   } catch (const hresult_error& error) {
-    std::printf("WinUI error 0x%08lx: %s\n", error.code().value,
+    std::printf("WinUI error 0x%08x: %s\n",
+                static_cast<unsigned>(error.code().value),
                 winrt::to_string(error.message()).c_str());
   } catch (const std::exception& error) {
     std::puts(error.what());
