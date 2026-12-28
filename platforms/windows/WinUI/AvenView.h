@@ -1135,6 +1135,10 @@ class AvenView {
     }
   }
 
+  bool TryFrequentShortcut(uint64_t ticket, uint32_t key, bool repeat) {
+    return command_bar_.TryFrequentShortcut(ticket, key, repeat);
+  }
+
   bool BindCommandPresentation(const CommandPresentationCallbacks& callbacks) {
     return command_bar_.BindPresentation(callbacks);
   }

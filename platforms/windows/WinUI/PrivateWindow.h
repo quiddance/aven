@@ -1974,7 +1974,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
               search_.Focus(FocusState::Programmatic);
           }
         },
-        key_.window);
+        key_.window, /*private_mode=*/true);
     root_.Children().Append(command_->Root());
     copy_toast_ = std::make_unique<Toast>(style_);
     root_.Children().Append(copy_toast_->Root());

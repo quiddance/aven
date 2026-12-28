@@ -2213,6 +2213,7 @@ enum AvenCoreCommandBarRowKind {
   AVEN_COMMAND_SUGGESTION,
   AVEN_COMMAND_ACTION,
   AVEN_COMMAND_BROWSE,
+  AVEN_COMMAND_FREQUENT,
 };
 
 // NAVIGATION.id marks an opted-in native DEFAULT search independently of its
@@ -2319,6 +2320,17 @@ int32_t aven_core_command_finish_history(AvenCoreCommandBarHandle session,
                                          const char* const* titles,
                                          const double* visited,
                                          int32_t count);
+// Optional counted result path: up to 512 recent and 64 verified Top Sites
+// candidates. Counts are borrowed like visited and required for nonempty input.
+int32_t aven_core_command_finish_counted_history(
+    AvenCoreCommandBarHandle session,
+    const char* token,
+    const char* profile_id,
+    const char* const* urls,
+    const char* const* titles,
+    const double* visited,
+    const int32_t* counts,
+    int32_t count);
 int32_t aven_core_command_history_unavailable(AvenCoreCommandBarHandle session);
 void aven_core_command_move_selection(AvenCoreCommandBarHandle session,
                                       int32_t offset);
@@ -2335,6 +2347,12 @@ typedef void (*AvenCoreCommandBarVisitor)(void* context,
 void aven_core_command_visit(AvenCoreCommandBarHandle session,
                              void* context,
                              AvenCoreCommandBarVisitor visitor);
+// Optional visit variant. Up to five AVEN_COMMAND_FREQUENT rows follow
+// the selectable list. Their explicit indices support decoration and submit
+// but remain outside arrow selection, provider Tab and default Return.
+void aven_core_command_visit_frequent(AvenCoreCommandBarHandle session,
+                                      void* context,
+                                      AvenCoreCommandBarVisitor visitor);
 // Optional presentation-only metadata for a row in the last valid visit.
 // index -1 addresses the selected provider. Returns 0 for a stale session or
 // missing row/provider. Bytes are bounded to 1 MiB and always empty in private.

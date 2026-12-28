@@ -155,7 +155,8 @@ enum class CommandRowType {
 #if BUILDFLAG(IS_WIN)
   kSuggestion,
   kAction,
-  kBrowse
+  kBrowse,
+  kFrequent
 #endif
 };
 
@@ -369,7 +370,7 @@ class Desktop : public content::WebContentsDelegate {
   void ClearCommandProvider();
   std::u16string CommandProvider() const;
   bool CommandHistoryUnavailable() const;
-  std::vector<CommandRow> CommandRows() const;
+  std::vector<CommandRow> CommandRows(bool frequent = false) const;
 #if BUILDFLAG(IS_WIN)
   bool SupportsCommandDecorations() const;
   void ConfigureCommandCatalog(int32_t capabilities);

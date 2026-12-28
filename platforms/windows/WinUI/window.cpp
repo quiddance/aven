@@ -1427,6 +1427,16 @@ class AvenWindow {
       view_->UpdateSplitTabs(tabs, count, groups, group_count, context, action);
   }
 
+  bool TryFrequentShortcut(HWND owner,
+                           void* context,
+                           uint64_t ticket,
+                           uint32_t key,
+                           bool repeat) {
+    return OwnsPinnedTabFocus(context, owner) && primary_ready_ &&
+           !primary_close_queued_ && !regular_close_queued_ && view_ &&
+           view_->TryFrequentShortcut(ticket, key, repeat);
+  }
+
   bool BindCommandPresentation(HWND owner,
                                void* context,
                                const CommandPresentationCallbacks& callbacks) {
@@ -8495,6 +8505,15 @@ const CommandPresentationApi command_presentation_api = {
                GetWindowThreadProcessId(key.window, nullptr) ==
                    GetCurrentThreadId() &&
                target->BindCommandPresentation(key, callbacks);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, uint64_t ticket, uint32_t key, bool repeat) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target &&
+               target->TryFrequentShortcut(owner, context, ticket, key, repeat);
       } catch (...) {
         return false;
       }
