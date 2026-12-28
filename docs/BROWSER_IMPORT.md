@@ -180,6 +180,65 @@ are opened and no source data is logged. Other clients retain their own
 import entry points and overflow behavior. Mac and Linux parity are tracked
 independently in QUI-311 and QUI-336.
 
+### Windows Chrome and Brave saved tabs
+
+In Advanced, the [local folder adapter](../platforms/windows/WinUI/ChromiumTabSources.h)
+accepts one explicitly chosen standard profile or the direct standard
+profiles under a selected User Data directory. It enumerates regular
+`Sessions/Session_<timestamp>` filenames. The numeric timestamp selects
+the newest or, by a separate choice, second-newest snapshot per profile.
+Review checks that the requested path is still current for that choice.
+It never substitutes an older snapshot after a failed read. Missing
+previous snapshots, nonstandard folders, linked files and encrypted
+stores are unsupported. There is no access to recently closed tab stores,
+private or guest profiles, authentication data or browser accounts.
+The source browser should be closed.
+
+The [shared reader](../core/Sources/AvenCore/ChromiumSessionImport.swift)
+accepts unencrypted SNSS version 3 with a completion marker. It tracks
+regular window membership, tab positions, pin changes, selected navigation
+indices, pruning, group labels and closure records. Only eligible current
+web addresses and titles survive. Aven uses its existing public-link
+filter to skip local, credential-bearing and protected addresses. It
+does not transfer navigation stacks, page state, forms, scripts or
+authentication state. Malformed framing, unknown commands and unsupported
+versions fail that profile. This compatibility path does not open an
+encrypted snapshot or request decryption.
+
+[BrowserImportBatch](../core/Sources/AvenCore/BrowserImportBatch.swift)
+allocates fresh profiles. It never combines these files with history,
+bookmarks or site icons. Regular windows keep their encounter order and
+tabs follow their saved positions. Each contiguous group or run of
+ungrouped tabs becomes an ordered Space within its window. The window
+number and group label describe the source grouping. There is no
+reconstruction of native windows, geometry, group colors or active pages.
+No profile or Space is created from a snapshot without eligible pages.
+The [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift)
+saves the reviewed additions only once.
+
+Discovery is limited to 4,096 directory entries per listing and 256
+standard profiles. Review reads at most 16 MiB per snapshot and 64 MiB
+in all. Each snapshot permits 200,000 records, 20,000 distinct tabs, 256
+windows and 500,000 navigation entries visited during pruning. The batch
+retains the normal limits of 256 profiles, 256 Spaces and 20,000 tabs.
+Use fewer profiles when a limit is reached.
+
+**Basis, 28 December 2026.** [QUI-319](https://linear.app/quiddance/issue/QUI-319)
+and [QUI-313](https://linear.app/quiddance/issue/QUI-313) specify regular
+window restoration, ordering, separate consent and fallback. Aven
+`2e0ea2ab` supplies the existing profile picker, isolated additions,
+link policy and workspace save. The independent Swift reader and authored
+tests use the public open-source Chromium 159.0.8154.113 storage format.
+See [session files and records](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/components/sessions/core/)
+including `session_constants.cc`, `command_storage_backend.cc`,
+`session_command.cc`, `session_service_commands.cc`,
+`base_session_service_commands.cc`, `serialized_navigation_entry.cc`
+and `session_types.h`, plus [string fields](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/base/pickle.cc)
+and [group identifiers](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/base/token.cc).
+The pinned source and its BSD license were consulted locally. No new
+dependency or artwork was added. Verification used synthetic data only.
+Chrome and Brave releases can vary in format or encryption support.
+
 ### Windows Split Views and archived links
 
 The Advanced importer opts into group conversion through

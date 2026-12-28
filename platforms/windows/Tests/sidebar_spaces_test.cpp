@@ -1,3 +1,4 @@
+#include "../../desktop/prototype/aven_core_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "../chromium/pinned_browser_bridge.h"
 #include "../chromium/glance_bridge.h"
@@ -180,6 +181,7 @@ struct SidebarSpacesTest {
     bool protection_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
+    bool chromium_tabs_only = false;
     bool split_import_only = false;
     bool general_settings_only = false;
     bool search_providers_only = false;
@@ -8826,6 +8828,183 @@ struct SidebarSpacesTest {
 
   // No real profile, registry writes or browser import. Core separately tests
   // which pages are reachable and how their choices persist.
+  static void ChromiumTabControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    namespace fs = std::filesystem;
+    GUID id{};
+    check_hresult(CoCreateGuid(&id));
+    wchar_t suffix[64]{};
+    Check(StringFromGUID2(id, suffix, 64) > 0, "Could not name the fixture");
+    const auto root = fs::temp_directory_path() /
+                      (std::wstring(L"Aven-saved-tabs-") + suffix);
+    Check(fs::create_directory(root), "Could not isolate the test folder");
+    struct Cleanup {
+      fs::path path;
+      ~Cleanup() {
+        std::error_code ignored;
+        if (!path.empty())
+          fs::remove_all(path, ignored);
+      }
+    } cleanup{root};
+    const auto profiles = root / L"User Data";
+    const auto regular = profiles / L"Default";
+    const auto sessions = regular / L"Sessions";
+    const auto broken = profiles / L"Profile 2" / L"Sessions";
+    Check(fs::create_directories(sessions) && fs::create_directories(broken),
+          "Could not create test directories");
+    const auto write = [](const fs::path& path, bool valid) {
+      // Synthetic v3 window with one pin and a completion marker.
+      const uint8_t prefix[] = {
+          83, 78, 83, 83, 3, 0, 0, 0,  9, 0, 9, 1, 0, 0,  0, 0, 0,  0,
+          0,  9,  0,  0,  1, 0, 0, 0,  8, 0, 0, 0, 9, 0,  2, 8, 0,  0,
+          0,  0,  0,  0,  0, 9, 0, 12, 8, 0, 0, 0, 1, 0,  0, 0, 41, 0,
+          6,  36, 0,  0,  0, 8, 0, 0,  0, 0, 0, 0, 0, 18, 0, 0, 0};
+      const uint8_t tail[] = {0, 0, 0, 0, 0, 0, 9, 0, 7, 8,
+                              0, 0, 0, 0, 0, 0, 0, 1, 0, 255};
+      std::ofstream file(path, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(prefix), sizeof(prefix));
+      file << "https://page.test/";
+      file.write(reinterpret_cast<const char*>(tail), valid ? sizeof(tail) : 6);
+      file.close();
+      Check(file.good(), "Could not write synthetic snapshot");
+    };
+    write(sessions / L"Session_2", true);
+    write(sessions / L"Session_10", true);
+    write(sessions / L"Tabs_50", true);
+    write(sessions / L"Apps_100", true);
+    write(broken / L"Session_40", false);
+    write(broken / L"Session_1", true);
+    const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    const auto entry = [core]<typename T>(T& callback, const char* name) {
+      callback = reinterpret_cast<T>(GetProcAddress(core, name));
+      Check(callback != nullptr, "Missing staged Core import export");
+    };
+    BookmarkImportCallbacks callbacks{};
+    entry(callbacks.add, "aven_core_browser_import_add");
+    entry(callbacks.release, "aven_core_browser_import_close");
+    entry(callbacks.candidate, "aven_core_browser_import_candidate");
+    decltype(&aven_core_workspace_open) open_workspace = nullptr;
+    decltype(&aven_core_workspace_close) close_workspace = nullptr;
+    entry(open_workspace, "aven_core_workspace_open");
+    entry(close_workspace, "aven_core_workspace_close");
+    const auto path = winrt::to_string((root / L"Workspace.json").wstring());
+    std::shared_ptr<void> workspace(
+        open_workspace(path.c_str(), nullptr, nullptr), close_workspace);
+    Check(workspace != nullptr, "Could not open synthetic workspace");
+    struct Context {
+      void* workspace;
+      decltype(&aven_core_browser_import_apply) apply;
+      int commits = 0;
+    } state{workspace.get(), nullptr};
+    entry(state.apply, "aven_core_browser_import_apply");
+    callbacks.targets = [](void*, HWND, void*, AvenBookmarkDestination) {
+      return true;
+    };
+    callbacks.apply_profiles = [](void* context, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      auto& state = *static_cast<Context*>(context);
+      const bool ok =
+          state.apply(state.workspace, draft, commit, sink, visit) == 1;
+      if (commit && ok)
+        ++state.commits;
+      return ok;
+    };
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto scan = [&](const fs::path& path, bool previous = false) {
+      return FindChromiumTabProfiles(path.wstring(), previous, callbacks,
+                                     cancelled);
+    };
+    Check(scan(sessions).rows.empty() && scan(regular).rows.size() == 1,
+          "Discovery climbed out of an explicitly chosen folder");
+    auto current = scan(profiles);
+    const auto previous = scan(regular, true);
+    Check(current.rows.size() == 2 && previous.rows.size() == 1 &&
+              current.rows[0].path == (sessions / L"Session_10").wstring() &&
+              previous.rows[0].path == (sessions / L"Session_2").wstring(),
+          "Latest and previous regular snapshots did not stay independent");
+    Check(fs::create_directory(regular / L"Sessions_Encrypted"),
+          "Missing exclusion fixture");
+    BrowserExtras extras;
+    Check(
+        scan(regular).rows.empty() &&
+            !ReadChromiumTabs(extras, previous.rows, true, callbacks, cancelled)
+                 .draft,
+        "Protected snapshot appeared after discovery");
+    Check(fs::remove(regular / L"Sessions_Encrypted"),
+          "Could not retire exclusion fixture");
+    cancelled->store(true);
+    Check(!ReadChromiumTabs(extras, previous.rows, true, callbacks, cancelled)
+               .draft,
+          "Canceled scan returned a draft");
+    cancelled->store(false);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    auto life = std::make_shared<int>();
+    auto picker =
+        std::make_shared<BrowserImport>(hwnd, &state, callbacks, life);
+    StackPanel section;
+    ScrollViewer mounted;
+    mounted.MaxWidth(460);
+    mounted.Content(section);
+    owner.value.Content(mounted);
+    picker->Mount(section);
+    PumpUntil([&] { return picker->launch_.IsLoaded(); });
+    Check(picker->Begin() && picker->snapshot_index_ >= 0,
+          "Saved tabs missing from Advanced");
+    picker->source_.SelectedIndex(picker->snapshot_index_);
+    picker->ShowSources(std::move(current));
+    Check(picker->Folder() && !picker->action_.IsEnabled() &&
+              picker->history_.Visibility() == Visibility::Collapsed,
+          "Multiple profiles require explicit selection without history");
+    picker->SelectProfiles(true);
+    Check(picker->action_.IsEnabled() &&
+              picker->action_.Focus(FocusState::Keyboard),
+          "Keyboard review unavailable");
+    picker->Advance();
+    PumpUntil([&] { return !picker->busy(); });
+    Check(picker->Reviewing("") && picker->profile_counts_.profiles == 1 &&
+              picker->profile_counts_.counts.pins == 1 &&
+              picker->warning_.Visibility() == Visibility::Visible &&
+              picker->extras_->warnings.size() == 1,
+          "A damaged profile blocked or silently changed the good selection");
+    std::puts("QUI-319 saved tabs review ready");
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return picker->Editing(); });
+    Check(picker->Chosen().size() == 2 && !state.commits,
+          "Back changed the selection or saved it");
+    picker->source_.SelectedIndex(picker->snapshot_index_ + 1);
+    picker->ShowSources(previous);
+    picker->Advance();
+    PumpUntil([&] { return !picker->busy(); });
+    Check(
+        picker->Reviewing("") &&
+            std::wstring(picker->message_.Text()).find(L"previous snapshot") !=
+                std::wstring::npos &&
+            picker->warning_.Visibility() == Visibility::Collapsed,
+        "Previous snapshot review retained unrelated warnings");
+    std::puts("QUI-319 previous tabs review ready");
+    picker->Advance();
+    Check(state.commits == 1 && picker->step_ == BrowserImport::Step::kDone,
+          "Previous snapshot was not applied exactly once");
+    picker->Advance();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !mounted.IsLoaded(); });
+    workspace.reset();
+    std::shared_ptr<void> reopened(
+        open_workspace(path.c_str(), nullptr, nullptr), close_workspace);
+    Check(reopened != nullptr, "Saved workspace did not reopen");
+    reopened.reset();
+    Check(fs::remove_all(root) > 0 && !fs::exists(root),
+          "Synthetic workspace cleanup failed");
+    cleanup.path.clear();
+  }
+
   static void SplitImportControls(OwnedWindow& owner,
                                   const Grid& application_host) {
     struct Scan {
@@ -13065,6 +13244,13 @@ struct SidebarSpacesTest {
           std::puts("QUI-156 update ready passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->chromium_tabs_only) {
+          ChromiumTabControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-319 Chromium tabs passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->split_import_only) {
           SplitImportControls(owner, application_host);
           owner.Close();
@@ -15932,6 +16118,7 @@ int wmain(int argc, wchar_t** argv) {
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
                      std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--chromium-tabs" &&
                      std::wstring_view(argv[3]) != L"--split-import" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
                      std::wstring_view(argv[3]) != L"--search-providers" &&
@@ -15951,6 +16138,8 @@ int wmain(int argc, wchar_t** argv) {
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
   fixtures.update_ready_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
+  fixtures.chromium_tabs_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--chromium-tabs";
   fixtures.split_import_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
   fixtures.general_settings_only =
