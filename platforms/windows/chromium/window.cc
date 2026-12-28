@@ -9012,6 +9012,7 @@ class WindowsWindow final : public Desktop,
     }
   }
   void GlobalGlanceRegistrationFailed(const wchar_t* text) {
+    links_unsupported_status_ = false;
     links_status_ = text ? text : L"Could not register the Glance shortcut.";
     const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
@@ -9032,9 +9033,9 @@ class WindowsWindow final : public Desktop,
   }
   void RefreshLinksLayout() {
     // The message-only hotkey window does not receive the focused window's
-    // input-language notification. Check the UI thread before dispatch.
-    if (links_hotkey_ && links_hotkey_->registered() &&
-        links_layout_ != GetKeyboardLayout(0))
+    // input-language notification. An open editor still needs layout changes
+    // while the switch is off or the old layout prevented registration.
+    if (links_hotkey_ && links_layout_ != GetKeyboardLayout(0))
       RefreshLinksEffects();
   }
   void RefreshLinksEffects() {
@@ -9046,27 +9047,41 @@ class WindowsWindow final : public Desktop,
     if (!links_hotkey_ || links_syncing_)
       return;
     links_syncing_ = true;
-    links_layout_ = GetKeyboardLayout(0);
+    const auto layout = GetKeyboardLayout(0);
+    const bool layout_changed = links_layout_ != layout;
+    links_layout_ = layout;
     const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     auto chord = GlobalGlanceChord();
-    if (value && value->flags[0] && !ShortcutRecording() &&
-        !ApplicationQuitPending() && !chord)
+    const bool requested = value && value->flags[0] && !ShortcutRecording() &&
+                           !ApplicationQuitPending();
+    const bool unsupported = requested && !chord;
+    if (unsupported) {
       GlobalGlanceRegistrationFailed(
           L"Assign a supported Glance shortcut before enabling it globally. "
           L"Windows-key shortcuts, F12 and Print Screen are reserved for the "
           L"operating system.");
-    if (!value || !value->flags[0] || ShortcutRecording() ||
-        ApplicationQuitPending())
+      links_unsupported_status_ = true;
+    }
+    const bool supported_again = chord && links_unsupported_status_;
+    if (!requested)
       chord.reset();
     const bool registering = chord && !links_hotkey_->Matches(chord);
     const bool retrying_release = value && !value->flags[0] &&
                                   !links_hotkey_->registered() &&
                                   !links_hotkey_->released();
-    if (links_hotkey_->Sync(chord) && (registering || retrying_release) &&
-        !links_status_.empty()) {
-      links_status_.clear();
-      PublishLinksSettings();
+    // Failure already publishes its status. On recovery refresh both editor
+    // variants even if the persisted switch is off and there is no retry.
+    if (links_hotkey_->Sync(chord) && !unsupported) {
+      const bool recovered =
+          supported_again ||
+          ((registering || retrying_release) && !links_status_.empty());
+      if (recovered) {
+        links_unsupported_status_ = false;
+        links_status_.clear();
+      }
+      if (layout_changed || recovered)
+        PublishLinksSettings();
     }
     const auto fresh = core ? ReadLinksSettings(*core) : std::nullopt;
     SyncLinksKeepAlive(fresh && fresh->flags[0], ShortcutRecording(),
@@ -27568,6 +27583,7 @@ class WindowsWindow final : public Desktop,
   HKL links_layout_ = nullptr;
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_;
+  bool links_unsupported_status_ = false;
   bool links_syncing_ = false;
   std::array<PinnedProfileSettingsState,
              static_cast<size_t>(ProfileSettingsArea::kCount)>

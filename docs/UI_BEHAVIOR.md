@@ -5952,8 +5952,11 @@ in the existing polite status region. If Aven could not save the switch as
 off and a later registration succeeds, the old failure clears. Changing
 unrelated link preferences keeps an unresolved conflict visible.
 
-When the active Windows keyboard layout changes, Aven rechecks the registered
-shortcut on the next native message in the browser UI loop. A queued press
+When the active Windows keyboard layout changes, Aven rechecks the shortcut
+on the next native message in the browser UI loop. Returning to a supported
+layout makes the switch available again without reopening Links. If Aven
+saved the switch as off, it stays off. If the save failed and the preference
+is still on, Aven retries registration when permitted. A queued press
 from an earlier registration cannot open a window after recording or rebinding,
 even when the new key is the same. In regular and private windows, changing
 the hover modifier or Shift-click preference cancels a pending link preview

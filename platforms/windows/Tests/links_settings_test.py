@@ -96,6 +96,7 @@ int main() {
         failure = method(native, "  void GlobalGlanceRegistrationFailed(")
         refresh = method(native, "  void RefreshLinksEffects(")
         layout = method(native, "  void RefreshLinksLayout(")
+        publish = method(native, "  void PublishLinksSettings(")
         windows = r"""
 #pragma once
 #include <cstdint>
@@ -199,20 +200,42 @@ struct WindowsWindow {
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_; unsigned notifications=0,publications=0;
   HKL links_layout_=0;
+  bool links_unsupported_status_=false;
   bool links_syncing_=false, recording=false, quitting=false;
-  WindowsWindow* ApplicationPrimaryOwner() {return this;}
+  WindowsWindow* primary=this;
+  WindowsWindow* ApplicationPrimaryOwner() {return primary;}
   bool ShortcutRecording(){return recording;}
   bool ApplicationQuitPending(){return quitting;}
   std::optional<GlobalGlanceHotKey::Chord> GlobalGlanceChord(){
+    if(layout==3)return std::nullopt;
     return GlobalGlanceHotKey::Chord{layout==1 ? 78u : 89u,3,7};
   }
   std::optional<Core> GetLinksPreferencesCore() {
     return Core{nullptr,+[](void*,int,int expected,int value,char**){++writes;if(refuse||global_preference!=bool(expected))return 1;global_preference=value;return 0;},+[](char*){}};
   }
   void NotifyOtherWindowOfWorkspaceChange(){++notifications;}
-  void PublishLinksSettings(){++publications;}
+  struct Editor {
+    bool available=false, enabled=false;
+    std::wstring status;
+    void refresh(int, WindowsWindow* owner){
+      available=owner->GlobalGlanceChord().has_value();
+      enabled=global_preference;
+      status=owner->primary->links_status_;
+    }
+  } *pinned_settings_links_=nullptr, *glance_launcher_settings_api_=nullptr;
+  int host_=1;
+  WindowsWindow* PinnedSettingsContext(){return this;}
+  struct Owner {
+    WindowsWindow* window;
+    explicit operator bool()const{return window;}
+    WindowsWindow* get()const{return window;}
+  };
+  std::vector<Owner> owners;
+  auto RegularWindowOwners(){++publications;return owners;}
 """
             + lease
+            + "\n"
+            + publish
             + "\n"
             + failure
             + "\n"
@@ -298,6 +321,44 @@ int main() {
   assert(!hotkey.registered() && !hotkey.released() && !keepalives);
   fail_unregister=false;owner->RefreshLinksEffects();
   assert(hotkey.released() && owner->links_status_.empty());
+  // Both editors stay open while another layout needs an extra modifier.
+  WindowsWindow secondary;
+  secondary.primary=owner.get();
+  WindowsWindow::Editor full,launcher;
+  owner->pinned_settings_links_=&full;
+  secondary.glance_launcher_settings_api_=&launcher;
+  owner->owners={{owner.get()},{&secondary}};
+  for(bool refuse_off:{false,true}){
+    global_preference=true;refuse=refuse_off;layout=1;
+    owner->RefreshLinksEffects();owner->PublishLinksSettings();
+    assert(os_registered && full.available && launcher.available);
+    layout=3;owner->RefreshLinksLayout();
+    assert(!hotkey.registered() && !os_registered && !keepalives);
+    for(auto* editor:{&full,&launcher})
+      assert(!editor->available && editor->enabled==refuse_off && !editor->status.empty());
+    const auto before=registers, saved=writes;
+    layout=1;owner->RefreshLinksLayout();
+    for(auto* editor:{&full,&launcher})
+      assert(editor->available && editor->enabled==refuse_off && editor->status.empty());
+    assert(global_preference==refuse_off && writes==saved);
+    assert(registers==before+refuse_off && os_registered==refuse_off && keepalives==refuse_off);
+    refuse=false;global_preference=false;owner->RefreshLinksEffects();
+  }
+  const auto off_attempts=registers;
+  layout=3;owner->RefreshLinksLayout();
+  assert(!full.available && !launcher.available);
+  layout=1;owner->RefreshLinksLayout();
+  assert(full.available && launcher.available && !os_registered && registers==off_attempts);
+  for(bool* blocked:{&owner->recording,&owner->quitting}){
+    global_preference=true;refuse=true;owner->RefreshLinksEffects();
+    layout=3;owner->RefreshLinksLayout();
+    const auto before=registers;
+    *blocked=true;layout=1;owner->RefreshLinksLayout();
+    assert(global_preference && !os_registered && registers==before);
+    *blocked=false;owner->RefreshLinksEffects();
+    assert(os_registered && registers==before+1);
+    refuse=false;global_preference=false;owner->RefreshLinksEffects();
+  }
   // The bounded application ID range rolls over only on a fresh message target.
   const auto original_windows=windows_created;
   for(uint64_t i=1;i<=0xbfff;++i)
