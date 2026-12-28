@@ -5,14 +5,25 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopContentBlockingTests: XCTestCase {
-    private func withWorkspace(_ body: (DesktopWorkspace, UnsafeMutableRawPointer, URL) throws -> Void) throws {
+    private func withWorkspace(
+        reopen: ((UnsafeMutableRawPointer) -> Void)? = nil,
+        _ body: (DesktopWorkspace, UnsafeMutableRawPointer, URL) throws -> Void
+    ) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("workspace.json")
         try JSONEncoder().encode(Workspace()).write(to: path)
-        let owner = try DesktopWorkspace(path: path.path)
-        try body(owner, Unmanaged.passUnretained(owner).toOpaque(), path)
+        do {
+            let owner = try DesktopWorkspace(path: path.path)
+            try body(owner, Unmanaged.passUnretained(owner).toOpaque(), path)
+        }
+        if let reopen {
+            let owner = try DesktopWorkspace(path: path.path)
+            withExtendedLifetime(owner) {
+                reopen(Unmanaged.passUnretained(owner).toOpaque())
+            }
+        }
     }
 
     func testSiteActionsUseTheCommittedAddressAndExactHost() throws {
@@ -66,6 +77,46 @@ final class DesktopContentBlockingTests: XCTestCase {
             XCTAssertEqual(saved.preferences?.contentBlocking.exception(for: "example.com").allowTrackers, true)
             XCTAssertEqual(setDesktopContentBlockingException(handle, "example.com", 0, 0, 0, nil), 0)
             XCTAssertEqual(owner.rawSnapshot?.preferences?.contentBlocking.exceptions, [])
+        }
+    }
+
+    func testProfileChangesAndReopenKeepExactHostAllowances() throws {
+        func controls(_ handle: UnsafeMutableRawPointer, _ address: String) -> [Int32] {
+            var result = [Int32]()
+            withUnsafeMutablePointer(to: &result) { output in
+                visitDesktopPageSiteControls(handle, address, 0, output) {
+                    context, _, _, _, _, _, ads, trackers, allowAds, allowTrackers in
+                    context?.assumingMemoryBound(to: [Int32].self).pointee = [
+                        ads, trackers, allowAds, allowTrackers,
+                    ]
+                }
+            }
+            return result
+        }
+
+        let root = "https://example.test/"
+        let child = "https://sub.example.test/"
+        try withWorkspace(reopen: { handle in
+            XCTAssertEqual(controls(handle, root), [1, 0, 1, 1])
+            XCTAssertEqual(controls(handle, child), [1, 0, 0, 1])
+        }) { owner, handle, _ in
+            let work = AvenProfile(name: "Work")
+            let space = AvenSpace(name: "Second", profileID: work.id)
+            try owner.mutate {
+                $0.profiles.append(work)
+                $0.spaces.append(space)
+            }
+            XCTAssertEqual(setDesktopContentBlockingException(handle, root, 1, 0, 0, nil), 0)
+            XCTAssertEqual(setDesktopContentBlockingException(handle, child, 0, 1, 0, nil), 0)
+            try owner.mutate { $0.selectedSpaceID = space.id }
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, space.id)
+            XCTAssertEqual(controls(handle, root), [1, 1, 1, 0])
+            XCTAssertEqual(controls(handle, child), [1, 1, 0, 1])
+            XCTAssertEqual(setDesktopContentBlockingException(handle, root, 1, 1, 0, nil), 0)
+            XCTAssertEqual(setDesktopBrowserPreference(handle, 8, 0, nil), 0)
+            try owner.mutate { $0.selectedSpaceID = $0.spaces[0].id }
+            XCTAssertEqual(controls(handle, root), [1, 0, 1, 1])
+            XCTAssertEqual(controls(handle, child), [1, 0, 0, 1])
         }
     }
 

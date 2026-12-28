@@ -40,6 +40,7 @@
 #include "../WinUI/SpacePicker.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
+#include "../WinUI/ContentBlockingSettings.h"
 #include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
@@ -9271,6 +9272,121 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !general.root().IsLoaded(); });
   }
 
+  static void ContentBlockingControls(OwnedWindow& owner,
+                                      const Grid& application_host) {
+    using Properties = Automation::AutomationProperties;
+    struct State {
+      bool ads = true, trackers = true, available = true, refuse = false;
+      bool allow_ads = true, allow_trackers = false;
+      unsigned writes = 0;
+    } state;
+    const ContentBlockingSettingsCallbacks callbacks{
+        [](void* context, HWND, void* sink,
+           void (*global)(void*, bool, bool, bool),
+           void (*row)(void*, const char*, bool, bool)) {
+          const auto& state = *static_cast<State*>(context);
+          global(sink, state.ads, state.trackers, state.available);
+          if (state.allow_ads || state.allow_trackers)
+            row(sink, "example.test", state.allow_ads, state.allow_trackers);
+          row(sink, "sub.example.test", false, true);
+          return true;
+        },
+        [](void* context, HWND, ContentBlockingAction action, const char* host,
+           bool ads, bool trackers, void* sink,
+           void (*report)(void*, const wchar_t*)) {
+          auto& state = *static_cast<State*>(context);
+          ++state.writes;
+          if (state.refuse) {
+            report(sink, L"Save refused");
+            return false;
+          }
+          if (action == ContentBlockingAction::kAds)
+            state.ads = ads;
+          else if (action == ContentBlockingAction::kTrackers)
+            state.trackers = trackers;
+          else if (action == ContentBlockingAction::kSetSite &&
+                   std::string_view(host) == "example.test") {
+            state.allow_ads = ads;
+            state.allow_trackers = trackers;
+          } else {
+            return false;
+          }
+          return true;
+        }};
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    const auto life = std::make_shared<int>(0);
+    ContentBlockingSettings settings(&state, hwnd, callbacks, life,
+                                     [] { return true; });
+    owner.value.Content(settings.root());
+    PumpUntil([&] { return settings.root().IsLoaded(); });
+    Check(settings.Refresh() && settings.row_controls_.size() == 2 &&
+              Properties::GetName(settings.ads_) == L"Block ads" &&
+              Properties::GetName(settings.trackers_) == L"Block trackers",
+          "Privacy lost a switch or host");
+    settings.site_.Text(L"draft.test");
+    settings.ads_.IsOn(false);
+    Check(!state.ads && state.trackers && state.writes == 1,
+          "Ad blocking changed tracker blocking");
+    state.refuse = true;
+    settings.trackers_.IsOn(false);
+    Check(
+        settings.trackers_.IsOn() && settings.error_.Text() == L"Save refused",
+        "A failed save did not restore the persisted switch");
+    state.refuse = false;
+    // Simulate a change in another profile before Settings receives a refresh.
+    state.allow_trackers = true;
+    const auto row = settings.row_controls_.front();
+    row.first.IsOn(false);
+    Check(!state.allow_ads && state.allow_trackers && state.writes == 3 &&
+              settings.row_controls_.size() == 2 &&
+              settings.row_controls_.front().first == row.first &&
+              row.second.IsOn() && settings.site_.Text() == L"draft.test",
+          "A stale ad switch overwrote a tracker update or rebuilt its row");
+    state.allow_trackers = false;
+    row.first.IsOn(true);
+    Check(state.writes == 3 && settings.row_controls_.size() == 1 &&
+              settings.rows_.front().host == "sub.example.test" &&
+              !settings.error_.Text().empty(),
+          "A stale row recreated a deleted exception");
+    state.available = false;
+    Check(settings.Refresh() && !settings.ads_.IsEnabled() &&
+              !settings.trackers_.IsEnabled() &&
+              !settings.error_.Text().empty(),
+          "Unavailable protection lacks an explanation");
+
+    SidebarStyle style;
+    PageActions panel(style, hwnd);
+    Grid host;
+    host.Width(304);
+    host.Children().Append(panel.panel_);
+    owner.value.Content(host);
+    PumpUntil([&] { return panel.panel_.IsLoaded(); });
+    PageToolsDisplay tools;
+    tools.blocking = tools.block_trackers = tools.allow_trackers = true;
+    panel.UpdateTools(&tools);
+    panel.Counts(2, 2);
+    Check(
+        !panel.ads_switch_.IsEnabled() && panel.trackers_switch_.IsEnabled() &&
+            panel.trackers_switch_.IsOn() && !panel.ads_switch_.IsOn() &&
+            !Properties::GetHelpText(panel.ads_switch_).empty() &&
+            Properties::GetHelpText(panel.trackers_switch_).empty() &&
+            !panel.blocking_reason_.Text().empty() &&
+            panel.counts_.Text() == L"2  Ads blocked       2  Trackers blocked",
+        "Page Actions lost independent availability or overlap counts");
+    tools.block_ads = tools.allow_ads = true;
+    tools.allow_trackers = false;
+    panel.UpdateTools(&tools);
+    panel.Counts(0, 0);
+    Check(panel.ads_switch_.IsOn() && !panel.trackers_switch_.IsOn() &&
+              panel.blocking_reason_.Visibility() == Visibility::Collapsed &&
+              Properties::GetHelpText(panel.ads_switch_).empty() &&
+              panel.model_.ads_count == 0 && panel.model_.tracker_count == 0,
+          "Updated protection retained a stale allowance, reason or count");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return application_host.IsLoaded() && !host.IsLoaded(); });
+  }
+
   static void PageConnectionHeader(OwnedWindow& owner,
                                    const Grid& application_host) {
     using Properties = Automation::AutomationProperties;
@@ -12325,6 +12441,7 @@ struct SidebarSpacesTest {
           LibraryMotion(owner, application_host);
           LibraryViewportBounds(owner, application_host);
           TitleBarLayout(owner, application_host);
+          ContentBlockingControls(owner, application_host);
           PageConnectionHeader(owner, application_host);
           ApplicationIconControls(owner, application_host);
           ShortcutHints();

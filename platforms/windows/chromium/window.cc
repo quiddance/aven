@@ -8569,6 +8569,8 @@ class WindowsWindow final : public Desktop,
     }
     if (error) core->dispose(error);
     RefreshContentBlocking();
+    if (result == AVEN_WORKSPACE_OK)
+      NotifyOtherWindowOfWorkspaceChange();
     if (result != AVEN_WORKSPACE_OK && report)
       report(sink, result == AVEN_WORKSPACE_INVALID && action == ContentBlockingAction::kAddSite
           ? L"Enter a valid website address."
@@ -20842,8 +20844,10 @@ class WindowsWindow final : public Desktop,
                             trackers, false, &error) == AVEN_WORKSPACE_OK;
     if (error)
       core->dispose(error);
-    if (saved && weak)
+    if (saved && weak) {
       RefreshContentBlocking();
+      NotifyOtherWindowOfWorkspaceChange();
+    }
     return saved;
   }
 

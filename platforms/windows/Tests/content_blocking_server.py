@@ -39,6 +39,30 @@ class Page(BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.requests.append({"host": self.headers.get("Host"), "path": url.path})
             data, kind = b"/* harmless Aven fixture */", "text/javascript"
+        elif url.path.startswith("/categories/"):
+            # One same-origin request per case. The bundled Rust rules test
+            # keeps these paths tied to the current network lists.
+            data = b"""<!doctype html><title>Checking protection</title>
+<h1>Content blocking</h1><p id="results">Checking requests</p>
+<script>
+const load = path => new Promise(resolve => {
+  const script = document.createElement('script');
+  script.onload = () => resolve(1); script.onerror = () => resolve(0);
+  script.src = path; document.head.append(script);
+});
+(async () => {
+ const values = (await Promise.all([
+   load('/banner-ads-rotator/fixture.js'), load('/a8c-analytics.js'),
+   load('/banner-ads-rotator/a8c-analytics.js'), load('/application.js')
+ ])).join('');
+ document.title='Categories '+values;
+ document.getElementById('results').textContent='Ad, tracker, both, ordinary: '+values;
+ await fetch('/observed?'+new URLSearchParams({
+   case:location.pathname,host:location.hostname,values,token:Math.random().toString(36).slice(2)
+ }));
+})();
+</script>"""
+            kind = "text/html; charset=utf-8"
         elif url.path == "/top-level":
             data = b"<!doctype html><title>Top-level ad-domain navigation allowed</title><p>Top-level navigation allowed.</p>"
             kind = "text/html"
