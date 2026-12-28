@@ -142,6 +142,10 @@ class LinksSettings {
       can_global_ = read.global;
       shortcut_ = std::move(read.label);
       status_text_ = std::move(read.status);
+      // Registration errors are already live status. A second local copy
+      // would survive a successful retry from a different Settings owner.
+      if (local_error_ == status_text_)
+        local_error_.clear();
     } else {
       values_ = {};
       can_open_ = false;
