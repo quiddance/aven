@@ -53,6 +53,8 @@ struct CommandPresentation {
   AVEN_COMMAND_PRESENTATION_BORROWED const CommandPresentationProvider*
       provider;
   bool history_unavailable;
+  AVEN_COMMAND_PRESENTATION_BORROWED const wchar_t* completion = nullptr;
+  bool preview = false;
 };
 
 using CommandPresentationResults = void (*)(void*, const CommandPresentation&);
@@ -77,7 +79,7 @@ struct CommandPresentationCallbacks {
   CommandSplitState (*split_state)(void*) = nullptr;
 };
 
-inline constexpr uint32_t kCommandPresentationVersion = 4;
+inline constexpr uint32_t kCommandPresentationVersion = 5;
 struct CommandPresentationApi {
   uint32_t version;
   size_t size;

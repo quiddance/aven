@@ -179,6 +179,8 @@ struct CommandRow {
 #if BUILDFLAG(IS_WIN)
   std::string id;
   std::optional<CommandDecoration> decoration;
+  std::wstring completion;
+  bool preview = false;
 #endif
 };
 

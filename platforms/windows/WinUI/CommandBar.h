@@ -175,26 +175,30 @@ class CommandBar {
                                  L"TextControlPlaceholderForegroundFocused"}) {
       input_.Resources().Insert(box_value(resource), style.secondary());
     }
-    input_.TextChanging([this](auto&&, auto&&) {
-      if (!input_.Text().empty())
+    input_.TextChanging([this, pointer_lifetime](auto&&, auto&&) {
+      if (!pointer_lifetime.expired() && presented_ && !Query().empty())
         ClearFrequent();
     });
-    input_.TextChanged([this](auto&&, auto&&) {
-      split_warning_.Text(L"");
-      Resolve();
+    // A final programmatic edit may post TextChanged after the window closes.
+    input_.TextChanged([this, pointer_lifetime](auto&&, auto&&) {
+      if (pointer_lifetime.expired() || !presented_)
+        return;
+      EditorChanged();
     });
     input_.Loaded([field = make_weak(input_)](auto&&, auto&&) {
       if (const auto input = field.get())
         HideInputClearButton(input);
     });
-    input_.TextCompositionStarted([this](auto&&, auto&&) {
+    input_.TextCompositionStarted([this, pointer_lifetime](auto&&, auto&&) {
+      if (pointer_lifetime.expired() || !presented_)
+        return;
       composing_ = true;
       ClearFrequent();
     });
-    input_.TextCompositionEnded([this](auto&&, auto&&) {
-      composing_ = false;
-      if (presented_ && input_.Text().empty())
-        Resolve();
+    input_.TextCompositionEnded([this, pointer_lifetime](auto&&, auto&&) {
+      if (pointer_lifetime.expired() || !presented_)
+        return;
+      FinishComposition();
     });
     input_.PreviewKeyUp([this](auto&&, const KeyRoutedEventArgs& args) {
       // XAML may route Alt-up before an already queued pointer press.
@@ -245,6 +249,11 @@ class CommandBar {
             break;
         }
       }
+      // Leave modified caret and selection movement to the native editor.
+      const bool modified = ((GetKeyState(VK_SHIFT) | GetKeyState(VK_CONTROL) |
+                              GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) |
+                              GetKeyState(VK_RWIN)) &
+                             0x8000) != 0;
       switch (args.Key()) {
         case VirtualKey::Escape:
           Dismiss();
@@ -255,15 +264,20 @@ class CommandBar {
           Submit({}, false, {}, {}, SplitModifier());
           break;
         case VirtualKey::Up:
-          Resolve(-1);
-          break;
         case VirtualKey::Down:
-          Resolve(1);
+          if (modified)
+            return;
+          Resolve(args.Key() == VirtualKey::Up ? -1 : 1);
           break;
-        case VirtualKey::Tab:
-          if ((GetKeyState(VK_SHIFT) & 0x8000) || !Submit({}, true))
+        case VirtualKey::Right:
+        case VirtualKey::Tab: {
+          const bool tab = args.Key() == VirtualKey::Tab;
+          if (modified)
+            return;
+          if (!AcceptCompletion(tab) && (!tab || !Submit({}, true)))
             return;
           break;
+        }
         case VirtualKey::Back:
           if (!input_.Text().empty() || provider_.Text().empty())
             return;
@@ -512,6 +526,9 @@ class CommandBar {
       return false;
     ++binding_generation_;
     presentation_callbacks_ = callbacks;
+    if (preview_draft_)
+      WriteEditor(*preview_draft_, false);
+    ClearCompletion();
     presentation_ticket_ = 0;
     ClearFrequent();
     icons_.Clear();
@@ -536,7 +553,7 @@ class CommandBar {
 
   void RefreshResults() {
     if (presented_ && !composing_)
-      Resolve();
+      Resolve(0, false, presentation_ticket_);
   }
 
   void FinishClosingForMenu() {
@@ -627,6 +644,7 @@ class CommandBar {
     if (inline_overlay && popup_ && popup_.Child())
       UseInlineOverlay(true);
     presented_ = true;
+    ClearCompletion();
     rendered_query_.reset();
     split_warning_.Text(L"");
     input_.ApplyTemplate();
@@ -738,6 +756,7 @@ class CommandBar {
     StopTransition();
     presented_ = false;
     ClearFrequent();
+    ClearCompletion();
     composing_ = false;
     // Chromium records the original focus site while the popup still exists.
     callbacks_.action(callbacks_.context, Action::kEndCommandSession, 0);
@@ -1010,7 +1029,130 @@ class CommandBar {
     root_.InvalidateMeasure();
   }
 
-  void Resolve(int move = 0, bool clear_provider = false) {
+  // Core owns the result and its draft. The editor can display another
+  // value, but selection, tickets, pointer actions and Return use the draft.
+  static constexpr int kResetSelection = INT32_MIN;
+  hstring Query() const {
+    const auto text = input_.Text();
+    return preview_draft_ && text == completion_ ? *preview_draft_ : text;
+  }
+
+  void ClearCompletion() {
+    suspended_preview_.clear();
+    completion_.clear();
+    preview_draft_.reset();
+    editor_write_.reset();
+  }
+
+  void FinishComposition() {
+    if (!composing_)
+      return;
+    composing_ = false;
+    EditorChanged(true);
+  }
+
+  void EditorChanged(bool composition_ended = false) {
+    // Intermediate IME text is neither a new lookup nor a rejected preview.
+    if (composing_)
+      return;
+    const auto text = input_.Text();
+    if (editor_write_ && text == *editor_write_) {
+      if (composition_ended)
+        RefreshResults();
+      return;
+    }
+    const bool restored = preview_draft_ && *preview_draft_ == text;
+    ClearCompletion();
+    // TextChanged can be queued after the final composition event.
+    if (composition_ended)
+      editor_write_ = text;
+    split_warning_.Text(L"");
+    Resolve(restored ? kResetSelection : 0);
+  }
+
+  void WriteEditor(hstring text, bool preview) {
+    auto start = text.size();
+    if (preview) {
+      const auto& draft = *preview_draft_;
+      start = std::wstring_view(text).starts_with(std::wstring_view(draft))
+                  ? draft.size()
+                  : 0;
+    }
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = presentation_generation_;
+    editor_write_ = text;
+    if (input_.Text() != text)
+      input_.Text(text);
+    if (!lifetime.expired() && presentation_generation_ == generation &&
+        presented_ && !composing_ && editor_write_ && *editor_write_ == text &&
+        input_.Text() == text)
+      input_.Select(static_cast<int32_t>(start),
+                    static_cast<int32_t>(text.size() - start));
+  }
+
+  void ShowCompletion(const hstring& query, const wchar_t* text, bool preview) {
+    if (composing_ || !presented_ || Query() != query)
+      return;
+    const hstring next(text ? text : L"");
+    preview = preview && !next.empty();
+    if (preview == preview_draft_.has_value() && next == completion_)
+      return;  // Metadata refreshes must not move the user's caret.
+    const bool restore = preview_draft_.has_value();
+    completion_ = next;
+    if (preview) {
+      preview_draft_ = query;
+      WriteEditor(next, true);
+    } else {
+      preview_draft_.reset();
+      if (restore)
+        WriteEditor(query, false);
+    }
+  }
+
+  bool AcceptCompletion(bool tab) {
+    if (composing_ || !presented_ || completion_.empty())
+      return false;
+    const auto text = input_.Text();
+    const auto query = Query();
+    if (!tab) {
+      // Right is ordinary native cursor movement away from the offered range.
+      const auto start = input_.SelectionStart();
+      const auto length = input_.SelectionLength();
+      const auto expected =
+          preview_draft_ && !std::wstring_view(text).starts_with(query)
+              ? 0u
+              : query.size();
+      if (static_cast<uint32_t>(start) != expected ||
+          static_cast<uint32_t>(start + length) != text.size())
+        return false;
+    }
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = presentation_generation_;
+    const auto binding = binding_generation_;
+    const auto offered = completion_;
+    const bool preview = preview_draft_.has_value();
+    // A retired owner or a removed row must not supply an old edit.
+    Resolve();
+    if (lifetime.expired() || presentation_generation_ != generation ||
+        binding_generation_ != binding || !presented_ || composing_ ||
+        !presentation_ticket_ || offered != completion_ ||
+        preview != preview_draft_.has_value() || input_.Text() != text)
+      return true;
+    ClearCompletion();
+    WriteEditor(offered, false);
+    if (!lifetime.expired() && generation == presentation_generation_ &&
+        binding == binding_generation_ && presented_ && !composing_ &&
+        input_.Text() == offered) {
+      // Programmatic fills skip TextChanged but start a new editable query.
+      split_warning_.Text(L"");
+      Resolve(query == offered ? kResetSelection : 0);
+    }
+    return true;
+  }
+
+  void Resolve(int move = 0,
+               bool clear_provider = false,
+               uint64_t refresh_ticket = 0) {
     if (!result_ || !lifetime_)
       return;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
@@ -1024,27 +1166,44 @@ class CommandBar {
         uint64_t generation, binding;
         hstring text;
         bool reveal_selection;
+        bool received = false;
 
         bool Current() const {
           return !lifetime.expired() &&
                  bar->presentation_generation_ == generation &&
                  bar->binding_generation_ == binding && bar->presented_ &&
-                 bar->input_.Text() == text;
+                 bar->Query() == text;
         }
-      } projection{this,          lifetime, generation, binding_generation_,
-                   input_.Text(), move != 0};
+      } projection{this,       lifetime,
+                   generation, binding_generation_,
+                   Query(),    move != 0 && move != kResetSelection};
       if (presentation_callbacks_.query) {
         // An invalidated owner may refuse the query without invoking its sink.
         ClearFrequent();
+        presentation_ticket_ = 0;
         presentation_callbacks_.query(
             presentation_callbacks_.context, projection.text.c_str(), move,
             clear_provider, &projection,
             [](void* context, const CommandPresentation& presentation) {
-              const auto& current = *static_cast<Projection*>(context);
-              if (current.Current())
+              auto& current = *static_cast<Projection*>(context);
+              if (current.Current()) {
+                current.received = true;
                 current.bar->ShowPresentation(presentation, current.text,
                                               current.reveal_selection);
+              }
             });
+        if (projection.Current() && !presentation_ticket_) {
+          // An inactive owner may decline a passive refresh. Keep only the
+          // mounted rows for native revalidation on hover or click. Never
+          // reuse an edit offer or a ticket after a malformed response.
+          if (!projection.received && rendered_query_ == projection.text)
+            presentation_ticket_ = refresh_ticket;
+          // A later Return must still validate the explicit selection, even
+          // though the field reverts to the draft while the owner is away.
+          if (preview_draft_)
+            suspended_preview_ = completion_;
+          ShowCompletion(projection.text, nullptr, false);
+        }
       } else {
         callbacks_.command_results(
             callbacks_.context, projection.text.c_str(), move, clear_provider,
@@ -1102,18 +1261,20 @@ class CommandBar {
       return false;
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto generation = presentation_generation_;
-    const auto text = input_.Text();
+    const auto text = Query();
     const auto binding = binding_generation_;
     const auto current = [this, lifetime, generation,
                           binding](const hstring& query) {
       return !lifetime.expired() && presentation_generation_ == generation &&
              binding_generation_ == binding && presented_ && !composing_ &&
-             input_.Text() == query;
+             Query() == query;
     };
     // Resolve keyboard text while keeping pointer indices on their shown query.
     if (!index || !shown_query || *shown_query != text) {
+      const auto preview = preview_draft_ ? completion_ : suspended_preview_;
       Resolve();
-      if (!current(text) || index)
+      if (!current(text) || index ||
+          (!preview.empty() && (!preview_draft_ || preview != completion_)))
         return false;
     }
     if (presentation_callbacks_.submit || callbacks_.command_submit) {
@@ -1178,6 +1339,7 @@ class CommandBar {
       if (result == CommandResult::kBrowse) {
         // The same editor keeps focus and the user's draft.
         const hstring command(std::wstring(L">") + std::wstring(text));
+        ClearCompletion();
         input_.Text(command);
         if (!current(command))
           return false;
@@ -1191,6 +1353,7 @@ class CommandBar {
       }
       if (result == CommandResult::kProvider) {
         const hstring blank;
+        ClearCompletion();
         input_.Text(blank);
         if (!current(blank))
           return false;
@@ -1252,7 +1415,7 @@ class CommandBar {
     const auto found = controls_.find(row->id);
     return presented_ && !composing_ && !rendering_ &&
            row->generation == presentation_generation_ &&
-           row->binding == binding_generation_ && row->query == input_.Text() &&
+           row->binding == binding_generation_ && row->query == Query() &&
            found != controls_.end() && found->second == row &&
            (!presentation_callbacks_.query ||
             row->ticket == presentation_ticket_);
@@ -1402,7 +1565,7 @@ class CommandBar {
       if (!lifetime.expired() && changed && presented_ && !composing_ &&
           presentation_generation_ == generation &&
           binding_generation_ == binding && presentation_ticket_ == ticket &&
-          input_.Text() == query)
+          Query() == query)
         Resolve();
     };
     // Preserve keyboard/default selection on repeated event positions. Use
@@ -1664,6 +1827,9 @@ class CommandBar {
     }
     rows.resize(frequent_first_);
     RenderRows(rows, query, presentation.history_unavailable, reveal_selection);
+    suspended_preview_.clear();
+    ShowCompletion(query, has_selection ? presentation.completion : nullptr,
+                   presentation.preview);
   }
 
   void UpdateProviderHeader() {
@@ -1742,8 +1908,7 @@ class CommandBar {
     return presented_ && !private_mode_ && !composing_ && !rendering_ &&
            !quit_key_ && presentation_callbacks_.submit &&
            presentation_ticket_ && provider_.Text().empty() &&
-           input_.Text().empty() &&
-           frequent_.Visibility() == Visibility::Visible &&
+           Query().empty() && frequent_.Visibility() == Visibility::Visible &&
            slot < frequent_.Children().Size() &&
            frequent_.Children().GetAt(slot).as<Button>().IsEnabled();
   }
@@ -1976,6 +2141,8 @@ class CommandBar {
   std::optional<Windows::Foundation::Point> mouse_position_;
   std::optional<POINT> opening_mouse_position_;
   std::optional<hstring> rendered_query_;
+  std::optional<hstring> preview_draft_, editor_write_;
+  hstring completion_, suspended_preview_;
   TextBox input_;
   FrameworkElement::Loaded_revoker inline_loaded_;
   std::shared_ptr<int> inline_focus_ticket_;

@@ -3441,7 +3441,8 @@ class WindowsWindow final : public Desktop,
         (((presentation->version == 2 || presentation->version == 3) &&
           presentation->size ==
               offsetof(CommandPresentationApi, frequent_shortcut)) ||
-         (presentation->version == kCommandPresentationVersion &&
+         ((presentation->version == 4 ||
+           presentation->version == kCommandPresentationVersion) &&
           presentation->size == sizeof(CommandPresentationApi) &&
           presentation->frequent_shortcut)) &&
         presentation->bind && presentation->private_bind)

@@ -56,6 +56,48 @@ final class DesktopCommandRankingTests: XCTestCase {
         try body(handle, mail, file)
     }
 
+    private func completion(_ bar: UnsafeMutableRawPointer, preview: Bool) -> String? {
+        var flag: Int32 = -1
+        let text = commandBarCompletion(bar, &flag)
+        defer { disposeString(text) }
+        XCTAssertEqual(flag, preview ? 1 : 0)
+        return text.map { String(cString: $0) }
+    }
+
+    func testCommandCompletionIsDetachedFromLookupUntilEdited() throws {
+        try withWorkspace { handle, mail, _ in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            for mode: Int32 in [0, 1] {
+                let bar = try XCTUnwrap(openCommandBar(handle, mode))
+                defer { closeCommandBar(bar) }
+                XCTAssertNil(completion(bar, preview: false))
+                XCTAssertEqual(rows(bar, "fastmail").selected, [0])
+                XCTAssertEqual(completion(bar, preview: false), mail.url.absoluteString)
+                XCTAssertEqual(rows(bar, "fastmail pricing").selected, [0])
+                moveCommandBarSelection(bar, 1)
+                XCTAssertEqual(rows(bar).selected, [1])
+                XCTAssertEqual(completion(bar, preview: true), mail.url.absoluteString)
+                moveCommandBarSelection(bar, .min)
+                XCTAssertEqual(rows(bar).selected, [0])
+                XCTAssertNil(completion(bar, preview: false))
+                moveCommandBarSelection(bar, 1)
+                let edit = try XCTUnwrap(completion(bar, preview: true)) + "?q=one%20two#part"
+                XCTAssertEqual(rows(bar, edit).kinds.first, 1)
+                XCTAssertNil(completion(bar, preview: false))
+                XCTAssertEqual(submit(bar, kind: 2), edit)
+            }
+            let split = try XCTUnwrap(openSplitCommandBar(handle))
+            defer { closeCommandBar(split) }
+            XCTAssertEqual(rows(split, "fastmail pricing").selected, [0])
+            moveCommandBarSelection(split, 1)
+            XCTAssertEqual(completion(split, preview: true), mail.url.absoluteString)
+            try owner.mutate { workspace in workspace.spaces[0].tabs.removeLast() }
+            XCTAssertNil(completion(split, preview: false))
+            _ = rows(split)
+            XCTAssertNil(completion(split, preview: false))
+        }
+    }
+
     func testChildEditingWorkEssentialChecksThePersonalSpaceDestination() throws {
         try withWorkspace { handle, _, _ in
             let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
@@ -283,6 +325,7 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertEqual(accepted, 1)
             XCTAssertEqual(rows(bar).kinds, [4, 3, 3])
             XCTAssertEqual(rows(bar).selected, [1])
+            XCTAssertEqual(completion(bar, preview: true), first.url.absoluteString)
             XCTAssertEqual(submit(bar, kind: 2), first.url.absoluteString)
         }
     }
@@ -325,6 +368,7 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertEqual(rows(bar).kinds, [1, 5])
             moveCommandBarSelection(bar, 1)
             XCTAssertEqual(rows(bar).selected, [1])
+            XCTAssertEqual(completion(bar, preview: true), "coffee beans")
             let accepted = "https://history.test/coffee".withCString {
                 finishCommandBarHistory(bar, history, profile, [$0], nil, [1], 1)
             }
@@ -332,7 +376,10 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertEqual(project(true), 1)
             XCTAssertEqual(rows(bar).kinds, [1, 4, 5])
             XCTAssertEqual(rows(bar).selected, [2])
+            XCTAssertEqual(completion(bar, preview: true), "coffee beans")
             XCTAssertEqual(submit(bar, kind: 2), "https://search.test/selected")
+            moveCommandBarSelection(bar, -1)
+            XCTAssertEqual(completion(bar, preview: true), "https://history.test/coffee")
         }
     }
 
@@ -343,9 +390,10 @@ final class DesktopCommandRankingTests: XCTestCase {
         var selected = [Int]()
     }
 
-    private func destinations(_ bar: UnsafeMutableRawPointer) -> Destinations {
+    private func destinations(_ bar: UnsafeMutableRawPointer, frequent: Bool = true) -> Destinations {
         let list = Destinations()
-        visitCommandBarWithFrequent(bar, Unmanaged.passUnretained(list).toOpaque()) {
+        let visit = frequent ? visitCommandBarWithFrequent : visitCommandBar
+        visit(bar, Unmanaged.passUnretained(list).toOpaque()) {
             pointer, kind, _, title, detail, _, selected, _ in
             guard let pointer else { return }
             let sink = Unmanaged<Destinations>.fromOpaque(pointer).takeUnretainedValue()
@@ -419,6 +467,40 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertFalse(typed.kinds.contains(8))
             let history = typed.details.indices.filter { typed.kinds[$0] == 4 }.map { typed.details[$0] }
             XCTAssertEqual(history, [addresses[1], addresses[2], addresses[3], addresses[0], addresses[4]])
+        }
+    }
+
+    func testReadyNativeSearchKeepsTheDisplayedTileForOpenAndSplit() throws {
+        try withWorkspace(onlyCurrent: true) { handle, _, file in
+            let id = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file)).profiles[0].id.uuidString
+            for split in [false, true] {
+                let bar = try XCTUnwrap(split ? openSplitCommandBarInWindow(handle, nil) : openCommandBar(handle, 0))
+                defer { closeCommandBar(bar) }
+                func project() {
+                    XCTAssertEqual(setDesktopNativeSearch(bar, id, "", nil, nil, 0, 1, 1, 7), 1)
+                }
+                project()
+                try countedHistory(bar)
+                let ordinary = destinations(bar, frequent: false)
+                let shown = destinations(bar)
+                let index = try XCTUnwrap(shown.kinds.firstIndex(of: 8))
+                XCTAssertEqual(ordinary.details[index], "https://recent.test/path")
+                XCTAssertEqual(shown.details[index], "https://old.test/path")
+                project()
+                if split {
+                    let result = prepareDesktopSplitSubmission(bar, Int64(index), 0, nil) {
+                        _, _, _, address, _, _, _, _, _ in
+                        XCTAssertEqual(String(cString: address), "https://old.test/path?utm_source=one")
+                    }
+                    XCTAssertEqual(result, 1)
+                } else {
+                    var kind: Int32 = -1
+                    let value = submitCommandBar(bar, Int64(index), 0, &kind)
+                    defer { disposeString(value) }
+                    XCTAssertEqual(value.map { String(cString: $0) }, "https://old.test/path?utm_source=one")
+                    XCTAssertEqual(kind, 2)
+                }
+            }
         }
     }
 
@@ -550,6 +632,9 @@ final class DesktopCommandRankingTests: XCTestCase {
             XCTAssertEqual(rows(privateBar, "fastmail").kinds.first, 2)
             XCTAssertEqual(submit(privateBar, kind: 3), other.uuidString)
             XCTAssertEqual(rows(privateBar, "fastmail pricing").kinds.first, 1)
+            moveCommandBarSelection(privateBar, 1)
+            XCTAssertEqual(completion(privateBar, preview: true), mail.url.absoluteString)
+            XCTAssertEqual(submit(privateBar, kind: 3), other.uuidString)
 
             let bar = try XCTUnwrap(openCommandBar(handle, 1))
             defer { closeCommandBar(bar) }

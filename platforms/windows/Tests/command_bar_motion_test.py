@@ -277,6 +277,7 @@ struct Bar {
   void ShowPopup() { popup_.open = native_scrim_.shown = true; }
   bool frequent = true;
   void ClearFrequent() { frequent = false; }
+  void ClearCompletion() {}
   void CancelPendingInlineFocus() {}
   void visibility_changed_(bool shown, bool restore) {
     assert(!shown && !popup_.open && !root_.hit && root_.visibility == Visibility::Collapsed);
